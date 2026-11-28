@@ -38,8 +38,8 @@ import java.util.function.IntUnaryOperator;
  *
  * <p>The record: the journal head (journalSeq = eventSeq, epoch = the recorded genesisId, the log position), the
  * OrderEvent body bytes 16..166 written by {@link OrderEventRecordCodec} (the one codec of the broadcast and the replay
- * ring), then liquidity and the ME cause. Every input is a function of the log, so every member writes the same
- * bytes.</p>
+ * ring), then liquidity, the ME cause and (journal v2) cumQuoteQty and replaceClientOrderId. Every input is a function
+ * of the log, so every member writes the same bytes.</p>
  *
  * <p>Single writer: the sink runs only on the cluster service thread. Counters are volatile for the metrics side.</p>
  */
@@ -55,7 +55,12 @@ public final class OrderJournal implements OrderJournalSink {
     public static final int BODY_COPY_AT = 24;
     /** The first OrderEvent body byte copied (eventSeq and logPosition are the journal's own head fields). */
     public static final int BODY_COPY_FROM = 16;
-    public static final int BODY_COPY_LENGTH = OrderEventRecordCodec.RECORD_BYTES - BODY_COPY_FROM;
+    /**
+     * OrderEvent body bytes 16..166 (orderId .. meReason): the journal v1 body, a literal on purpose. It must not follow
+     * the jar's OrderEvent length: a longer OrderEvent would run the copy into the journal fields after it. Every
+     * journal field after the copy is written explicitly.
+     */
+    public static final int BODY_COPY_LENGTH = 151;
 
     private final OneToOneRingBuffer ringBuffer;
     private final int ringCapacity;
@@ -137,7 +142,11 @@ public final class OrderJournal implements OrderJournalSink {
                 .meEpoch(meEpoch)
                 .meJournalSeq(meJournalSeq)
                 .meLogPosition(meLogPosition)
-                .meTimestampMs(meTimestampMs);
+                .meTimestampMs(meTimestampMs)
+                // v2: written explicitly into the reused scratch; their absent value 0 until the engine fills them
+                .cumQuoteQty(0L)
+                .replaceClientOrderIdHigh(0L)
+                .replaceClientOrderIdLow(0L);
     }
 
     /** The last encoded message (header included), {@link #MESSAGE_BYTES} long. */

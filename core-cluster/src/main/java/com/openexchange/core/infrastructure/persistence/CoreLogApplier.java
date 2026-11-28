@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.WireCeiling;
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.infrastructure.MoneySchemaLayout;
 import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.MoneyJournalSink;
@@ -285,9 +287,11 @@ public final class CoreLogApplier implements ShadowEngine {
     // ---------------------------------------------------------------- pure classification
 
     /**
-     * True iff the frame is a well-formed Subscribe: a full header, Subscribe's template and schema ids, this
-     * build's schema version, and a frame and declared block of at least Subscribe's block length. Anything else is
-     * an engine frame (a malformed Subscribe reaches the demuxer, which drops and counts it).
+     * True iff the frame is a well-formed Subscribe: a full header, Subscribe's template and schema ids, a header
+     * version the demuxer accepts ({@link CoreSbeDemuxer#headerVerdict}: in this jar's range and not above the recorded
+     * ceiling, the same verdict the demuxer gives every frame), and a frame and declared block of at least Subscribe's
+     * root at that version. Anything else is an engine frame (a malformed Subscribe, or one above the ceiling, reaches
+     * the demuxer, which drops and counts it).
      */
     public boolean isTransportSubscribe(final DirectBuffer buffer, final int offset, final int length) {
         if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
@@ -298,9 +302,15 @@ public final class CoreLogApplier implements ShadowEngine {
                 || classifyHeader.schemaId() != SubscribeDecoder.SCHEMA_ID) {
             return false;
         }
-        return classifyHeader.version() == MessageHeaderDecoder.SCHEMA_VERSION
-                && length >= MessageHeaderDecoder.ENCODED_LENGTH + SubscribeDecoder.BLOCK_LENGTH
-                && classifyHeader.blockLength() >= SubscribeDecoder.BLOCK_LENGTH;
+        final int version = classifyHeader.version();
+        if (CoreSbeDemuxer.headerVerdict(classifyHeader.schemaId(), version, engine.coreConfig().recordedMaxWireVersion(),
+                demuxer.maxSupportedVersion()) != WireCeiling.Verdict.ACCEPT) {
+            return false;
+        }
+        final int root = MoneySchemaLayout.blockLength(SubscribeDecoder.TEMPLATE_ID, version);
+        return root > 0
+                && length >= MessageHeaderDecoder.ENCODED_LENGTH + root
+                && classifyHeader.blockLength() >= root;
     }
 
     public static int timerKind(final long correlationId) {

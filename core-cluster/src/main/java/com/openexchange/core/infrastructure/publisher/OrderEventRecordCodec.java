@@ -4,12 +4,18 @@ package com.openexchange.core.infrastructure.publisher;
 import com.openexchange.core.domain.CoreOrderView;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.EventKind;
+import com.openexchange.core.infrastructure.generated.Liquidity;
 import com.openexchange.core.infrastructure.generated.OrderEventEncoder;
 
 /**
  * The one place that writes the body of a wire OrderEvent. The live broadcast and the replay ring both encode through
  * it, so a replayed record is the broadcast record byte for byte by construction. The encoder must already be wrapped
  * where the body goes.
+ *
+ * <p>Every field is written on every call, the v11 fields included ({@code liquidity}, {@code cumQuoteQty},
+ * {@code replaceClientOrderId}): the callers reuse scratch buffers, so a field left out would carry the previous
+ * event's bytes. Until the engine fills them, the v11 fields carry their absent values: {@code Liquidity.NONE} and
+ * 0.</p>
  */
 public final class OrderEventRecordCodec {
 
@@ -34,6 +40,10 @@ public final class OrderEventRecordCodec {
                 .meOrderId(o.meOrderId()).holdAssetId(o.holdAssetId()).holdAmount(o.holdAmount()).holdRemaining(holdRemaining)
                 .clientOrderIdHigh(o.clientOrderIdHigh()).clientOrderIdLow(o.clientOrderIdLow())
                 .createdAtMs(o.createdAtMs()).updatedAtMs(updatedAtMs)
-                .meReason((short) meReason); // the engine's code on engine-caused events, else 255
+                .meReason((short) meReason) // the engine's code on engine-caused events, else 255
+                .liquidity(Liquidity.NONE)
+                .cumQuoteQty(0L)
+                .replaceClientOrderIdHigh(0L)
+                .replaceClientOrderIdLow(0L);
     }
 }

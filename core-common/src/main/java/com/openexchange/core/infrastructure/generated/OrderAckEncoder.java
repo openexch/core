@@ -10,11 +10,11 @@ import org.agrona.MutableDirectBuffer;
 @SuppressWarnings("all")
 public final class OrderAckEncoder
 {
-    public static final int BLOCK_LENGTH = 74;
+    public static final int BLOCK_LENGTH = 98;
     public static final int TEMPLATE_ID = 100;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 10;
-    public static final String SEMANTIC_VERSION = "0.10";
+    public static final int SCHEMA_VERSION = 11;
+    public static final String SEMANTIC_VERSION = "0.11";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final OrderAckEncoder parentMessage = this;
@@ -685,6 +685,162 @@ public final class OrderAckEncoder
     public OrderAckEncoder eventSeq(final long value)
     {
         buffer.putLong(offset + 66, value, BYTE_ORDER);
+        return this;
+    }
+
+
+    public static int filledQtyId()
+    {
+        return 13;
+    }
+
+    public static int filledQtySinceVersion()
+    {
+        return 11;
+    }
+
+    public static int filledQtyEncodingOffset()
+    {
+        return 74;
+    }
+
+    public static int filledQtyEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String filledQtyMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long filledQtyNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long filledQtyMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long filledQtyMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public OrderAckEncoder filledQty(final long value)
+    {
+        buffer.putLong(offset + 74, value, BYTE_ORDER);
+        return this;
+    }
+
+
+    public static int remainingQtyId()
+    {
+        return 14;
+    }
+
+    public static int remainingQtySinceVersion()
+    {
+        return 11;
+    }
+
+    public static int remainingQtyEncodingOffset()
+    {
+        return 82;
+    }
+
+    public static int remainingQtyEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String remainingQtyMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long remainingQtyNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long remainingQtyMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long remainingQtyMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public OrderAckEncoder remainingQty(final long value)
+    {
+        buffer.putLong(offset + 82, value, BYTE_ORDER);
+        return this;
+    }
+
+
+    public static int cumQuoteQtyId()
+    {
+        return 15;
+    }
+
+    public static int cumQuoteQtySinceVersion()
+    {
+        return 11;
+    }
+
+    public static int cumQuoteQtyEncodingOffset()
+    {
+        return 90;
+    }
+
+    public static int cumQuoteQtyEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String cumQuoteQtyMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long cumQuoteQtyNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long cumQuoteQtyMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long cumQuoteQtyMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public OrderAckEncoder cumQuoteQty(final long value)
+    {
+        buffer.putLong(offset + 90, value, BYTE_ORDER);
         return this;
     }
 

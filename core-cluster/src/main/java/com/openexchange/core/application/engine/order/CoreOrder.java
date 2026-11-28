@@ -8,13 +8,14 @@ import com.openexchange.core.domain.CoreOrderView;
  * indexed by the dense {@code orderId}. Every field is replicated state except nothing: diagnostics live on
  * the engine. Codes are wire codes (money-schema v6 enums) so the record serializes without a mapping table.
  *
- * <p>Serialized size is fixed at {@link #SNAPSHOT_BYTES}: 35 longs, 4 ints, 1 short, 6 bytes (added
+ * <p>Serialized size is fixed at {@link #SNAPSHOT_BYTES}: 37 longs, 4 ints, 1 short, 6 bytes (added
  * {@code pendingDispatchSeq} and {@code replaceDeadlineMs}; added {@code pendingLegQty} and
- * {@code pendingExpectedOldRemaining}, 288 -> 304 B, every behaviour).</p>
+ * {@code pendingExpectedOldRemaining}, 288 -> 304 B; snapshot layout v8 added {@code pendingClientOrderIdHigh} and
+ * {@code pendingClientOrderIdLow}, 304 -> 320 B, every behaviour).</p>
  */
 public final class CoreOrder implements CoreOrderView {
 
-    public static final int SNAPSHOT_BYTES = 35 * 8 + 4 * 4 + 2 + 6;
+    public static final int SNAPSHOT_BYTES = 37 * 8 + 4 * 4 + 2 + 6;
 
     // state flags (u16)
     public static final int F_CANCEL_PENDING = 1;
@@ -79,6 +80,12 @@ public final class CoreOrder implements CoreOrderView {
     public long pendingLegQty;
     /** {@code remainingQty} at the amend mint; 0 outside a replace window. */
     public long pendingExpectedOldRemaining;
+    /**
+     * The clientOrderId an open replace window would give the order (0/0 = keep the current one). Replicated and
+     * snapshotted; nothing sets it yet, so it is 0/0 on every record.
+     */
+    public long pendingClientOrderIdHigh;
+    public long pendingClientOrderIdLow;
     public int marketId;
     public int flags;
     public int holdAssetId;
@@ -97,7 +104,7 @@ public final class CoreOrder implements CoreOrderView {
         hiddenQty = 0; sliceRemainingQty = 0; expiresAtMs = 0; filledQty = 0; remainingQty = 0; cumQuoteQty = 0;
         lastPrice = 0; lastQty = 0; holdAmount = 0; createdAtMs = 0; updatedAtMs = 0; eventSeq = 0; currentLegId = 0;
         pendingPrice = 0; pendingQuantity = 0; pendingHoldDelta = 0; pendingHoldTarget = 0; oldLegId = 0; pendingDispatchSeq = 0; replaceDeadlineMs = 0;
-        pendingLegQty = 0; pendingExpectedOldRemaining = 0;
+        pendingLegQty = 0; pendingExpectedOldRemaining = 0; pendingClientOrderIdHigh = 0; pendingClientOrderIdLow = 0;
         marketId = 0; flags = 0; holdAssetId = 0; attempt = 0; stateFlags = 0;
         side = 0; orderType = 0; timeInForce = 0; status = 0; rejectReason = 0; pendingKind = 0;
     }

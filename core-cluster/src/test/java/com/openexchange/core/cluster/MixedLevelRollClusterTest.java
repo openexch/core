@@ -13,9 +13,10 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * S4 T4 (core, embedded driver, in-process rig): a three-member roll from level N-1 (g1.1) to N (g1.2) by the R-B4
+ * S4 T4 (core, embedded driver, in-process rig; G is this build's generation): a three-member roll from level N-1
+ * (gG.1) to N (gG.2) by the R-B4
  * walk, with deposits between every step and right after every kill. Every member holds a snapshot taken at N-1 first;
- * followers roll one at a time ({@code /ready} 200 and {@code compat=g1.2} before the next); the leader is killed
+ * followers roll one at a time ({@code /ready} 200 and {@code compat=gG.2} before the next); the leader is killed
  * mid-roll and comes back on N-1 until an N member leads N-1 followers, which serve; then the rest roll. No validator
  * refuses, no deposit is rejected, every {@code /ready} shows the expected {@code compat=} at each step, and every
  * member reports the same snapshot state hash at the end.
@@ -78,7 +79,7 @@ public class MixedLevelRollClusterTest {
                 levels.awaitCompat(killed, N_MINUS_1);
                 leader = rig.awaitLeader(null);
                 System.out.println("[mixed-level] after killing member " + killed.id + " the leader is member "
-                        + leader.id + " at g1." + levels.level.get(leader.id) + "; roles " + rig.roles());
+                        + leader.id + " at " + MemberLevels.name(levels.level.get(leader.id)) + "; roles " + rig.roles());
             }
             assertEquals("an N member leads (attempts exhausted otherwise)", N, (int)levels.level.get(leader.id));
             for (final ShadowClusterRig.Member m : rig.members) {
@@ -119,7 +120,8 @@ public class MixedLevelRollClusterTest {
             for (final ShadowClusterRig.Member m : rig.members) {
                 assertTrue("no fail-fast on member " + m.id + ": " + m.halts, m.halts.isEmpty());
             }
-            System.out.println("GREEN mixed-level roll: g1.1 -> g1.2, leader killed mid-roll, an N leader served N-1"
+            System.out.println("GREEN mixed-level roll: " + MemberLevels.name(N_MINUS_1) + " -> " + MemberLevels.name(N)
+                    + ", leader killed mid-roll, an N leader served N-1"
                     + " followers, snapshot " + at + " hash " + hashes.get(0) + " on all three");
         }
     }

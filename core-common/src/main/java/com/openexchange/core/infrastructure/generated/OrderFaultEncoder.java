@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * BROADCAST orders + MUST alert: a loud deterministic fault on one order (OVERFILL: the ME filled a budget-bound BUY past its quantity; SETTLE: a leg could not draw; POSITION_OVERFLOW). Money still moved; conservation holds.
+ * BROADCAST orders + MUST alert: a loud deterministic fault on one order (OVERFILL: the ME filled a budget-bound BUY past its quantity; SETTLE: a leg could not draw; POSITION_OVERFLOW; v11 CUM_QUOTE_OVERFLOW). Money still moved; conservation holds.
  */
 @SuppressWarnings("all")
 public final class OrderFaultEncoder
@@ -13,8 +13,8 @@ public final class OrderFaultEncoder
     public static final int BLOCK_LENGTH = 45;
     public static final int TEMPLATE_ID = 113;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 10;
-    public static final String SEMANTIC_VERSION = "0.10";
+    public static final int SCHEMA_VERSION = 11;
+    public static final String SEMANTIC_VERSION = "0.11";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final OrderFaultEncoder parentMessage = this;

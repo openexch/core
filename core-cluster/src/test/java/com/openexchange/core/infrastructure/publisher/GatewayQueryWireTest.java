@@ -24,7 +24,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The wire form of the gateway query replies as the production publisher writes them: OrderEventsPage 115 (at most 44
+ * The wire form of the gateway query replies as the production publisher writes them: OrderEventsPage 115 (at most 42
  * entries per frame, each entry the broadcast OrderEvent body byte for byte), OrderEventsEnd 116, UserBalances 117 and
  * CoreConfigReport 118. Every frame is request-scoped (ORIGIN), never a broadcast.
  */
@@ -62,7 +62,7 @@ public class GatewayQueryWireTest {
     }
 
     @Test
-    public void aPageIsFramedAt44AndEachEntryIsTheBroadcastBody() {
+    public void aPageIsFramedAt42AndEachEntryIsTheBroadcastBody() {
         final Capture capture = new Capture();
         final V3Rig r = publishing(capture, 100);
         final List<Frame> live = capture.of(OrderEventDecoder.TEMPLATE_ID);
@@ -71,7 +71,7 @@ public class GatewayQueryWireTest {
         r.engine.orders().applyRequestOrderEvents(9_001L, 0, 1_000);
 
         final List<Frame> pages = capture.of(OrderEventsPageDecoder.TEMPLATE_ID);
-        assertEquals("100 events in frames of at most 44", 3, pages.size());
+        assertEquals("100 events in frames of at most 42", 3, pages.size());
         assertEquals("the reply is the pages then the terminator", pages.size() + 1, capture.frames.size());
         final List<byte[]> replayed = new ArrayList<>();
         final int[] sizes = new int[pages.size()];
@@ -97,7 +97,7 @@ public class GatewayQueryWireTest {
             assertEquals("the frame is exactly its entries", at, f.bytes.length);
             assertTrue("one frame stays under an 8 KiB MTU", f.bytes.length <= 8_192 - 64);
         }
-        assertArrayEquals(new int[] {44, 44, 12}, sizes);
+        assertArrayEquals(new int[] {42, 42, 16}, sizes);
         for (int i = 0; i < 100; i++) {
             final byte[] body = new byte[OrderEventDecoder.BLOCK_LENGTH];
             System.arraycopy(live.get(i).bytes, MessageHeaderDecoder.ENCODED_LENGTH, body, 0, body.length);
@@ -120,12 +120,12 @@ public class GatewayQueryWireTest {
     public void theLargestReplyStaysFarBelowASessionsEgressCeiling() {
         final Capture capture = new Capture();
         final V3Rig r = publishing(capture, 0);
-        // the cap times the largest frame share, without building 4096 events: 94 frames of 7 368 bytes at most
+        // the cap times the largest frame share, without building 4096 events: 98 frames of 8 084 bytes at most
         final int frames = (com.openexchange.core.application.engine.order.OrderEngine.ORDER_EVENTS_CAP
                 + CoreEventPublisher.ORDER_EVENTS_FRAME_CAP - 1) / CoreEventPublisher.ORDER_EVENTS_FRAME_CAP;
         final long bytes = (long) com.openexchange.core.application.engine.order.OrderEngine.ORDER_EVENTS_CAP * OrderEventDecoder.BLOCK_LENGTH
                 + (long) frames * (MessageHeaderDecoder.ENCODED_LENGTH + OrderEventsPageDecoder.BLOCK_LENGTH + 4);
-        assertEquals(94, frames);
+        assertEquals(98, frames);
         assertTrue("one reply is " + bytes + " bytes", bytes < 1024 * 1024);
         assertEquals(0, r.engine.getEventSeq());
     }

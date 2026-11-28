@@ -190,18 +190,33 @@ public class IngressFenceTest {
 
     @Test
     public void versionOutsideTheJarRangeIsDropped() {
-        // This jar speaks v10 only (range [10, 10]); a v7 to v9 producer is not half-understood, it is dropped and
-        // counted, and so is a v11 one.
+        // This jar speaks [10, 11]; a v7 to v9 producer is not half-understood, it is dropped and counted, and so is a
+        // v12 one.
         final Rig r = new Rig();
-        for (final int version : new int[] {0, 7, 8, 9, 11}) {
+        for (final int version : new int[] {0, 7, 8, 9, 12}) {
             final int len = r.deposit(1, 0, 100);
             r.buf.putShort(6, (short) version, ByteOrder.LITTLE_ENDIAN);
             r.dispatch(len);
         }
         assertEquals(5, r.demuxer.schemaRejectCount());
         assertEquals(0, r.engine.accountCount());
-        r.dispatch(r.deposit(1, 0, 100)); // version 10 applies
+        r.dispatch(r.deposit(1, 0, 100)); // this jar's version applies
         assertEquals(1, r.engine.accountCount());
+    }
+
+    /** The jar floor is in the range: a v10 frame (the previous version, its v10 block) is accepted and applied. */
+    @Test
+    public void aFrameOfThePreviousVersionIsAccepted() {
+        final Rig r = new Rig();
+        final int previous = CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION - 1;
+        assertEquals("fixture: the previous version is the jar floor", CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION, previous);
+        final int len = r.deposit(1, 0, 100);
+        r.buf.putShort(6, (short) previous, ByteOrder.LITTLE_ENDIAN);
+        r.dispatch(len);
+        assertEquals(0, r.demuxer.schemaRejectCount());
+        assertEquals(0, r.demuxer.decodeRejectCount());
+        assertEquals("the v" + previous + " deposit applies", 1, r.engine.accountCount());
+        assertEquals(100L, r.engine.account(1).available(0));
     }
 
     // ---- RED-F5: invalid enum bytes are poison, never a throw ----

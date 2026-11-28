@@ -73,7 +73,7 @@ public final class SessionEgressQueue {
     /** Max entries coalesced into one egress batch frame. */
     public static final int BATCH_CAP = 128;
     /** Widest batch entry is HoldAck (36B); header 8 + group dimension 4 + slack, rounded up. */
-    private static final int BATCH_SCRATCH_CAPACITY = 8192;
+    static final int BATCH_SCRATCH_CAPACITY = 8192;
     /** Max fields any batchable entry carries (HoldAck: correlationId, orderId, userId, assetId, amount). */
     private static final int MAX_ENTRY_FIELDS = 5;
 
@@ -95,9 +95,11 @@ public final class SessionEgressQueue {
     private int parkedBatchLength;
     private final UnsafeBuffer batchScratch = new UnsafeBuffer(new byte[BATCH_SCRATCH_CAPACITY]);
 
-    // OrderEvent (102 -> 103, cap 48) and MeDispatch (104 -> 105, cap 64) batch by COPYING
+    // OrderEvent (102 -> 103, cap 42) and MeDispatch (104 -> 105, cap 64) batch by COPYING
     // the single frame's body bytes into a raw staging area; the batch entry layout equals the single block.
-    static final int ORDER_EVENT_BATCH_CAP = 48;
+    // 42 x 192 B + 12 B = 8 076 B: inside the 8 KiB scratch and, with the 32 B cluster session header, inside one
+    // 8 160 B Aeron fragment at the default MTU (EgressFrameCapTest).
+    static final int ORDER_EVENT_BATCH_CAP = 42;
     static final int ME_DISPATCH_BATCH_CAP = 64;
     private static final int RAW_STAGE_CAPACITY = Math.max(ORDER_EVENT_BATCH_CAP * OrderEventDecoder.BLOCK_LENGTH,
             ME_DISPATCH_BATCH_CAP * MeDispatchDecoder.BLOCK_LENGTH);

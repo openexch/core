@@ -44,6 +44,11 @@ public final class OrderJournalCapture {
         journal.progressAlarmOff = off;
     }
 
+    /** Fill the journal's reused encode scratch with 0xFF, so a field the encoder skips reads as 0xFF bytes. */
+    public static void dirtyScratch(final OrderJournal journal) {
+        journal.scratch().setMemory(0, journal.scratch().capacity(), (byte) 0xFF);
+    }
+
     /** Drain the ring; every record drained so far, in ring order. */
     public List<byte[]> records() {
         journal.ringBuffer().read((type, buffer, index, length) -> {

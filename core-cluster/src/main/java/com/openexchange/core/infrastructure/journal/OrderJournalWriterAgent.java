@@ -43,7 +43,7 @@ public final class OrderJournalWriterAgent implements Agent {
     private static final int JOURNAL_SEQ_OFFSET = 8;
     private static final int DRAIN_LIMIT = 64;
     /** One record's aligned frame: the in-flight bound of the pending table is the term length over this. */
-    private static final int FRAME_BYTES = 256;
+    static final int FRAME_BYTES = 288;
     private static final long CONNECT_RETRY_BACKOFF_MS = 1_000;
     private static final long STATS_INTERVAL_MS = 10_000;
 

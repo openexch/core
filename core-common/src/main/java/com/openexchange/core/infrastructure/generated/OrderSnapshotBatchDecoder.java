@@ -5,16 +5,16 @@ import org.agrona.DirectBuffer;
 
 
 /**
- * ORIGIN reply chunk to RequestOrderSnapshot (cap 56), ordered by orderId.
+ * ORIGIN reply chunk to RequestOrderSnapshot (cap 42), ordered by orderId.
  */
 @SuppressWarnings("all")
 public final class OrderSnapshotBatchDecoder
 {
-    public static final int BLOCK_LENGTH = 0;
+    public static final int BLOCK_LENGTH = 8;
     public static final int TEMPLATE_ID = 106;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 10;
-    public static final String SEMANTIC_VERSION = "0.10";
+    public static final int SCHEMA_VERSION = 11;
+    public static final String SEMANTIC_VERSION = "0.11";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final OrderSnapshotBatchDecoder parentMessage = this;
@@ -132,6 +132,62 @@ public final class OrderSnapshotBatchDecoder
         this.limit = limit;
     }
 
+    public static int correlationIdId()
+    {
+        return 1;
+    }
+
+    public static int correlationIdSinceVersion()
+    {
+        return 11;
+    }
+
+    public static int correlationIdEncodingOffset()
+    {
+        return 0;
+    }
+
+    public static int correlationIdEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String correlationIdMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long correlationIdNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long correlationIdMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long correlationIdMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long correlationId()
+    {
+        if (parentMessage.actingVersion < 11)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 0, BYTE_ORDER);
+    }
+
+
     private final OrdersDecoder orders = new OrdersDecoder(this);
 
     public static long ordersDecoderId()
@@ -211,7 +267,7 @@ public final class OrderSnapshotBatchDecoder
 
         public static int sbeBlockLength()
         {
-            return 160;
+            return 168;
         }
 
         public int actingBlockLength()
@@ -1479,6 +1535,62 @@ public final class OrderSnapshotBatchDecoder
         }
 
 
+        public static int cumQuoteQtyId()
+        {
+            return 26;
+        }
+
+        public static int cumQuoteQtySinceVersion()
+        {
+            return 11;
+        }
+
+        public static int cumQuoteQtyEncodingOffset()
+        {
+            return 160;
+        }
+
+        public static int cumQuoteQtyEncodingLength()
+        {
+            return 8;
+        }
+
+        public static String cumQuoteQtyMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public static long cumQuoteQtyNullValue()
+        {
+            return -9223372036854775808L;
+        }
+
+        public static long cumQuoteQtyMinValue()
+        {
+            return -9223372036854775807L;
+        }
+
+        public static long cumQuoteQtyMaxValue()
+        {
+            return 9223372036854775807L;
+        }
+
+        public long cumQuoteQty()
+        {
+            if (parentMessage.actingVersion < 11)
+            {
+                return -9223372036854775808L;
+            }
+
+            return buffer.getLong(offset + 160, BYTE_ORDER);
+        }
+
+
         public StringBuilder appendTo(final StringBuilder builder)
         {
             if (null == buffer)
@@ -1561,6 +1673,9 @@ public final class OrderSnapshotBatchDecoder
             builder.append('|');
             builder.append("updatedAtMs=");
             builder.append(this.updatedAtMs());
+            builder.append('|');
+            builder.append("cumQuoteQty=");
+            builder.append(this.cumQuoteQty());
             builder.append(')');
 
             return builder;
@@ -1614,6 +1729,9 @@ public final class OrderSnapshotBatchDecoder
         }
         builder.append(BLOCK_LENGTH);
         builder.append("):");
+        builder.append("correlationId=");
+        builder.append(this.correlationId());
+        builder.append('|');
         builder.append("orders=[");
         final int ordersOriginalOffset = orders.offset;
         final int ordersOriginalIndex = orders.index;

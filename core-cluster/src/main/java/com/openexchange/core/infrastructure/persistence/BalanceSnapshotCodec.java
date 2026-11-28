@@ -32,11 +32,12 @@ import org.agrona.MutableDirectBuffer;
  * behaviour switch that adopts the newer one is recorded. An image whose tag is not the one its own recorded
  * behaviour writes is refused.</p>
  *
- * <p><b>PAYLOAD v7 (the v6 layout with the wire ceiling in section 8; v6 was the v5 layout plus section 13, the limits
- * record, and section 14, the order-event replay ring; v7 is written from behaviour 1, the only layout this build
- * carries; v4, v5 and v6 are retired and refused):</b></p>
+ * <p><b>PAYLOAD v8 (the v7 layout with 320-byte order records in section 2, the pending clientOrderId of a replace
+ * window appended, and 192-byte money-schema v11 OrderEvent records in section 14; v7 was the v6 layout with the wire
+ * ceiling in section 8; v6 was the v5 layout plus section 13, the limits record, and section 14, the order-event replay
+ * ring; v8 is written from behaviour 1, the only layout this build carries; v4 to v7 are retired and refused):</b></p>
  * <pre>
- *   [layoutTag          : long]   // LAYOUT_V7_TAG (-7)
+ *   [layoutTag          : long]   // LAYOUT_V8_TAG (-8)
  *   [lastAppliedTradeId : long]
  *   [consumePosition    : long]
  *   [journalSeq         : long]
@@ -83,6 +84,11 @@ public final class BalanceSnapshotCodec {
      * genesis).
      */
     public static final long LAYOUT_V7_TAG = -7L;
+    /**
+     * The layout tag after the order record (section 2) grew to 320 bytes and the replay-ring record (section 14) to
+     * the 192-byte money-schema v11 OrderEvent; refuses v7 (the v8 cutover is a clean genesis).
+     */
+    public static final long LAYOUT_V8_TAG = -8L;
 
     public static final short SECTION_ACCOUNTS = 1;
     public static final short SECTION_ORDERS = 2;
@@ -145,15 +151,15 @@ public final class BalanceSnapshotCodec {
         long peekEventSeq(DirectBuffer src, int payloadOffset, int payloadLength);
     }
 
-    private static final Layout V7 = new Layout() {
+    private static final Layout V8 = new Layout() {
         @Override
         public int write(final CoreEngine engine, final MutableDirectBuffer dst, final int offset) {
-            return serializeV7(engine, dst, offset);
+            return serializeV8(engine, dst, offset);
         }
 
         @Override
         public Decoded read(final DirectBuffer src, final int offset, final int length, final CoreEngine engine) {
-            return deserializeV7(src, offset, length, engine);
+            return deserializeV8(src, offset, length, engine);
         }
 
         @Override
@@ -166,12 +172,13 @@ public final class BalanceSnapshotCodec {
     };
 
     /**
-     * The layouts this build carries. v7 is written from behaviour 1 on, so every behaviour this build runs writes
-     * v7. The next layout joins as the current one with the behaviour version that adopts it, and v7 becomes the
+     * The layouts this build carries. v8 is written from behaviour 1 on, so every behaviour this build runs writes
+     * v8. The next layout joins as the current one with the behaviour version that adopts it, and v8 becomes the
      * previous one: read, and still written below that behaviour.
      */
     public static final SnapshotLayouts<Layout> LAYOUTS = SnapshotLayouts.<Layout>of("balance snapshot")
-            .current(7, LAYOUT_V7_TAG, 1L, V7)
+            .current(8, LAYOUT_V8_TAG, 1L, V8)
+            .retired(7, LAYOUT_V7_TAG)
             .retired(6, LAYOUT_V6_TAG)
             .retired(5, LAYOUT_V5_TAG)
             .retired(4, LAYOUT_V4_TAG)
@@ -228,10 +235,10 @@ public final class BalanceSnapshotCodec {
         return layouts.writtenBy(engine.coreConfig().behaviorVersion()).codec().write(engine, dst, offset);
     }
 
-    private static int serializeV7(CoreEngine engine, MutableDirectBuffer dst, int offset) {
+    private static int serializeV8(CoreEngine engine, MutableDirectBuffer dst, int offset) {
         final int[] pos = {offset};
 
-        dst.putLong(pos[0], LAYOUT_V7_TAG);
+        dst.putLong(pos[0], LAYOUT_V8_TAG);
         pos[0] += 8;
         dst.putLong(pos[0], engine.getLastAppliedTradeId());
         pos[0] += 8;
@@ -413,7 +420,8 @@ public final class BalanceSnapshotCodec {
                 o.sliceRemainingQty, o.expiresAtMs, o.filledQty, o.remainingQty, o.cumQuoteQty, o.lastPrice, o.lastQty,
                 o.holdAmount, o.createdAtMs, o.updatedAtMs, o.eventSeq, o.currentLegId, o.pendingPrice, o.pendingQuantity,
                 o.pendingHoldDelta, o.pendingHoldTarget, o.oldLegId, o.pendingDispatchSeq, o.replaceDeadlineMs,
-                o.pendingLegQty, o.pendingExpectedOldRemaining}; // The last two after replaceDeadlineMs
+                o.pendingLegQty, o.pendingExpectedOldRemaining, // after replaceDeadlineMs
+                o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow}; // layout v8
         for (final long v : longs) {
             dst.putLong(p, v);
             p += 8;
@@ -433,7 +441,7 @@ public final class BalanceSnapshotCodec {
     }
 
     private static int readOrder(DirectBuffer src, int p, CoreOrder o) {
-        final long[] longs = new long[35];
+        final long[] longs = new long[37];
         for (int i = 0; i < longs.length; i++) {
             longs[i] = src.getLong(p);
             p += 8;
@@ -447,6 +455,7 @@ public final class BalanceSnapshotCodec {
         o.currentLegId = longs[25]; o.pendingPrice = longs[26]; o.pendingQuantity = longs[27]; o.pendingHoldDelta = longs[28];
         o.pendingHoldTarget = longs[29]; o.oldLegId = longs[30]; o.pendingDispatchSeq = longs[31]; o.replaceDeadlineMs = longs[32];
         o.pendingLegQty = longs[33]; o.pendingExpectedOldRemaining = longs[34];
+        o.pendingClientOrderIdHigh = longs[35]; o.pendingClientOrderIdLow = longs[36];
         o.marketId = src.getInt(p); p += 4;
         o.flags = src.getInt(p); p += 4;
         o.holdAssetId = src.getInt(p); p += 4;
@@ -1024,16 +1033,16 @@ public final class BalanceSnapshotCodec {
         return decoded;
     }
 
-    private static Decoded deserializeV7(DirectBuffer src, int offset, int length, CoreEngine engine) {
+    private static Decoded deserializeV8(DirectBuffer src, int offset, int length, CoreEngine engine) {
         final int end = offset + length;
         int pos = offset;
         if (length < 8 + 7 * 8 + 1 + 4) {
-            throw new IllegalStateException("balance snapshot payload too short for the v7 layout: " + length);
+            throw new IllegalStateException("balance snapshot payload too short for the v8 layout: " + length);
         }
         final long tag = src.getLong(pos);
         pos += 8;
-        if (tag != LAYOUT_V7_TAG) {
-            throw new IllegalStateException("balance snapshot layout tag " + tag + " handed to the v7 reader");
+        if (tag != LAYOUT_V8_TAG) {
+            throw new IllegalStateException("balance snapshot layout tag " + tag + " handed to the v8 reader");
         }
         final long lastAppliedTradeId = src.getLong(pos);
         pos += 8;
@@ -1213,7 +1222,7 @@ public final class BalanceSnapshotCodec {
         if (!v3 && haltsSection) {
             throw new IllegalStateException("balance snapshot below behaviour 3 carries a FEED_HALTS section (12)");
         }
-        // Sections 13 and 14 are mandatory on every behaviour: an image without them is not a v7 image
+        // Sections 13 and 14 are mandatory on every behaviour: an image without them is not a v8 image
         if (!limitsSection) {
             throw new IllegalStateException("balance snapshot has no LIMITS section (13)");
         }

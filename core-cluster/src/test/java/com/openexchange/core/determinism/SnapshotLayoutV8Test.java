@@ -17,13 +17,14 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * Snapshot layout v7: the tag is -7, section 8 carries the recorded wire ceiling after the genesis id, the limits record
- * is section 13 and the order-event ring is section 14, both mandatory on every behaviour. v6 and v5 images are refused
- * (the cut is a clean genesis). A ceiling outside [10, 65534] is refused by the same rule as a config command. A ring
- * section that disagrees with the limits record, with the image's eventSeq or with its own records is refused, never
- * half restored.
+ * Snapshot layout v8: the tag is -8, section 2 carries 320-byte order records (the pending clientOrderId of a replace
+ * window after {@code pendingExpectedOldRemaining}), section 8 carries the recorded wire ceiling after the genesis id,
+ * the limits record is section 13 and the order-event ring is section 14 with 192-byte money-schema v11 OrderEvent
+ * records, both mandatory on every behaviour. v7 and v6 images are refused (the cut is a clean genesis). A ceiling
+ * outside [10, 65534] is refused by the same rule as a config command. A ring section that disagrees with the limits
+ * record, with the image's eventSeq or with its own records is refused, never half restored.
  */
-public class SnapshotLayoutV7Test {
+public class SnapshotLayoutV8Test {
 
     private static final List<String> STORY = List.of(
             "CLOCK 1700000000000",
@@ -90,8 +91,8 @@ public class SnapshotLayoutV7Test {
         final CoreEngine engine = story();
         final byte[] image = image(engine);
         final UnsafeBuffer b = new UnsafeBuffer(image);
-        assertEquals(-7L, BalanceSnapshotCodec.LAYOUT_V7_TAG);
-        assertEquals("the v7 tag leads the payload", BalanceSnapshotCodec.LAYOUT_V7_TAG, b.getLong(0));
+        assertEquals(-8L, BalanceSnapshotCodec.LAYOUT_V8_TAG);
+        assertEquals("the v8 tag leads the payload", BalanceSnapshotCodec.LAYOUT_V8_TAG, b.getLong(0));
         final int[] limits = section(image, BalanceSnapshotCodec.SECTION_LIMITS);
         assertEquals(BalanceSnapshotCodec.LIMITS_BYTES, limits[1]);
         assertEquals(1L, b.getLong(limits[0]));
@@ -104,7 +105,7 @@ public class SnapshotLayoutV7Test {
         assertEquals("capacity", 5, b.getInt(ring[0]));
         assertEquals("firstSeq", 3L, b.getLong(ring[0] + 4));
         assertEquals("count", 5, b.getInt(ring[0] + 12));
-        assertEquals(167, OrderEventRing.RECORD_BYTES);
+        assertEquals(192, OrderEventRing.RECORD_BYTES);
         for (int i = 0; i < 5; i++) {
             assertEquals("records in ascending eventSeq", 3L + i, b.getLong(ring[0] + 16 + i * OrderEventRing.RECORD_BYTES,
                     java.nio.ByteOrder.LITTLE_ENDIAN));
@@ -130,14 +131,46 @@ public class SnapshotLayoutV7Test {
         assertEquals("five replayed, two terminators, one report", 8, a.events().size());
     }
 
+    /** Section 2: seven live orders of 320 bytes, the pending clientOrderId last among the longs and 0/0 outside a window. */
     @Test
-    public void aV6OrV5ImageIsRefused() {
+    public void theOrderRecordIs320BytesWithThePendingClientOrderIdAfterTheAmendReference() {
+        final CoreEngine engine = story();
+        final byte[] image = image(engine);
+        final UnsafeBuffer b = new UnsafeBuffer(image);
+        assertEquals(320, com.openexchange.core.application.engine.order.CoreOrder.SNAPSHOT_BYTES);
+        final int[] orders = section(image, BalanceSnapshotCodec.SECTION_ORDERS);
+        final int count = b.getInt(orders[0]);
+        assertEquals("seven live orders", 7, count);
+        assertEquals(4 + count * 320, orders[1]);
+        for (int i = 0; i < count; i++) {
+            final int rec = orders[0] + 4 + i * 320;
+            assertEquals("record " + i + " orderId", i + 1L, b.getLong(rec));
+            assertEquals("record " + i + " pendingClientOrderIdHigh (long 35)", 0L, b.getLong(rec + 35 * 8));
+            assertEquals("record " + i + " pendingClientOrderIdLow (long 36)", 0L, b.getLong(rec + 36 * 8));
+        }
+        // a nonzero pending id rides the image and restores (nothing sets it yet; the field is replicated state)
+        engine.orders().orders().get(1L).pendingClientOrderIdHigh = 0x1111L;
+        engine.orders().orders().get(1L).pendingClientOrderIdLow = 0x2222L;
+        final byte[] marked = image(engine);
+        final UnsafeBuffer m = new UnsafeBuffer(marked);
+        final int rec = section(marked, BalanceSnapshotCodec.SECTION_ORDERS)[0] + 4;
+        assertEquals(0x1111L, m.getLong(rec + 35 * 8));
+        assertEquals(0x2222L, m.getLong(rec + 36 * 8));
+        final CoreEngine restored = new CoreEngine();
+        BalanceSnapshotCodec.deserialize(new UnsafeBuffer(marked), 0, marked.length, restored);
+        assertEquals(0x1111L, restored.orders().orders().get(1L).pendingClientOrderIdHigh);
+        assertEquals(0x2222L, restored.orders().orders().get(1L).pendingClientOrderIdLow);
+        assertArrayEquals("the image is a function of state", marked, image(restored));
+    }
+
+    @Test
+    public void aV7OrV6ImageIsRefused() {
         final byte[] image = image(story());
+        new UnsafeBuffer(image).putLong(0, BalanceSnapshotCodec.LAYOUT_V7_TAG);
+        assertRefused(image, "balance snapshot layout v7 (tag -7) refused: older than the previous layout;"
+                + " this build reads only v8");
         new UnsafeBuffer(image).putLong(0, BalanceSnapshotCodec.LAYOUT_V6_TAG);
-        assertRefused(image, "balance snapshot layout v6 (tag -6) refused: older than the previous layout;"
-                + " this build reads only v7");
-        new UnsafeBuffer(image).putLong(0, BalanceSnapshotCodec.LAYOUT_V5_TAG);
-        assertRefused(image, "reads only v7");
+        assertRefused(image, "reads only v8");
     }
 
     /** Section 8 body: configVersion, behaviorVersion, genesisId, then the ceiling. */
@@ -146,39 +179,39 @@ public class SnapshotLayoutV7Test {
     @Test
     public void sectionEightCarriesTheRecordedCeilingAndARestoreGivesItBack() {
         final CoreEngine engine = story();
-        assertEquals("the story's config records the ceiling it sent", 10L, engine.coreConfig().recordedMaxWireVersion());
+        assertEquals("the story's config records the ceiling it sent", 11L, engine.coreConfig().recordedMaxWireVersion());
         final byte[] image = image(engine);
         final int[] config = section(image, BalanceSnapshotCodec.SECTION_CORE_CONFIG);
-        assertEquals(10L, new UnsafeBuffer(image).getLong(config[0] + CEILING_IN_SECTION_8));
+        assertEquals(11L, new UnsafeBuffer(image).getLong(config[0] + CEILING_IN_SECTION_8));
         final CoreEngine restored = restore(image);
-        assertEquals(10L, restored.coreConfig().recordedMaxWireVersion());
+        assertEquals(11L, restored.coreConfig().recordedMaxWireVersion());
 
         // a raised ceiling rides the image too
-        raise(engine, 11);
-        assertEquals(11L, engine.coreConfig().recordedMaxWireVersion());
+        raise(engine, 12);
+        assertEquals(12L, engine.coreConfig().recordedMaxWireVersion());
         final byte[] raised = image(engine);
-        assertEquals(11L, new UnsafeBuffer(raised).getLong(section(raised, BalanceSnapshotCodec.SECTION_CORE_CONFIG)[0]
+        assertEquals(12L, new UnsafeBuffer(raised).getLong(section(raised, BalanceSnapshotCodec.SECTION_CORE_CONFIG)[0]
                 + CEILING_IN_SECTION_8));
         final CoreEngine onNextJar = new CoreEngine();
-        onNextJar.coreConfig().setSupportedMaxWireVersion(11);
+        onNextJar.coreConfig().setSupportedMaxWireVersion(12);
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(raised), 0, raised.length, onNextJar);
-        assertEquals(11L, onNextJar.coreConfig().recordedMaxWireVersion());
+        assertEquals(12L, onNextJar.coreConfig().recordedMaxWireVersion());
         assertArrayEquals("the image is a function of state", raised, image(onNextJar));
     }
 
     @Test
     public void aRestoredCeilingAboveThisJarRestoresThenStopsTheNode() {
         final CoreEngine engine = story();
-        raise(engine, 11);
+        raise(engine, 12);
         final byte[] raised = image(engine);
-        final CoreEngine onThisJar = new CoreEngine(); // supports money-schema 10 only
+        final CoreEngine onThisJar = new CoreEngine(); // supports money-schema 11 at most
         final List<String> stops = new java.util.ArrayList<>();
         onThisJar.setConfigFailFast(() -> stops.add(onThisJar.coreConfig().crossCheck()));
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(raised), 0, raised.length, onThisJar);
-        assertEquals("the restore itself succeeds: the ceiling is replicated state", 11L,
+        assertEquals("the restore itself succeeds: the ceiling is replicated state", 12L,
                 onThisJar.coreConfig().recordedMaxWireVersion());
         assertEquals("then the node-local check stops this node, once",
-                List.of("recorded maxWireVersion=11 is above this jar's money-schema version 10"), stops);
+                List.of("recorded maxWireVersion=12 is above this jar's money-schema version 11"), stops);
     }
 
     @Test

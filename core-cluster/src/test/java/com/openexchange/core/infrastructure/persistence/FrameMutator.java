@@ -380,9 +380,10 @@ final class FrameMutator {
             }
             case WRONG_VERSION: {
                 int v;
+                // outside the jar range: every version from the floor to this jar's top is a valid header
                 do {
                     v = rnd.nextBoolean() ? rnd.nextInt(16) : rnd.nextInt(65_536);
-                } while (v == VERSION);
+                } while (v >= CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION && v <= VERSION);
                 put16(m, 6, v);
                 return mutant(c, m, f, "version " + v);
             }

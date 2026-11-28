@@ -25,7 +25,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Consecutive OrderEvent / MeDispatch frames of one drain leave as ONE batch frame
- * (102 -> 103 cap 48, 104 -> 105 cap 64) with byte-identical entry bodies, so four gateways at 10k
+ * (102 -> 103 cap 42, 104 -> 105 cap 64) with byte-identical entry bodies, so four gateways at 10k
  * lifecycles/s do not cost a frame per event. A non-batchable frame between them flushes the open batch.
  */
 public class OrderEgressBatchingTest {

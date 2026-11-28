@@ -46,6 +46,12 @@ public enum OrderFaultKind
      */
     ME_AMEND_MISMATCH((short)8),
 
+
+    /**
+     * v11: the order's cumQuoteQty would reach or pass Long.MAX_VALUE; it saturates at Long.MAX_VALUE. amount = the fill's quote term not counted. Money is unaffected.
+     */
+    CUM_QUOTE_OVERFLOW((short)9),
+
     /**
      * To be used to represent not present or null.
      */
@@ -87,6 +93,7 @@ public enum OrderFaultKind
             case 6: return FEED_HALT;
             case 7: return ME_INVALID;
             case 8: return ME_AMEND_MISMATCH;
+            case 9: return CUM_QUOTE_OVERFLOW;
             case 255: return NULL_VAL;
         }
 

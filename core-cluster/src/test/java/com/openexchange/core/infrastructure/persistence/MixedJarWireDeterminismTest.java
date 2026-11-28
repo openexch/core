@@ -19,10 +19,16 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 
 /**
- * Two members on different jars (money-schema 10, and the next jar standing in as 11) fed one log: v10 commands, v11
- * frames, the raise, more v11 frames. Until the raise both write the same snapshot bytes at every position, because the
- * v11 frames are dropped from the header on both. At the raise the member on the earlier jar stops itself with the
- * node-local text; the other one continues and applies v11.
+ * Two members on different jars (money-schema 11, and the next jar standing in as 12) fed one log: v11 commands, v12
+ * frames, the raise, more v12 frames. Until the raise both write the same snapshot bytes at every position, because the
+ * v12 frames are dropped from the header on both. At the raise the member on the earlier jar stops itself with the
+ * node-local text; the other one continues and applies v12.
+ *
+ * <p>This proves the wire gate, not that two jars write equal bytes: both members run this jar's compiled codecs and
+ * differ only in their supported version. Two real jars whose OrderEvent differs write different replay-ring and order
+ * journal bytes for one log, because those follow the jar's OrderEvent length; equal bytes across such jars needs the
+ * ring and the journal encoded at the recorded ceiling, and a two-build test of its own. Until then
+ * {@code MoneySchemaRollGuardTest} makes every OrderEvent change a declared genesis bump.</p>
  */
 public class MixedJarWireDeterminismTest {
 
@@ -65,47 +71,47 @@ public class MixedJarWireDeterminismTest {
     public void beforeTheRaiseTheJarsAgreeByteForByteAndAtTheRaiseTheEarlierJarStops() throws Exception {
         final WireVersionFrames f = new WireVersionFrames();
         final List<byte[]> beforeRaise = new ArrayList<>();
-        beforeRaise.add(f.coreConfig(10, 1, 1, 1, 10));
+        beforeRaise.add(f.coreConfig(11, 1, 1, 1, 11));
         long corr = 100;
         for (int i = 0; i < 6; i++) {
             final long user = 1 + (i % 3);
-            beforeRaise.add(f.deposit(10, corr++, user, 0, (10 + i) * ONE));
-            beforeRaise.add(f.deposit(11, corr++, user, 0, 1_000 * ONE)); // the next producer, too early
-            beforeRaise.add(f.withdraw(10, corr++, user, 0, ONE));
-            beforeRaise.add(f.withdraw(11, corr++, user, 0, 5 * ONE)); // too early, too
+            beforeRaise.add(f.deposit(11, corr++, user, 0, (10 + i) * ONE));
+            beforeRaise.add(f.deposit(12, corr++, user, 0, 1_000 * ONE)); // the next producer, too early
+            beforeRaise.add(f.withdraw(11, corr++, user, 0, ONE));
+            beforeRaise.add(f.withdraw(12, corr++, user, 0, 5 * ONE)); // too early, too
         }
-        beforeRaise.add(f.coreConfig(11, corr++, 2, 1, 11)); // a raise encoded above the ceiling: dropped by both
+        beforeRaise.add(f.coreConfig(12, corr++, 2, 1, 12)); // a raise encoded above the ceiling: dropped by both
 
-        final Member atTen = new Member(10);
-        final Member atEleven = new Member(11);
+        final Member atThis = new Member(11);
+        final Member atNext = new Member(12);
         long ts = 1_700_000_000_000L;
         int position = 0;
         for (final byte[] frame : beforeRaise) {
-            atTen.apply(frame, ts);
-            atEleven.apply(frame, ts);
+            atThis.apply(frame, ts);
+            atNext.apply(frame, ts);
             ts++;
             position++;
-            assertSameImages(position, atTen.image(), atEleven.image());
+            assertSameImages(position, atThis.image(), atNext.image());
         }
-        assertEquals(13L, atTen.demuxer.aboveCeilingDropCount());
-        assertEquals(13L, atEleven.demuxer.aboveCeilingDropCount());
-        assertEquals(List.of(), atTen.stops);
+        assertEquals(13L, atThis.demuxer.aboveCeilingDropCount());
+        assertEquals(13L, atNext.demuxer.aboveCeilingDropCount());
+        assertEquals(List.of(), atThis.stops);
 
-        // the raise, encoded at v10
-        final byte[] raise = f.coreConfig(10, corr++, 2, 1, 11);
-        atTen.apply(raise, ts);
-        atEleven.apply(raise, ts);
+        // the raise, encoded at v11
+        final byte[] raise = f.coreConfig(11, corr++, 2, 1, 12);
+        atThis.apply(raise, ts);
+        atNext.apply(raise, ts);
         ts++;
         assertEquals("the earlier jar stops at the raise",
-                List.of("recorded maxWireVersion=11 is above this jar's money-schema version 10"), atTen.stops);
-        assertEquals(List.of(), atEleven.stops);
-        assertSameImages(++position, atTen.image(), atEleven.image());
+                List.of("recorded maxWireVersion=12 is above this jar's money-schema version 11"), atThis.stops);
+        assertEquals(List.of(), atNext.stops);
+        assertSameImages(++position, atThis.image(), atNext.image());
 
-        // the next jar continues and applies v11
-        final byte[] before = atEleven.image();
-        atEleven.apply(f.deposit(11, corr++, 1, 0, 3 * ONE), ts++);
-        atEleven.apply(f.withdraw(11, corr, 1, 0, ONE), ts);
-        assertNotEquals("v11 frames now move state", sha256(before), sha256(atEleven.image()));
-        assertEquals(13L, atEleven.demuxer.aboveCeilingDropCount());
+        // the next jar continues and applies v12
+        final byte[] before = atNext.image();
+        atNext.apply(f.deposit(12, corr++, 1, 0, 3 * ONE), ts++);
+        atNext.apply(f.withdraw(12, corr, 1, 0, ONE), ts);
+        assertNotEquals("v12 frames now move state", sha256(before), sha256(atNext.image()));
+        assertEquals(13L, atNext.demuxer.aboveCeilingDropCount());
     }
 }

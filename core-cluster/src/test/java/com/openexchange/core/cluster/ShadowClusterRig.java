@@ -859,7 +859,8 @@ final class ShadowClusterRig implements AutoCloseable {
         }
         // the page carries the whole wrapped ring: header 8, correlation 8, group header 4, then the entries
         final String page = ra.get(0).substring(ra.get(0).lastIndexOf('/') + 1);
-        final int entries = (page.length() / 2 - 20) / 167;
+        final int entries = (page.length() / 2 - 20)
+                / com.openexchange.core.infrastructure.generated.OrderEventsPageDecoder.EventsDecoder.sbeBlockLength();
         if (entries != SMALL_EVENT_RING) {
             throw new AssertionError(label + ": the page holds " + entries + " events, the wrapped ring holds "
                     + SMALL_EVENT_RING);

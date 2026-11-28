@@ -30,10 +30,10 @@ public final class OrderJournalTail {
     /** Byte offset of {@code epoch} (the second field). */
     public static final int EPOCH_OFFSET = 16;
     /**
-     * One journal message: header 8 + block 208 = 216 bytes, plus the 32-byte data header, aligned to 32: 256. A format
-     * constant tied to the codec (the retention profile reads it); the tail read does not depend on it.
+     * One journal message (version 2): header 8 + block 232 = 240 bytes, plus the 32-byte data header, aligned to 32:
+     * 288. A format constant tied to the codec (the retention profile reads it); the tail read does not depend on it.
      */
-    public static final int MAX_FRAME_LENGTH = 256;
+    public static final int MAX_FRAME_LENGTH = 288;
 
     /** What a read found. */
     public sealed interface Result permits Known, NoJournal, Unknown {

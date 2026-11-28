@@ -29,9 +29,12 @@ import static org.junit.Assert.assertTrue;
  * A well-formed Subscribe is a transport concern the applier refuses to see. It returns false
  * and changes nothing: not the snapshot image, not the engine's log position, not the event stream, not a counter,
  * not the session table. A malformed Subscribe is an engine frame like any other: it stamps the position and the
- * demuxer drops and counts it. The classification is exactly the service's historical four conditions. The service
- * arm characterizes the live path (unchanged image, no metrics sample) and the one known edge: a LEADER handed a
- * Subscribe with no session dereferences it (the container never does that; keeps the body byte-identical).
+ * demuxer drops and counts it. The classification is the service's four conditions, with the version condition being
+ * the demuxer's own wire verdict: a header version in this jar's range and not above the recorded ceiling, and a block
+ * of at least Subscribe's root at that version. So a Subscribe of the previous version is transport on this jar, and a
+ * Subscribe above the recorded ceiling is an engine frame that every jar drops. The service arm characterizes the live
+ * path (unchanged image, no metrics sample) and the one known edge: a LEADER handed a Subscribe with no session
+ * dereferences it (the container never does that; keeps the body byte-identical).
  */
 public class ApplierSubscribeNoStateTest {
 
@@ -58,7 +61,11 @@ public class ApplierSubscribeNoStateTest {
         return subscribe(0, SubscribeDecoder.TEMPLATE_ID, SubscribeDecoder.SCHEMA_ID, MessageHeaderDecoder.SCHEMA_VERSION, BLOCK);
     }
 
-    /** The service's classification at a9a865d (ACS:1187-1201), copied verbatim as the reference predicate. */
+    /**
+     * The reference predicate: the service's four conditions, where the version condition is the jar range
+     * {@code [MIN_SUPPORTED_SCHEMA_VERSION, SCHEMA_VERSION]} (no ceiling is recorded on the fresh applier it is used
+     * with). Subscribe's root has not grown since it was introduced, so its block length is the compiled one.
+     */
     private static boolean reference(final DirectBuffer buffer, final int offset, final int length) {
         final MessageHeaderDecoder peekHeaderDecoder = new MessageHeaderDecoder();
         if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
@@ -69,7 +76,8 @@ public class ApplierSubscribeNoStateTest {
                 || peekHeaderDecoder.schemaId() != SubscribeDecoder.SCHEMA_ID) {
             return false;
         }
-        if (peekHeaderDecoder.version() != MessageHeaderDecoder.SCHEMA_VERSION
+        if (peekHeaderDecoder.version() < CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION
+                || peekHeaderDecoder.version() > MessageHeaderDecoder.SCHEMA_VERSION
                 || length < MessageHeaderDecoder.ENCODED_LENGTH + SubscribeDecoder.BLOCK_LENGTH
                 || peekHeaderDecoder.blockLength() < SubscribeDecoder.BLOCK_LENGTH) {
             return false;
@@ -126,7 +134,9 @@ public class ApplierSubscribeNoStateTest {
         final int sc = SubscribeDecoder.SCHEMA_ID;
         // {schemaRejects delta, decodeRejects delta}, frame, length
         final Object[][] cases = {
-                {"version != SCHEMA_VERSION", 1, 0, subscribe(0, t, sc, v - 1, BLOCK), HEADER + BLOCK},
+                {"version below the jar floor", 1, 0, subscribe(0, t, sc, CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION - 1, BLOCK),
+                        HEADER + BLOCK},
+                {"version above the jar top", 1, 0, subscribe(0, t, sc, v + 1, BLOCK), HEADER + BLOCK},
                 {"foreign schemaId", 1, 0, subscribe(0, t, sc + 1, v, BLOCK), HEADER + BLOCK},
                 {"blockLength < BLOCK_LENGTH", 0, 1, subscribe(0, t, sc, v, BLOCK - 1), HEADER + BLOCK},
                 {"frame shorter than header + BLOCK_LENGTH", 0, 1, subscribe(0, t, sc, v, BLOCK), HEADER + BLOCK - 1},
@@ -178,6 +188,84 @@ public class ApplierSubscribeNoStateTest {
         assertEquals(reference(ok, 0, HEADER + BLOCK - 1), applier.isTransportSubscribe(ok, 0, HEADER + BLOCK - 1));
         assertFalse(applier.isTransportSubscribe(ok, 0, HEADER + BLOCK - 1));
         assertTrue(applier.isTransportSubscribe(ok, 0, HEADER + BLOCK + 8));
+    }
+
+    /** The previous money-schema version is in this jar's range: its Subscribe is transport, exactly like this version's. */
+    @Test
+    public void aSubscribeOfThePreviousVersionIsTransport() {
+        final int previous = MessageHeaderDecoder.SCHEMA_VERSION - 1;
+        assertTrue("fixture: the previous version is in the jar range", previous >= CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION);
+        final UnsafeBuffer frame = subscribe(0, SubscribeDecoder.TEMPLATE_ID, SubscribeDecoder.SCHEMA_ID, previous, BLOCK);
+        assertTrue("v" + previous + " Subscribe on the v" + MessageHeaderDecoder.SCHEMA_VERSION + " jar is transport",
+                new CoreLogApplier(() -> { }).isTransportSubscribe(frame, 0, HEADER + BLOCK));
+        final ApplierArm arm = seeded();
+        final State before = state(arm);
+        assertFalse("v" + previous + " Subscribe never reaches the engine",
+                arm.applier.onSessionMessage(REGISTERED, 99_999_968L, CoreFrameStory.T0 + 5, frame, 0, HEADER + BLOCK));
+        final State after = state(arm);
+        assertArrayEquals("image", before.image(), after.image());
+        assertEquals("logPosition", SENTINEL, after.logPosition());
+        assertEquals("counters", before.counters(), after.counters());
+    }
+
+    /** {@link #seeded()} with a CoreConfig recording {@code ceiling} applied after the deposit. */
+    private static ApplierArm seededWithCeiling(final int ceiling) {
+        final List<LogStep> log = new java.util.ArrayList<>(setupLog());
+        log.add(SessionedLog.message(SessionedLog.sessionOf(SessionClass.ADMIN), CoreFrameStory.T0 + 1,
+                new WireVersionFrames().coreConfig(CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION, 9_100L, 1, 1, ceiling)));
+        final ApplierArm arm = new ApplierArm();
+        for (final LogStep s : SessionedLog.renumber(log)) {
+            arm.apply(s);
+        }
+        assertEquals("fixture: the ceiling is recorded", (long) ceiling, arm.engine().coreConfig().recordedMaxWireVersion());
+        arm.engine().setLogPosition(SENTINEL);
+        return arm;
+    }
+
+    /** The previous version's Subscribe, with its own block, under a RECORDED ceiling of that version: transport. */
+    @Test
+    public void aSubscribeOfThePreviousVersionUnderARecordedCeilingOfThatVersionIsTransport() {
+        final int previous = MessageHeaderDecoder.SCHEMA_VERSION - 1;
+        final ApplierArm arm = seededWithCeiling(previous);
+        final State before = state(arm);
+        final UnsafeBuffer frame = subscribe(0, SubscribeDecoder.TEMPLATE_ID, SubscribeDecoder.SCHEMA_ID, previous,
+                com.openexchange.core.infrastructure.MoneySchemaLayout.blockLength(SubscribeDecoder.TEMPLATE_ID, previous));
+        assertTrue("v" + previous + " Subscribe under ceiling " + previous + " is transport",
+                arm.applier.isTransportSubscribe(frame, 0, HEADER + BLOCK));
+        assertFalse("it never reaches the engine",
+                arm.applier.onSessionMessage(REGISTERED, 99_999_968L, CoreFrameStory.T0 + 5, frame, 0, HEADER + BLOCK));
+        final State after = state(arm);
+        assertArrayEquals("image", before.image(), after.image());
+        assertEquals("logPosition", SENTINEL, after.logPosition());
+        assertEquals("counters", before.counters(), after.counters());
+    }
+
+    /**
+     * A Subscribe above the recorded ceiling is not transport on either jar seam (this jar, and the next jar standing in
+     * through the demuxer's seam): it is an engine frame, stamped and dropped above the ceiling by every member.
+     */
+    @Test
+    public void aSubscribeAboveTheRecordedCeilingIsDroppedOnEitherJar() {
+        final int ceiling = MessageHeaderDecoder.SCHEMA_VERSION - 1;
+        final int above = MessageHeaderDecoder.SCHEMA_VERSION;
+        long position = 100_000_032L;
+        for (final int jarTop : new int[] {MessageHeaderDecoder.SCHEMA_VERSION, MessageHeaderDecoder.SCHEMA_VERSION + 1}) {
+            final ApplierArm arm = seededWithCeiling(ceiling);
+            arm.demuxer().setMaxSupportedVersionForTest(jarTop);
+            final State before = state(arm);
+            final long drops = arm.demuxer().aboveCeilingDropCount();
+            final long schema = arm.demuxer().schemaRejectCount();
+            final UnsafeBuffer frame = subscribe(0, SubscribeDecoder.TEMPLATE_ID, SubscribeDecoder.SCHEMA_ID, above, BLOCK);
+            assertFalse("jar " + jarTop + ": v" + above + " above ceiling " + ceiling + " is not transport",
+                    arm.applier.isTransportSubscribe(frame, 0, HEADER + BLOCK));
+            position += 32;
+            assertTrue("jar " + jarTop + ": an engine frame", arm.applier.onSessionMessage(REGISTERED, position,
+                    CoreFrameStory.T0 + 5, frame, 0, HEADER + BLOCK));
+            assertEquals("jar " + jarTop + ": the position IS stamped", position, arm.engine().getLogPosition());
+            assertEquals("jar " + jarTop + ": dropped above the ceiling", drops + 1, arm.demuxer().aboveCeilingDropCount());
+            assertEquals("jar " + jarTop + ": never the jar's schema drop", schema, arm.demuxer().schemaRejectCount());
+            assertArrayEquals("jar " + jarTop + ": image", before.image(), arm.image());
+        }
     }
 
     @Test

@@ -64,6 +64,7 @@ import com.openexchange.core.infrastructure.generated.RequestUserBalancesDecoder
 import com.openexchange.core.infrastructure.generated.TerminalReleaseDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawDecoder;
 import com.openexchange.cluster.WireCeiling;
+import com.openexchange.core.infrastructure.MoneySchemaLayout;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 
@@ -76,7 +77,9 @@ import java.nio.ByteOrder;
  *
  * <p><b>The ingress fence (port of the ME's 23090c6).</b> Before any body decode the frame
  * passes: physical bounds, the schema id and wire version gate, a per-template minimum blockLength, group
- * bounds for grouped templates, and the known-template table. Enum bytes are read RAW and range-checked
+ * bounds for grouped templates, and the known-template table. The minimum root and group-entry lengths are those of the
+ * header's version ({@link MoneySchemaLayout}), never the jar's compiled ones, so a valid frame of any version in the
+ * jar range is in bounds. Enum bytes are read RAW and range-checked
  * so an out-of-range byte is a deterministic drop, never an {@code IllegalArgumentException} out of a
  * generated accessor. Decoders wrap a view limited to the frame, so stale bytes in the backing receive
  * buffer cannot become money. Everything dropped here is counted (node-local diagnostics, never
@@ -107,6 +110,12 @@ public final class CoreSbeDemuxer {
 
     private static final int HEADER = MessageHeaderDecoder.ENCODED_LENGTH;
     private static final int GROUP_HEADER = 4;
+    /** Schema group ids of the grouped ingress templates (the {@code id} of each {@code group} element). */
+    private static final int SETTLES_GROUP = 10;
+    private static final int TRADES_GROUP = 20;
+    private static final int MARKETS_GROUP = 10;
+    private static final int ASSETS_GROUP = 11;
+    private static final int RELEASES_GROUP = 20;
     /** Loud-log the first reject of each kind, then one in every REJECT_LOG_INTERVAL. */
     private static final long REJECT_LOG_INTERVAL = 1000L;
 
@@ -155,6 +164,23 @@ public final class CoreSbeDemuxer {
      */
     private int maxSupportedVersion;
 
+    /** The group-entry length of a template's group at a header version: {@link MoneySchemaLayout#entryLength}. */
+    @FunctionalInterface
+    interface EntryLengths {
+        int entryLength(int templateId, int groupId, int version);
+    }
+
+    /**
+     * {@link MoneySchemaLayout#entryLength} in production. A field only so a test can stand in for a schema in which a
+     * grouped ingress entry grew between two versions; the bounds rule itself never changes.
+     */
+    private EntryLengths entryLengths = MoneySchemaLayout::entryLength;
+
+    /** Test seam: the group-entry lengths of a stand-in schema. */
+    void setEntryLengthsForTest(final EntryLengths lengths) {
+        this.entryLengths = lengths;
+    }
+
     public CoreSbeDemuxer(CoreEngine engine, SettlementProjector projector) {
         this(engine, projector, EXPECTED_SCHEMA_VERSION);
     }
@@ -174,6 +200,17 @@ public final class CoreSbeDemuxer {
     /** The highest header version this jar accepts. */
     public int maxSupportedVersion() {
         return maxSupportedVersion;
+    }
+
+    /**
+     * The header verdict of every ingress frame, from the header and the replicated ceiling alone: another schema id is
+     * out of range; then {@link WireCeiling#gate} (above the recorded ceiling, then this jar's range). The demuxer and
+     * the applier's Subscribe peek both call this, so the two cannot classify one frame differently.
+     */
+    static WireCeiling.Verdict headerVerdict(final int schemaId, final int version, final long recordedMaxWireVersion,
+                                             final int maxSupportedVersion) {
+        return schemaId != EXPECTED_SCHEMA_ID ? WireCeiling.Verdict.DROP_OUT_OF_RANGE
+                : WireCeiling.gate(version, recordedMaxWireVersion, MIN_SUPPORTED_SCHEMA_VERSION, maxSupportedVersion);
     }
 
     /**
@@ -200,52 +237,64 @@ public final class CoreSbeDemuxer {
     }
 
     /**
-     * Minimum root block length per known template, {@code -1} for a templateId this schema does not
-     * define. Generated constants, so a schema change moves the table with it.
+     * The minimum root block length of an ingress frame of {@code templateId} under a {@code version} header: the root
+     * of that template at that version ({@link MoneySchemaLayout#blockLength}), so a valid frame of any version in the
+     * jar range is in bounds and one shorter than its own version's root is not. {@code -1} for a templateId that is
+     * not an ingress template of this schema, or one the header's version does not define yet.
      */
+    static int minimumBlockLength(final int templateId, final int version) {
+        return isIngressTemplate(templateId) ? MoneySchemaLayout.blockLength(templateId, version) : -1;
+    }
+
+    /** {@link #minimumBlockLength(int, int)} at this jar's own version (test fixtures that build this jar's frames). */
     static int minimumBlockLength(final int templateId) {
+        return minimumBlockLength(templateId, EXPECTED_SCHEMA_VERSION);
+    }
+
+    /** The templates this schema defines for ingress: the ones the bounds rule knows. */
+    private static boolean isIngressTemplate(final int templateId) {
         switch (templateId) {
-            case DepositDecoder.TEMPLATE_ID:                return DepositDecoder.BLOCK_LENGTH;
-            case WithdrawDecoder.TEMPLATE_ID:               return WithdrawDecoder.BLOCK_LENGTH;
-            case HoldDecoder.TEMPLATE_ID:                   return HoldDecoder.BLOCK_LENGTH;
-            case ReleaseDecoder.TEMPLATE_ID:                return ReleaseDecoder.BLOCK_LENGTH;
-            case SettleDecoder.TEMPLATE_ID:                 return SettleDecoder.BLOCK_LENGTH;
-            case SettleBatchDecoder.TEMPLATE_ID:            return SettleBatchDecoder.BLOCK_LENGTH;
-            case TerminalReleaseDecoder.TEMPLATE_ID:        return TerminalReleaseDecoder.BLOCK_LENGTH;
-            case QueryFeedPositionDecoder.TEMPLATE_ID:      return QueryFeedPositionDecoder.BLOCK_LENGTH;
-            case RequestBalanceSnapshotDecoder.TEMPLATE_ID: return RequestBalanceSnapshotDecoder.BLOCK_LENGTH;
-            case RequestHoldSnapshotDecoder.TEMPLATE_ID:    return RequestHoldSnapshotDecoder.BLOCK_LENGTH;
-            case InitTradeHighWaterDecoder.TEMPLATE_ID:     return InitTradeHighWaterDecoder.BLOCK_LENGTH;
-            case SubscribeDecoder.TEMPLATE_ID:              return SubscribeDecoder.BLOCK_LENGTH;
-            case SetMoneyJournalDecoder.TEMPLATE_ID:        return SetMoneyJournalDecoder.BLOCK_LENGTH;
-            case CreateOrderDecoder.TEMPLATE_ID:            return CreateOrderDecoder.BLOCK_LENGTH;
-            case CancelOrderDecoder.TEMPLATE_ID:            return CancelOrderDecoder.BLOCK_LENGTH;
-            case AmendOrderDecoder.TEMPLATE_ID:             return AmendOrderDecoder.BLOCK_LENGTH;
-            case RequestOrderSnapshotDecoder.TEMPLATE_ID:   return RequestOrderSnapshotDecoder.BLOCK_LENGTH;
-            case MarketTickDecoder.TEMPLATE_ID:             return MarketTickDecoder.BLOCK_LENGTH;
-            case MeJournalTradeDecoder.TEMPLATE_ID:         return MeJournalTradeDecoder.BLOCK_LENGTH;
-            case MeJournalTradeBatchDecoder.TEMPLATE_ID:    return MeJournalTradeBatchDecoder.BLOCK_LENGTH;
-            case MeJournalTerminalDecoder.TEMPLATE_ID:      return MeJournalTerminalDecoder.BLOCK_LENGTH;
-            case MeCommandOutcomeDecoder.TEMPLATE_ID:       return MeCommandOutcomeDecoder.BLOCK_LENGTH;
-            case RequestPendingDispatchDecoder.TEMPLATE_ID: return RequestPendingDispatchDecoder.BLOCK_LENGTH;
-            case CoreConfigDecoder.TEMPLATE_ID:             return CoreConfigDecoder.BLOCK_LENGTH;
-            case RiskConfigSetDecoder.TEMPLATE_ID:          return RiskConfigSetDecoder.BLOCK_LENGTH;
-            case CircuitBreakerDecoder.TEMPLATE_ID:         return CircuitBreakerDecoder.BLOCK_LENGTH;
-            case OrderEntryGateDecoder.TEMPLATE_ID:         return OrderEntryGateDecoder.BLOCK_LENGTH;
-            case QuarantineOrderDecoder.TEMPLATE_ID:        return QuarantineOrderDecoder.BLOCK_LENGTH;
-            case RequestRiskConfigDecoder.TEMPLATE_ID:      return RequestRiskConfigDecoder.BLOCK_LENGTH;
-            case RegisterSessionDecoder.TEMPLATE_ID:        return RegisterSessionDecoder.BLOCK_LENGTH;
+            case DepositDecoder.TEMPLATE_ID:                return true;
+            case WithdrawDecoder.TEMPLATE_ID:               return true;
+            case HoldDecoder.TEMPLATE_ID:                   return true;
+            case ReleaseDecoder.TEMPLATE_ID:                return true;
+            case SettleDecoder.TEMPLATE_ID:                 return true;
+            case SettleBatchDecoder.TEMPLATE_ID:            return true;
+            case TerminalReleaseDecoder.TEMPLATE_ID:        return true;
+            case QueryFeedPositionDecoder.TEMPLATE_ID:      return true;
+            case RequestBalanceSnapshotDecoder.TEMPLATE_ID: return true;
+            case RequestHoldSnapshotDecoder.TEMPLATE_ID:    return true;
+            case InitTradeHighWaterDecoder.TEMPLATE_ID:     return true;
+            case SubscribeDecoder.TEMPLATE_ID:              return true;
+            case SetMoneyJournalDecoder.TEMPLATE_ID:        return true;
+            case CreateOrderDecoder.TEMPLATE_ID:            return true;
+            case CancelOrderDecoder.TEMPLATE_ID:            return true;
+            case AmendOrderDecoder.TEMPLATE_ID:             return true;
+            case RequestOrderSnapshotDecoder.TEMPLATE_ID:   return true;
+            case MarketTickDecoder.TEMPLATE_ID:             return true;
+            case MeJournalTradeDecoder.TEMPLATE_ID:         return true;
+            case MeJournalTradeBatchDecoder.TEMPLATE_ID:    return true;
+            case MeJournalTerminalDecoder.TEMPLATE_ID:      return true;
+            case MeCommandOutcomeDecoder.TEMPLATE_ID:       return true;
+            case RequestPendingDispatchDecoder.TEMPLATE_ID: return true;
+            case CoreConfigDecoder.TEMPLATE_ID:             return true;
+            case RiskConfigSetDecoder.TEMPLATE_ID:          return true;
+            case CircuitBreakerDecoder.TEMPLATE_ID:         return true;
+            case OrderEntryGateDecoder.TEMPLATE_ID:         return true;
+            case QuarantineOrderDecoder.TEMPLATE_ID:        return true;
+            case RequestRiskConfigDecoder.TEMPLATE_ID:      return true;
+            case RegisterSessionDecoder.TEMPLATE_ID:        return true;
             // v7: defined and bounds-checked here, served by the feed and release rules.
-            case FeedHaltDecoder.TEMPLATE_ID:               return FeedHaltDecoder.BLOCK_LENGTH;
-            case MeCommandReleaseDecoder.TEMPLATE_ID:       return MeCommandReleaseDecoder.BLOCK_LENGTH;
-            case MeEngineConfigDecoder.TEMPLATE_ID:         return MeEngineConfigDecoder.BLOCK_LENGTH;
-            case FeedLatchClearDecoder.TEMPLATE_ID:         return FeedLatchClearDecoder.BLOCK_LENGTH;
+            case FeedHaltDecoder.TEMPLATE_ID:               return true;
+            case MeCommandReleaseDecoder.TEMPLATE_ID:       return true;
+            case MeEngineConfigDecoder.TEMPLATE_ID:         return true;
+            case FeedLatchClearDecoder.TEMPLATE_ID:         return true;
             // v8: the gateway queries and the limits record.
-            case RequestOrderEventsDecoder.TEMPLATE_ID:     return RequestOrderEventsDecoder.BLOCK_LENGTH;
-            case RequestUserBalancesDecoder.TEMPLATE_ID:    return RequestUserBalancesDecoder.BLOCK_LENGTH;
-            case RequestCoreConfigDecoder.TEMPLATE_ID:      return RequestCoreConfigDecoder.BLOCK_LENGTH;
-            case CoreLimitsSetDecoder.TEMPLATE_ID:          return CoreLimitsSetDecoder.BLOCK_LENGTH;
-            default: return -1;
+            case RequestOrderEventsDecoder.TEMPLATE_ID:     return true;
+            case RequestUserBalancesDecoder.TEMPLATE_ID:    return true;
+            case RequestCoreConfigDecoder.TEMPLATE_ID:      return true;
+            case CoreLimitsSetDecoder.TEMPLATE_ID:          return true;
+            default: return false;
         }
     }
 
@@ -435,9 +484,8 @@ public final class CoreSbeDemuxer {
         //    ceiling only, so every member drops the frame whatever its jar; then this jar's own range.
         final int schemaId = headerDecoder.schemaId();
         final int version = headerDecoder.version();
-        final WireCeiling.Verdict verdict = schemaId != EXPECTED_SCHEMA_ID ? WireCeiling.Verdict.DROP_OUT_OF_RANGE
-                : WireCeiling.gate(version, engine.coreConfig().recordedMaxWireVersion(), MIN_SUPPORTED_SCHEMA_VERSION,
-                        maxSupportedVersion);
+        final WireCeiling.Verdict verdict = headerVerdict(schemaId, version,
+                engine.coreConfig().recordedMaxWireVersion(), maxSupportedVersion);
         if (verdict == WireCeiling.Verdict.DROP_ABOVE_CEILING) {
             final long n = ++aboveCeilingDropCount;
             if (shouldLogReject(n)) {
@@ -458,9 +506,9 @@ public final class CoreSbeDemuxer {
             return;
         }
 
-        // 3. Known template, declared block within the frame and at least the generated minimum.
+        // 3. Known template, declared block within the frame and at least the root of the header's version.
         final int templateId = headerDecoder.templateId();
-        final int minimum = minimumBlockLength(templateId);
+        final int minimum = minimumBlockLength(templateId, version);
         if (minimum < 0) {
             final long n = ++unknownTemplateCount;
             if (shouldLogReject(n)) {
@@ -474,23 +522,25 @@ public final class CoreSbeDemuxer {
             rejectFrameBounds();
             return;
         }
-        // 4. Group bounds for every grouped template this build decodes.
+        // 4. Group bounds for every grouped template this build decodes, entries at the header's version.
         if (templateId == SettleBatchDecoder.TEMPLATE_ID
-                && !groupWithinFrame(HEADER + block, SettleBatchDecoder.SettlesDecoder.sbeBlockLength(), length)) {
+                && !groupWithinFrame(HEADER + block, entryLengths.entryLength(templateId, SETTLES_GROUP, version),
+                length)) {
             rejectFrameBounds();
             return;
         }
         if (templateId == MeJournalTradeBatchDecoder.TEMPLATE_ID
-                && !groupWithinFrame(HEADER + block, MeJournalTradeBatchDecoder.TradesDecoder.sbeBlockLength(), length)) {
+                && !groupWithinFrame(HEADER + block, entryLengths.entryLength(templateId, TRADES_GROUP, version),
+                length)) {
             rejectFrameBounds(); // The batch was missing from this list
             return;
         }
-        if (templateId == CoreConfigDecoder.TEMPLATE_ID && !coreConfigGroupsWithinFrame(HEADER + block, length)) {
+        if (templateId == CoreConfigDecoder.TEMPLATE_ID && !coreConfigGroupsWithinFrame(HEADER + block, length, version)) {
             rejectFrameBounds();
             return;
         }
         if (templateId == MeCommandReleaseDecoder.TEMPLATE_ID
-                && !releaseGroupWithinFrame(HEADER + block, length)) {
+                && !releaseGroupWithinFrame(HEADER + block, length, version)) {
             rejectFrameBounds(); // v7: bounds as 62, plus the frozen cap of 48 entries
             return;
         }
@@ -1541,22 +1591,25 @@ public final class CoreSbeDemuxer {
     }
 
     /** CoreConfig's two consecutive groups (markets, then assets) both inside the frame. */
-    private boolean coreConfigGroupsWithinFrame(final int marketsOffset, final int length) {
-        if (!groupWithinFrame(marketsOffset, CoreConfigDecoder.MarketsDecoder.sbeBlockLength(), length)) {
+    private boolean coreConfigGroupsWithinFrame(final int marketsOffset, final int length, final int version) {
+        if (!groupWithinFrame(marketsOffset,
+                entryLengths.entryLength(CoreConfigDecoder.TEMPLATE_ID, MARKETS_GROUP, version), length)) {
             return false;
         }
         final int block = Short.toUnsignedInt(frame.getShort(marketsOffset, ByteOrder.LITTLE_ENDIAN));
         final int count = Short.toUnsignedInt(frame.getShort(marketsOffset + 2, ByteOrder.LITTLE_ENDIAN));
         final int assetsOffset = marketsOffset + GROUP_HEADER + block * count;
-        return groupWithinFrame(assetsOffset, CoreConfigDecoder.AssetsDecoder.sbeBlockLength(), length);
+        return groupWithinFrame(assetsOffset,
+                entryLengths.entryLength(CoreConfigDecoder.TEMPLATE_ID, ASSETS_GROUP, version), length);
     }
 
     /** Frozen v7 cap of MeCommandRelease (67) entries per frame (keeps the journal frame unfragmented). */
     static final int RELEASE_GROUP_CAP = 48;
 
     /** MeCommandRelease's group inside the frame (as 62) and at most {@link #RELEASE_GROUP_CAP} entries. */
-    private boolean releaseGroupWithinFrame(final int groupOffset, final int length) {
-        if (!groupWithinFrame(groupOffset, MeCommandReleaseDecoder.ReleasesDecoder.sbeBlockLength(), length)) {
+    private boolean releaseGroupWithinFrame(final int groupOffset, final int length, final int version) {
+        if (!groupWithinFrame(groupOffset,
+                entryLengths.entryLength(MeCommandReleaseDecoder.TEMPLATE_ID, RELEASES_GROUP, version), length)) {
             return false;
         }
         return Short.toUnsignedInt(frame.getShort(groupOffset + 2, ByteOrder.LITTLE_ENDIAN)) <= RELEASE_GROUP_CAP;
@@ -1578,14 +1631,17 @@ public final class CoreSbeDemuxer {
         return sb.toString();
     }
 
-    /** One repeating group starting at {@code groupOffset}: header present, entry block sane, count fits. */
-    private boolean groupWithinFrame(final int groupOffset, final int generatedEntryBlock, final int length) {
+    /**
+     * One repeating group starting at {@code groupOffset}: header present, entry block at least the entry of the
+     * header's version ({@code minimumEntryBlock}, from {@link MoneySchemaLayout#entryLength}), count fits.
+     */
+    private boolean groupWithinFrame(final int groupOffset, final int minimumEntryBlock, final int length) {
         if (length - groupOffset < GROUP_HEADER) {
             return false;
         }
         final int groupBlock = Short.toUnsignedInt(frame.getShort(groupOffset, ByteOrder.LITTLE_ENDIAN));
         final int count = Short.toUnsignedInt(frame.getShort(groupOffset + 2, ByteOrder.LITTLE_ENDIAN));
-        return groupBlock >= generatedEntryBlock
+        return minimumEntryBlock > 0 && groupBlock >= minimumEntryBlock
                 && (long) groupBlock * count <= length - groupOffset - GROUP_HEADER;
     }
 

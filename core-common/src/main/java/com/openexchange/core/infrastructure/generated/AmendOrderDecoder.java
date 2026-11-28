@@ -5,16 +5,16 @@ import org.agrona.DirectBuffer;
 
 
 /**
- * Cancel-and-replace with a new ME leg (lost priority). newQuantity is TOTAL quantity including prior fills; 0 = keep. At least one of newPrice/newQuantity nonzero.
+ * Cancel-and-replace with a new ME leg (lost priority). newQuantity is TOTAL quantity including prior fills; 0 = keep. At least one of newPrice/newQuantity nonzero. v11: newClientOrderId 0/0 = keep the order's clientOrderId; a frame below v11 reads as 0/0.
  */
 @SuppressWarnings("all")
 public final class AmendOrderDecoder
 {
-    public static final int BLOCK_LENGTH = 56;
+    public static final int BLOCK_LENGTH = 72;
     public static final int TEMPLATE_ID = 52;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 10;
-    public static final String SEMANTIC_VERSION = "0.10";
+    public static final int SCHEMA_VERSION = 11;
+    public static final String SEMANTIC_VERSION = "0.11";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final AmendOrderDecoder parentMessage = this;
@@ -489,6 +489,118 @@ public final class AmendOrderDecoder
     }
 
 
+    public static int newClientOrderIdHighId()
+    {
+        return 8;
+    }
+
+    public static int newClientOrderIdHighSinceVersion()
+    {
+        return 11;
+    }
+
+    public static int newClientOrderIdHighEncodingOffset()
+    {
+        return 56;
+    }
+
+    public static int newClientOrderIdHighEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String newClientOrderIdHighMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long newClientOrderIdHighNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long newClientOrderIdHighMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long newClientOrderIdHighMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long newClientOrderIdHigh()
+    {
+        if (parentMessage.actingVersion < 11)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 56, BYTE_ORDER);
+    }
+
+
+    public static int newClientOrderIdLowId()
+    {
+        return 9;
+    }
+
+    public static int newClientOrderIdLowSinceVersion()
+    {
+        return 11;
+    }
+
+    public static int newClientOrderIdLowEncodingOffset()
+    {
+        return 64;
+    }
+
+    public static int newClientOrderIdLowEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String newClientOrderIdLowMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long newClientOrderIdLowNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long newClientOrderIdLowMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long newClientOrderIdLowMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long newClientOrderIdLow()
+    {
+        if (parentMessage.actingVersion < 11)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 64, BYTE_ORDER);
+    }
+
+
     public String toString()
     {
         if (null == buffer)
@@ -550,6 +662,12 @@ public final class AmendOrderDecoder
         builder.append('|');
         builder.append("newQuantity=");
         builder.append(this.newQuantity());
+        builder.append('|');
+        builder.append("newClientOrderIdHigh=");
+        builder.append(this.newClientOrderIdHigh());
+        builder.append('|');
+        builder.append("newClientOrderIdLow=");
+        builder.append(this.newClientOrderIdLow());
 
         limit(originalLimit);
 

@@ -28,18 +28,18 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * S4 T5 (core): incompatible member processes (the production {@code Main} through {@code MemberCompatSeamMain}, which
- * only sets the member version) against a three-member g1.1 cluster, on external {@code aeronmd} drivers and on
+ * only sets the member version) against a three-member gG.1 cluster, on external {@code aeronmd} drivers and on
  * embedded drivers. Each refused member exits 78 with the R-A4 text in its log and the cluster keeps serving; each is
  * then restarted on a legal build and rejoins (C5).
  * <ol>
- *   <li>g1.3 with an empty directory: it joins, meets the leader's g1.1 term and exits 78;</li>
- *   <li>g2.1 (another generation), empty directory: the same;</li>
- *   <li>g1.3 with this cluster's local state, in a forced election: the member is the only one that can win (its log
- *   is the longest of the two started), and the pre-election check stops it before it canvasses, so the healthy g1.1
+ *   <li>gG.3 with an empty directory: it joins, meets the leader's gG.1 term and exits 78;</li>
+ *   <li>gG+1.1 (another generation), empty directory: the same;</li>
+ *   <li>gG.3 with this cluster's local state, in a forced election: the member is the only one that can win (its log
+ *   is the longest of the two started), and the pre-election check stops it before it canvasses, so the healthy gG.1
  *   member that started with it is never stopped.</li>
  * </ol>
- * Negative controls ({@code -Ds4.control=}): {@code a} turns the pre-election check off in the g1.3 child of row 3:
- * it wins the election and the assertion "no healthy member stopped" fails; {@code b} gives the g1.3 child of row 1
+ * Negative controls ({@code -Ds4.control=}): {@code a} turns the pre-election check off in the gG.3 child of row 3:
+ * it wins the election and the assertion "no healthy member stopped" fails; {@code b} gives the gG.3 child of row 1
  * Aeron's default validator: it joins, and the assertion "exit == 78" fails.
  */
 public class IncompatibleMemberProcessTest {
@@ -47,6 +47,13 @@ public class IncompatibleMemberProcessTest {
     private static final String SEAM_MAIN = "com.openexchange.core.infrastructure.persistence.MemberCompatSeamMain";
     private static final String CONTROL = System.getProperty("s4.control", "");
     private static final String R_A4 = "FATAL (exit 78): member version incompatible: this build is ";
+    /** The generation of every seam version here: this build's, so the cluster's level is one this build could run. */
+    private static final int G = com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT
+            .generation();
+    /** The cluster's level, two levels ahead of it, and the same level of another generation. */
+    private static final String CLUSTER = G + ".1";
+    private static final String TWO_AHEAD = G + ".3";
+    private static final String OTHER_GENERATION = (G + 1) + ".1";
 
     private final ShadowRestoreExternalDriverProcessTest outer = new ShadowRestoreExternalDriverProcessTest();
     private final List<Clients> open = new ArrayList<>();
@@ -91,7 +98,7 @@ public class IncompatibleMemberProcessTest {
         return env;
     }
 
-    /** Starts {@code n}'s engine at {@code version} ({@code "1.1"}) with the extra seam properties. */
+    /** Starts {@code n}'s engine at {@code version} ({@code <generation>.<level>}) with the extra seam properties. */
     private void start(final Node n, final boolean embedded, final String version, final String... props)
             throws IOException {
         final List<String> jvm = new ArrayList<>();
@@ -180,7 +187,7 @@ public class IncompatibleMemberProcessTest {
                 outer.new Node(p + "2-", portBase, 2, 3));
         for (final Node n : nodes) {
             n.startDriver(); // embedded: the test's own client driver only; the member runs its own
-            start(n, embedded, "1.1");
+            start(n, embedded, CLUSTER);
         }
         for (final Node n : nodes) {
             n.awaitReady(180_000);
@@ -188,7 +195,7 @@ public class IncompatibleMemberProcessTest {
                 assertTrue(n.log(), n.log().contains("Driver mode EXTERNAL"));
             }
             final String body = ready(n);
-            assertTrue(body, body.contains(" compat=g1.1 ") && body.contains(embedded ? " driver=embedded"
+            assertTrue(body, body.contains(" compat=g" + CLUSTER + " ") && body.contains(embedded ? " driver=embedded"
                     : " driver=external"));
         }
         final Clients first = clients(nodes);
@@ -199,30 +206,30 @@ public class IncompatibleMemberProcessTest {
         final Node c = nodes.get(0);
         final List<Node> twoLeft = List.of(c, b);
 
-        // row 1: g1.3, empty directory: it meets the leader and exits 78; the cluster keeps serving
+        // row 1: gG.3, empty directory: it meets the leader and exits 78; the cluster keeps serving
         closeClients();
         a.killEngine();
         wipeState(a);
-        start(a, embedded, "1.3", "b".equals(CONTROL) ? "-Dtest.member.compat.validator=aeron" : "-Dnone=0");
-        assertRefused(a, "g1.3", "is g1.1", "g1.3 with an empty directory");
+        start(a, embedded, TWO_AHEAD, "b".equals(CONTROL) ? "-Dtest.member.compat.validator=aeron" : "-Dnone=0");
+        assertRefused(a, "g" + TWO_AHEAD, "is g" + CLUSTER, "g" + TWO_AHEAD + " with an empty directory");
         serves(twoLeft, 10);
         settle();
 
         // row 2: another generation, empty directory
         wipeState(a);
-        start(a, embedded, "2.1");
-        assertRefused(a, "g2.1", "is g1.1", "another generation");
+        start(a, embedded, OTHER_GENERATION);
+        assertRefused(a, "g" + OTHER_GENERATION, "is g" + CLUSTER, "another generation");
         serves(twoLeft, 10);
         settle();
 
         // recovery: the legal build rejoins
         wipeState(a);
-        start(a, embedded, "1.1");
+        start(a, embedded, CLUSTER);
         a.awaitReady(180_000);
         serves(nodes, 10);
 
-        // row 3: g1.3 with local state in a forced election. b stops first, so a and c hold the longest log; then
-        // only a (g1.3) and b (g1.1) start: a is the only member that can win
+        // row 3: gG.3 with local state in a forced election. b stops first, so a and c hold the longest log; then
+        // only a (gG.3) and b (gG.1) start: a is the only member that can win
         closeClients();
         b.killEngine();
         serves(List.of(c, a), 20);
@@ -230,17 +237,17 @@ public class IncompatibleMemberProcessTest {
         c.killEngine();
         a.killEngine();
         if ("dry".equals(CONTROL)) {
-            // C14 dry run: both on g1.1, the kill window makes a the leader (the forced election is real)
-            start(a, embedded, "1.1");
-            start(b, embedded, "1.1");
+            // C14 dry run: both on gG.1, the kill window makes a the leader (the forced election is real)
+            start(a, embedded, CLUSTER);
+            start(b, embedded, CLUSTER);
             a.awaitReady(180_000);
             final String body = ready(a);
             System.out.println("[s4 dry run] member a after the forced election: " + body);
             assertTrue("a leads after the forced election: " + body, body.contains("role=LEADER"));
             return;
         }
-        start(a, embedded, "1.3", "a".equals(CONTROL) ? "-Dtest.member.compat.prelaunch=off" : "-Dnone=0");
-        start(b, embedded, "1.1");
+        start(a, embedded, TWO_AHEAD, "a".equals(CONTROL) ? "-Dtest.member.compat.prelaunch=off" : "-Dnone=0");
+        start(b, embedded, CLUSTER);
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (System.nanoTime() < deadline && a.engine.isAlive() && b.engine.isAlive()) {
             Thread.sleep(200);
@@ -248,26 +255,28 @@ public class IncompatibleMemberProcessTest {
         if (a.engine.isAlive() && b.engine.isAlive()) {
             Thread.sleep(5_000);
         }
-        assertTrue("no healthy member stopped: the g1.1 member b " + (b.engine.isAlive() ? "runs" : "exited "
+        assertTrue("no healthy member stopped: the g" + CLUSTER + " member b " + (b.engine.isAlive() ? "runs" : "exited "
                 + b.engine.exitValue()) + ": " + ShadowRestoreExternalDriverProcessTest.tail(b.log()),
                 b.engine.isAlive() && !b.log().contains("FATAL"));
-        assertRefused(a, "g1.3", "the cluster's last seen level is g1.1", "g1.3 with local state");
+        assertRefused(a, "g" + TWO_AHEAD, "the cluster's last seen level is g" + CLUSTER,
+                "g" + TWO_AHEAD + " with local state");
         assertFalse("stopped before any Aeron component: " + ShadowRestoreExternalDriverProcessTest.tail(a.log()),
                 a.log().contains("starting: portBase") || a.log().contains("NODE: /health"));
-        start(c, embedded, "1.1");
+        start(c, embedded, CLUSTER);
         c.awaitReady(180_000);
         b.awaitReady(180_000);
         serves(twoLeft, 10);
         settle();
 
         // recovery: a on the legal build rejoins with its state
-        start(a, embedded, "1.1");
+        start(a, embedded, CLUSTER);
         a.awaitReady(180_000);
         serves(nodes, 10);
         for (final Node n : nodes) {
-            assertTrue(ready(n), ready(n).contains(" compat=g1.1 "));
+            assertTrue(ready(n), ready(n).contains(" compat=g" + CLUSTER + " "));
         }
         System.out.println("GREEN incompatible members (" + (embedded ? "embedded" : "external") + " driver): empty"
-                + " g1.3, g2.1 and stateful g1.3 each exited 78, the cluster kept serving, the legal build rejoined");
+                + " g" + TWO_AHEAD + ", g" + OTHER_GENERATION + " and stateful g" + TWO_AHEAD + " each exited 78, the"
+                + " cluster kept serving, the legal build rejoined");
     }
 }

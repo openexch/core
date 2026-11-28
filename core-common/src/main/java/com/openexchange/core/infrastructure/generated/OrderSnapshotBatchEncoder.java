@@ -5,16 +5,16 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * ORIGIN reply chunk to RequestOrderSnapshot (cap 56), ordered by orderId.
+ * ORIGIN reply chunk to RequestOrderSnapshot (cap 42), ordered by orderId.
  */
 @SuppressWarnings("all")
 public final class OrderSnapshotBatchEncoder
 {
-    public static final int BLOCK_LENGTH = 0;
+    public static final int BLOCK_LENGTH = 8;
     public static final int TEMPLATE_ID = 106;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 10;
-    public static final String SEMANTIC_VERSION = "0.10";
+    public static final int SCHEMA_VERSION = 11;
+    public static final String SEMANTIC_VERSION = "0.11";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final OrderSnapshotBatchEncoder parentMessage = this;
@@ -97,6 +97,58 @@ public final class OrderSnapshotBatchEncoder
         this.limit = limit;
     }
 
+    public static int correlationIdId()
+    {
+        return 1;
+    }
+
+    public static int correlationIdSinceVersion()
+    {
+        return 11;
+    }
+
+    public static int correlationIdEncodingOffset()
+    {
+        return 0;
+    }
+
+    public static int correlationIdEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String correlationIdMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long correlationIdNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long correlationIdMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long correlationIdMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public OrderSnapshotBatchEncoder correlationId(final long value)
+    {
+        buffer.putLong(offset + 0, value, BYTE_ORDER);
+        return this;
+    }
+
+
     private final OrdersEncoder orders = new OrdersEncoder(this);
 
     public static long ordersId()
@@ -142,7 +194,7 @@ public final class OrderSnapshotBatchEncoder
             final int limit = parentMessage.limit();
             initialLimit = limit;
             parentMessage.limit(limit + HEADER_SIZE);
-            buffer.putShort(limit + 0, (short)160, BYTE_ORDER);
+            buffer.putShort(limit + 0, (short)168, BYTE_ORDER);
             buffer.putShort(limit + 2, (short)count, BYTE_ORDER);
         }
 
@@ -185,7 +237,7 @@ public final class OrderSnapshotBatchEncoder
 
         public static int sbeBlockLength()
         {
-            return 160;
+            return 168;
         }
 
         public static int orderIdId()
@@ -1420,6 +1472,58 @@ public final class OrderSnapshotBatchEncoder
         public OrdersEncoder updatedAtMs(final long value)
         {
             buffer.putLong(offset + 152, value, BYTE_ORDER);
+            return this;
+        }
+
+
+        public static int cumQuoteQtyId()
+        {
+            return 26;
+        }
+
+        public static int cumQuoteQtySinceVersion()
+        {
+            return 11;
+        }
+
+        public static int cumQuoteQtyEncodingOffset()
+        {
+            return 160;
+        }
+
+        public static int cumQuoteQtyEncodingLength()
+        {
+            return 8;
+        }
+
+        public static String cumQuoteQtyMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public static long cumQuoteQtyNullValue()
+        {
+            return -9223372036854775808L;
+        }
+
+        public static long cumQuoteQtyMinValue()
+        {
+            return -9223372036854775807L;
+        }
+
+        public static long cumQuoteQtyMaxValue()
+        {
+            return 9223372036854775807L;
+        }
+
+        public OrdersEncoder cumQuoteQty(final long value)
+        {
+            buffer.putLong(offset + 160, value, BYTE_ORDER);
             return this;
         }
 

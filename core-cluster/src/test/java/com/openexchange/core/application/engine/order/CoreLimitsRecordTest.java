@@ -225,7 +225,7 @@ public class CoreLimitsRecordTest {
 
     @Test
     public void theLargestRingIsWhatOneSnapshotSectionCarriesAndAHugeTtlNeverFires() {
-        assertEquals("the bound is the image format's: a 32-bit section length, a 16-byte head, 167 bytes per event",
+        assertEquals("the bound is the image format's: a 32-bit section length, a 16-byte head, 192 bytes per event",
                 (Integer.MAX_VALUE - BalanceSnapshotCodec.ORDER_EVENT_RING_HEAD_BYTES) / OrderEventRing.RECORD_BYTES,
                 CoreLimits.MAX_ORDER_EVENT_RING_CAPACITY);
         final OrderRig r = funded();

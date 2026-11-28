@@ -43,7 +43,7 @@ public final class CoreJournalProfiles {
                     JournalSettleDecoder.TEMPLATE_ID, HEADER + JournalSettleDecoder.logPositionEncodingOffset()),
             JournalSettleDecoder.logPositionSinceVersion(), MoneyJournalTail.MAX_FRAME_LENGTH);
 
-    /** Stream 4102, schema 5: one 256-byte frame per record, {@code journalSeq}, epoch and log position at its head. */
+    /** Stream 4102, schema 5: one 288-byte frame per record, {@code journalSeq}, epoch and log position at its head. */
     public static final JournalProfile ORDER = new JournalProfile(ORDER_NAME,
             InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, "aeron:ipc", OrderJournalEventDecoder.SCHEMA_ID,
             ORDER_HEADER + OrderJournalEventDecoder.journalSeqEncodingOffset(),

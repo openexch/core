@@ -55,9 +55,18 @@ public class OrderJournalRecordTest {
                 continue;
             }
             final UnsafeBuffer b = new UnsafeBuffer(body);
-            final byte[] fromRecord = Arrays.copyOfRange(record, H + 24, H + 24 + OrderEventRecordCodec.RECORD_BYTES - 16);
-            final byte[] fromBody = Arrays.copyOfRange(body, 16, OrderEventRecordCodec.RECORD_BYTES);
-            if (b.getLong(0) != seq || b.getLong(8) != rec.getLong(H + 16) || !Arrays.equals(fromRecord, fromBody)) {
+            // the journal v1 body (OrderEvent bytes 16..166), then the journal v2 fields equal to the event's v11 fields
+            final int copy = com.openexchange.core.infrastructure.journal.OrderJournal.BODY_COPY_LENGTH;
+            final byte[] fromRecord = Arrays.copyOfRange(record, H + 24, H + 24 + copy);
+            final byte[] fromBody = Arrays.copyOfRange(body, 16, 16 + copy);
+            final boolean v2Equal = rec.getLong(H + OrderJournalEventDecoder.cumQuoteQtyEncodingOffset())
+                    == b.getLong(OrderEventDecoder.cumQuoteQtyEncodingOffset())
+                    && rec.getLong(H + OrderJournalEventDecoder.replaceClientOrderIdHighEncodingOffset())
+                    == b.getLong(OrderEventDecoder.replaceClientOrderIdHighEncodingOffset())
+                    && rec.getLong(H + OrderJournalEventDecoder.replaceClientOrderIdLowEncodingOffset())
+                    == b.getLong(OrderEventDecoder.replaceClientOrderIdLowEncodingOffset());
+            if (b.getLong(0) != seq || b.getLong(8) != rec.getLong(H + 16) || !Arrays.equals(fromRecord, fromBody)
+                    || !v2Equal) {
                 throw new AssertionError("journal record differs from the broadcast event: journalSeq=" + seq
                         + " eventSeq=" + b.getLong(0) + " logPosition " + rec.getLong(H + 16) + "/" + b.getLong(8));
             }
@@ -208,6 +217,61 @@ public class OrderJournalRecordTest {
         engine.setOrderJournalSink(capture.journal);
         run.run();
         return compareAll(engine, capture.records(), broadcast, kinds);
+    }
+
+    /**
+     * Journal version 2, byte for byte: the record equals one built by hand from the field offsets (the head, the
+     * OrderEvent body bytes 16..166 at 24, liquidity and the ME cause, then cumQuoteQty and replaceClientOrderId, written
+     * explicitly), encoded over a scratch pre-filled with 0xFF.
+     */
+    @Test
+    public void theVersion2RecordEqualsAHandBuiltRecordOverADirtyScratch() {
+        assertEquals("the body copy is the journal v1 body: OrderEvent bytes 16..166",
+                151, com.openexchange.core.infrastructure.journal.OrderJournal.BODY_COPY_LENGTH);
+        final CoreOrder o = new CoreOrder();
+        o.clear();
+        o.orderId = 101; o.userId = 102; o.marketId = 3; o.side = 1; o.orderType = 0; o.timeInForce = 1; o.status = 1;
+        o.price = 104; o.stopPrice = 105; o.quantity = 106; o.filledQty = 107; o.remainingQty = 108; o.currentLegId = 109;
+        o.holdAssetId = 2; o.holdAmount = 110; o.clientOrderIdHigh = 111; o.clientOrderIdLow = 112; o.createdAtMs = 113;
+        o.cumQuoteQty = 114;
+        final OrderJournalCapture capture = new OrderJournalCapture();
+        OrderJournalCapture.dirtyScratch(capture.journal);
+        capture.journal.onOrderEvent(7L, 8L, 9L, o, EventKind.FILL, com.openexchange.core.domain.CoreRejectReason.NONE,
+                120L, 121L, 122L, 123L, 124L, 255, OrderJournalSink.LIQUIDITY_MAKER, 130L, 131L, 132L, 133L);
+        final byte[] got = capture.records().get(0);
+
+        final UnsafeBuffer e = new UnsafeBuffer(new byte[240]);
+        e.putShort(0, (short) 232, java.nio.ByteOrder.LITTLE_ENDIAN);
+        e.putShort(2, (short) 1, java.nio.ByteOrder.LITTLE_ENDIAN);
+        e.putShort(4, (short) 5, java.nio.ByteOrder.LITTLE_ENDIAN);
+        e.putShort(6, (short) 2, java.nio.ByteOrder.LITTLE_ENDIAN);
+        final long[][] longs = {{0, 7}, {8, 8}, {16, 9}, {24, 101}, {32, 102}, {50, 104}, {58, 105}, {66, 106}, {74, 107},
+            {82, 108}, {90, 120}, {98, 121}, {106, 122}, {114, 109}, {126, 110}, {134, 123}, {142, 111}, {150, 112},
+            {158, 113}, {166, 124}, {176, 130}, {184, 131}, {192, 132}, {200, 133},
+            // version 2: cumQuoteQty and replaceClientOrderId at their absent value, whatever the scratch held
+            {208, 0}, {216, 0}, {224, 0}};
+        for (final long[] l : longs) {
+            e.putLong(H + (int) l[0], l[1], java.nio.ByteOrder.LITTLE_ENDIAN);
+        }
+        e.putInt(H + 40, 3, java.nio.ByteOrder.LITTLE_ENDIAN);
+        e.putInt(H + 122, 2, java.nio.ByteOrder.LITTLE_ENDIAN);
+        final byte[][] bytes = {{44, (byte) EventKind.FILL.code()}, {45, 1}, {46, 0}, {47, 1}, {48, 0}, {49, 1},
+            {(byte) 174, (byte) 255}, {(byte) 175, (byte) OrderJournalSink.LIQUIDITY_MAKER}};
+        for (final byte[] b : bytes) {
+            e.putByte(H + (b[0] & 0xFF), b[1]);
+        }
+        assertEquals("one record is 240 bytes", 240, got.length);
+        assertTrue("the record equals the hand-built one:\n got " + java.util.HexFormat.of().formatHex(got)
+                + "\nwant " + java.util.HexFormat.of().formatHex(e.byteArray()), Arrays.equals(e.byteArray(), got));
+        final OrderJournalEventDecoder d = OrderJournalCapture.decode(got);
+        assertEquals(0L, d.cumQuoteQty());
+        assertEquals(0L, d.replaceClientOrderIdHigh());
+        assertEquals(0L, d.replaceClientOrderIdLow());
+        assertEquals(208, OrderJournalEventDecoder.cumQuoteQtyEncodingOffset());
+        assertEquals(216, OrderJournalEventDecoder.replaceClientOrderIdHighEncodingOffset());
+        assertEquals(224, OrderJournalEventDecoder.replaceClientOrderIdLowEncodingOffset());
+        assertEquals(232, OrderJournalEventDecoder.BLOCK_LENGTH);
+        assertEquals(2, OrderJournalEventDecoder.SCHEMA_VERSION);
     }
 
     /** Control: a second encoder with holdAmount and holdRemaining swapped is caught by the comparison. */

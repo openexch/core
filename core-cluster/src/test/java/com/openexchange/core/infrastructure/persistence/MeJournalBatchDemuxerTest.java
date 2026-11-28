@@ -354,15 +354,15 @@ public class MeJournalBatchDemuxerTest {
         return page;
     }
 
-    // contract 3.6 "publisher: 106 frames of <= 56" on CH_SNAPSHOTS ORIGIN: 60 entries = one frame of 56 and one of 4
+    // "publisher: 106 frames of <= 42" on CH_SNAPSHOTS ORIGIN: 60 entries = one frame of 42 and one of 18
     @Test
-    public void orderSnapshotBatchOfSixtyEntriesIsChunkedIntoFramesOf56And4OnSnapshotsOrigin() {
+    public void orderSnapshotBatchOfSixtyEntriesIsChunkedIntoFramesOf42And18OnSnapshotsOrigin() {
         final CapturingEgress egress = new CapturingEgress();
         final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
         final CoreOrder[] page = page(60);
         p.onOrderSnapshotBatch(0x5A, page, 60);
         assertEquals("two frames", 2, egress.frames.size());
-        final int[] expectedCounts = {56, 4};
+        final int[] expectedCounts = {42, 18};
         int next = 0;
         for (int f = 0; f < 2; f++) {
             assertEquals(OrderSnapshotBatchDecoder.TEMPLATE_ID, egress.templateId(f));
@@ -394,10 +394,10 @@ public class MeJournalBatchDemuxerTest {
             }
         }
         assertEquals("all 60 entries went out", 60, next);
-        // exactly 56 is one frame; 57 is two
-        p.onOrderSnapshotBatch(0x5A, page, 56);
+        // exactly 42 is one frame; 43 is two
+        p.onOrderSnapshotBatch(0x5A, page, 42);
         assertEquals(3, egress.frames.size());
-        p.onOrderSnapshotBatch(0x5A, page, 57);
+        p.onOrderSnapshotBatch(0x5A, page, 43);
         assertEquals(5, egress.frames.size());
         final UnsafeBuffer last = egress.frame(4);
         assertEquals(1, new OrderSnapshotBatchDecoder().wrapAndApplyHeader(last, 0, new MessageHeaderDecoder().wrap(last, 0)).orders().count());

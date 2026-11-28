@@ -25,7 +25,9 @@ public class CoreReplicaBindingTest {
                 com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT.appVersion(),
                 b.appVersion());
         assertTrue("members' validator: the kit's one-level window", b.validator().isVersionCompatible(b.appVersion(),
-                com.openexchange.cluster.MemberCompat.of(1, 2).appVersion())
+                com.openexchange.cluster.MemberCompat.of(
+                com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT.generation(),
+                com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT.level() + 1).appVersion())
                 && !b.validator().isVersionCompatible(b.appVersion(),
                 ShadowRestoreRunner.DEFAULT_APP_VERSION));
         assertEquals(CoreLogApplier.ENGINE_ID_CORE, b.engineId());

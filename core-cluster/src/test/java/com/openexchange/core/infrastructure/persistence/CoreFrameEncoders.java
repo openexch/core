@@ -114,7 +114,8 @@ final class CoreFrameEncoders {
     byte[] amend(long corr, long user, long orderId, long rh, long rl, long newPrice, long newQty) {
         zero();
         return out(new AmendOrderEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr).userId(user).orderId(orderId)
-                .requestIdHigh(rh).requestIdLow(rl).newPrice(newPrice).newQuantity(newQty).encodedLength());
+                .requestIdHigh(rh).requestIdLow(rl).newPrice(newPrice).newQuantity(newQty)
+                .newClientOrderIdHigh(0).newClientOrderIdLow(0).encodedLength());
     }
 
     byte[] orderSnapshot(long corr, long user, long fromOrderId) {
@@ -234,7 +235,7 @@ final class CoreFrameEncoders {
     byte[] coreConfig(long corr, long version, long behavior, long tick, long min, long max, long lot) {
         zero();
         final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr)
-                .configVersion(version).behaviorVersion(behavior).genesisId(genesisId).maxWireVersion(10);
+                .configVersion(version).behaviorVersion(behavior).genesisId(genesisId).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
         final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
         for (final Market d : Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id()).quoteAssetId(d.quoteAsset().id())
