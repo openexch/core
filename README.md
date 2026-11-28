@@ -8,17 +8,16 @@ User documentation (architecture, configuration, operations): https://openexchan
 
 ## Where it fits in v1
 
-v1 is five repositories:
+v1 is six repositories:
 
 | repo | role |
 |---|---|
 | [match](https://github.com/openexch/match) | matching engine, its own Aeron Raft cluster (Java) |
 | **core** (this repo) | order and ledger core cluster (Java) |
 | [cluster-kit](https://github.com/openexch/cluster-kit) | cluster machinery shared by both engines (Java) |
-| [cluster-tools](https://github.com/openexch/cluster-tools) | C++ cluster client, ME forwarder, settlement bridge, projectors |
+| [cluster-tools](https://github.com/openexch/cluster-tools) | C++ cluster client, ME forwarder, settlement bridge |
+| [gateway](https://github.com/openexch/gateway) | user-facing C++ gateway: REST, WebSocket user streams, market data, order history projector |
 | [tools](https://github.com/openexch/tools) | probe and test tooling |
-
-v1 has no user-facing gateway yet.
 
 ## Modules
 
