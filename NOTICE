@@ -1,0 +1,89 @@
+Open Exchange core
+Copyright 2026 Ziya Emre Bulutlar
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The core container image (deploy/oci/Dockerfile) ships core-cluster.jar, a shaded jar
+that bundles the following third-party software. Versions are the ones pinned in
+pom.xml at the commit the image was built from.
+
+  cluster-kit (https://github.com/openexch/cluster-kit)
+    Copyright 2026 Ziya Emre Bulutlar. Apache License, Version 2.0.
+
+  Aeron 1.53.1: aeron-all, aeron-client, aeron-annotations
+    (https://github.com/aeron-io/aeron). Apache License, Version 2.0.
+
+  HdrHistogram 2.2.2, relocated inside aeron-all as io.aeron.shadow.org.HdrHistogram
+    (https://github.com/HdrHistogram/HdrHistogram). Released to the public domain
+    (CC0 1.0) and also offered under the BSD 2-Clause License; the full text is
+    reproduced at the end of this file.
+
+  Agrona 2.6.0 (https://github.com/aeron-io/agrona). Apache License, Version 2.0.
+
+  Simple Binary Encoding 1.40.1, sbe-tool
+    (https://github.com/aeron-io/simple-binary-encoding). Apache License, Version 2.0.
+
+  LMAX Disruptor 4.0.0 (https://lmax-exchange.github.io/disruptor).
+    Apache License, Version 2.0.
+
+The image is built on the Azul Zulu Java 21 runtime image
+(azul/zulu-openjdk-debian, 21-jre-headless, pinned by digest in the Dockerfile).
+That base layer is not modified by this product and carries its own licences:
+
+  Azul Zulu Builds of OpenJDK 21, headless JRE: GNU General Public License,
+    version 2, with the Classpath Exception. The licence texts and third-party
+    notices are in the image under /usr/lib/jvm/zulu21-ca-*/legal/, and Azul's
+    terms in /usr/lib/jvm/zulu21-ca-*/DISCLAIMER and readme.txt. The OpenJDK
+    source it is built from is published by the OpenJDK project
+    (https://openjdk.org).
+
+  Debian GNU/Linux 12 (bookworm) packages: each under its own licence, listed in
+    /usr/share/doc/<package>/copyright in the image.
+
+In the image, this file and the Apache License are installed as
+/usr/share/doc/openexchange/core/NOTICE and /usr/share/doc/openexchange/core/LICENSE.
+
+-------------------------------------------------------------------------------
+HdrHistogram licence text (as shipped in aeron-all, META-INF/LICENSE.txt):
+
+The code in this repository code was Written by Gil Tene, Michael Barker,
+and Matt Warren, and released to the public domain, as explained at
+http://creativecommons.org/publicdomain/zero/1.0/
+
+For users of this code who wish to consume it under the "BSD" license
+rather than under the public domain or CC0 contribution text mentioned
+above, the code found under this directory is *also* provided under the
+following license (commonly referred to as the BSD 2-Clause License). This
+license does not detract from the above stated release of the code into
+the public domain, and simply represents an additional license granted by
+the Author.
+
+-----------------------------------------------------------------------------
+** Beginning of "BSD 2-Clause License" text. **
+
+ Copyright (c) 2012, 2013, 2014, 2015, 2016 Gil Tene
+ Copyright (c) 2014 Michael Barker
+ Copyright (c) 2014 Matt Warren
+ All rights reserved.
+
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+
+ 1. Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+
+ 2. Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ THE POSSIBILITY OF SUCH DAMAGE.
