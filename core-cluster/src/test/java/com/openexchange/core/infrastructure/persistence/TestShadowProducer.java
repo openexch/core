@@ -54,7 +54,6 @@ import java.util.Map;
  */
 public final class TestShadowProducer {
 
-    public static final int CAPACITY = 4 << 20;
     private static final long TIMEOUT_NS = 30_000_000_000L;
     private static final int FALLBACK_APP_VERSION = CoreReplayParityTest.APP_VERSION;
 
@@ -94,8 +93,6 @@ public final class TestShadowProducer {
     private final File archiveDir;
     private final ShadowCounters counters = new ShadowCounters();
     private final Map<Who, ShadowWriter> writers = new HashMap<>();
-    /** The image buffer size (the 100k leg's images exceed {@link #CAPACITY}). */
-    private int capacity = CAPACITY;
 
     /**
      * @param aeron      a client on the driver whose archive receives the shadows
@@ -108,12 +105,6 @@ public final class TestShadowProducer {
         this.archive = archive;
         this.clusterId = clusterId;
         this.archiveDir = archiveDir;
-    }
-
-    /** A larger image buffer for big engines (the 100k leg). */
-    public TestShadowProducer capacity(final int bytes) {
-        this.capacity = bytes;
-        return this;
     }
 
     public ShadowCounters counters() {
@@ -173,7 +164,7 @@ public final class TestShadowProducer {
         final Arm content = new Arm(appVersionOf(log)).genesis();
         log.replay(-1, p, content.container);
         requireAt(content, p, "content");
-        final ShadowImageBuffer image = CoreShadowRig.image(content, capacity);
+        final ShadowImageBuffer image = CoreShadowRig.image(content);
         final ShadowWriter w = com.openexchange.cluster.shadow.CrashedShadowWriters.crashingBeforeTrailer(aeron, archive,
                 new ShadowProducer(clusterId, who.kind(), who.id()), new CoreShadowRig.ApplierSelfCheck(),
                 CoreShadowRig.SHADOW_TERM, producerSeq);
@@ -194,7 +185,7 @@ public final class TestShadowProducer {
         final Arm content = new Arm(appVersionOf(log)).genesis();
         log.replay(-1, p, content.container);
         requireAt(content, p, "content");
-        final ShadowImageBuffer image = CoreShadowRig.image(content, capacity);
+        final ShadowImageBuffer image = CoreShadowRig.image(content);
         final int n = image.payloadLength();
         for (int i = 0; i < n; i++) {
             image.payloadView().putByte(i, (byte)(0xA5 ^ i));
@@ -277,7 +268,7 @@ public final class TestShadowProducer {
             requireAt(header, headerPosition, "header");
             cursor = header.container.cursor();
         }
-        final ShadowImageBuffer image = CoreShadowRig.image(content, capacity);
+        final ShadowImageBuffer image = CoreShadowRig.image(content);
         final ShadowIdentitySource real = CoreShadowRig.identityOf(content.applier);
         final ShadowIdentitySource identity = genesisOverride == null && journalSeqOverride == null ? real
                 : new ShadowIdentitySource() {

@@ -116,7 +116,7 @@ public class StubSnapshotLeaderPauseClusterTest {
             System.out.println("GREEN 11.13 stub snapshots: " + lines.stream().map(Taken::line).toList());
             // recovery from that group: an EQUAL shadow, a restart of f, the leader's image
             final RecordedLog log = rig.captureCommitted(f);
-            final Written w = rig.producer(f).capacity(64 << 20).produce(new Who(ProducerKind.FOLLOWER, 600), log, pCm);
+            final Written w = rig.producer(f).produce(new Who(ProducerKind.FOLLOWER, 600), log, pCm);
             assertTrue(w.toString(), w.ok());
             rig.tee.clear();
             rig.kill(f);
