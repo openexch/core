@@ -89,7 +89,7 @@ public class CoreShadowRoundTripTest {
         // the shadow: a second container up to the action, serialized there, written through the kit writer
         final Arm at = new Arm().genesis().apply(log, -1, log.actionPosition());
         assertEquals(log.actionPosition(), at.container.cursor().logPosition());
-        final ShadowImageBuffer image = CoreShadowRig.image(at, CAPACITY);
+        final ShadowImageBuffer image = CoreShadowRig.image(at);
         shadowPayload = new byte[image.payloadLength()];
         image.payloadView().getBytes(0, shadowPayload);
         final ShadowIdentitySource id = CoreShadowRig.identityOf(at.applier);

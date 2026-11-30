@@ -58,7 +58,7 @@ public class ShadowIdentityOnReplicaTest {
         final LogCursor at = replica.container.cursor();
         assertEquals(TERM, at.leadershipTermId());
         assertEquals(X, at.termBaseLogPosition());
-        final ShadowImageBuffer image = CoreShadowRig.image(replica, 4 << 20);
+        final ShadowImageBuffer image = CoreShadowRig.image(replica);
         final ShadowWriter.WriteResult r = CoreShadowRig.writer(fixture, new ShadowCounters()).write(image,
                 CoreShadowRig.ENGINE, ShadowKind.STANDBY, at, CoreShadowRig.identityOf(replica.applier));
         assertTrue(r.toString(), r.ok());

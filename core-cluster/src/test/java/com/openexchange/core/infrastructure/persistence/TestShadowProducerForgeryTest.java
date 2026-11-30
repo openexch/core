@@ -49,6 +49,8 @@ public class TestShadowProducerForgeryTest {
 
     static final long GENESIS = CoreShadowRig.GENESIS;
     static final long FOREIGN_GENESIS = 0xF00DL;
+    /** The load buffer: this fixture's images are a few KB (sizes from a big engine are the cluster rigs' business). */
+    static final int LOAD_CAPACITY = 4 << 20;
 
     private static RecordedLogFixture fixture;
     private static File archiveDir;
@@ -142,7 +144,7 @@ public class TestShadowProducerForgeryTest {
     }
 
     private Restored restoreAndFinish(final ShadowEntry e) {
-        final UnsafeBuffer into = new UnsafeBuffer(ByteBuffer.allocateDirect(TestShadowProducer.CAPACITY));
+        final UnsafeBuffer into = new UnsafeBuffer(ByteBuffer.allocateDirect(LOAD_CAPACITY));
         final ShadowImageLoader.LoadResult r = new ShadowImageLoader(fixture.aeron(), fixture.archive(), verdicts,
                 SystemNanoClock.INSTANCE, CoreShadowRig.TIMEOUT_NS, new ShadowCounters()).load(e, into);
         if (!r.ok()) {

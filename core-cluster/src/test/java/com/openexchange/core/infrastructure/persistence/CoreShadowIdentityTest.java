@@ -46,7 +46,7 @@ public class CoreShadowIdentityTest {
     }
 
     static ShadowWriter.WriteResult tryWrite(final RecordedLogFixture f, final Arm arm, final long p) {
-        final ShadowImageBuffer image = CoreShadowRig.image(arm, 4 << 20);
+        final ShadowImageBuffer image = CoreShadowRig.image(arm);
         return CoreShadowRig.writer(f, new ShadowCounters()).write(image, CoreShadowRig.ENGINE, ShadowKind.LOCAL,
                 new LogCursor(p, 1_000, 0, 0), CoreShadowRig.identityOf(arm.applier));
     }
