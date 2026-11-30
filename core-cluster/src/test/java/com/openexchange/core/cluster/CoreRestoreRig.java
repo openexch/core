@@ -222,9 +222,14 @@ final class CoreRestoreRig {
     static void offer(final Session to, final UnsafeBuffer buf, final int length, final List<Session> all) {
         final long deadline = System.currentTimeMillis() + OP_TIMEOUT_MS;
         final BackoffIdleStrategy idle = new BackoffIdleStrategy();
-        while (to.client.offer(buf, 0, length) <= 0) {
+        long result;
+        while ((result = to.client.offer(buf, 0, length)) <= 0) {
             if (System.currentTimeMillis() > deadline) {
-                throw new IllegalStateException("offer not accepted within " + OP_TIMEOUT_MS + " ms");
+                throw new IllegalStateException("offer not accepted within " + OP_TIMEOUT_MS + " ms (last result "
+                        + io.aeron.Publication.errorString(result) + ", session " + to.client.clusterSessionId()
+                        + " closed=" + to.client.isClosed() + " ingressConnected="
+                        + to.client.ingressPublication().isConnected() + " egressConnected="
+                        + to.client.egressSubscription().isConnected() + ")");
             }
             for (final Session s : all) {
                 s.poll();
