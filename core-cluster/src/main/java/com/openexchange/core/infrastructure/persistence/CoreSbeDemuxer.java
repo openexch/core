@@ -837,6 +837,11 @@ public final class CoreSbeDemuxer {
         c.requestIdLow = amendOrderDecoder.requestIdLow();
         c.newPrice = amendOrderDecoder.newPrice();
         c.newQuantity = amendOrderDecoder.newQuantity();
+        // v11: a frame below v11 has no newClientOrderId (the decoder would return the null value): it keeps the id
+        if (amendOrderDecoder.actingVersion() >= AmendOrderDecoder.newClientOrderIdHighSinceVersion()) {
+            c.newClientOrderIdHigh = amendOrderDecoder.newClientOrderIdHigh();
+            c.newClientOrderIdLow = amendOrderDecoder.newClientOrderIdLow();
+        }
         applying = true;
         engine.orders().applyAmend(c, timestamp);
     }

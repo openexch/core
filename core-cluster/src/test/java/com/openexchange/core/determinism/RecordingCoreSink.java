@@ -187,6 +187,16 @@ public final class RecordingCoreSink implements CoreEventSink {
     }
 
     @Override
+    public void onOrderEvent(long eventSeq, long logPosition, CoreOrderView o, EventKind kind, CoreRejectReason reason,
+                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs, int meReason,
+                             int liquidity) {
+        events.add(new CoreEngineEvent.OrderEvent(eventSeq, o.orderId(), o.userId(), o.marketId(), kind,
+                OrderStatus.fromCode(o.statusCode()), reason, o.price(), o.quantity(), o.filledQty(), o.remainingQty(),
+                lastPrice, lastQty, tradeId, o.meOrderId(), o.holdAssetId(), o.holdAmount(), holdRemaining, meReason,
+                liquidity, o.cumQuoteQty(), o.replaceClientOrderIdHigh(), o.replaceClientOrderIdLow()));
+    }
+
+    @Override
     public void onMeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode) {
@@ -288,7 +298,8 @@ public final class RecordingCoreSink implements CoreEventSink {
             events.add(new CoreEngineEvent.OrderEventReplay(correlationId, d.eventSeq(), d.logPosition(), d.orderId(), d.userId(),
                     d.marketId(), d.eventKind().name(), d.status().name(), d.reason().name(), d.price(), d.quantity(),
                     d.filledQty(), d.remainingQty(), d.lastPrice(), d.lastQty(), d.tradeId(), d.meOrderId(), d.holdAssetId(),
-                    d.holdAmount(), d.holdRemaining(), d.meReason(), hex.toString()));
+                    d.holdAmount(), d.holdRemaining(), d.meReason(), d.liquidityRaw(), d.cumQuoteQty(),
+                    d.replaceClientOrderIdHigh(), d.replaceClientOrderIdLow(), hex.toString()));
         }
     }
 

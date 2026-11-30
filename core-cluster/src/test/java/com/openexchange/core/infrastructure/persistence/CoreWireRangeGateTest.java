@@ -203,6 +203,27 @@ public class CoreWireRangeGateTest {
         assertEquals("AmendOrder v10 block 56 is applied: the replace window opens",
                 com.openexchange.core.domain.OrderStatus.PENDING_REPLACE.code(), r.order(id).status);
         assertEquals("the clientOrderId is kept", 0L, r.order(id).clientOrderIdHigh);
+        assertEquals("a v10 frame has no newClientOrderId: 0/0, never the decoder's null value", 0L,
+                r.order(id).pendingClientOrderIdHigh | r.order(id).pendingClientOrderIdLow);
+    }
+
+    /** A v11 AmendOrder naming a new clientOrderId reaches the engine through the demuxer: the window carries it. */
+    @Test
+    public void v11AmendCarriesTheNewClientOrderIdThroughTheDemuxer() {
+        final com.openexchange.core.application.engine.feed.V3Rig r = restingBuy();
+        final long id = 1L;
+        final byte[] frame = new byte[HEADER + com.openexchange.core.infrastructure.generated.AmendOrderDecoder.BLOCK_LENGTH];
+        final int length = new com.openexchange.core.infrastructure.generated.AmendOrderEncoder()
+                .wrapAndApplyHeader(new UnsafeBuffer(frame), 0,
+                        new com.openexchange.core.infrastructure.generated.MessageHeaderEncoder())
+                .correlationId(52_002L).userId(1L).orderId(id).requestIdHigh(0xABCDL).requestIdLow(901L).newPrice(0L)
+                .newQuantity(2 * ONE).newClientOrderIdHigh(0x77L).newClientOrderIdLow(0x78L).encodedLength();
+        assertEquals(frame.length, HEADER + length);
+        dispatch(r, frame);
+        assertEquals(com.openexchange.core.domain.OrderStatus.PENDING_REPLACE.code(), r.order(id).status);
+        assertEquals(0x77L, r.order(id).pendingClientOrderIdHigh);
+        assertEquals(0x78L, r.order(id).pendingClientOrderIdLow);
+        assertEquals("reserved for the order", id, r.engine.orders().orders().activeByClientId(1L, 0x77L, 0x78L));
     }
 
     /** One rule for every version: a block below the root of the header's version is a bounds reject. */

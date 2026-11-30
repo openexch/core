@@ -206,11 +206,15 @@ public sealed interface CoreEngineEvent
         }
     }
 
-    /** {@code meReason=} renders only when it is not 255 (never under v1/v2). */
+    /**
+     * {@code meReason=} renders only when it is not 255 (never under v1/v2). The money schema 11 fields render only when
+     * they are not their none value: {@code liquidity=} (TAKER 1, MAKER 2) on a fill with a trade, {@code cumQuoteQty=}
+     * once the order has filled, {@code replaceClientOrderId=high/low} on the events of a replace that names a new id.
+     */
     record OrderEvent(long eventSeq, long orderId, long userId, int marketId, EventKind kind, OrderStatus status,
                       CoreRejectReason reason, long price, long quantity, long filledQty, long remainingQty, long lastPrice,
                       long lastQty, long tradeId, long meOrderId, int holdAssetId, long holdAmount, long holdRemaining,
-                      int meReason)
+                      int meReason, int liquidity, long cumQuoteQty, long replaceClientOrderIdHigh, long replaceClientOrderIdLow)
             implements CoreEngineEvent {
         public OrderEvent(long eventSeq, long orderId, long userId, int marketId, EventKind kind, OrderStatus status,
                           CoreRejectReason reason, long price, long quantity, long filledQty, long remainingQty, long lastPrice,
@@ -219,9 +223,18 @@ public sealed interface CoreEngineEvent
                     lastQty, tradeId, meOrderId, holdAssetId, holdAmount, holdRemaining, 255);
         }
 
+        public OrderEvent(long eventSeq, long orderId, long userId, int marketId, EventKind kind, OrderStatus status,
+                          CoreRejectReason reason, long price, long quantity, long filledQty, long remainingQty, long lastPrice,
+                          long lastQty, long tradeId, long meOrderId, int holdAssetId, long holdAmount, long holdRemaining,
+                          int meReason) {
+            this(eventSeq, orderId, userId, marketId, kind, status, reason, price, quantity, filledQty, remainingQty, lastPrice,
+                    lastQty, tradeId, meOrderId, holdAssetId, holdAmount, holdRemaining, meReason, 0, 0L, 0L, 0L);
+        }
+
         @Override
         public String render() {
-            return renderBase() + (meReason == 255 ? "" : " meReason=" + meReason);
+            return renderBase() + (meReason == 255 ? "" : " meReason=" + meReason)
+                    + v11Tail(liquidity, cumQuoteQty, replaceClientOrderIdHigh, replaceClientOrderIdLow);
         }
 
         private String renderBase() {
@@ -375,14 +388,25 @@ public sealed interface CoreEngineEvent
     record OrderEventReplay(long correlationId, long eventSeq, long logPosition, long orderId, long userId, int marketId,
                             String kind, String status, String reason, long price, long quantity, long filledQty,
                             long remainingQty, long lastPrice, long lastQty, long tradeId, long meOrderId, int holdAssetId,
-                            long holdAmount, long holdRemaining, int meReason, String recordHex) implements CoreEngineEvent {
+                            long holdAmount, long holdRemaining, int meReason, int liquidity, long cumQuoteQty,
+                            long replaceClientOrderIdHigh, long replaceClientOrderIdLow, String recordHex)
+            implements CoreEngineEvent {
+        /** The money schema 11 fields render as on {@link OrderEvent}, so a replayed line equals the live one. */
         @Override
         public String render() {
             return String.format("ORDEREVENTREPLAY corr=%d seq=%d order=%d u=%d market=%d kind=%s status=%s reason=%s px=%d qty=%d filled=%d remaining=%d lastPx=%d lastQty=%d trade=%d leg=%d holdAsset=%d hold=%d holdRemaining=%d",
                     correlationId, eventSeq, orderId, userId, marketId, kind, status, reason, price, quantity, filledQty,
                     remainingQty, lastPrice, lastQty, tradeId, meOrderId, holdAssetId, holdAmount, holdRemaining)
-                    + (meReason == 255 ? "" : " meReason=" + meReason);
+                    + (meReason == 255 ? "" : " meReason=" + meReason)
+                    + v11Tail(liquidity, cumQuoteQty, replaceClientOrderIdHigh, replaceClientOrderIdLow);
         }
+    }
+
+    /** The money schema 11 fields of an order event line, each only when it is not its none value. */
+    static String v11Tail(final int liquidity, final long cumQuoteQty, final long replaceHigh, final long replaceLow) {
+        return (liquidity == 0 ? "" : " liquidity=" + (liquidity == 1 ? "TAKER" : liquidity == 2 ? "MAKER" : liquidity))
+                + (cumQuoteQty == 0 ? "" : " cumQuoteQty=" + cumQuoteQty)
+                + (replaceHigh == 0 && replaceLow == 0 ? "" : " replaceClientOrderId=" + replaceHigh + "/" + replaceLow);
     }
 
     record OrderEventsEnd(long correlationId, int count, long firstAvailableSeq, long lastSeq, long nextFromSeq)

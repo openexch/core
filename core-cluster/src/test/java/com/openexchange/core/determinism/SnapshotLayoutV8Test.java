@@ -148,7 +148,8 @@ public class SnapshotLayoutV8Test {
             assertEquals("record " + i + " pendingClientOrderIdHigh (long 35)", 0L, b.getLong(rec + 35 * 8));
             assertEquals("record " + i + " pendingClientOrderIdLow (long 36)", 0L, b.getLong(rec + 36 * 8));
         }
-        // a nonzero pending id rides the image and restores (nothing sets it yet; the field is replicated state)
+        // a nonzero pending id rides the image and restores; outside a replace window the restore checks refuse it (an
+        // open window that names a new id is MoneySchemaV11ValuesTest's)
         engine.orders().orders().get(1L).pendingClientOrderIdHigh = 0x1111L;
         engine.orders().orders().get(1L).pendingClientOrderIdLow = 0x2222L;
         final byte[] marked = image(engine);
@@ -161,6 +162,7 @@ public class SnapshotLayoutV8Test {
         assertEquals(0x1111L, restored.orders().orders().get(1L).pendingClientOrderIdHigh);
         assertEquals(0x2222L, restored.orders().orders().get(1L).pendingClientOrderIdLow);
         assertArrayEquals("the image is a function of state", marked, image(restored));
+        assertRefused(marked, "carries a pending clientOrderId outside a replace window");
     }
 
     @Test

@@ -81,8 +81,11 @@ public final class CoreOrder implements CoreOrderView {
     /** {@code remainingQty} at the amend mint; 0 outside a replace window. */
     public long pendingExpectedOldRemaining;
     /**
-     * The clientOrderId an open replace window would give the order (0/0 = keep the current one). Replicated and
-     * snapshotted; nothing sets it yet, so it is 0/0 on every record.
+     * The clientOrderId on the other side of a replace that names a new one (AmendOrder v11 newClientOrderId), 0/0
+     * when none. Set at the amend's acceptance to the id the order would take, and reserved for this order in the
+     * active clientOrderId index for the whole window. When the window resolves, the order takes it and this field
+     * holds the id the order had, for the REPLACED event only; when the window aborts it keeps the refused id for the
+     * REPLACED event only; either way it is 0/0 again right after that event. Replicated and snapshotted.
      */
     public long pendingClientOrderIdHigh;
     public long pendingClientOrderIdLow;
@@ -130,6 +133,11 @@ public final class CoreOrder implements CoreOrderView {
         return clientOrderIdHigh != 0 || clientOrderIdLow != 0;
     }
 
+    /** A replace names a new clientOrderId: {@link #pendingClientOrderIdHigh}/{@code Low} is not 0/0. */
+    public boolean hasPendingClientOrderId() {
+        return pendingClientOrderIdHigh != 0 || pendingClientOrderIdLow != 0;
+    }
+
     // ---- CoreOrderView ----
     public long orderId() { return orderId; }
     public long userId() { return userId; }
@@ -150,6 +158,9 @@ public final class CoreOrder implements CoreOrderView {
     public long clientOrderIdLow() { return clientOrderIdLow; }
     public long createdAtMs() { return createdAtMs; }
     public long updatedAtMs() { return updatedAtMs; }
+    public long cumQuoteQty() { return cumQuoteQty; }
+    public long replaceClientOrderIdHigh() { return pendingClientOrderIdHigh; }
+    public long replaceClientOrderIdLow() { return pendingClientOrderIdLow; }
     public long budget() { return budget; }
     public long displayQty() { return displayQty; }
     public long hiddenQty() { return hiddenQty; }

@@ -55,7 +55,8 @@ public class OrderJournalRecordTest {
                 continue;
             }
             final UnsafeBuffer b = new UnsafeBuffer(body);
-            // the journal v1 body (OrderEvent bytes 16..166), then the journal v2 fields equal to the event's v11 fields
+            // the journal v1 body (OrderEvent bytes 16..166), then liquidity and the journal v2 fields equal to the
+            // event's v11 fields
             final int copy = com.openexchange.core.infrastructure.journal.OrderJournal.BODY_COPY_LENGTH;
             final byte[] fromRecord = Arrays.copyOfRange(record, H + 24, H + 24 + copy);
             final byte[] fromBody = Arrays.copyOfRange(body, 16, 16 + copy);
@@ -64,7 +65,10 @@ public class OrderJournalRecordTest {
                     && rec.getLong(H + OrderJournalEventDecoder.replaceClientOrderIdHighEncodingOffset())
                     == b.getLong(OrderEventDecoder.replaceClientOrderIdHighEncodingOffset())
                     && rec.getLong(H + OrderJournalEventDecoder.replaceClientOrderIdLowEncodingOffset())
-                    == b.getLong(OrderEventDecoder.replaceClientOrderIdLowEncodingOffset());
+                    == b.getLong(OrderEventDecoder.replaceClientOrderIdLowEncodingOffset())
+                    // the journal's liquidity (checked against the trade by assertTradeCause) is the event's
+                    && rec.getByte(H + OrderJournalEventDecoder.liquidityEncodingOffset())
+                    == b.getByte(OrderEventDecoder.liquidityEncodingOffset());
             if (b.getLong(0) != seq || b.getLong(8) != rec.getLong(H + 16) || !Arrays.equals(fromRecord, fromBody)
                     || !v2Equal) {
                 throw new AssertionError("journal record differs from the broadcast event: journalSeq=" + seq
@@ -233,7 +237,7 @@ public class OrderJournalRecordTest {
         o.orderId = 101; o.userId = 102; o.marketId = 3; o.side = 1; o.orderType = 0; o.timeInForce = 1; o.status = 1;
         o.price = 104; o.stopPrice = 105; o.quantity = 106; o.filledQty = 107; o.remainingQty = 108; o.currentLegId = 109;
         o.holdAssetId = 2; o.holdAmount = 110; o.clientOrderIdHigh = 111; o.clientOrderIdLow = 112; o.createdAtMs = 113;
-        o.cumQuoteQty = 114;
+        o.cumQuoteQty = 114; o.pendingClientOrderIdHigh = 115; o.pendingClientOrderIdLow = 116;
         final OrderJournalCapture capture = new OrderJournalCapture();
         OrderJournalCapture.dirtyScratch(capture.journal);
         capture.journal.onOrderEvent(7L, 8L, 9L, o, EventKind.FILL, com.openexchange.core.domain.CoreRejectReason.NONE,
@@ -248,8 +252,8 @@ public class OrderJournalRecordTest {
         final long[][] longs = {{0, 7}, {8, 8}, {16, 9}, {24, 101}, {32, 102}, {50, 104}, {58, 105}, {66, 106}, {74, 107},
             {82, 108}, {90, 120}, {98, 121}, {106, 122}, {114, 109}, {126, 110}, {134, 123}, {142, 111}, {150, 112},
             {158, 113}, {166, 124}, {176, 130}, {184, 131}, {192, 132}, {200, 133},
-            // version 2: cumQuoteQty and replaceClientOrderId at their absent value, whatever the scratch held
-            {208, 0}, {216, 0}, {224, 0}};
+            // version 2: the order's cumQuoteQty and the other side of its replace, whatever the scratch held
+            {208, 114}, {216, 115}, {224, 116}};
         for (final long[] l : longs) {
             e.putLong(H + (int) l[0], l[1], java.nio.ByteOrder.LITTLE_ENDIAN);
         }
@@ -264,9 +268,9 @@ public class OrderJournalRecordTest {
         assertTrue("the record equals the hand-built one:\n got " + java.util.HexFormat.of().formatHex(got)
                 + "\nwant " + java.util.HexFormat.of().formatHex(e.byteArray()), Arrays.equals(e.byteArray(), got));
         final OrderJournalEventDecoder d = OrderJournalCapture.decode(got);
-        assertEquals(0L, d.cumQuoteQty());
-        assertEquals(0L, d.replaceClientOrderIdHigh());
-        assertEquals(0L, d.replaceClientOrderIdLow());
+        assertEquals(114L, d.cumQuoteQty());
+        assertEquals(115L, d.replaceClientOrderIdHigh());
+        assertEquals(116L, d.replaceClientOrderIdLow());
         assertEquals(208, OrderJournalEventDecoder.cumQuoteQtyEncodingOffset());
         assertEquals(216, OrderJournalEventDecoder.replaceClientOrderIdHighEncodingOffset());
         assertEquals(224, OrderJournalEventDecoder.replaceClientOrderIdLowEncodingOffset());

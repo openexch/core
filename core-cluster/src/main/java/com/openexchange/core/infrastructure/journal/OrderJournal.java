@@ -132,7 +132,7 @@ public final class OrderJournal implements OrderJournalSink {
                 final long meTimestampMs) {
         bodyEncoder.wrap(body, 0);
         OrderEventRecordCodec.encode(bodyEncoder, journalSeq, logPosition, order, kind, reason, lastPrice, lastQty,
-                tradeId, holdRemaining, updatedAtMs, meReason);
+                tradeId, holdRemaining, updatedAtMs, meReason, liquidity);
         encoder.wrapAndApplyHeader(scratch, 0, headerEncoder)
                 .journalSeq(journalSeq)
                 .epoch(epoch)
@@ -143,10 +143,10 @@ public final class OrderJournal implements OrderJournalSink {
                 .meJournalSeq(meJournalSeq)
                 .meLogPosition(meLogPosition)
                 .meTimestampMs(meTimestampMs)
-                // v2: written explicitly into the reused scratch; their absent value 0 until the engine fills them
-                .cumQuoteQty(0L)
-                .replaceClientOrderIdHigh(0L)
-                .replaceClientOrderIdLow(0L);
+                // v2: written explicitly into the reused scratch, the values the OrderEvent body carries
+                .cumQuoteQty(order.cumQuoteQty())
+                .replaceClientOrderIdHigh(order.replaceClientOrderIdHigh())
+                .replaceClientOrderIdLow(order.replaceClientOrderIdLow());
     }
 
     /** The last encoded message (header included), {@link #MESSAGE_BYTES} long. */

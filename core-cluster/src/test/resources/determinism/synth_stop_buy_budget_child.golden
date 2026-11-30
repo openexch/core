@@ -27,13 +27,13 @@ BALANCE u=1 asset=1 avail=60000000 locked=0
 BALANCE u=2 asset=1 avail=400000000 locked=40000000
 BALANCE u=2 asset=0 avail=6000000000 locked=0
 SETTLED tradeId=1 buyer=1 seller=2
-ORDEREVENT seq=8 order=1 u=1 market=1 kind=FILL status=PARTIALLY_FILLED reason=NONE px=0 qty=100000000 filled=60000000 remaining=40000000 lastPx=10000000000 lastQty=60000000 trade=1 leg=101 holdAsset=0 hold=10500000000 holdRemaining=4500000000
-ORDEREVENT seq=9 order=2 u=2 market=1 kind=FILL status=FILLED reason=NONE px=10000000000 qty=60000000 filled=60000000 remaining=0 lastPx=10000000000 lastQty=60000000 trade=1 leg=201 holdAsset=1 hold=60000000 holdRemaining=0
+ORDEREVENT seq=8 order=1 u=1 market=1 kind=FILL status=PARTIALLY_FILLED reason=NONE px=0 qty=100000000 filled=60000000 remaining=40000000 lastPx=10000000000 lastQty=60000000 trade=1 leg=101 holdAsset=0 hold=10500000000 holdRemaining=4500000000 liquidity=TAKER cumQuoteQty=6000000000
+ORDEREVENT seq=9 order=2 u=2 market=1 kind=FILL status=FILLED reason=NONE px=10000000000 qty=60000000 filled=60000000 remaining=0 lastPx=10000000000 lastQty=60000000 trade=1 leg=201 holdAsset=1 hold=60000000 holdRemaining=0 liquidity=MAKER cumQuoteQty=6000000000
 BALANCE u=1 asset=0 avail=89500000000 locked=480000000
 BALANCE u=1 asset=1 avail=100000000 locked=0
 BALANCE u=2 asset=1 avail=400000000 locked=0
 BALANCE u=2 asset=0 avail=10020000000 locked=0
 SETTLED tradeId=2 buyer=1 seller=2
 BALANCE u=1 asset=0 avail=89980000000 locked=0
-ORDEREVENT seq=10 order=1 u=1 market=1 kind=FILL status=FILLED reason=NONE px=0 qty=100000000 filled=100000000 remaining=0 lastPx=10050000000 lastQty=40000000 trade=2 leg=101 holdAsset=0 hold=10500000000 holdRemaining=0
-ORDEREVENT seq=11 order=3 u=2 market=1 kind=FILL status=FILLED reason=NONE px=10050000000 qty=40000000 filled=40000000 remaining=0 lastPx=10050000000 lastQty=40000000 trade=2 leg=301 holdAsset=1 hold=40000000 holdRemaining=0
+ORDEREVENT seq=10 order=1 u=1 market=1 kind=FILL status=FILLED reason=NONE px=0 qty=100000000 filled=100000000 remaining=0 lastPx=10050000000 lastQty=40000000 trade=2 leg=101 holdAsset=0 hold=10500000000 holdRemaining=0 liquidity=TAKER cumQuoteQty=10020000000
+ORDEREVENT seq=11 order=3 u=2 market=1 kind=FILL status=FILLED reason=NONE px=10050000000 qty=40000000 filled=40000000 remaining=0 lastPx=10050000000 lastQty=40000000 trade=2 leg=301 holdAsset=1 hold=40000000 holdRemaining=0 liquidity=MAKER cumQuoteQty=4020000000
