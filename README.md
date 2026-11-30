@@ -23,7 +23,7 @@ v1 is six repositories:
 
 | module | what it is | jar |
 |---|---|---|
-| `core-common` | shared kernel: money value objects and the SBE wire codecs, generated at build time from `src/main/resources/sbe/money-schema.xml` (schema id 2, version 9; version 9 adds `genesisId` to OrderEventsEnd and CoreConfigReport, the recorded CoreConfig's genesis id, 0 before any CoreConfig is recorded) and `money-journal-schema.xml` (schema id 3, version 2: every record carries `logPosition`, the core log position of the entry that produced it) | library |
+| `core-common` | shared kernel: money value objects and the SBE wire codecs, generated at build time from `src/main/resources/sbe/money-schema.xml` (schema id 2, version 11; version 11 appends the fill liquidity, the cumulative quote quantity and the clientOrderId on the other side of a replace to OrderEvent, cumulative quantities to OrderAck, a new clientOrderId to AmendOrder, and cumQuoteQty and the correlationId to OrderSnapshotBatch; the ingress accepts versions 10 and 11 and checks each frame against the layout of its header's version) and `money-journal-schema.xml` (schema id 3, version 2: every record carries `logPosition`, the core log position of the entry that produced it) | library |
 | `core-cluster` | the engine: domain model, deterministic engine, Aeron cluster service. Entry point `com.openexchange.core.Main` | `core-cluster/target/core-cluster.jar` |
 | `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump) and `set-money-journal on\|off`. The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
 | `core-projector` | follows the money journal (an Aeron Archive recording) and projects every money movement into PostgreSQL, resumable from the PostgreSQL high-water mark. Entry point `com.openexchange.core.projector.ProjectorMain` | `core-projector/target/core-projector.jar` |
@@ -200,7 +200,7 @@ A read whose deadline passes while it waits is unknown and the SKIP is not taken
 
 ### Order journal
 
-Every member records one 216-byte record per order event (schema id 5, `core-common/src/main/resources/sbe/order-journal-schema.xml`) on stream 4102 in its own archive: journalSeq equals the event sequence, the epoch is the recorded CoreConfig genesis id, and each fill names its ME record. History readers follow it over the archive; the engine writes it after the event is applied, through a ring and a writer agent, so the service thread never waits on the archive while the ring has room.
+Every member records one 240-byte record per order event (schema id 5, version 2, `core-common/src/main/resources/sbe/order-journal-schema.xml`) on stream 4102 in its own archive: journalSeq equals the event sequence, the epoch is the recorded CoreConfig genesis id, and each fill names its ME record. History readers follow it over the archive; the engine writes it after the event is applied, through a ring and a writer agent, so the service thread never waits on the archive while the ring has room.
 
 | variable | default | meaning |
 |---|---|---|

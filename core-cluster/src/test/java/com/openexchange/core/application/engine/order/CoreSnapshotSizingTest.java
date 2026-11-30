@@ -60,7 +60,8 @@ public class CoreSnapshotSizingTest {
     private static final int SECTION_HEADER_BYTES = 2 + 4;
     private static final int ACCOUNT_ROW_BYTES = 8 + 4 + 6 * 16 + 4;    // userId, numAssets, 6 x (avail, locked), numHolds
     private static final int HOLD_ROW_BYTES = 8 + 4 + 8 + 1;
-    private static final int ORDER_BYTES = 304; // 288 -> 304 (pendingLegQty, pendingExpectedOldRemaining)
+    // 288 -> 304 (pendingLegQty, pendingExpectedOldRemaining) -> 320 (pendingClientOrderIdHigh, pendingClientOrderIdLow)
+    private static final int ORDER_BYTES = 320;
     private static final int USER_RISK_BYTES = 80;
     private static final int MARKET_STATE_BYTES = 117;
     private static final int MARKET_SLOTS = 6;
@@ -120,7 +121,7 @@ public class CoreSnapshotSizingTest {
 
     @Test
     public void declaredRecordSizesMatchTheCodeConstants() {
-        assertEquals("order record (35 longs, 4 ints, 1 short, 6 bytes)", ORDER_BYTES, CoreOrder.SNAPSHOT_BYTES);
+        assertEquals("order record (37 longs, 4 ints, 1 short, 6 bytes)", ORDER_BYTES, CoreOrder.SNAPSHOT_BYTES);
         assertEquals("user risk record", USER_RISK_BYTES, UserRisk.SNAPSHOT_BYTES);
         assertEquals("market state record", MARKET_STATE_BYTES, MarketRisk.SNAPSHOT_BYTES);
         assertEquals("market slots (0 = defaults, 1..5)", MARKET_SLOTS, UserRisk.MARKET_SLOTS);
@@ -240,7 +241,7 @@ public class CoreSnapshotSizingTest {
         // 14 ORDER_EVENT_RING
         final int sections = 10;
         final long limits = 8 + 8 + 4 + 4;                       // version, requestTtlMs, requestPerUserCap, ring capacity
-        final long eventRing = 4 + 8 + 4 + (long) ringEvents * 167; // capacity, firstSeq, count, then 167 bytes per event
+        final long eventRing = 4 + 8 + 4 + (long) ringEvents * 192; // capacity, firstSeq, count, then 192 bytes per event
         final long accounts = 4 + (long) users * ACCOUNT_ROW_BYTES + (long) holds * HOLD_ROW_BYTES;
         final long orderSection = 4 + (long) orders * ORDER_BYTES;
         final long userRisk = 4 + (long) users * USER_RISK_BYTES;
@@ -474,6 +475,8 @@ public class CoreSnapshotSizingTest {
         final CoreOrder reused = r.order(next);
         assertEquals("cleared at removal: pendingLegQty", 0L, reused.pendingLegQty);
         assertEquals("cleared at removal: pendingExpectedOldRemaining", 0L, reused.pendingExpectedOldRemaining);
+        assertEquals("cleared at removal: pendingClientOrderIdHigh", 0L, reused.pendingClientOrderIdHigh);
+        assertEquals("cleared at removal: pendingClientOrderIdLow", 0L, reused.pendingClientOrderIdLow);
         ReleaseTestSupport.roundTrip(r.engine, "the recycled record restores (5.1 c holds)");
     }
 }

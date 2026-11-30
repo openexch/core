@@ -542,8 +542,9 @@ public class WireRoundTripTest {
         o.holdAmount = -1; o.clientOrderIdHigh = -1; o.clientOrderIdLow = -1; o.createdAtMs = -1; o.currentLegId = -1;
         o.marketId = -1;
         o.timeInForce = 1;
+        o.cumQuoteQty = -1; o.pendingClientOrderIdHigh = -1; o.pendingClientOrderIdLow = -1;
         p.onOrderEvent(-1L, -1L, o, com.openexchange.core.domain.EventKind.ACK_NEW,
-                com.openexchange.core.domain.CoreRejectReason.NONE, -1L, -1L, -1L, -1L, -1L);
+                com.openexchange.core.domain.CoreRejectReason.NONE, -1L, -1L, -1L, -1L, -1L, 255, 2);
         return egress.last();
     }
 
@@ -558,7 +559,7 @@ public class WireRoundTripTest {
                 .expectedJournalSeq(3).seenJournalSeq(4).bridgeIdentity(5);
         final var fh = new com.openexchange.core.infrastructure.generated.FeedHaltDecoder().wrapAndApplyHeader(b, 0, hd);
         assertEquals(66, hd.templateId());
-        assertEquals(10, hd.version());
+        assertEquals(11, hd.version());
         assertEquals(List.of(1L, 2L, 3L, 4L, 5L), List.of(fh.correlationId(), fh.meEpochSeen(), fh.expectedJournalSeq(),
                 fh.seenJournalSeq(), fh.bridgeIdentity()));
         assertEquals(com.openexchange.core.infrastructure.generated.FeedHaltReason.SETTLE_REFUSED, fh.reason());
@@ -648,17 +649,17 @@ public class WireRoundTripTest {
         assertEquals(64, i);
 
         final var ob = new com.openexchange.core.infrastructure.generated.OrderEventBatchEncoder().wrapAndApplyHeader(b, 0, he);
-        final var og = ob.eventsCount(48);
-        for (int k = 0; k < 48; k++) {
+        final var og = ob.eventsCount(42);
+        for (int k = 0; k < 42; k++) {
             og.next().orderId(k).meReason((short) (k == 0 ? 255 : k));
         }
-        assertEquals(8028, MessageHeaderEncoder.ENCODED_LENGTH + ob.encodedLength());
+        assertEquals(8076, MessageHeaderEncoder.ENCODED_LENGTH + ob.encodedLength());
         i = 0;
         for (final var e : new com.openexchange.core.infrastructure.generated.OrderEventBatchDecoder().wrapAndApplyHeader(b, 0, hd).events()) {
             assertEquals(i == 0 ? 255 : i, e.meReason());
             i++;
         }
-        assertEquals(48, i);
+        assertEquals(42, i);
 
         final var db = new com.openexchange.core.infrastructure.generated.MeDispatchBatchEncoder().wrapAndApplyHeader(b, 0, he);
         final var dg = db.dispatchesCount(64);
@@ -871,6 +872,134 @@ public class WireRoundTripTest {
         assertEquals(com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO, md.releaseScope());
     }
 
+    /** Fill the publisher's reused encode buffer with 0xFF, so a field the encoder skips reads as 0xFF bytes. */
+    private static void fillScratch(final CoreEventPublisher p) {
+        try {
+            final java.lang.reflect.Field f = CoreEventPublisher.class.getDeclaredField("buffer");
+            f.setAccessible(true);
+            final MutableDirectBuffer b = (MutableDirectBuffer) f.get(p);
+            b.setMemory(0, b.capacity(), (byte) 0xFF);
+        } catch (final ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** A live order record with every value distinct from 0 and from 0xFF bytes. */
+    private static com.openexchange.core.application.engine.order.CoreOrder liveOrder() {
+        final com.openexchange.core.application.engine.order.CoreOrder o = new com.openexchange.core.application.engine.order.CoreOrder();
+        o.clear();
+        o.orderId = 11; o.userId = 12; o.marketId = 1; o.price = 13; o.quantity = 14; o.filledQty = 3; o.remainingQty = 11;
+        o.cumQuoteQty = 39; o.holdAssetId = 0; o.holdAmount = 15; o.clientOrderIdHigh = 16; o.clientOrderIdLow = 17;
+        o.createdAtMs = 18; o.updatedAtMs = 19;
+        return o;
+    }
+
+    /**
+     * Every v11 field is written at every encoder site of the templates that grow (100, 102 and the ring record that 103
+     * and 115 carry byte for byte, 106 root and entry): over a buffer pre-filled with 0xFF each one reads the value it
+     * was given (the live record's quantities, the event's liquidity, the order's cumQuoteQty and the other side of its
+     * replace, the request's correlationId), never a leftover byte and never a constant.
+     */
+    @Test
+    public void everyV11FieldIsWrittenOverADirtyBuffer() {
+        final RawEgress egress = new RawEgress();
+        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
+        final com.openexchange.core.application.engine.order.CoreOrder o = liveOrder();
+        o.pendingClientOrderIdHigh = 40; o.pendingClientOrderIdLow = 41;
+
+        // 100 OrderAck
+        fillScratch(p);
+        p.onOrderAck(1L, 2L, 3L, 11L, 12L, 1, com.openexchange.core.domain.OrderStatus.NEW, false, 0, 15L, 20L, 21L, 3L, 11L, 39L);
+        UnsafeBuffer f = egress.last();
+        assertEquals(98, headerOf(f).blockLength());
+        final var ack = new com.openexchange.core.infrastructure.generated.OrderAckDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
+        assertEquals("OrderAck.filledQty", 3L, ack.filledQty());
+        assertEquals("OrderAck.remainingQty", 11L, ack.remainingQty());
+        assertEquals("OrderAck.cumQuoteQty", 39L, ack.cumQuoteQty());
+        assertEquals(21L, ack.eventSeq());
+        // the record is gone: 0, over the same dirty buffer
+        fillScratch(p);
+        p.onOrderAck(1L, 2L, 3L, 11L, 12L, 1, com.openexchange.core.domain.OrderStatus.NEW, true, 0, 0L, 20L, 0L, 0L, 0L, 0L);
+        f = egress.last();
+        final var gone = new com.openexchange.core.infrastructure.generated.OrderAckDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
+        assertEquals(List.of(0L, 0L, 0L), List.of(gone.filledQty(), gone.remainingQty(), gone.cumQuoteQty()));
+
+        // 102 OrderEvent (and so the 103 batch entry, a copy of this body), each liquidity
+        for (final int liq : new int[] {0, 1, 2}) {
+            fillScratch(p);
+            p.onOrderEvent(5L, 6L, o, com.openexchange.core.domain.EventKind.FILL, com.openexchange.core.domain.CoreRejectReason.NONE,
+                    13L, 3L, 9L, 15L, 19L, 255, liq);
+            f = egress.last();
+            assertEquals(192, headerOf(f).blockLength());
+            final var ev = new com.openexchange.core.infrastructure.generated.OrderEventDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
+            assertEquals("OrderEvent.liquidity raw", liq, ev.liquidityRaw());
+            assertEquals("OrderEvent.cumQuoteQty", 39L, ev.cumQuoteQty());
+            assertEquals("OrderEvent.replaceClientOrderIdHigh", 40L, ev.replaceClientOrderIdHigh());
+            assertEquals("OrderEvent.replaceClientOrderIdLow", 41L, ev.replaceClientOrderIdLow());
+            assertEquals(16L, ev.clientOrderIdHigh());
+            assertEquals(17L, ev.clientOrderIdLow());
+            assertEquals(255, ev.meReason());
+        }
+        // the legacy overloads carry no liquidity: the publisher refuses them rather than write a made-up one
+        try {
+            p.onOrderEvent(5L, 6L, o, com.openexchange.core.domain.EventKind.ACK_NEW,
+                    com.openexchange.core.domain.CoreRejectReason.NONE, 0L, 0L, 0L, 15L, 19L);
+            org.junit.Assert.fail("the 10-argument OrderEvent was published");
+        } catch (final UnsupportedOperationException expected) {
+            // refused
+        }
+        try {
+            p.onOrderAck(1L, 2L, 3L, 11L, 12L, 1, com.openexchange.core.domain.OrderStatus.NEW, false, 0, 15L, 20L, 21L);
+            org.junit.Assert.fail("the 12-argument OrderAck was published");
+        } catch (final UnsupportedOperationException expected) {
+            // refused
+        }
+
+        // the ring record (what 115 copies, and what the image carries): encoded over a dirty slot
+        final com.openexchange.core.application.engine.order.OrderEventRing ring =
+                new com.openexchange.core.application.engine.order.OrderEventRing(1);
+        final UnsafeBuffer dirty = new UnsafeBuffer(new byte[com.openexchange.core.application.engine.order.OrderEventRing.RECORD_BYTES]);
+        dirty.setMemory(0, dirty.capacity(), (byte) 0xFF);
+        ring.restoreRecord(1L, dirty, 0);
+        ring.append(2L, 6L, o, com.openexchange.core.domain.EventKind.ACK_NEW, com.openexchange.core.domain.CoreRejectReason.NONE,
+                13L, 3L, 9L, 15L, 19L, 255, 1);
+        final UnsafeBuffer rec = new UnsafeBuffer(new byte[com.openexchange.core.application.engine.order.OrderEventRing.RECORD_BYTES]);
+        ring.copyRecord(2L, rec, 0);
+        final var re = new com.openexchange.core.infrastructure.generated.OrderEventDecoder().wrap(rec, 0, 192,
+                MessageHeaderDecoder.SCHEMA_VERSION);
+        assertEquals("ring liquidity raw", 1, re.liquidityRaw());
+        assertEquals("ring cumQuoteQty", 39L, re.cumQuoteQty());
+        assertEquals("ring replaceClientOrderIdHigh", 40L, re.replaceClientOrderIdHigh());
+        assertEquals("ring replaceClientOrderIdLow", 41L, re.replaceClientOrderIdLow());
+        assertEquals(2L, re.eventSeq());
+
+        // 106 OrderSnapshotBatch: root correlationId and entry cumQuoteQty
+        fillScratch(p);
+        p.onOrderSnapshotBatch(77L, new com.openexchange.core.domain.CoreOrderView[] {o}, 1);
+        f = egress.last();
+        assertEquals(8, headerOf(f).blockLength());
+        final var sb = new com.openexchange.core.infrastructure.generated.OrderSnapshotBatchDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
+        assertEquals("OrderSnapshotBatch.correlationId", 77L, sb.correlationId());
+        final var entries = sb.orders();
+        assertEquals(168, com.openexchange.core.infrastructure.generated.OrderSnapshotBatchDecoder.OrdersDecoder.sbeBlockLength());
+        assertEquals(1, entries.count());
+        entries.next();
+        assertEquals("OrderSnapshotBatch entry cumQuoteQty", 39L, entries.cumQuoteQty());
+        assertEquals(11L, entries.orderId());
+    }
+
+    /** The AmendOrder frame the frame helpers write carries the v11 fields explicitly: 0/0 keeps the clientOrderId. */
+    @Test
+    public void theFrameHelpersAmendOrderCarriesTheV11Fields() {
+        final byte[] frame = new com.openexchange.core.feedharness.CoreFrames().amend(1L, 2L, 3L, 4L, 5L, 6L, 7L);
+        final UnsafeBuffer f = new UnsafeBuffer(frame);
+        assertEquals(72, headerOf(f).blockLength());
+        final var a = new com.openexchange.core.infrastructure.generated.AmendOrderDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
+        assertEquals(0L, a.newClientOrderIdHigh());
+        assertEquals(0L, a.newClientOrderIdLow());
+        assertEquals(7L, a.newQuantity());
+    }
+
     private static final class OrderEventDecoderView {
         private final com.openexchange.core.infrastructure.generated.OrderEventDecoder d;
 
@@ -929,7 +1058,7 @@ public class WireRoundTripTest {
     /** The compiled market and asset tables as a behaviour-1 CoreConfig (what the cross-check accepts). */
     private static int coreConfig(final UnsafeBuffer b, final MessageHeaderEncoder he, final long genesisId) {
         final var e = new com.openexchange.core.infrastructure.generated.CoreConfigEncoder().wrapAndApplyHeader(b, 0, he)
-                .correlationId(1).configVersion(1).behaviorVersion(1).genesisId(genesisId).maxWireVersion(10);
+                .correlationId(1).configVersion(1).behaviorVersion(1).genesisId(genesisId).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
         final var m = e.marketsCount(com.openexchange.core.domain.Market.ALL.length);
         for (final com.openexchange.core.domain.Market d : com.openexchange.core.domain.Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id()).quoteAssetId(d.quoteAsset().id())

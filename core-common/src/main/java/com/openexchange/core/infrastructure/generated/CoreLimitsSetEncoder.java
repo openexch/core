@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * ADMIN: the core limits record, replicated and snapshotted, monotonic configVersion (equal version and equal values = DUPLICATE, a version at or below the recorded one = STALE). requestTtlMs: how long a requestId decision is remembered; applies to entries recorded after this record. requestPerUserCap: remembered requests per user above which CreateOrder and AmendOrder are TOO_MANY_PENDING_REQUESTS; applies at once and evicts nothing. orderEventRingCapacity: events kept for RequestOrderEvents; a smaller ring keeps the newest events at the apply, 0 switches replay off. requestTtlMs below 1, requestPerUserCap below 1, a negative orderEventRingCapacity, or one above 12859183 (the most one snapshot section's 32-bit length field can describe; this bounds that field only and does not mean an image holding that many events can be written) is REJECTED reason INVALID. Genesis record: version 0, 900000 ms, 256, 65536. Reply ORIGIN AdminAck{refTemplateId 77} and BROADCAST ConfigApplied{LIMITS, marketId 0}.
+ * ADMIN: the core limits record, replicated and snapshotted, monotonic configVersion (equal version and equal values = DUPLICATE, a version at or below the recorded one = STALE). requestTtlMs: how long a requestId decision is remembered; applies to entries recorded after this record. requestPerUserCap: remembered requests per user above which CreateOrder and AmendOrder are TOO_MANY_PENDING_REQUESTS; applies at once and evicts nothing. orderEventRingCapacity: events kept for RequestOrderEvents; a smaller ring keeps the newest events at the apply, 0 switches replay off. requestTtlMs below 1, requestPerUserCap below 1, a negative orderEventRingCapacity, or one above 11184810 (the most one snapshot section's 32-bit length field can describe; this bounds that field only and does not mean an image holding that many events can be written) is REJECTED reason INVALID. Genesis record: version 0, 900000 ms, 256, 65536. Reply ORIGIN AdminAck{refTemplateId 77} and BROADCAST ConfigApplied{LIMITS, marketId 0}.
  */
 @SuppressWarnings("all")
 public final class CoreLimitsSetEncoder
@@ -13,8 +13,8 @@ public final class CoreLimitsSetEncoder
     public static final int BLOCK_LENGTH = 28;
     public static final int TEMPLATE_ID = 77;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 10;
-    public static final String SEMANTIC_VERSION = "0.10";
+    public static final int SCHEMA_VERSION = 11;
+    public static final String SEMANTIC_VERSION = "0.11";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final CoreLimitsSetEncoder parentMessage = this;

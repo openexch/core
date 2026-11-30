@@ -19,6 +19,10 @@ import static com.openexchange.core.cluster.RetentionStory.ORDER_FRAME;
 import static com.openexchange.core.cluster.RetentionStory.SEG;
 import static com.openexchange.core.cluster.RetentionStory.money;
 import static com.openexchange.core.cluster.RetentionStory.order;
+import static com.openexchange.core.cluster.RetentionStory.orderBaseAtOrBelow;
+import static com.openexchange.core.cluster.RetentionStory.orderEnd;
+import static com.openexchange.core.cluster.RetentionStory.orderSeqAt;
+import static com.openexchange.core.cluster.RetentionStory.orderStart;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -56,7 +60,7 @@ public class JournalRetentionClusterTest {
                 s.pump(List.of(reader), List.of(pusher), 1_000, () -> reader.applied == head
                         && s.rig.members.stream().allMatch(m -> {
                             final Rec rec = s.active(m, order());
-                            return rec.end() == head * ORDER_FRAME && rec.start() == expectedStart(rec.end(), SEG);
+                            return rec.end() == orderEnd(head) && rec.start() == expectedStart(rec.end(), SEG);
                         }), 120_000, () -> "round " + r + ": the order journal start position did not reach two"
                         + " segments below the head " + head + " on every member (reader at " + reader.applied
                         + "): " + s.describe(order()));
@@ -95,9 +99,9 @@ public class JournalRetentionClusterTest {
                 do {
                     held = s.held(m, order());
                 } while (held == null);
-                assertEquals(rec.start() / ORDER_FRAME + 1, (long) held.firstKey());
+                assertEquals(orderSeqAt(rec.start()), (long) held.firstKey());
                 assertEquals(head, (long) held.lastKey());
-                assertEquals(head - rec.start() / ORDER_FRAME, held.size());
+                assertEquals(head - orderSeqAt(rec.start()) + 1, held.size());
             }
             System.out.println("GREEN T1 order journal retention: head " + head + ", starts " + s.describe(order()));
         }
@@ -218,8 +222,9 @@ public class JournalRetentionClusterTest {
                 assertEquals(0, s.tool(m, "release", "--genesis-id", String.valueOf(RetentionStory.GENESIS), "--journal",
                         "order", "--reader", "audit", "--up-to-journal-seq", "3000", "--reason", "audit retired"));
             }
-            // the greatest base whose first record is at most 3001: base 11 (journalSeq 2817)
-            final long released = 11L * SEG;
+            // the greatest base whose first record is at most 3001: base 13 (journalSeq 2952)
+            final long released = orderBaseAtOrBelow(3_001, SEG);
+            assertEquals(13L * SEG, released);
             s.pump(List.of(live), List.of(pusher), 1_000, () -> s.rig.members.stream().allMatch(
                     m -> s.active(m, order()).start() == released), 60_000,
                     () -> "the start after the release: " + s.describe(order()));
@@ -243,9 +248,11 @@ public class JournalRetentionClusterTest {
                 assertEquals(JournalReaders.NO_RELEASE, file.releasedUpToJournalSeq);
                 assertEquals("", file.releaseReason);
             }
-            // base 13 starts at journalSeq 3329 <= 3501
+            // base 15 starts at journalSeq 3406 <= 3501
+            final long cleared = orderBaseAtOrBelow(3_501, SEG);
+            assertEquals(15L * SEG, cleared);
             s.pump(List.of(live), List.of(pusher), 1_000, () -> s.rig.members.stream().allMatch(
-                    m -> s.active(m, order()).start() == 13L * SEG && s.metric(m, order(), "safe_seq") == 3_500),
+                    m -> s.active(m, order()).start() == cleared && s.metric(m, order(), "safe_seq") == 3_500),
                     60_000, () -> "the start after the late set: " + s.describe(order()));
             System.out.println("GREEN T13 dead reader: held at 0, released to 3000, cleared by a set at 3500: "
                     + s.describe(order()));
@@ -262,7 +269,7 @@ public class JournalRetentionClusterTest {
                 "journal.retention.poll.ms", "1000").boot(300)) {
             s.orders(2_600);
             final long head = s.orderHead();
-            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).end() == head * ORDER_FRAME),
+            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).end() == orderEnd(head)),
                     60_000, () -> "every member records " + head);
             // a reader of member f that started at the recording's start and does not poll
             final String channel = "aeron:ipc?term-length=64k";
@@ -271,7 +278,7 @@ public class JournalRetentionClusterTest {
                     channel, 4_911);
             s.rig.await(() -> slow.imageCount() > 0, 10_000, "the slow replay connects");
             s.setAll(order(), "oe-projector", head);
-            final long expected = expectedStart(head * ORDER_FRAME, SEG);
+            final long expected = expectedStart(orderEnd(head), SEG);
             s.rig.await(() -> s.active(s.leader, order()).start() == expected
                     && s.active(s.g, order()).start() == expected
                     && s.status(s.f, order()).purgeFailuresTotal >= 2, 60_000,
@@ -300,7 +307,7 @@ public class JournalRetentionClusterTest {
         final long[] position = {-1};
         new com.openexchange.cluster.shadow.ShadowReplay(s.rig.aeron(m), s.rig.archive(m),
                 org.agrona.concurrent.SystemNanoClock.INSTANCE).readRange(s.active(m, order()).id(),
-                (seq - 1) * ORDER_FRAME, ORDER_FRAME, (buffer, offset, length, h) -> {
+                orderStart(seq), ORDER_FRAME, (buffer, offset, length, h) -> {
                     assertEquals(seq, buffer.getLong(offset + 8, java.nio.ByteOrder.LITTLE_ENDIAN));
                     position[0] = buffer.getLong(offset + 24, java.nio.ByteOrder.LITTLE_ENDIAN);
                 }, System.nanoTime() + 10_000_000_000L);
@@ -318,7 +325,7 @@ public class JournalRetentionClusterTest {
                 "journal.retention.poll.ms", "1000", "retention.offbox", "required").boot(300)) {
             s.orders(2_600);
             final long head = s.orderHead();
-            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).end() == head * ORDER_FRAME),
+            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).end() == orderEnd(head)),
                     60_000, () -> "every member records " + head);
             s.setAll(order(), "oe-projector", head);
             // no watermark: a hold, named on /health, although the reader is at the head
@@ -331,21 +338,23 @@ public class JournalRetentionClusterTest {
                 assertTrue(ServiceProbe.probeDetail(m.service),
                         ServiceProbe.probeDetail(m.service).contains("journal retention order OFFBOX_HOLD"));
             }
-            // the off-box copy ends with the entry that produced journalSeq 1300: base 5 (journalSeq 1281) is the
-            // greatest base whose first record is off-box
+            // the off-box copy ends with the entry that produced journalSeq 1300: base 5 (journalSeq 1136) is the
+            // greatest base whose first record is off-box (base 6 starts at journalSeq 1363)
+            final long bound = orderBaseAtOrBelow(1_300, SEG);
+            assertEquals(5L * SEG, bound);
             final long x = logPositionOf(s, s.f, 1_300);
             assertTrue("the record carries a log position: " + x, x > 0);
             for (final ShadowClusterRig.Member m : s.rig.members) {
                 OffBoxTool.set(m.clusterDir(), RetentionStory.GENESIS, x);
             }
-            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).start() == 5L * SEG), 60_000,
+            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).start() == bound), 60_000,
                     () -> "the start at the off-box bound: " + s.describe(order()));
             s.rig.pumpMs(2_500); // two more passes: nothing above the watermark goes
             for (final ShadowClusterRig.Member m : s.rig.members) {
                 final Rec rec = s.active(m, order());
-                if (rec.start() > 5L * SEG) {
+                if (rec.start() > bound) {
                     throw new AssertionError("purged past the off-box position: member " + m.id + " start "
-                            + rec.start() + ", the watermark allows " + 5L * SEG);
+                            + rec.start() + ", the watermark allows " + bound);
                 }
                 assertEquals(JournalRetention.State.VALID.code(), s.metric(m, order(), "state"));
             }
@@ -354,10 +363,10 @@ public class JournalRetentionClusterTest {
             for (final ShadowClusterRig.Member m : s.rig.members) {
                 OffBoxTool.set(m.clusterDir(), RetentionStory.GENESIS, y);
             }
-            final long expected = expectedStart(head * ORDER_FRAME, SEG);
+            final long expected = expectedStart(orderEnd(head), SEG);
             s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).start() == expected), 60_000,
                     () -> "the start after the watermark reached the head: " + s.describe(order()));
-            System.out.println("GREEN T9 off-box required: held at 0, then " + 5L * SEG + " at watermark " + x
+            System.out.println("GREEN T9 off-box required: held at 0, then " + bound + " at watermark " + x
                     + ", then " + expected + " at " + y);
         }
     }

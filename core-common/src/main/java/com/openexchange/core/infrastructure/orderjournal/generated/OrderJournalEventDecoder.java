@@ -5,16 +5,16 @@ import org.agrona.DirectBuffer;
 
 
 /**
- * One order event. liquidity: 0 NONE, 1 TAKER, 2 MAKER (set on a FILL with tradeId above 0; TAKER when orderId is the trade's takerOmsOrderId, MAKER when it is the makerOmsOrderId). meEpoch, meJournalSeq, meLogPosition (the ME record's egressSeq) and meTimestampMs name the ME record whose apply emitted the event and are 0 when the event is not ME-caused.
+ * One order event. liquidity: 0 NONE, 1 TAKER, 2 MAKER (set on a FILL with tradeId above 0; TAKER when orderId is the trade's takerOmsOrderId, MAKER when it is the makerOmsOrderId). meEpoch, meJournalSeq, meLogPosition (the ME record's egressSeq) and meTimestampMs name the ME record whose apply emitted the event and are 0 when the event is not ME-caused. v2: cumQuoteQty and replaceClientOrderId are the money-schema OrderEvent fields of the same names; they are written explicitly after the body copy, which stays bytes 16..166.
  */
 @SuppressWarnings("all")
 public final class OrderJournalEventDecoder
 {
-    public static final int BLOCK_LENGTH = 208;
+    public static final int BLOCK_LENGTH = 232;
     public static final int TEMPLATE_ID = 1;
     public static final int SCHEMA_ID = 5;
-    public static final int SCHEMA_VERSION = 1;
-    public static final String SEMANTIC_VERSION = "0.1";
+    public static final int SCHEMA_VERSION = 2;
+    public static final String SEMANTIC_VERSION = "0.2";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final OrderJournalEventDecoder parentMessage = this;
@@ -1866,6 +1866,174 @@ public final class OrderJournalEventDecoder
     }
 
 
+    public static int cumQuoteQtyId()
+    {
+        return 35;
+    }
+
+    public static int cumQuoteQtySinceVersion()
+    {
+        return 2;
+    }
+
+    public static int cumQuoteQtyEncodingOffset()
+    {
+        return 208;
+    }
+
+    public static int cumQuoteQtyEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String cumQuoteQtyMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long cumQuoteQtyNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long cumQuoteQtyMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long cumQuoteQtyMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long cumQuoteQty()
+    {
+        if (parentMessage.actingVersion < 2)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 208, BYTE_ORDER);
+    }
+
+
+    public static int replaceClientOrderIdHighId()
+    {
+        return 36;
+    }
+
+    public static int replaceClientOrderIdHighSinceVersion()
+    {
+        return 2;
+    }
+
+    public static int replaceClientOrderIdHighEncodingOffset()
+    {
+        return 216;
+    }
+
+    public static int replaceClientOrderIdHighEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String replaceClientOrderIdHighMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long replaceClientOrderIdHighNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long replaceClientOrderIdHighMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long replaceClientOrderIdHighMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long replaceClientOrderIdHigh()
+    {
+        if (parentMessage.actingVersion < 2)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 216, BYTE_ORDER);
+    }
+
+
+    public static int replaceClientOrderIdLowId()
+    {
+        return 37;
+    }
+
+    public static int replaceClientOrderIdLowSinceVersion()
+    {
+        return 2;
+    }
+
+    public static int replaceClientOrderIdLowEncodingOffset()
+    {
+        return 224;
+    }
+
+    public static int replaceClientOrderIdLowEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String replaceClientOrderIdLowMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long replaceClientOrderIdLowNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long replaceClientOrderIdLowMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long replaceClientOrderIdLowMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long replaceClientOrderIdLow()
+    {
+        if (parentMessage.actingVersion < 2)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 224, BYTE_ORDER);
+    }
+
+
     public String toString()
     {
         if (null == buffer)
@@ -2008,6 +2176,15 @@ public final class OrderJournalEventDecoder
         builder.append('|');
         builder.append("meTimestampMs=");
         builder.append(this.meTimestampMs());
+        builder.append('|');
+        builder.append("cumQuoteQty=");
+        builder.append(this.cumQuoteQty());
+        builder.append('|');
+        builder.append("replaceClientOrderIdHigh=");
+        builder.append(this.replaceClientOrderIdHigh());
+        builder.append('|');
+        builder.append("replaceClientOrderIdLow=");
+        builder.append(this.replaceClientOrderIdLow());
 
         limit(originalLimit);
 

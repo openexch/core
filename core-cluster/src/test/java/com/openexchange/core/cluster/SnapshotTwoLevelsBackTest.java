@@ -13,11 +13,12 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * S4 T6 (core, embedded, in-process rig): R-B4 step 1 is the rule. The cluster runs g1.1 and snapshots there, then
- * rolls to g1.2 without a snapshot. A member restarted on g1.3 meets its newest snapshot, stamped g1.1, two levels
+ * S4 T6 (core, embedded, in-process rig; G is this build's generation): R-B4 step 1 is the rule. The cluster runs
+ * gG.1 and snapshots there, then
+ * rolls to gG.2 without a snapshot. A member restarted on gG.3 meets its newest snapshot, stamped gG.1, two levels
  * back: its validator refuses (the node's refusal is the exit 78 of {@code fatalOnRefusal}; in-process it is recorded)
- * and it never becomes ready. Put back on g1.2 it starts; the wrong build again is refused again; after a snapshot at
- * g1.2 the roll to g1.3 succeeds and the member rejoins (C4, C5).
+ * and it never becomes ready. Put back on gG.2 it starts; the wrong build again is refused again; after a snapshot at
+ * gG.2 the roll to gG.3 succeeds and the member rejoins (C4, C5).
  */
 public class SnapshotTwoLevelsBackTest {
 
@@ -32,10 +33,10 @@ public class SnapshotTwoLevelsBackTest {
             ShadowClusterRig.Member leader = rig.awaitLeader(null);
             rig.adopt(rig.connect(SessionClass.ADMIN, leader));
             rig.connect(SessionClass.TOOL, leader).deposits(30);
-            rig.snapshotAll(); // stamped g1.1
+            rig.snapshotAll(); // stamped gG.1
             rig.forgetAll();
 
-            // roll everything to g1.2, followers first, leader last, no snapshot
+            // roll everything to gG.2, followers first, leader last, no snapshot
             final List<ShadowClusterRig.Member> order = new ArrayList<>();
             for (final ShadowClusterRig.Member m : rig.members) {
                 if (m != leader) {
@@ -62,7 +63,7 @@ public class SnapshotTwoLevelsBackTest {
             assertEquals("only the member on the wrong build refused: " + levels.refusals, 2,
                     levels.refusals.size());
 
-            // the rule: a snapshot at N-1 (g1.2), then the roll to N succeeds
+            // the rule: a snapshot at N-1 (gG.2), then the roll to N succeeds
             rig.snapshotAll();
             levels.reboot(x, 3);
             levels.awaitCompat(x, 3);
@@ -72,8 +73,9 @@ public class SnapshotTwoLevelsBackTest {
             rig.await(() -> x.service.engine().getEventSeq() == head, 60_000, () -> "member " + x.id + " rejoins");
             assertEquals("no refusal after the snapshot at N-1: " + levels.refusals, 2, levels.refusals.size());
             assertEquals(0, tool.in.rejects);
-            System.out.println("GREEN snapshot two levels back: refused twice on g1.3, recovered on g1.2, rolled to"
-                    + " g1.3 after a g1.2 snapshot");
+            System.out.println("GREEN snapshot two levels back: refused twice on " + MemberLevels.name(3)
+                    + ", recovered on " + MemberLevels.name(2) + ", rolled to " + MemberLevels.name(3) + " after a "
+                    + MemberLevels.name(2) + " snapshot");
         }
     }
 
@@ -88,8 +90,10 @@ public class SnapshotTwoLevelsBackTest {
             System.out.println("[two-levels-back] round " + round + ": the launch failed: " + launchFailed);
         }
         rig.await(() -> levels.refusals.size() > before, 60_000,
-                () -> "member " + x.id + " on g1.3 must refuse its g1.1 snapshot (round " + round + ")");
-        assertEquals("member " + x.id + ": g1.3 refused g1.1", levels.refusals.get(before));
+                () -> "member " + x.id + " on " + MemberLevels.name(3) + " must refuse its " + MemberLevels.name(1)
+                        + " snapshot (round " + round + ")");
+        assertEquals("member " + x.id + ": " + MemberLevels.name(3) + " refused " + MemberLevels.name(1),
+                levels.refusals.get(before));
         rig.pumpMs(2_000);
         assertFalse("a refused member never reads ready", x.service != null && ServiceProbe.ready(x.service));
         assertTrue(x.halts.toString(), x.halts.isEmpty());

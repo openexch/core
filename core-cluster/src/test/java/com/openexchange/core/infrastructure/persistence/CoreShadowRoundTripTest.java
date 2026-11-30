@@ -226,7 +226,7 @@ public class CoreShadowRoundTripTest {
         assertEquals(ve.header().journalEnabledFlag(), scratch.engine().isMoneyJournalEnabled());
         assertEquals(ve.header().journalSeq(), scratch.engine().getJournalSeq());
         assertTrue(ShadowIdentity.matches(ve.header(), CoreShadowRig.identityOf(scratch)));
-        assertEquals("the v7 layout (the ceiling in section 8)", 7, ve.header().payloadLayoutHint());
+        assertEquals("the v8 layout", 8, ve.header().payloadLayoutHint());
         final Outcome o = host(fixture.aeron(), fixture.archive(), verdicts, ve, Host.PRODUCTION,
                 CoreShadowRig::identityOf);
         assertSameEndState(o, "the genuine shadow");

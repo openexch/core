@@ -23,7 +23,12 @@ public enum OrderFaultKind {
     /** v7: INVALID 8 on a pending command; {@code amount} = the command's idLow. */
     ME_INVALID(7),
     /** v7: AMEND REJECTED reason 16; {@code amount} = the core's expectedOldRemaining at mint. */
-    ME_AMEND_MISMATCH(8);
+    ME_AMEND_MISMATCH(8),
+    /**
+     * v11: the order's {@code cumQuoteQty} would reach or pass {@link Long#MAX_VALUE}; it saturates there (unknown from
+     * then on). {@code amount} = the fill's quote term not counted. Money is unaffected.
+     */
+    CUM_QUOTE_OVERFLOW(9);
 
     private final int code;
 

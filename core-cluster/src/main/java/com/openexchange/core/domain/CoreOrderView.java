@@ -25,6 +25,21 @@ public interface CoreOrderView {
     long clientOrderIdLow();
     long createdAtMs();
     long updatedAtMs();
+    /**
+     * Money schema 11: the sum over this order's fills of price x filled quantity, each term
+     * {@code FixedPoint.multiply(price, fillQty)} truncated to 10^-8 as the ledger computes it. Not the quote the ledger
+     * moved: on an OVERFILL fault the ledger moves more than the filled quantity's term. {@link Long#MAX_VALUE} once
+     * saturated (an OrderFault CUM_QUOTE_OVERFLOW said so): unknown from then on.
+     */
+    long cumQuoteQty();
+    /**
+     * Money schema 11: the clientOrderId on the other side of a replace that names a new one, 0/0 when none. While the
+     * replace window is open (and on the terminal event of an order that dies inside it) it is the id the order would
+     * take; on the REPLACED event that resolves it, the id the order had before; on the REPLACED event that aborts it,
+     * the id that was refused. 0/0 on every other event.
+     */
+    long replaceClientOrderIdHigh();
+    long replaceClientOrderIdLow();
 
     // ---- (OrderSnapshotBatch fields) ----
     long budget();

@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * ORIGIN reply chunk to RequestOrderEvents (cap 44 per frame), ascending eventSeq with no gap inside one reply. Each entry is the OrderEvent (102) block, byte for byte as it was broadcast. Own template so that a session that also receives the live OrderEventBatch can tell a replay from live.
+ * ORIGIN reply chunk to RequestOrderEvents (cap 42 per frame), ascending eventSeq with no gap inside one reply. Each entry is the OrderEvent (102) block, byte for byte as it was broadcast. Own template so that a session that also receives the live OrderEventBatch can tell a replay from live.
  */
 @SuppressWarnings("all")
 public final class OrderEventsPageEncoder
@@ -13,8 +13,8 @@ public final class OrderEventsPageEncoder
     public static final int BLOCK_LENGTH = 8;
     public static final int TEMPLATE_ID = 115;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 10;
-    public static final String SEMANTIC_VERSION = "0.10";
+    public static final int SCHEMA_VERSION = 11;
+    public static final String SEMANTIC_VERSION = "0.11";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final OrderEventsPageEncoder parentMessage = this;
@@ -194,7 +194,7 @@ public final class OrderEventsPageEncoder
             final int limit = parentMessage.limit();
             initialLimit = limit;
             parentMessage.limit(limit + HEADER_SIZE);
-            buffer.putShort(limit + 0, (short)167, BYTE_ORDER);
+            buffer.putShort(limit + 0, (short)192, BYTE_ORDER);
             buffer.putShort(limit + 2, (short)count, BYTE_ORDER);
         }
 
@@ -237,7 +237,7 @@ public final class OrderEventsPageEncoder
 
         public static int sbeBlockLength()
         {
-            return 167;
+            return 192;
         }
 
         public static int eventSeqId()
@@ -1596,6 +1596,198 @@ public final class OrderEventsPageEncoder
         public EventsEncoder meReason(final short value)
         {
             buffer.putByte(offset + 166, (byte)value);
+            return this;
+        }
+
+
+        public static int liquidityId()
+        {
+            return 29;
+        }
+
+        public static int liquiditySinceVersion()
+        {
+            return 11;
+        }
+
+        public static int liquidityEncodingOffset()
+        {
+            return 167;
+        }
+
+        public static int liquidityEncodingLength()
+        {
+            return 1;
+        }
+
+        public static String liquidityMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public EventsEncoder liquidity(final Liquidity value)
+        {
+            buffer.putByte(offset + 167, (byte)value.value());
+            return this;
+        }
+
+        public static int cumQuoteQtyId()
+        {
+            return 30;
+        }
+
+        public static int cumQuoteQtySinceVersion()
+        {
+            return 11;
+        }
+
+        public static int cumQuoteQtyEncodingOffset()
+        {
+            return 168;
+        }
+
+        public static int cumQuoteQtyEncodingLength()
+        {
+            return 8;
+        }
+
+        public static String cumQuoteQtyMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public static long cumQuoteQtyNullValue()
+        {
+            return -9223372036854775808L;
+        }
+
+        public static long cumQuoteQtyMinValue()
+        {
+            return -9223372036854775807L;
+        }
+
+        public static long cumQuoteQtyMaxValue()
+        {
+            return 9223372036854775807L;
+        }
+
+        public EventsEncoder cumQuoteQty(final long value)
+        {
+            buffer.putLong(offset + 168, value, BYTE_ORDER);
+            return this;
+        }
+
+
+        public static int replaceClientOrderIdHighId()
+        {
+            return 31;
+        }
+
+        public static int replaceClientOrderIdHighSinceVersion()
+        {
+            return 11;
+        }
+
+        public static int replaceClientOrderIdHighEncodingOffset()
+        {
+            return 176;
+        }
+
+        public static int replaceClientOrderIdHighEncodingLength()
+        {
+            return 8;
+        }
+
+        public static String replaceClientOrderIdHighMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public static long replaceClientOrderIdHighNullValue()
+        {
+            return -9223372036854775808L;
+        }
+
+        public static long replaceClientOrderIdHighMinValue()
+        {
+            return -9223372036854775807L;
+        }
+
+        public static long replaceClientOrderIdHighMaxValue()
+        {
+            return 9223372036854775807L;
+        }
+
+        public EventsEncoder replaceClientOrderIdHigh(final long value)
+        {
+            buffer.putLong(offset + 176, value, BYTE_ORDER);
+            return this;
+        }
+
+
+        public static int replaceClientOrderIdLowId()
+        {
+            return 32;
+        }
+
+        public static int replaceClientOrderIdLowSinceVersion()
+        {
+            return 11;
+        }
+
+        public static int replaceClientOrderIdLowEncodingOffset()
+        {
+            return 184;
+        }
+
+        public static int replaceClientOrderIdLowEncodingLength()
+        {
+            return 8;
+        }
+
+        public static String replaceClientOrderIdLowMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public static long replaceClientOrderIdLowNullValue()
+        {
+            return -9223372036854775808L;
+        }
+
+        public static long replaceClientOrderIdLowMinValue()
+        {
+            return -9223372036854775807L;
+        }
+
+        public static long replaceClientOrderIdLowMaxValue()
+        {
+            return 9223372036854775807L;
+        }
+
+        public EventsEncoder replaceClientOrderIdLow(final long value)
+        {
+            buffer.putLong(offset + 184, value, BYTE_ORDER);
             return this;
         }
 

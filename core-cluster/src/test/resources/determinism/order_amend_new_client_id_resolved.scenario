@@ -1,0 +1,23 @@
+# Money schema 11: a replace that names a new clientOrderId and resolves. BUY 100 x 2 (cid 11) half-fills, then is
+# amended to 99 with cid 12: the DISPATCHED event carries replaceClientOrderId 0/12. While the window is open cid 12
+# is reserved (a create naming it is DUPLICATE_CLIENT_ORDER_ID) but is no cancel handle (UNKNOWN_ORDER). The AMEND
+# outcome APPLIED resolves it: the REPLACED event carries cid 12 and replaceClientOrderId 0/11; the next fill on the
+# new leg carries 0/0. Cancel by cid 12 now names the order; cid 11 is free for a new order.
+CLOCK 1700000000000
+GATE market=0 open=1
+DEPOSIT u=1 asset=0 amt=500.0
+DEPOSIT u=2 asset=1 amt=3.0
+CREATE u=1 market=1 side=0 type=0 px=100.0 qty=2.0 rid=1 cid=11
+CREATE u=2 market=1 side=1 type=0 px=99.0 qty=3.0 rid=2
+MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101
+MEOUTCOME order=2 kind=0 attempt=0 result=0 leg=102
+METRADE id=1 market=1 taker=2 maker=1 px=100.0 qty=0.5 takerBuy=0
+AMEND u=1 order=1 px=99.0 rid=3 corr=1 cid=12
+CREATE u=1 market=1 side=0 type=0 px=90.0 qty=1.0 rid=4 cid=12 corr=2
+CANCEL u=1 cid=12 rid=5 corr=3
+MEOUTCOME order=1 kind=2 attempt=1 result=0 leg=103 old=101
+METRADE id=2 market=1 taker=2 maker=1 px=99.0 qty=0.5 takerBuy=0
+ORDERSNAP u=1 corr=4
+CANCEL u=1 cid=12 rid=6 corr=5
+METERMINAL order=1 leg=103 status=3
+CREATE u=1 market=1 side=0 type=0 px=90.0 qty=1.0 rid=7 cid=11 corr=6

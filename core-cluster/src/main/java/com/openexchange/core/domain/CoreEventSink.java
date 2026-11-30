@@ -162,6 +162,30 @@ public interface CoreEventSink {
     }
 
     /**
+     * Money schema 11: {@link #onOrderEvent} with the fill's liquidity ({@link OrderJournalSink#LIQUIDITY_NONE},
+     * {@code _TAKER} or {@code _MAKER}: the order journal's codes and the same value). The engine calls this one; the
+     * publisher overrides it and writes the v11 fields.
+     */
+    default void onOrderEvent(long eventSeq, long logPosition, CoreOrderView order, EventKind kind, CoreRejectReason reason,
+                              long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs, int meReason,
+                              int liquidity) {
+        onOrderEvent(eventSeq, logPosition, order, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtMs,
+                meReason);
+    }
+
+    /**
+     * Money schema 11: {@link #onOrderAck} with the live record's cumulative quantities after the apply
+     * ({@code filledQty}, {@code remainingQty}, {@code cumQuoteQty}), all 0 when the record is gone. The engine calls
+     * this one; the publisher overrides it and writes the v11 fields.
+     */
+    default void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId, int marketId,
+                            OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtMs,
+                            long eventSeq, long filledQty, long remainingQty, long cumQuoteQty) {
+        onOrderAck(correlationId, requestIdHigh, requestIdLow, orderId, userId, marketId, status, duplicate, holdAssetId,
+                holdAmount, acceptedAtMs, eventSeq);
+    }
+
+    /**
      * Node-local observability (review 2 FIX-F): a feed latch was raised or replaced (5.2). Never wire bytes (production
      * alerting reads the OrderFault{FEED_HALT}); {@code rawTradeId} is the refused frame's own tradeId, diagnostic only.
      */

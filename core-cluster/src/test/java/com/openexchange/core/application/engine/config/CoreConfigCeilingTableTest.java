@@ -137,19 +137,19 @@ public final class CoreConfigCeilingTableTest {
 
     @Test
     public void aJarBelowTheRecordedCeilingStopsTheNodeAndNeverRejects() {
-        // this jar decodes money-schema 10 only (the production constant)
-        assertEquals(10, sm.supportedMaxWireVersion());
-        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 10)));
-        assertEquals(Decision.ACCEPT, decideAndApply(config(2, 1, 11)));
-        assertEquals("the raise is applied on every member: replicated state", 11L, sm.recordedMaxWireVersion());
+        // this jar decodes money-schema 11 at most (the production constant)
+        assertEquals(11, sm.supportedMaxWireVersion());
+        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 11)));
+        assertEquals(Decision.ACCEPT, decideAndApply(config(2, 1, 12)));
+        assertEquals("the raise is applied on every member: replicated state", 12L, sm.recordedMaxWireVersion());
         assertEquals("and this member stops itself, once",
-                List.of("recorded maxWireVersion=11 is above this jar's money-schema version 10"), stops);
+                List.of("recorded maxWireVersion=12 is above this jar's money-schema version 11"), stops);
         assertEquals(0L, sm.rejectCount());
     }
 
     @Test
     public void anAdoptAboveThisJarStopsTheNode() {
-        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 11)));
-        assertEquals(List.of("recorded maxWireVersion=11 is above this jar's money-schema version 10"), stops);
+        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 12)));
+        assertEquals(List.of("recorded maxWireVersion=12 is above this jar's money-schema version 11"), stops);
     }
 }

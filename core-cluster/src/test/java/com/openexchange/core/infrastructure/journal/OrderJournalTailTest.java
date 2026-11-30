@@ -24,7 +24,7 @@ import static org.junit.Assert.fail;
 /**
  * The order journal's tail reader against a real archive: the maximum journalSeq over the recordings of ONE genesis
  * (a previous genesis left in the same archive on stream 4102 is ignored, although it holds a higher sequence), read
- * through the one aligned 256-byte frame of the record; and the restore-side rule built on it, which refuses a SKIP
+ * through the one aligned 288-byte frame of the record; and the restore-side rule built on it, which refuses a SKIP
  * whose image eventSeq the new genesis's journal does not hold.
  */
 public class OrderJournalTailTest {
@@ -33,7 +33,7 @@ public class OrderJournalTailTest {
     private static final long TIMEOUT_NS = TimeUnit.SECONDS.toNanos(20);
     private static final int STREAM = InfrastructureConstants.ORDER_JOURNAL_STREAM_ID;
 
-    /** One full-size order journal message (the production layout: 216 bytes) with {@code seq} and {@code epoch}. */
+    /** One full-size order journal message (the production layout: 240 bytes) with {@code seq} and {@code epoch}. */
     static void write(final ExclusivePublication pub, final long seq, final long epoch) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[OrderJournal.MESSAGE_BYTES]);
         new OrderJournalEventEncoder().wrapAndApplyHeader(b, 0, new MessageHeaderEncoder()).journalSeq(seq).epoch(epoch)

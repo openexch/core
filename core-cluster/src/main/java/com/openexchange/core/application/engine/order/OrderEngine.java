@@ -517,7 +517,8 @@ public final class OrderEngine {
             dispatch(sink, o, DispatchKind.CREATE, 0L, c.price, createQuantity(o), budget);
         }
         sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, orderId, c.userId, c.marketId,
-                armed ? OrderStatus.PENDING_TRIGGER : OrderStatus.PENDING_NEW, false, holdAsset, holdAmount, now, eventSeq);
+                armed ? OrderStatus.PENDING_TRIGGER : OrderStatus.PENDING_NEW, false, holdAsset, holdAmount, now, eventSeq,
+                o.filledQty, o.remainingQty, o.cumQuoteQty);
         publishEvent(eventSeq, o, EventKind.ACCEPTED, CoreRejectReason.NONE, 0L, 0L, 0L, account.holdRemaining(orderId), now,
                 NOT_ME_SOURCED);
     }
@@ -543,7 +544,8 @@ public final class OrderEngine {
         final CoreOrder live = orders.get(seen.orderId);
         sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, seen.orderId, c.userId, c.marketId,
                 live == null ? OrderStatus.PENDING_NEW : statusOf(live), true,
-                live == null ? 0 : live.holdAssetId, live == null ? 0L : live.holdAmount, now, live == null ? 0L : live.eventSeq);
+                live == null ? 0 : live.holdAssetId, live == null ? 0L : live.holdAmount, now, live == null ? 0L : live.eventSeq,
+                filledOf(live), remainingOf(live), cumQuoteOf(live));
         return true;
     }
 
@@ -703,6 +705,19 @@ public final class OrderEngine {
         }
     }
 
+    /** OrderAck v11: the live record's quantities, 0 when the record is gone. */
+    private static long filledOf(final CoreOrder live) {
+        return live == null ? 0L : live.filledQty;
+    }
+
+    private static long remainingOf(final CoreOrder live) {
+        return live == null ? 0L : live.remainingQty;
+    }
+
+    private static long cumQuoteOf(final CoreOrder live) {
+        return live == null ? 0L : live.cumQuoteQty;
+    }
+
     private long holdRemaining(final CoreOrder o) {
         final Account a = ledger.account(o.userId);
         return a == null ? 0L : a.holdRemaining(o.orderId);
@@ -731,13 +746,16 @@ public final class OrderEngine {
                               final long lastPrice, final long lastQty, final long tradeId, final long holdRemaining,
                               final long now, final int meReason) {
         final long position = ledger.getLogPosition();
-        eventRing.append(eventSeq, position, o, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, now, meReason);
         final MeCause c = meCause;
+        // one liquidity for the ring, the journal and the broadcast (money schema 11)
+        final int liquidity = c.liquidity(o.orderId, kind == EventKind.FILL && tradeId > 0);
+        eventRing.append(eventSeq, position, o, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, now, meReason,
+                liquidity);
         ledger.orderJournal().onOrderEvent(eventSeq, ledger.recordedGenesisId(), position, o, kind, reason, lastPrice, lastQty,
-                tradeId, holdRemaining, now, meReason, c.liquidity(o.orderId, kind == EventKind.FILL && tradeId > 0),
+                tradeId, holdRemaining, now, meReason, liquidity,
                 c.meEpoch(), c.meJournalSeq(), c.meLogPosition(), c.meTimestampMs());
         ledger.eventSink().onOrderEvent(eventSeq, position, o, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, now,
-                meReason);
+                meReason, liquidity);
     }
 
     /** The ME record being applied (set and cleared by the engine around each trade, terminal and outcome apply). */
@@ -760,6 +778,23 @@ public final class OrderEngine {
     /** Behaviour 4: the create path looks its requestId up first. */
     private boolean v4() {
         return ledger.coreConfig().behaviorVersion() >= 4;
+    }
+
+    /**
+     * Money schema 11: one fill's quote term joins {@code cumQuoteQty}. The term is the ledger's own
+     * ({@code FixedPoint.multiply(price, fillQty)}, truncated to 10^-8; it fits, the settle refused a trade whose full
+     * notional does not). A sum that would reach or pass {@link Long#MAX_VALUE} saturates there and says so with an
+     * OrderFault CUM_QUOTE_OVERFLOW whose amount is the term not counted; once saturated every later term is reported
+     * the same way (a term of 0, a fill whose quote truncates to nothing, changes nothing). A value, never money: balances
+     * are unaffected.
+     */
+    private void addCumQuote(final CoreOrder o, final long term, final long tradeId) {
+        if (term != 0 && term >= Long.MAX_VALUE - o.cumQuoteQty) {
+            o.cumQuoteQty = Long.MAX_VALUE;
+            fault(OrderFaultKind.CUM_QUOTE_OVERFLOW, o, tradeId, term);
+        } else {
+            o.cumQuoteQty += term;
+        }
     }
 
     /** 12.2: under v3 a leg may be installed only when it is newer than every leg the order has had. */
@@ -836,8 +871,12 @@ public final class OrderEngine {
         o.quantity = o.pendingQuantity;
         o.remainingQty = Math.max(0L, o.quantity - o.filledQty);
         o.currentLegId = newLegId;
+        if (o.hasPendingClientOrderId()) {
+            orders.adoptPendingClientId(o); // the new id is the order's; the pending field holds the old one
+        }
         closeReplaceWindow(o, now);
         emitEvent(o, EventKind.REPLACED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
+        clearPendingClientId(o); // the other side rides the REPLACED event only
     }
 
     /** B7 abort: the ME refused the amend; give back the top-up, the order stays live on the old leg. */
@@ -845,8 +884,17 @@ public final class OrderEngine {
         if (o.pendingHoldDelta > 0) {
             ledger.releaseOrderHold(o.userId, o.orderId, o.pendingHoldDelta);
         }
+        if (o.hasPendingClientOrderId()) {
+            orders.releasePendingClientId(o); // the refused id is free again; the field keeps it for the event
+        }
         closeReplaceWindow(o, now);
         emitEvent(o, EventKind.REPLACED, reason, 0L, 0L, 0L, now, takeMeReason());
+        clearPendingClientId(o); // the other side rides the REPLACED event only
+    }
+
+    private static void clearPendingClientId(final CoreOrder o) {
+        o.pendingClientOrderIdHigh = 0L;
+        o.pendingClientOrderIdLow = 0L;
     }
 
     private void closeReplaceWindow(final CoreOrder o, final long now) {
@@ -929,14 +977,17 @@ public final class OrderEngine {
                     final CoreOrder live = orders.get(seen.orderId);
                     sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, seen.orderId, c.userId,
                             live == null ? 0 : live.marketId, OrderStatus.PENDING_CANCEL, true,
-                            live == null ? 0 : live.holdAssetId, live == null ? 0L : live.holdAmount, now, live == null ? 0L : live.eventSeq);
+                            live == null ? 0 : live.holdAssetId, live == null ? 0L : live.holdAmount, now, live == null ? 0L : live.eventSeq,
+                            filledOf(live), remainingOf(live), cumQuoteOf(live));
                 }
                 return;
             }
         }
         long orderId = c.orderId;
         if (orderId == 0) {
-            orderId = orders.activeByClientId(c.userId, c.origClientOrderIdHigh, c.origClientOrderIdLow);
+            // only an order's accepted id names it: the id an open replace reserves is no cancel handle until the
+            // replace resolves (UNKNOWN_ORDER, as an id no order has)
+            orderId = orders.acceptedByClientId(c.userId, c.origClientOrderIdHigh, c.origClientOrderIdLow);
         }
         final CoreOrder o = orderId == 0 ? null : orders.get(orderId);
         if (o == null) {
@@ -954,7 +1005,8 @@ public final class OrderEngine {
         if (o.has(CoreOrder.F_CANCEL_PENDING)) {
             // already pending: acknowledged, never a second ME command
             sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, orderId, c.userId, o.marketId,
-                    OrderStatus.PENDING_CANCEL, true, o.holdAssetId, o.holdAmount, now, o.eventSeq);
+                    OrderStatus.PENDING_CANCEL, true, o.holdAssetId, o.holdAmount, now, o.eventSeq,
+                    o.filledQty, o.remainingQty, o.cumQuoteQty);
             return;
         }
         final boolean armed = o.status == ST_PENDING_TRIGGER;
@@ -964,8 +1016,10 @@ public final class OrderEngine {
         if (hasRequest) {
             remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_CANCEL, orderId, 0);
         }
+        // v11 quantities after the apply: an armed order ends in this apply (the record is gone, so 0)
         sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, orderId, c.userId, o.marketId,
-                OrderStatus.PENDING_CANCEL, false, o.holdAssetId, o.holdAmount, now, o.eventSeq);
+                OrderStatus.PENDING_CANCEL, false, o.holdAssetId, o.holdAmount, now, o.eventSeq,
+                armed ? 0L : o.filledQty, armed ? 0L : o.remainingQty, armed ? 0L : o.cumQuoteQty);
         if (armed) {
             // C8: an armed synthetic order has no ME leg; it ends here
             terminalize(o, ST_CANCELLED, EventKind.CANCELLED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
@@ -1348,7 +1402,7 @@ public final class OrderEngine {
                 o.sliceRemainingQty -= fillQty;
             }
         }
-        o.cumQuoteQty += FixedPoint.multiply(price, fillQty);
+        addCumQuote(o, FixedPoint.multiply(price, fillQty), tradeId);
         o.lastPrice = price;
         o.lastQty = fillQty;
         o.updatedAtMs = now;
@@ -2396,6 +2450,11 @@ public final class OrderEngine {
                 breach[0] = "order " + o.orderId + " is ME_CAPACITY_WAIT without a pending dispatch";
             } else if ((o.pendingLegQty != 0 || o.pendingExpectedOldRemaining != 0) && !o.has(CoreOrder.F_REPLACE_PENDING)) {
                 breach[0] = "order " + o.orderId + " carries an amend reference outside a replace window";
+            } else if (o.hasPendingClientOrderId() && !o.has(CoreOrder.F_REPLACE_PENDING)) {
+                breach[0] = "order " + o.orderId + " carries a pending clientOrderId outside a replace window";
+            } else if (o.hasPendingClientOrderId() && o.pendingClientOrderIdHigh == o.clientOrderIdHigh
+                    && o.pendingClientOrderIdLow == o.clientOrderIdLow) {
+                breach[0] = "order " + o.orderId + " has a pending clientOrderId equal to its own";
             } else if (v3 && o.has(CoreOrder.F_REPLACE_PENDING) && (o.pendingLegQty < 1 || o.pendingExpectedOldRemaining < 1
                     || o.pendingExpectedOldRemaining != o.quantity - o.pendingQuantity + o.pendingLegQty)) {
                 breach[0] = "order " + o.orderId + " has an amend reference that breaks 3.7 (leg " + o.pendingLegQty + ", eor "
@@ -2549,7 +2608,8 @@ public final class OrderEngine {
             final CoreOrder live = orders.get(seen.orderId);
             sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, seen.orderId, c.userId,
                     live == null ? 0 : live.marketId, live == null ? OrderStatus.PENDING_REPLACE : statusOf(live), true,
-                    live == null ? 0 : live.holdAssetId, live == null ? 0L : live.holdAmount, now, live == null ? 0L : live.eventSeq);
+                    live == null ? 0 : live.holdAssetId, live == null ? 0L : live.holdAmount, now, live == null ? 0L : live.eventSeq,
+                    filledOf(live), remainingOf(live), cumQuoteOf(live));
             return;
         }
         if (requests.countFor(c.userId) >= ledger.limits().requestPerUserCap()) {
@@ -2588,6 +2648,24 @@ public final class OrderEngine {
         if (amendShape != null) {
             rejectAmend(sink, c, amendShape, c.newPrice, now, false);
             return;
+        }
+        // v11 newClientOrderId: 0/0 is the one "keep" value. A half equal to the SBE int64 null value is no id and no
+        // keep: INVALID, never reserved (detail = the null value)
+        if (c.newClientOrderIdHigh == AmendOrderCommand.CLIENT_ORDER_ID_NULL
+                || c.newClientOrderIdLow == AmendOrderCommand.CLIENT_ORDER_ID_NULL) {
+            rejectAmend(sink, c, CoreRejectReason.INVALID, AmendOrderCommand.CLIENT_ORDER_ID_NULL, now, false);
+            return;
+        }
+        // Naming the order's own id changes nothing (no reservation, as 0/0); a new one must be free among the user's
+        // ACTIVE orders (as at create, reserved ids of open replace windows included); detail = the order that holds it
+        final boolean newClientId = (c.newClientOrderIdHigh != 0 || c.newClientOrderIdLow != 0)
+                && (c.newClientOrderIdHigh != o.clientOrderIdHigh || c.newClientOrderIdLow != o.clientOrderIdLow);
+        if (newClientId) {
+            final long holder = orders.activeByClientId(c.userId, c.newClientOrderIdHigh, c.newClientOrderIdLow);
+            if (holder != 0) {
+                rejectAmend(sink, c, CoreRejectReason.DUPLICATE_CLIENT_ORDER_ID, holder, now, false);
+                return;
+            }
         }
         final MarketRisk m = markets[o.marketId];
         final UserRisk u = userOrCreate(c.userId);
@@ -2666,6 +2744,11 @@ public final class OrderEngine {
         o.pendingHoldTarget = holdTarget;
         o.pendingLegQty = legQty; // Every behaviour: the reply replays the minted bytes
         o.pendingExpectedOldRemaining = o.remainingQty;
+        if (newClientId) {
+            o.pendingClientOrderIdHigh = c.newClientOrderIdHigh;
+            o.pendingClientOrderIdLow = c.newClientOrderIdLow;
+            orders.reservePendingClientId(o);
+        }
         o.oldLegId = o.currentLegId;
         o.set(CoreOrder.F_REPLACE_PENDING);
         o.status = (byte) ST_PENDING_REPLACE;
@@ -2677,7 +2760,8 @@ public final class OrderEngine {
         dispatch(sink, o, DispatchKind.AMEND, o.currentLegId, newPrice, legQty, 0L);
         remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_AMEND, o.orderId, 0);
         sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, o.orderId, c.userId, o.marketId,
-                OrderStatus.PENDING_REPLACE, false, o.holdAssetId, o.holdAmount, now, o.eventSeq);
+                OrderStatus.PENDING_REPLACE, false, o.holdAssetId, o.holdAmount, now, o.eventSeq,
+                o.filledQty, o.remainingQty, o.cumQuoteQty);
         emitEvent(o, EventKind.DISPATCHED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
 

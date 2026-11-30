@@ -2,6 +2,7 @@
 package com.openexchange.core.cluster;
 
 import com.openexchange.core.infrastructure.generated.SessionClass;
+import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
 import com.openexchange.core.infrastructure.persistence.CoreMemberCompat;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import org.junit.Test;
@@ -24,7 +25,11 @@ public class CoreReadyCapabilitiesClusterTest {
             final ShadowClusterRig.Member m = rig.members.get(0);
             rig.awaitReady(m, 120_000);
             final String before = levels.ready(m);
-            final String constant = " compat=g1.1 wire=10-10 behaviors=1,2,3,4 layouts=7";
+            // the token format is what is under test; the values are this build's
+            final com.openexchange.cluster.MemberCompat own = CoreMemberCompat.MEMBER_COMPAT;
+            final int top = com.openexchange.core.infrastructure.generated.MessageHeaderDecoder.SCHEMA_VERSION;
+            final String constant = " compat=" + own + " wire=" + CoreMemberCompat.wireFloor() + "-" + top
+                    + " behaviors=1,2,3,4 layouts=" + BalanceSnapshotCodec.LAYOUTS.current().version();
             assertTrue(before, before.contains(" build=") && before.indexOf(" build=") < before.indexOf(" compat="));
             assertTrue(before, before.contains(constant + " recorded_behavior=0 recorded_wire_max=0 recorded_genesis=0"
                     + " driver=embedded\n"));
@@ -40,19 +45,20 @@ public class CoreReadyCapabilitiesClusterTest {
                 } catch (final java.io.IOException e) {
                     return false;
                 }
-                return after[0].contains(" recorded_behavior=1 recorded_wire_max=10 recorded_genesis=1");
+                return after[0].contains(" recorded_behavior=1 recorded_wire_max=" + top + " recorded_genesis=1");
             }, 30_000, () -> "the recorded values after the ADOPT: " + after[0]);
-            assertTrue(after[0], after[0].contains(constant + " recorded_behavior=1 recorded_wire_max=10"
+            assertTrue(after[0], after[0].contains(constant + " recorded_behavior=1 recorded_wire_max=" + top
                     + " recorded_genesis=1 driver=embedded\n"));
             assertTrue("the genesis id itself is never printed: " + after[0],
                     !after[0].contains(Long.toString(ShadowClusterRig.GENESIS)));
 
             final String metrics = ServiceProbe.metricsText(m.service);
-            assertEquals("1", ServiceProbe.seriesValue(metrics, "core_member_compat_generation"));
-            assertEquals("1", ServiceProbe.seriesValue(metrics, "core_member_compat_level"));
+            assertEquals(Integer.toString(own.generation()), ServiceProbe.seriesValue(metrics, "core_member_compat_generation"));
+            assertEquals(Integer.toString(own.level()), ServiceProbe.seriesValue(metrics, "core_member_compat_level"));
             assertEquals("15", ServiceProbe.seriesValue(metrics, "core_supported_behavior_versions"));
-            assertEquals("10", ServiceProbe.seriesValue(metrics, "core_supported_min_wire_version"));
-            assertEquals("10", ServiceProbe.seriesValue(metrics, "core_supported_max_wire_version"));
+            assertEquals(Integer.toString(CoreMemberCompat.wireFloor()),
+                    ServiceProbe.seriesValue(metrics, "core_supported_min_wire_version"));
+            assertEquals(Integer.toString(top), ServiceProbe.seriesValue(metrics, "core_supported_max_wire_version"));
             assertEquals(levels.refusals.toString(), 0, levels.refusals.size());
         }
     }

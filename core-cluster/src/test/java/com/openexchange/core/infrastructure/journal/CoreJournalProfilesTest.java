@@ -50,6 +50,10 @@ public class CoreJournalProfilesTest {
         assertEquals("the one frame of the tail reader", OrderJournalTail.MAX_FRAME_LENGTH,
                 BitUtil.align(length + DATA_HEADER, FrameDescriptor.FRAME_ALIGNMENT));
         assertEquals(OrderJournalTail.MAX_FRAME_LENGTH, CoreJournalProfiles.ORDER.maxFrameLength());
+        // the writer's in-flight bound divides the term by the same frame: header + the generated block, aligned
+        assertEquals("the writer agent's frame", BitUtil.align(com.openexchange.core.infrastructure.orderjournal.generated
+                        .MessageHeaderEncoder.ENCODED_LENGTH + OrderJournalEventEncoder.BLOCK_LENGTH + DATA_HEADER,
+                FrameDescriptor.FRAME_ALIGNMENT), OrderJournalWriterAgent.FRAME_BYTES);
         assertEquals(InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, CoreJournalProfiles.ORDER.streamId());
         assertEquals(5, CoreJournalProfiles.ORDER.schemaId());
         assertTrue(CoreJournalProfiles.ORDER.hasEpoch());

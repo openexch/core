@@ -13,9 +13,10 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 
 /**
- * Ingress frames for the wire ceiling tests, stamped with any header version. A frame "at v11" is a v10 body under a
- * v11 header: money-schema evolution is append-only, so that is exactly what a v11 producer's frame looks like to a
- * v10 reader, and a jar that takes v11 decodes it at the header's version.
+ * Ingress frames for the wire ceiling tests, stamped with any header version. The body is this jar's encoding of a
+ * template that has not grown since money schema 10 (Deposit, Withdraw, CoreConfig), so a frame "at v12" is exactly what
+ * a later producer's frame looks like to this jar, and a frame "at v10" is what an earlier producer's frame looks like;
+ * a jar that takes the header's version decodes it at that version.
  */
 public final class WireVersionFrames {
 

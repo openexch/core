@@ -49,17 +49,20 @@ import static org.junit.Assert.assertTrue;
  * template, the v8 templates are new ids, the domain enums carry the wire codes. Version 9 appends one field, genesisId,
  * to the replies 116 and 118 after their v8 root block and moves nothing else. Version 10 appends one field,
  * maxWireVersion, to CoreConfig 70 (after genesisId, root block 24 to 26) and to the reply 118 (after genesisId, root
- * block 57 to 59), and moves nothing else. A frame below version 10 is refused by the jar range (schema reject, counted).
+ * block 57 to 59), and moves nothing else. Version 11 appends fill economics and a new clientOrderId on amend:
+ * AmendOrder 52 (root 56 to 72), OrderAck 100 (74 to 98), OrderEvent 102 and the entries of 103 and 115 (167 to 192),
+ * the OrderSnapshotBatch 106 entry (160 to 168) and its root (0 to 8), one enum (Liquidity) and one OrderFaultKind
+ * value, and moves nothing else. A frame below version 10 is refused by the jar range (schema reject, counted).
  */
-public class MoneySchemaV10LayoutTest {
+public class MoneySchemaV11LayoutTest {
 
     private static final int HEADER = MessageHeaderEncoder.ENCODED_LENGTH;
 
     @Test
     public void schemaIdentity() {
         assertEquals(2, MessageHeaderDecoder.SCHEMA_ID);
-        assertEquals(10, MessageHeaderDecoder.SCHEMA_VERSION);
-        assertEquals("0.10", MessageHeaderDecoder.SEMANTIC_VERSION);
+        assertEquals(11, MessageHeaderDecoder.SCHEMA_VERSION);
+        assertEquals("0.11", MessageHeaderDecoder.SEMANTIC_VERSION);
     }
 
     /** Version 8: the gateway queries 54 to 56, the limits record 77 and the replies 115 to 118. */
@@ -77,7 +80,7 @@ public class MoneySchemaV10LayoutTest {
                 final Class<?> c = Class.forName(g + row[0]);
                 assertEquals(row[0] + " templateId", row[1], c.getField("TEMPLATE_ID").get(null));
                 assertEquals(row[0] + " block length", row[2], c.getField("BLOCK_LENGTH").get(null));
-                assertEquals(row[0] + " is generated from the v10 schema", 10, c.getField("SCHEMA_VERSION").get(null));
+                assertEquals(row[0] + " is generated from the v11 schema", 11, c.getField("SCHEMA_VERSION").get(null));
                 // the ingress templates are in the demuxer's table; the replies are egress and are not
                 assertEquals(row[0] + " in the ingress table", (Integer) row[1] < 100 ? row[2] : (Object) (-1),
                         CoreSbeDemuxerAccess.minimumBlockLength((Integer) row[1]));
@@ -99,13 +102,14 @@ public class MoneySchemaV10LayoutTest {
         // 115: an entry is the OrderEvent block, field for field
         assertEquals(OrderEventDecoder.BLOCK_LENGTH,
                 com.openexchange.core.infrastructure.generated.OrderEventsPageDecoder.EventsDecoder.sbeBlockLength());
-        assertEquals(167, OrderEventDecoder.BLOCK_LENGTH);
+        assertEquals(192, OrderEventDecoder.BLOCK_LENGTH);
         assertEquals(OrderEventBatchDecoder.EventsDecoder.sbeBlockLength(),
                 com.openexchange.core.infrastructure.generated.OrderEventsPageDecoder.EventsDecoder.sbeBlockLength());
         final String[] eventFields = {"eventSeq", "logPosition", "orderId", "userId", "marketId", "eventKind", "status", "reason",
             "side", "orderType", "timeInForce", "price", "stopPrice", "quantity", "filledQty", "remainingQty", "lastPrice",
             "lastQty", "tradeId", "meOrderId", "holdAssetId", "holdAmount", "holdRemaining", "clientOrderIdHigh",
-            "clientOrderIdLow", "createdAtMs", "updatedAtMs", "meReason"};
+            "clientOrderIdLow", "createdAtMs", "updatedAtMs", "meReason", "liquidity", "cumQuoteQty",
+            "replaceClientOrderIdHigh", "replaceClientOrderIdLow"};
         for (final String f : eventFields) {
             try {
                 assertEquals("115 entry field " + f + " sits where 102 has it",
@@ -116,7 +120,7 @@ public class MoneySchemaV10LayoutTest {
                 throw new AssertionError(f + ": " + e);
             }
         }
-        assertEquals("115 at 44 entries fits the 8192 MTU", 7368, HEADER + 8 + 4 + 44 * 167);
+        assertEquals("115 at 42 entries fits one fragment at the 8192 MTU", 8084, HEADER + 8 + 4 + 42 * 192);
         // 116
         assertEquals(8, com.openexchange.core.infrastructure.generated.OrderEventsEndDecoder.countEncodingOffset());
         assertEquals(12, com.openexchange.core.infrastructure.generated.OrderEventsEndDecoder.firstAvailableSeqEncodingOffset());
@@ -260,12 +264,12 @@ public class MoneySchemaV10LayoutTest {
         assertEquals(10, CoreConfigDecoder.maxWireVersionSinceVersion());
         assertEquals(26, CoreSbeDemuxerAccess.minimumBlockLength(CoreConfigDecoder.TEMPLATE_ID));
 
-        assertEquals(167, OrderEventDecoder.BLOCK_LENGTH);
+        assertEquals(192, OrderEventDecoder.BLOCK_LENGTH);
         assertEquals(166, OrderEventDecoder.meReasonEncodingOffset());
         assertEquals(28, OrderEventDecoder.meReasonId());
-        assertEquals(167, OrderEventBatchDecoder.EventsDecoder.sbeBlockLength());
+        assertEquals(192, OrderEventBatchDecoder.EventsDecoder.sbeBlockLength());
         assertEquals(166, OrderEventBatchDecoder.EventsDecoder.meReasonEncodingOffset());
-        assertEquals("103 at cap 48 inside the 8 KiB scratch", 8028, HEADER + 4 + 48 * OrderEventBatchDecoder.EventsDecoder.sbeBlockLength());
+        assertEquals("103 at cap 42 inside the 8 KiB scratch", 8076, HEADER + 4 + 42 * OrderEventBatchDecoder.EventsDecoder.sbeBlockLength());
 
         assertEquals(89, MeDispatchDecoder.BLOCK_LENGTH);
         assertEquals(80, MeDispatchDecoder.releaseScopeEncodingOffset());
@@ -346,6 +350,87 @@ public class MoneySchemaV10LayoutTest {
         assertTrue(GateReasonsDecoder.meBehavior(1 << 8));
     }
 
+    /**
+     * Version 11: every appended field, its id, offset and sinceVersion, as the schema freezes them. Liquidity sits
+     * first in the OrderEvent tail so the three int64 fields after it are 8-byte aligned.
+     */
+    @Test
+    public void v11Fields() {
+        final String g = "com.openexchange.core.infrastructure.generated.";
+        // {decoder class, field, id, offset, length}
+        final Object[][] rows = {
+            {"AmendOrderDecoder", "newClientOrderIdHigh", 8, 56, 8}, {"AmendOrderDecoder", "newClientOrderIdLow", 9, 64, 8},
+            {"OrderAckDecoder", "filledQty", 13, 74, 8}, {"OrderAckDecoder", "remainingQty", 14, 82, 8},
+            {"OrderAckDecoder", "cumQuoteQty", 15, 90, 8},
+            {"OrderEventDecoder", "liquidity", 29, 167, 1}, {"OrderEventDecoder", "cumQuoteQty", 30, 168, 8},
+            {"OrderEventDecoder", "replaceClientOrderIdHigh", 31, 176, 8},
+            {"OrderEventDecoder", "replaceClientOrderIdLow", 32, 184, 8},
+            {"OrderEventBatchDecoder$EventsDecoder", "liquidity", 29, 167, 1},
+            {"OrderEventBatchDecoder$EventsDecoder", "cumQuoteQty", 30, 168, 8},
+            {"OrderEventBatchDecoder$EventsDecoder", "replaceClientOrderIdHigh", 31, 176, 8},
+            {"OrderEventBatchDecoder$EventsDecoder", "replaceClientOrderIdLow", 32, 184, 8},
+            {"OrderEventsPageDecoder$EventsDecoder", "liquidity", 29, 167, 1},
+            {"OrderEventsPageDecoder$EventsDecoder", "cumQuoteQty", 30, 168, 8},
+            {"OrderEventsPageDecoder$EventsDecoder", "replaceClientOrderIdHigh", 31, 176, 8},
+            {"OrderEventsPageDecoder$EventsDecoder", "replaceClientOrderIdLow", 32, 184, 8},
+            {"OrderSnapshotBatchDecoder", "correlationId", 1, 0, 8},
+            {"OrderSnapshotBatchDecoder$OrdersDecoder", "cumQuoteQty", 26, 160, 8},
+        };
+        for (final Object[] r : rows) {
+            final String where = r[0] + "." + r[1];
+            try {
+                final Class<?> c = Class.forName(g + r[0]);
+                assertEquals(where + " id", r[2], c.getMethod(r[1] + "Id").invoke(null));
+                assertEquals(where + " offset", r[3], c.getMethod(r[1] + "EncodingOffset").invoke(null));
+                assertEquals(where + " length", r[4], c.getMethod(r[1] + "EncodingLength").invoke(null));
+                assertEquals(where + " sinceVersion", 11, c.getMethod(r[1] + "SinceVersion").invoke(null));
+            } catch (final ReflectiveOperationException e) {
+                throw new AssertionError(where + ": " + e);
+            }
+        }
+        assertEquals(72, com.openexchange.core.infrastructure.generated.AmendOrderDecoder.BLOCK_LENGTH);
+        assertEquals(98, com.openexchange.core.infrastructure.generated.OrderAckDecoder.BLOCK_LENGTH);
+        assertEquals(8, com.openexchange.core.infrastructure.generated.OrderSnapshotBatchDecoder.BLOCK_LENGTH);
+        assertEquals(168, com.openexchange.core.infrastructure.generated.OrderSnapshotBatchDecoder.OrdersDecoder.sbeBlockLength());
+        assertEquals(192, com.openexchange.core.infrastructure.generated.OrderEventsPageDecoder.EventsDecoder.sbeBlockLength());
+        // the ingress table follows the header's version: v10 AmendOrder is 56, v11 is 72
+        assertEquals(56, CoreSbeDemuxerAccess.minimumBlockLength(52, 10));
+        assertEquals(72, CoreSbeDemuxerAccess.minimumBlockLength(52, 11));
+        // Liquidity: the order journal's codes; one new OrderFaultKind value
+        assertEquals(0, com.openexchange.core.infrastructure.generated.Liquidity.NONE.value());
+        assertEquals(1, com.openexchange.core.infrastructure.generated.Liquidity.TAKER.value());
+        assertEquals(2, com.openexchange.core.infrastructure.generated.Liquidity.MAKER.value());
+        assertEquals(com.openexchange.core.domain.OrderJournalSink.LIQUIDITY_NONE,
+                com.openexchange.core.infrastructure.generated.Liquidity.NONE.value());
+        assertEquals(com.openexchange.core.domain.OrderJournalSink.LIQUIDITY_TAKER,
+                com.openexchange.core.infrastructure.generated.Liquidity.TAKER.value());
+        assertEquals(com.openexchange.core.domain.OrderJournalSink.LIQUIDITY_MAKER,
+                com.openexchange.core.infrastructure.generated.Liquidity.MAKER.value());
+        assertEquals(9, com.openexchange.core.infrastructure.generated.OrderFaultKind.CUM_QUOTE_OVERFLOW.value());
+    }
+
+    /**
+     * A v10 frame read by this jar: every v11 field is absent and decodes as its null value, never as a quantity; a
+     * reader maps the null to "absent" explicitly.
+     */
+    @Test
+    public void v11FieldsOfAV10FrameAreAbsent() {
+        final UnsafeBuffer b = new UnsafeBuffer(new byte[512]);
+        b.setMemory(0, b.capacity(), (byte) 0x7F);
+        final var e = new com.openexchange.core.infrastructure.generated.OrderEventEncoder().wrapAndApplyHeader(b, 0,
+                new MessageHeaderEncoder());
+        e.eventSeq(5).meReason((short) 255);
+        final var d = new com.openexchange.core.infrastructure.generated.OrderEventDecoder().wrap(b, HEADER, 167, 10);
+        assertEquals(5L, d.eventSeq());
+        assertEquals(255, d.meReason());
+        assertEquals(com.openexchange.core.infrastructure.generated.Liquidity.NULL_VAL, d.liquidity());
+        assertEquals(com.openexchange.core.infrastructure.generated.OrderEventDecoder.cumQuoteQtyNullValue(), d.cumQuoteQty());
+        assertEquals(Long.MIN_VALUE, d.replaceClientOrderIdHigh());
+        final var a = new com.openexchange.core.infrastructure.generated.AmendOrderDecoder().wrap(b, HEADER, 56, 10);
+        assertEquals(Long.MIN_VALUE, a.newClientOrderIdHigh());
+        assertEquals(Long.MIN_VALUE, a.newClientOrderIdLow());
+    }
+
     /** A v6 to v9 producer's frames are dropped by the jar range (floor 10), counted, never decoded. */
     @Test
     public void v6ShapedFramesAreSchemaRejects() {
@@ -366,14 +451,14 @@ public class MoneySchemaV10LayoutTest {
                 .correlationId(1).userId(1).assetId(0).amount(1).requestIdHigh(0).requestIdLow(0).encodedLength();
         buf.putShort(6, (short) 6, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        // the same well-formed deposit under a v7, a v8 and a v9 header, and a version this build has not heard of
+        // the same well-formed deposit under a v7, a v8 and a v9 header, and a version this build has not heard of (12)
         buf.putShort(6, (short) 7, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
         buf.putShort(6, (short) 8, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
         buf.putShort(6, (short) 9, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 11, ByteOrder.LITTLE_ENDIAN);
+        buf.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
         assertEquals(9, demuxer.schemaRejectCount());
         assertEquals("nothing of a refused frame was applied", 0, engine.accountCount());

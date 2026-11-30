@@ -22,10 +22,10 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * A wire bump rolled through a real three-member core on the embedded driver, the jar seam standing in for the next jar
- * (money-schema 11). A v10 producer keeps depositing throughout and every deposit is acked. The members are rolled to
- * the next jar one at a time (one of them rolled back and forward again before the raise). A v11 probe sent before the
- * raise is dropped by all three from its header (one above-ceiling drop on each, no ack); the raise, encoded at v10, is
- * ACCEPTED and recorded on every member; a v11 probe after it is applied. At the end every member writes the same
+ * (money-schema 12). A v11 producer keeps depositing throughout and every deposit is acked. The members are rolled to
+ * the next jar one at a time (one of them rolled back and forward again before the raise). A v12 probe sent before the
+ * raise is dropped by all three from its header (one above-ceiling drop on each, no ack); the raise, encoded at v11, is
+ * ACCEPTED and recorded on every member; a v12 probe after it is applied. At the end every member writes the same
  * snapshot bytes.
  */
 public class WireBumpRollingClusterTest {
@@ -56,7 +56,7 @@ public class WireBumpRollingClusterTest {
     public void aWireBumpRollsMemberByMemberWithNoRejectAndOneDecisionPerFrame() throws Exception {
         try (ShadowClusterRig rig = new ShadowClusterRig(26700, "wire-bump-rolling")) {
             for (final Member m : rig.members) {
-                jar.put(m.id, 10);
+                jar.put(m.id, 11);
                 m.beforeLaunch = svc -> CoreSbeDemuxerAccess.standInForJar(svc, jar.get(m.id));
             }
             rig.bootAll();
@@ -69,10 +69,10 @@ public class WireBumpRollingClusterTest {
             tool.deposits(20);
             deposits += 20;
             for (final Member m : rig.live()) {
-                assertEquals(10L, m.service.engine().coreConfig().recordedMaxWireVersion());
+                assertEquals(11L, m.service.engine().coreConfig().recordedMaxWireVersion());
             }
 
-            // roll every member to the next jar, one at a time, followers first and the leader last, a v10 producer
+            // roll every member to the next jar, one at a time, followers first and the leader last, a v11 producer
             // depositing in between; the clients leave before each roll and reconnect through a member that stays up
             final Member firstLeader = rig.awaitLeader(null);
             final List<Member> order = new java.util.ArrayList<>(rig.members);
@@ -80,7 +80,7 @@ public class WireBumpRollingClusterTest {
             order.add(firstLeader);
             for (final Member m : order) {
                 rig.forgetAll();
-                onJar(rig, m, 11);
+                onJar(rig, m, 12);
                 final Member now = rig.awaitLeader(null);
                 host = rig.followerOtherThan(now, null);
                 admin = rig.connect(SessionClass.ADMIN, host);
@@ -90,16 +90,16 @@ public class WireBumpRollingClusterTest {
             }
             // one member back to the earlier jar and forward again: allowed before the raise
             final Member back = rig.followerOtherThan(rig.awaitLeader(null), host);
-            onJar(rig, back, 10);
-            tool.deposits(10);
-            deposits += 10;
             onJar(rig, back, 11);
             tool.deposits(10);
             deposits += 10;
+            onJar(rig, back, 12);
+            tool.deposits(10);
+            deposits += 10;
 
-            // the rollout gate's precondition: every member supports 11 (core_supported_max_wire_version)
+            // the rollout gate's precondition: every member supports 12 (core_supported_max_wire_version)
             for (final Member m : rig.live()) {
-                assertTrue("member " + m.id + " supports 11", m.service.demuxer().maxSupportedVersion() >= 11);
+                assertTrue("member " + m.id + " supports 12", m.service.demuxer().maxSupportedVersion() >= 12);
             }
             // the probes travel on their own session, so their acks never stand in for the producer's
             final Client probe = rig.connect(SessionClass.TOOL, host);
@@ -108,13 +108,13 @@ public class WireBumpRollingClusterTest {
                 dropsBefore.put(m.id, m.service.demuxer().aboveCeilingDropCount());
             }
 
-            // a v11 probe before the raise: dropped from the header by all three, never acked
+            // a v12 probe before the raise: dropped from the header by all three, never acked
             final long earlyProbe = probeCorr + 1;
-            offerProbe(probe, 11);
+            offerProbe(probe, 12);
             final Map<Integer, Long> before = dropsBefore;
             rig.await(() -> rig.live().stream().allMatch(m ->
                             m.service.demuxer().aboveCeilingDropCount() == before.get(m.id) + 1), 60_000,
-                    () -> "the v11 probe must be an above-ceiling drop on every member");
+                    () -> "the v12 probe must be an above-ceiling drop on every member");
             tool.deposits(5); // the log moved on past the probe
             deposits += 5;
             assertTrue("no ack for the dropped probe", probe.in.maxDepositAckCorr < earlyProbe);
@@ -122,23 +122,23 @@ public class WireBumpRollingClusterTest {
                 assertEquals("member " + m.id + ": nothing of the probe applied", null, m.service.engine().account(9));
             }
 
-            // the raise, encoded at v10 by the previous admin tool
-            final byte[] raise = new WireVersionFrames().coreConfig(10, 0x72L, 2, 1, 11);
+            // the raise, encoded at v11 by the previous admin tool
+            final byte[] raise = new WireVersionFrames().coreConfig(11, 0x72L, 2, 1, 12);
             admin.offer(new UnsafeBuffer(raise), raise.length);
             final Client a = admin;
             rig.await(() -> a.in.count(f -> f.startsWith("ADMINACK ref=70 result=ACCEPTED")) > 0, 60_000,
                     () -> "the raise must be ACCEPTED; frames " + a.in.frames);
             rig.await(() -> rig.live().stream().allMatch(m ->
-                            m.service.engine().coreConfig().recordedMaxWireVersion() == 11L), 60_000,
-                    () -> "core_max_wire_version must read 11 on every member");
+                            m.service.engine().coreConfig().recordedMaxWireVersion() == 12L), 60_000,
+                    () -> "core_max_wire_version must read 12 on every member");
 
-            // a v11 probe after the raise is applied on every member
+            // a v12 probe after the raise is applied on every member
             final long lateProbe = probeCorr + 1;
-            offerProbe(probe, 11);
-            rig.await(() -> probe.in.maxDepositAckCorr >= lateProbe, 60_000, () -> "the v11 deposit after the raise is acked");
+            offerProbe(probe, 12);
+            rig.await(() -> probe.in.maxDepositAckCorr >= lateProbe, 60_000, () -> "the v12 deposit after the raise is acked");
             rig.await(() -> rig.live().stream().allMatch(m -> m.service.engine().account(9) != null
                             && m.service.engine().account(9).available(Asset.USD.id()) == ShadowClusterRig.ONE), 60_000,
-                    () -> "the v11 deposit is applied on every member");
+                    () -> "the v12 deposit is applied on every member");
             tool.deposits(5);
             deposits += 5;
 
@@ -147,7 +147,7 @@ public class WireBumpRollingClusterTest {
                         dropsBefore.get(m.id) + 1, m.service.demuxer().aboveCeilingDropCount());
                 assertEquals("member " + m.id + " halts " + m.halts, List.of(), m.halts);
             }
-            assertEquals("every v10 deposit acked, none rejected", 0, tool.in.rejects + admin.in.rejects);
+            assertEquals("every v11 deposit acked, none rejected", 0, tool.in.rejects + admin.in.rejects);
 
             // every member at one position writes the same bytes
             final String[] why = {""};
@@ -171,7 +171,7 @@ public class WireBumpRollingClusterTest {
                     return false;
                 }
             }, 60_000, () -> "the state hash must be equal on every member: " + why[0]);
-            System.out.println("GREEN wire bump rolled: " + deposits + " v10 deposits acked, probe dropped on 3 before"
+            System.out.println("GREEN wire bump rolled: " + deposits + " v11 deposits acked, probe dropped on 3 before"
                     + " the raise and applied after it");
         }
     }

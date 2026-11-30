@@ -245,9 +245,11 @@ public class MoneySchemaAppendOnlyTest {
         assertEquals(List.of(), violations(read(BASELINE), read(CURRENT)));
     }
 
+    /** The baseline is the released schema of the version right before the current one. */
     @Test
-    public void theBaselineIsTheCurrentVersionUntilTheNextBump() throws Exception {
+    public void theBaselineIsTheReleasedVersionBeforeTheCurrentOne() throws Exception {
         assertEquals("10", parse(read(BASELINE)).getAttribute("version"));
+        assertEquals("11", parse(read(CURRENT)).getAttribute("version"));
     }
 
     /** {@code base} with the Deposit message block passed through {@code edit}. */

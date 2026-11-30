@@ -25,8 +25,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * S4 T7: the core replica on a member log stamped with the members' version ({@link CoreMemberCompat#MEMBER_COMPAT},
- * g1.1). A replica two levels ahead (g1.3) is refused at the first term event and its process exits 78 through the
- * same refusal the members use ({@code MemberCompat.fatalOnRefusal}); one level ahead (g1.2) it follows.
+ * gG.L). A replica two levels ahead (gG.L+2) is refused at the first term event and its process exits 78 through the
+ * same refusal the members use ({@code MemberCompat.fatalOnRefusal}); one level ahead (gG.L+1) it follows.
  *
  * <p>Negative control: {@code -Ds4.control=aeronDefault} gives the follow row a binding that returns Aeron's default
  * version and validator (what the binding returned before S4): it is refused at once on the g1 log and the assertion
@@ -36,7 +36,9 @@ public class ReplicaIncompatibleVersionTest {
 
     private static final String CONTROL = System.getProperty("s4.control", "");
 
-    /** A g1.1 member log: one term event, then a timer the replica applies. */
+    private static final MemberCompat OWN = CoreMemberCompat.MEMBER_COMPAT;
+
+    /** A member log at this build's version: one term event, then a timer the replica applies. */
     static RecordedLog memberLog() {
         return RecordedLog.builder().term(0, 1_000, CoreMemberCompat.MEMBER_COMPAT.appVersion()).timer(7, 1_001)
                 .build();
@@ -49,15 +51,16 @@ public class ReplicaIncompatibleVersionTest {
         final List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java")
                 .toString(), "--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED",
                 "--add-opens=java.base/java.nio=ALL-UNNAMED", "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
-                "-cp", System.getProperty("java.class.path"), ReplicaIncompatibleVersionTest.class.getName(), "3"));
+                "-cp", System.getProperty("java.class.path"), ReplicaIncompatibleVersionTest.class.getName(),
+                Integer.toString(OWN.level() + 2)));
         final Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             assertTrue("the replica must exit: " + Files.readString(log), p.waitFor(60, TimeUnit.SECONDS));
             final String out = Files.readString(log);
             assertEquals(out, EngineLifecycle.EXIT_CONFIG, p.exitValue());
-            assertTrue(out, out.contains("Core replica FATAL (exit 78): member version incompatible: this build is g1.3"
-                    + " (build "));
-            assertTrue(out, out.contains("the cluster's leader, log or snapshot is g1.1; a cluster runs level N and N-1"
+            assertTrue(out, out.contains("Core replica FATAL (exit 78): member version incompatible: this build is "
+                    + MemberCompat.of(OWN.generation(), OWN.level() + 2) + " (build "));
+            assertTrue(out, out.contains("the cluster's leader, log or snapshot is " + OWN + "; a cluster runs level N and N-1"
                     + " of one generation; install a compatible build, a restart cannot fix this"));
             assertTrue("refused at the first term event: " + out, out.contains("[replica-child] stopped at"
                     + " INCOMPATIBLE_APP_VERSION after 0 frame(s)"));
@@ -75,7 +78,8 @@ public class ReplicaIncompatibleVersionTest {
     @Test
     public void aReplicaOneLevelAheadFollows() {
         final List<String> refusals = new ArrayList<>();
-        ReplicaEngine binding = new CoreShadowReplicaMain.Binding(() -> { }, MemberCompat.of(1, 2),
+        ReplicaEngine binding = new CoreShadowReplicaMain.Binding(() -> { },
+                MemberCompat.of(OWN.generation(), OWN.level() + 1),
                 (own, other) -> refusals.add(own + "/" + other));
         if ("aeronDefault".equals(CONTROL)) {
             binding = aeronDefault(binding);
@@ -112,11 +116,11 @@ public class ReplicaIncompatibleVersionTest {
         };
     }
 
-    /** Child: the production refusal on a real lifecycle, a binding at g1.{@code args[0]}, the g1.1 member log. */
+    /** Child: the production refusal on a real lifecycle, a binding at level {@code args[0]} of this generation. */
     public static void main(final String[] args) {
         final EngineLifecycle lifecycle = EngineLifecycle.install("Core replica", System.out::println);
         final CoreShadowReplicaMain.Binding binding = new CoreShadowReplicaMain.Binding(() -> { },
-                MemberCompat.of(1, Integer.parseInt(args[0])),
+                MemberCompat.of(OWN.generation(), Integer.parseInt(args[0])),
                 MemberCompat.fatalOnRefusal(lifecycle, BuildInfo.of(CoreShadowReplicaMain.Binding.class)));
         final ReplayContainer c = new ReplayContainer(binding.engine(), binding.appVersion(), binding.validator(),
                 ShadowTriggerListener.NONE);

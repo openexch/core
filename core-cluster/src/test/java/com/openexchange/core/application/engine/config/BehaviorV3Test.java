@@ -280,8 +280,9 @@ public class BehaviorV3Test {
         try (Stream<Path> s = Files.list(dir)) {
             scenarios = s.filter(p -> p.toString().endsWith(".scenario")).sorted().collect(Collectors.toList());
         }
-        assertEquals("the corpus: 46 scenarios (the create-retry pairs, the limits record, the event ring and the 3 to 4 "
-                + "switch joined the 39)", 46, scenarios.size());
+        assertEquals("the corpus: 48 scenarios (the create-retry pairs, the limits record, the event ring and the 3 to 4 "
+                + "switch joined the 39; the resolved and aborted replace naming a new clientOrderId the 46)", 48,
+                scenarios.size());
         for (final Path p : scenarios) {
             final String name = p.getFileName().toString().replace(".scenario", "");
             final String golden = Files.readString(dir.resolve(name + ".golden"), StandardCharsets.UTF_8);

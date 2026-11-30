@@ -12,7 +12,9 @@ import java.util.function.Consumer;
 
 /**
  * The live order records and their DERIVED indexes: per-user open set (the one slot definition, lifecycle
- * B9#4) and the (userId, clientOrderId) index of ACTIVE orders. Only the records are serialized (layout
+ * B9#4) and the (userId, clientOrderId) index of ACTIVE orders. That index holds every live record's clientOrderId and,
+ * while a replace that names a new one is open, that new one too ({@link CoreOrder#pendingClientOrderIdHigh}): the id
+ * is reserved for the order until the window resolves or aborts. Only the records are serialized (layout
  * section 2, ascending orderId); every index is rebuilt from them on restore, so the bytes are a function
  * of state. Service-thread only; pooled records; sorted scratch for canonical traversal.
  */
@@ -37,8 +39,46 @@ public final class OrderStore {
         byId.put(o.orderId, o);
         openByUser.computeIfAbsent(o.userId, k -> new LongHashSet()).add(o.orderId);
         if (o.hasClientOrderId()) {
-            byClientId.put(new ClientKey(o.userId, o.clientOrderIdHigh, o.clientOrderIdLow), o.orderId);
+            index(o, o.clientOrderIdHigh, o.clientOrderIdLow);
         }
+        if (o.hasPendingClientOrderId()) {
+            index(o, o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow);
+        }
+    }
+
+    /** One key for {@code o}; a key another live record holds is a broken record set (admission never lets it happen). */
+    private void index(final CoreOrder o, final long high, final long low) {
+        final Long holder = byClientId.putIfAbsent(new ClientKey(o.userId, high, low), o.orderId);
+        if (holder != null && holder != o.orderId) {
+            throw new IllegalStateException("clientOrderId " + high + "/" + low + " of user " + o.userId + " is held by order "
+                    + holder + " and by order " + o.orderId);
+        }
+    }
+
+    /** An accepted replace names a new clientOrderId: reserve it for the order until the window closes. */
+    public void reservePendingClientId(final CoreOrder o) {
+        index(o, o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow);
+    }
+
+    /** The replace window aborted: the reserved id is free again. */
+    public void releasePendingClientId(final CoreOrder o) {
+        byClientId.remove(new ClientKey(o.userId, o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow), o.orderId);
+    }
+
+    /**
+     * The replace window resolved: the order takes the reserved id and gives up its own, which the pending field now
+     * holds (the other side of the replace, for the REPLACED event).
+     */
+    public void adoptPendingClientId(final CoreOrder o) {
+        if (o.hasClientOrderId()) {
+            byClientId.remove(new ClientKey(o.userId, o.clientOrderIdHigh, o.clientOrderIdLow));
+        }
+        final long oldHigh = o.clientOrderIdHigh;
+        final long oldLow = o.clientOrderIdLow;
+        o.clientOrderIdHigh = o.pendingClientOrderIdHigh;
+        o.clientOrderIdLow = o.pendingClientOrderIdLow;
+        o.pendingClientOrderIdHigh = oldHigh;
+        o.pendingClientOrderIdLow = oldLow;
     }
 
     /** Remove a terminal record from every index and recycle it. */
@@ -53,6 +93,10 @@ public final class OrderStore {
         }
         if (o.hasClientOrderId()) {
             byClientId.remove(new ClientKey(o.userId, o.clientOrderIdHigh, o.clientOrderIdLow));
+        }
+        if (o.hasPendingClientOrderId()) {
+            // only when this order holds it (the reserved id of an open window)
+            byClientId.remove(new ClientKey(o.userId, o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow), o.orderId);
         }
         o.clear();
         pool.offerFirst(o);
@@ -76,6 +120,19 @@ public final class OrderStore {
     public long activeByClientId(final long userId, final long high, final long low) {
         final Long id = byClientId.get(new ClientKey(userId, high, low));
         return id == null ? 0L : id;
+    }
+
+    /**
+     * The live order whose ACCEPTED clientOrderId is (userId, high, low), or 0. Unlike {@link #activeByClientId} an id
+     * an open replace has only reserved does not name its order here (cancel by origClientOrderId).
+     */
+    public long acceptedByClientId(final long userId, final long high, final long low) {
+        final Long id = byClientId.get(new ClientKey(userId, high, low));
+        if (id == null) {
+            return 0L;
+        }
+        final CoreOrder o = byId.get(id);
+        return o != null && o.clientOrderIdHigh == high && o.clientOrderIdLow == low ? id : 0L;
     }
 
     /** Visit live orders in ascending orderId (canonical). Not reentrant. */

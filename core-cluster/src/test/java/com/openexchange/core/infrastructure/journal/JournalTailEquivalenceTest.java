@@ -173,17 +173,19 @@ public class JournalTailEquivalenceTest {
 
         @Override
         int[] exactTerm() {
-            final int[] lengths = new int[TERM / OrderJournalTail.MAX_FRAME_LENGTH];
+            // 7 frames of 64 bytes, then 226 records of 288: 448 + 65 088 = 65 536, the last frame a record
+            assertEquals("fixture: the record frame", 288, OrderJournalTail.MAX_FRAME_LENGTH);
+            final int[] lengths = new int[7 + 226];
             java.util.Arrays.fill(lengths, full);
+            java.util.Arrays.fill(lengths, 0, 7, tooShort);
             return lengths;
         }
 
         @Override
         int[] almostATerm() {
-            // one frame of 64 bytes and 255 of 256 leave 192
-            final int[] lengths = new int[256];
+            // 227 records of 288 leave 160: room, but not for a record
+            final int[] lengths = new int[227];
             java.util.Arrays.fill(lengths, full);
-            lengths[0] = tooShort;
             return lengths;
         }
 

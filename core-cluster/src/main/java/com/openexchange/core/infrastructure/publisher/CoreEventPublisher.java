@@ -137,7 +137,7 @@ public final class CoreEventPublisher implements CoreEventSink {
 
     /**
      * One encode buffer for every frame. 256 B fitted every v5 frame; the OrderSnapshotBatch (106) carries up to
-     * {@link #ORDER_SNAPSHOT_FRAME_CAP} entries of 160 B (8 972 B with headers), found by MeJournalBatchDemuxerTest.
+     * {@link #ORDER_SNAPSHOT_FRAME_CAP} entries of 168 B (7 076 B with headers).
      */
     private static final int BUFFER_CAPACITY = 16 * 1024;
 
@@ -183,12 +183,16 @@ public final class CoreEventPublisher implements CoreEventSink {
     private final UserBalancesEncoder userBalancesEncoder = new UserBalancesEncoder();
     private final CoreConfigReportEncoder coreConfigReportEncoder = new CoreConfigReportEncoder();
     /**
-     * OrderEventsPage entries per frame: 44 x 167 B + 20 B of headers = 7 368 B, under one 8 KiB MTU and inside
-     * {@link #BUFFER_CAPACITY}.
+     * OrderEventsPage entries per frame: 42 x 192 B + 20 B of headers = 8 084 B. With the cluster egress session header
+     * (32 B) that is 8 116 B, inside the 8 160 B one Aeron fragment carries at the default 8 192 B MTU, so the frame is
+     * never fragmented. {@code EgressFrameCapTest} recomputes this from the generated lengths.
      */
-    public static final int ORDER_EVENTS_FRAME_CAP = 44;
-    /** 106 entries per frame (wire-v6 2.4.4): 56 x 160 B + 12 B of headers = 8 972 B, inside {@link #BUFFER_CAPACITY}. */
-    public static final int ORDER_SNAPSHOT_FRAME_CAP = 56;
+    public static final int ORDER_EVENTS_FRAME_CAP = 42;
+    /**
+     * OrderSnapshotBatch (106) entries per frame: 42 x 168 B + 20 B of headers = 7 076 B, one fragment like
+     * {@link #ORDER_EVENTS_FRAME_CAP}; the same number for the three order frames on purpose.
+     */
+    public static final int ORDER_SNAPSHOT_FRAME_CAP = 42;
     private final HoldSnapshotEntryEncoder holdSnapshotEntryEncoder = new HoldSnapshotEntryEncoder();
     private final HoldSnapshotEndEncoder holdSnapshotEndEncoder = new HoldSnapshotEndEncoder();
 
@@ -412,28 +416,43 @@ public final class CoreEventPublisher implements CoreEventSink {
     @Override
     public void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId, int marketId,
                            OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtMs, long eventSeq) {
+        throw new UnsupportedOperationException("the engine acks with the v11 quantities (onOrderAck with cumQuoteQty)");
+    }
+
+    @Override
+    public void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId, int marketId,
+                           OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtMs, long eventSeq,
+                           long filledQty, long remainingQty, long cumQuoteQty) {
         orderAckEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .correlationId(correlationId).requestIdHigh(requestIdHigh).requestIdLow(requestIdLow)
                 .orderId(orderId).userId(userId).marketId(marketId)
                 .status(com.openexchange.core.infrastructure.generated.OrderStatus.get((short) status.code()))
                 .duplicate(duplicate ? BoolFlag.TRUE : BoolFlag.FALSE)
-                .holdAssetId(holdAssetId).holdAmount(holdAmount).acceptedAtMs(acceptedAtMs).eventSeq(eventSeq);
+                .holdAssetId(holdAssetId).holdAmount(holdAmount).acceptedAtMs(acceptedAtMs).eventSeq(eventSeq)
+                // v11: written explicitly into the reused buffer, every call
+                .filledQty(filledQty).remainingQty(remainingQty).cumQuoteQty(cumQuoteQty);
         flush(orderAckEncoder.encodedLength(), CH_ACKS, Routing.ORIGIN);
     }
 
     @Override
     public void onOrderEvent(long eventSeq, long logPosition, CoreOrderView o, EventKind kind, CoreRejectReason reason,
                              long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs) {
-        onOrderEvent(eventSeq, logPosition, o, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtMs,
-                NOT_ME_SOURCED);
+        throw new UnsupportedOperationException("the engine emits order events with the liquidity (v11 onOrderEvent)");
     }
 
     @Override
     public void onOrderEvent(long eventSeq, long logPosition, CoreOrderView o, EventKind kind, CoreRejectReason reason,
                              long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs, int meReason) {
+        throw new UnsupportedOperationException("the engine emits order events with the liquidity (v11 onOrderEvent)");
+    }
+
+    @Override
+    public void onOrderEvent(long eventSeq, long logPosition, CoreOrderView o, EventKind kind, CoreRejectReason reason,
+                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs, int meReason,
+                             int liquidity) {
         // one body encoder for the broadcast and for the replay ring: a replayed record is these bytes
         OrderEventRecordCodec.encode(orderEventEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder), eventSeq, logPosition, o,
-                kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtMs, meReason);
+                kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtMs, meReason, liquidity);
         flush(orderEventEncoder.encodedLength(), CH_ORDERS, Routing.BROADCAST);
     }
 
@@ -503,8 +522,9 @@ public final class CoreEventPublisher implements CoreEventSink {
     public void onOrderSnapshotBatch(long correlationId, CoreOrderView[] page, int count) {
         for (int from = 0; from < count; from += ORDER_SNAPSHOT_FRAME_CAP) {
             final int n = Math.min(ORDER_SNAPSHOT_FRAME_CAP, count - from);
+            // v11: the request's correlationId on every chunk, each entry's cumQuoteQty
             final OrderSnapshotBatchEncoder.OrdersEncoder g = orderSnapshotBatchEncoder
-                    .wrapAndApplyHeader(buffer, 0, headerEncoder).ordersCount(n);
+                    .wrapAndApplyHeader(buffer, 0, headerEncoder).correlationId(correlationId).ordersCount(n);
             for (int i = 0; i < n; i++) {
                 final CoreOrderView o = page[from + i];
                 g.next().orderId(o.orderId()).userId(o.userId()).marketId(o.marketId())
@@ -517,7 +537,8 @@ public final class CoreEventPublisher implements CoreEventSink {
                         .holdAssetId(o.holdAssetId()).holdAmount(o.holdAmount())
                         .clientOrderIdHigh(o.clientOrderIdHigh()).clientOrderIdLow(o.clientOrderIdLow())
                         .meOrderId(o.meOrderId()).trailingArm(o.trailingArmPrice()).hiddenQty(o.hiddenQty())
-                        .sliceSeq(o.sliceSeq()).budget(o.budget()).createdAtMs(o.createdAtMs()).updatedAtMs(o.updatedAtMs());
+                        .sliceSeq(o.sliceSeq()).budget(o.budget()).createdAtMs(o.createdAtMs()).updatedAtMs(o.updatedAtMs())
+                        .cumQuoteQty(o.cumQuoteQty());
             }
             flush(orderSnapshotBatchEncoder.encodedLength(), CH_SNAPSHOTS, Routing.ORIGIN);
         }

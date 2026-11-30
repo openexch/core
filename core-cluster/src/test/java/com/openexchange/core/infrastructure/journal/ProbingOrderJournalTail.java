@@ -27,10 +27,11 @@ final class ProbingOrderJournalTail {
     /** Byte offset of {@code epoch} (the second field). */
     public static final int EPOCH_OFFSET = 16;
     /**
-     * One journal message: header 8 + block 208 = 216 bytes, plus the 32-byte data header, aligned to 32: 256. A format
-     * constant tied to the codec; a larger message falls through to the whole-last-term read (correct, slower).
+     * One journal message (version 2): header 8 + block 232 = 240 bytes, plus the 32-byte data header, aligned to 32:
+     * 288. A format constant tied to the codec; a larger message falls through to the whole-last-term read (correct,
+     * slower).
      */
-    public static final int MAX_FRAME_LENGTH = 256;
+    public static final int MAX_FRAME_LENGTH = 288;
 
     private record Rec(long id, long start, long stop, int termLength) {
     }
@@ -142,7 +143,7 @@ final class ProbingOrderJournalTail {
      */
     private long[] lastSeq(final Rec r, final long stop, final long deadlineNs) {
         final ShadowReplay replay = new ShadowReplay(aeron, archive, clock);
-        // every record is one 256-byte frame, so the widest window is tried first: one replay per recording normally
+        // every record is one 288-byte frame, so the widest window is tried first: one replay per recording normally
         for (int w = MAX_FRAME_LENGTH; w >= FrameDescriptor.FRAME_ALIGNMENT; w -= FrameDescriptor.FRAME_ALIGNMENT) {
             final long from = stop - w;
             if (from < r.start()) {

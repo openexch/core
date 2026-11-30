@@ -16,12 +16,13 @@ public final class CoreLimits {
 
     /**
      * The largest ring whose retained events fit in one snapshot section's length field: that field is a 32-bit count
-     * of bytes and a retained event is 167 bytes behind a 16-byte head. It bounds that one field only, not the image: the
-     * whole image is addressed with 32-bit offsets, so a ring near this bound next to the other sections would still not
-     * serialize, and shrinking a ring that large copies the kept events into a temporary on the service thread. A
-     * capacity above it is refused when it is set; capacities that are actually used sit far below it.
+     * of bytes and a retained event is 192 bytes (the money-schema v11 OrderEvent) behind a 16-byte head. A literal: it
+     * is a replicated decision, so it moves only with a declared genesis bump. It bounds that one field only, not the
+     * image: the whole image is addressed with 32-bit offsets, so a ring near this bound next to the other sections
+     * would still not serialize, and shrinking a ring that large copies the kept events into a temporary on the service
+     * thread. A capacity above it is refused when it is set; capacities that are actually used sit far below it.
      */
-    public static final int MAX_ORDER_EVENT_RING_CAPACITY = (Integer.MAX_VALUE - 16) / 167;
+    public static final int MAX_ORDER_EVENT_RING_CAPACITY = (Integer.MAX_VALUE - 16) / 192;
 
     /** The outcome of one CoreLimitsSet against the recorded state. */
     public enum Decision { INVALID, DUPLICATE, STALE, ACCEPT }

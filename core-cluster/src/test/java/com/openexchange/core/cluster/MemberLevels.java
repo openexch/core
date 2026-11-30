@@ -14,14 +14,24 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * S4 test seam for {@link ShadowClusterRig}: each member boots at its own member version (generation 1, the level in
- * {@link #level}), set on its contexts after {@code ClusterConfig.create} the way the node does
+ * S4 test seam for {@link ShadowClusterRig}: each member boots at its own member version (this build's generation,
+ * {@link #GENERATION}, at the level in {@link #level}), set on its contexts after {@code ClusterConfig.create} the way the node does
  * ({@code ClusterConfig.memberCompat}); a refusal by any member's validator is recorded (in-process there is no exit;
  * the process tests assert the 78). {@code /ready} is read over HTTP from the member's own endpoint.
  */
 final class MemberLevels {
 
+    /** The generation every seam level belongs to: this build's, so the build's own level is one of them. */
+    static final int GENERATION = com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT
+            .generation();
+
     final Map<Integer, Integer> level = new ConcurrentHashMap<>();
+    /**
+     * The member every member boots appointed as the only one that may nominate itself in an election (Aeron
+     * {@code appointedLeaderId}), -1 = none. Read at each boot: a member already running keeps the appointment it booted
+     * with.
+     */
+    volatile int appointedLeader = -1;
     /** Every refusal, as {@code member <id>: <own> refused <other>}. */
     final List<String> refusals = new CopyOnWriteArrayList<>();
     private final ShadowClusterRig rig;
@@ -30,8 +40,13 @@ final class MemberLevels {
         this.rig = rig;
         for (final ShadowClusterRig.Member m : rig.members) {
             level.put(m.id, initialLevel);
-            m.afterConfig = mm -> mm.cfg.memberCompat(MemberCompat.of(1, level.get(mm.id)),
-                    (own, other) -> refusals.add("member " + mm.id + ": " + own + " refused " + other));
+            m.afterConfig = mm -> {
+                mm.cfg.memberCompat(MemberCompat.of(GENERATION, level.get(mm.id)),
+                        (own, other) -> refusals.add("member " + mm.id + ": " + own + " refused " + other));
+                if (appointedLeader >= 0) {
+                    mm.cfg.consensusModuleContext().appointedLeaderId(appointedLeader);
+                }
+            };
         }
     }
 
@@ -71,9 +86,14 @@ final class MemberLevels {
         return body.substring(from, to < 0 ? body.length() : to).trim();
     }
 
-    /** Waits until {@code m}'s {@code /ready} shows {@code compat=g1.<level>}. */
+    /** The member version {@code level} of {@link #GENERATION}, as {@code /ready} and the refusals print it. */
+    static String name(final int level) {
+        return MemberCompat.of(GENERATION, level).toString();
+    }
+
+    /** Waits until {@code m}'s {@code /ready} shows {@code compat=g<generation>.<level>}. */
     void awaitCompat(final ShadowClusterRig.Member m, final int expectedLevel) {
-        final String expected = "g1." + expectedLevel;
+        final String expected = name(expectedLevel);
         final String[] last = {""};
         rig.await(() -> {
             try {

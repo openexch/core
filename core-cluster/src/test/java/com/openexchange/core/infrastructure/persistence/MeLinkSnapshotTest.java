@@ -22,7 +22,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
-/** Section 11 ME_LINK (5.2) and the 304-byte section 2 record (5.1), with every restore rule (5.0). */
+/** Section 11 ME_LINK (5.2) and the 320-byte section 2 record (5.1), with every restore rule (5.0). */
 public class MeLinkSnapshotTest {
 
     private static final long PX = 100 * ONE;
@@ -199,8 +199,8 @@ public class MeLinkSnapshotTest {
     }
 
     @Test
-    public void orderRecord304() {
-        assertEquals("5.1: 35 longs, 4 ints, 1 short, 6 bytes", 304, CoreOrder.SNAPSHOT_BYTES);
+    public void orderRecord320() {
+        assertEquals("5.1: 37 longs, 4 ints, 1 short, 6 bytes", 320, CoreOrder.SNAPSHOT_BYTES);
         final V3Rig r = funded();
         final long h = restingBuy(r, 101);
         r.amend(1, h, 0, 2 * ONE);
@@ -215,18 +215,20 @@ public class MeLinkSnapshotTest {
         assertEquals("replaceDeadlineMs at long 32", o.replaceDeadlineMs, b.getLong(rec + 32 * 8));
         assertEquals("pendingLegQty right after it", 2 * ONE, b.getLong(rec + 33 * 8));
         assertEquals("then pendingExpectedOldRemaining", ONE, b.getLong(rec + 34 * 8));
+        assertEquals("then pendingClientOrderIdHigh, 0 until a new id is set", 0L, b.getLong(rec + 35 * 8));
+        assertEquals("then pendingClientOrderIdLow", 0L, b.getLong(rec + 36 * 8));
         final CoreEngine back = roundTrip(r.engine, "an open window");
         assertEquals(2 * ONE, back.orders().orders().get(h).pendingLegQty);
         // 5.1 a-d refusals
         final byte[] flags = img.clone();
-        new UnsafeBuffer(flags).putShort(rec + 35 * 8 + 16, (short) (o.stateFlags | (1 << 9)));
+        new UnsafeBuffer(flags).putShort(rec + 37 * 8 + 16, (short) (o.stateFlags | (1 << 9)));
         assertThrows("5.1 a: an unknown flag bit", IllegalStateException.class, () -> ReleaseTestSupport.restore(flags));
         final byte[] wait = img.clone();
-        new UnsafeBuffer(wait).putShort(rec + 35 * 8 + 16, (short) ((o.stateFlags | CoreOrder.F_ME_CAPACITY_WAIT)
+        new UnsafeBuffer(wait).putShort(rec + 37 * 8 + 16, (short) ((o.stateFlags | CoreOrder.F_ME_CAPACITY_WAIT)
                 & ~CoreOrder.F_DISPATCH_PENDING));
         assertThrows("5.1 b: CAPACITY_WAIT without a pending dispatch", IllegalStateException.class, () -> ReleaseTestSupport.restore(wait));
         final byte[] outside = img.clone();
-        new UnsafeBuffer(outside).putShort(rec + 35 * 8 + 16, (short) (o.stateFlags & ~CoreOrder.F_REPLACE_PENDING));
+        new UnsafeBuffer(outside).putShort(rec + 37 * 8 + 16, (short) (o.stateFlags & ~CoreOrder.F_REPLACE_PENDING));
         assertThrows("5.1 c: a reference outside a window", IllegalStateException.class, () -> ReleaseTestSupport.restore(outside));
         final byte[] broken = img.clone();
         new UnsafeBuffer(broken).putLong(rec + 34 * 8, ONE + 1);
@@ -244,8 +246,8 @@ public class MeLinkSnapshotTest {
         final byte[] img = image(r.engine);
         final int rec = section(img, BalanceSnapshotCodec.SECTION_ORDERS)[0] + 4;
         final Object[][] rows = {
-            {"userId 0", 8, 8, 0L}, {"marketId 0", 280, 4, 0L}, {"marketId MARKETS + 1", 280, 4, (long) OrderEngine.MARKETS + 1},
-            {"side 2", 298, 1, 2L}, {"orderType 7", 299, 1, 7L}, {"timeInForce 4", 300, 1, 4L}, {"attempt -1", 292, 4, -1L},
+            {"userId 0", 8, 8, 0L}, {"marketId 0", 296, 4, 0L}, {"marketId MARKETS + 1", 296, 4, (long) OrderEngine.MARKETS + 1},
+            {"side 2", 314, 1, 2L}, {"orderType 7", 315, 1, 7L}, {"timeInForce 4", 316, 1, 4L}, {"attempt -1", 308, 4, -1L},
             {"currentLegId -1", 25 * 8, 8, -1L}, {"oldLegId -1", 30 * 8, 8, -1L},
         };
         for (final Object[] row : rows) {
