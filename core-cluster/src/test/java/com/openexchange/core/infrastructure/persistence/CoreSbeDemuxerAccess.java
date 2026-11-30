@@ -24,9 +24,8 @@ public final class CoreSbeDemuxerAccess {
 
     /** A demuxer standing in for a jar whose highest supported money-schema version is {@code maxSupportedVersion}. */
     public static CoreSbeDemuxer demuxer(final com.openexchange.core.application.engine.CoreEngine engine,
-                                         final com.openexchange.core.application.projection.SettlementProjector projector,
                                          final int maxSupportedVersion) {
-        return new CoreSbeDemuxer(engine, projector, maxSupportedVersion);
+        return new CoreSbeDemuxer(engine, maxSupportedVersion);
     }
 
     /**

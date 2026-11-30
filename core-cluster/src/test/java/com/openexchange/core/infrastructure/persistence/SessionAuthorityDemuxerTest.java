@@ -3,7 +3,6 @@ package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.auth.CoreSessionClasses;
 import com.openexchange.cluster.auth.ClusterPrincipal;
 import com.openexchange.core.determinism.CoreEngineEvent;
@@ -21,7 +20,6 @@ import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder;
-import com.openexchange.core.infrastructure.generated.SettleEncoder;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
@@ -46,16 +44,18 @@ public class SessionAuthorityDemuxerTest {
     private static final class Rig implements CoreSbeDemuxer.TransportHooks {
         final CoreEngine engine = new CoreEngine();
         final RecordingCoreSink sink = new RecordingCoreSink();
-        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[512]);
         final MessageHeaderEncoder header = new MessageHeaderEncoder();
         final List<long[]> registered = new ArrayList<>(); // {sessionId, mask, resumable}
         final List<Long> rejectedSessions = new ArrayList<>();
         int mark;
 
+        /** Past the behaviour-4 genesis and the ME's FRESH bind; GLOBAL stays SUSPENDED (GENESIS) until an ADMIN OPEN. */
         Rig() {
             engine.setEventSink(sink);
             demuxer.setTransportHooks(this);
+            com.openexchange.core.determinism.V3Genesis.boot(engine, TS);
         }
 
         public void onSessionRegistered(long sessionId, int channelMask, boolean resumable) {
@@ -84,13 +84,6 @@ public class SessionAuthorityDemuxerTest {
         int hold(long corr, long user, long order, long amount) {
             final HoldEncoder e = new HoldEncoder().wrapAndApplyHeader(buf, 0, header)
                     .correlationId(corr).orderId(order).userId(user).assetId(0).amount(amount).omsManagedRelease(BoolFlag.FALSE);
-            return HEADER + e.encodedLength();
-        }
-
-        int settle(long tradeId) {
-            final SettleEncoder e = new SettleEncoder().wrapAndApplyHeader(buf, 0, header)
-                    .tradeId(tradeId).marketId(1).takerOrderId(1).takerUserId(1).makerOrderId(2).makerUserId(2)
-                    .price(100).quantity(100).takerIsBuy(BoolFlag.TRUE).journalPosition(0);
             return HEADER + e.encodedLength();
         }
 
@@ -151,7 +144,8 @@ public class SessionAuthorityDemuxerTest {
 
         r.markNow();
         final long treasury = r.open(11, ClusterPrincipal.anyUser(CoreSessionClasses.toKit(SessionClass.TREASURY), 2));
-        r.dispatch(treasury, r.settle(1)); // TREASURY may not settle
+        r.dispatch(treasury, r.gate(2, OrderEntryGate.GLOBAL, com.openexchange.core.infrastructure.generated.GateState.OPEN,
+                com.openexchange.core.infrastructure.generated.GateReason.ADMIN)); // TREASURY may not touch the gate
         assertEquals(CoreRejectReason.UNAUTHORIZED_CLASS, r.onlyReject().reason());
         r.markNow();
         r.dispatch(treasury, r.setJournal(3)); // TREASURY may not touch the journal switch
@@ -185,9 +179,9 @@ public class SessionAuthorityDemuxerTest {
         final Rig r = new Rig();
         final long bridge = r.open(30, ClusterPrincipal.anyUser(CoreSessionClasses.toKit(SessionClass.BRIDGE), 1));
         r.markNow();
-        r.dispatch(bridge, r.settle(1));
+        r.dispatch(bridge, r.deposit(1, 1, 10)); // registration first, then the class mask
         assertEquals(CoreRejectReason.UNREGISTERED_SESSION, r.onlyReject().reason());
-        assertEquals(0, r.engine.getLastAppliedTradeId());
+        assertEquals(0, r.engine.accountCount());
         r.markNow();
         r.dispatch(bridge, r.queryFeed(5)); // a query is allowed before registration
         assertTrue(r.events().get(0) instanceof CoreEngineEvent.FeedPositionReport);
@@ -279,6 +273,12 @@ public class SessionAuthorityDemuxerTest {
         r.markNow();
         r.dispatch(admin, r.gate(4, 2, com.openexchange.core.infrastructure.generated.GateState.SUSPENDED,
                 com.openexchange.core.infrastructure.generated.GateReason.BRIDGE_HALT));
+        assertEquals("ADMIN sets only ADMIN-owned bits (D4)", AdminResult.REJECTED,
+                ((CoreEngineEvent.AdminAck) r.events().get(0)).result());
+        assertTrue(r.engine.gate().admits(2));
+        r.markNow();
+        r.dispatch(admin, r.gate(6, 2, com.openexchange.core.infrastructure.generated.GateState.SUSPENDED,
+                com.openexchange.core.infrastructure.generated.GateReason.ADMIN));
         assertTrue(r.engine.gate().admits(1));
         assertFalse(r.engine.gate().admits(2));
         r.markNow();

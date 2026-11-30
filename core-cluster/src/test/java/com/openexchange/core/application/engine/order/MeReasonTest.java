@@ -97,15 +97,5 @@ public class MeReasonTest {
         assertTrue(g.all(CoreEngineEvent.OrderEvent.class).stream().anyMatch(x -> x.kind() == EventKind.SLICE_SUBMITTED));
         assertTrue(g.all(CoreEngineEvent.OrderEvent.class).stream().anyMatch(x -> x.kind() == EventKind.REPLACED));
 
-        // v2: always 255
-        final V3Rig v2 = V3Rig.v2();
-        v2.engine.applyOrderEntryGate(1, 0, com.openexchange.core.domain.GateState.OPEN,
-                com.openexchange.core.domain.GateReason.ADMIN, v2.now);
-        rig(v2);
-        v2.create(v2.limit(1, 0, 100 * ONE, ONE));
-        v2.engine.orders().applyOutcome(1, 1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 101, 0, v2.now, 0, v2.now);
-        v2.mark();
-        v2.engine.onMeTerminal(2, 0, 101, 1, 1, V3Rig.ME_REJECTED, 17, v2.now, 1, 0, v2.now);
-        assertEquals("v2 never sets meReason", 255, only(v2, EventKind.REJECTED).meReason());
     }
 }

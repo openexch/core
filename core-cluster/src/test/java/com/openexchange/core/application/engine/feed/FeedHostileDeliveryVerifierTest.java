@@ -4,7 +4,6 @@ package com.openexchange.core.application.engine.feed;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.application.engine.order.CoreOrder;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.AdminResult;
@@ -84,13 +83,12 @@ public class FeedHostileDeliveryVerifierTest {
         void restore() {
             final byte[] img = image(engine);
             final CoreEngine fresh = new CoreEngine();
-            V3Genesis.widen(fresh);
             fresh.setEventSink(rig.sink);
             final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(img), 0, img.length, fresh);
             assertEquals(img.length, d.bytesConsumed);
             fresh.verifyRestoredInvariants();
             engine = fresh;
-            demuxer = new CoreSbeDemuxer(fresh, new SettlementProjector(fresh));
+            demuxer = new CoreSbeDemuxer(fresh);
             demuxer.setTransportHooks(CoreSbeDemuxer.TransportHooks.NONE);
             assertArrayEquals("restore is invisible", img, image(engine));
         }

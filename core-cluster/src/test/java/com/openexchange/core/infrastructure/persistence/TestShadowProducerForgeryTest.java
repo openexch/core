@@ -78,7 +78,7 @@ public class TestShadowProducerForgeryTest {
         final java.util.List<SessionedLog.LogStep> out = new java.util.ArrayList<>();
         long t = CoreFrameStory.T0;
         out.add(SessionedLog.open(admin, t, SessionedLog.principalOf(com.openexchange.core.infrastructure.generated.SessionClass.ADMIN)));
-        out.add(SessionedLog.message(admin, t, enc.coreConfig(1, 1, 1, 1, 1, 1_000_000_000_000_000L, 0)));
+        out.add(SessionedLog.message(admin, t, enc.coreConfig(1, 1, 4, 1, 1, 1_000_000_000_000_000L, 0))); // genesis
         for (int i = 0; i < deposits; i++) {
             if (i % 3 == 0) {
                 t += 1 + (i % 7);

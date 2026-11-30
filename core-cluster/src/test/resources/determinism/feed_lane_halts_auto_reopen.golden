@@ -1,9 +1,5 @@
-ADMINACK corr=7001 ref=70 result=ADOPTED reason=0 cfg=1
-CONFIGAPPLIED kind=CORE market=0 version=1
-ADMINACK corr=7002 ref=70 result=ACCEPTED reason=0 cfg=2
-CONFIGAPPLIED kind=CORE market=0 version=2
-ADMINACK corr=7003 ref=70 result=ACCEPTED reason=0 cfg=3
-CONFIGAPPLIED kind=CORE market=0 version=3
+ADMINACK corr=7004 ref=70 result=ADOPTED reason=0 cfg=4
+CONFIGAPPLIED kind=CORE market=0 version=4
 ADMINACK corr=1 ref=73 result=ACCEPTED reason=0 cfg=0
 ADMISSION market=0 gate=OPEN reason=ADMIN breaker=off broadcast
 DEPOSITACK corr=0 u=100 asset=0 amt=100000000000 newAvail=100000000000

@@ -35,7 +35,8 @@ public class AmendAdmissionTest {
         assertEquals(what + ": no pending delta", 0L, o.pendingHoldDelta);
         assertEquals(what + ": hold unchanged", 100 * ONE, s.acct(1).holdRemaining(1));
         assertEquals(what + ": locked unchanged", 100 * ONE, s.acct(1).locked(USD));
-        assertEquals(what + ": no dispatch", 1, s.r.engine.getDispatchSeq());
+        // the create (1) and, once its outcome resolved it, that create's UP_TO release (2)
+        assertEquals(what + ": no dispatch", o.currentLegId == 0 ? 1 : 2, s.r.engine.getDispatchSeq());
         assertEquals(what + ": no replace deadline", 0, s.replaceDeadlines());
     }
 
@@ -120,7 +121,7 @@ public class AmendAdmissionTest {
         assertEquals(OrderStatus.PARTIALLY_FILLED.code(), o.status);
         assertEquals(ONE, o.quantity);
         assertEquals("hold stays at 100 - 40", 60 * ONE, s.acct(1).holdRemaining(1));
-        assertEquals(2, s.r.engine.getDispatchSeq()); // the two creates, nothing else
+        assertEquals(4, s.r.engine.getDispatchSeq()); // the two creates and their UP_TO releases, nothing else
     }
 
     // contract 3.4: MISSING_REQUEST_ID is the first check (D5)
@@ -207,7 +208,7 @@ public class AmendAdmissionTest {
         assertEquals(CoreRejectReason.NOT_OPEN, s.rejectOnly("amend of a MARKET order"));
         assertFalse(s.order(1).has(CoreOrder.F_REPLACE_PENDING));
         assertEquals(held, s.acct(1).holdRemaining(1));
-        assertEquals(1, r.engine.getDispatchSeq());
+        assertEquals("the create and its UP_TO release, nothing else", 2, r.engine.getDispatchSeq());
     }
 
     // contract 3.4 "rate (consumes)" + risk C20: an amend consumes the bucket, a cancel does not
@@ -257,7 +258,7 @@ public class AmendAdmissionTest {
     public void gateClosedWhenTheGlobalGateIsSuspended() {
         final AmendSupport s = AmendSupport.base();
         final OrderRig r = s.r;
-        r.engine.gate().set(OrderEntryGate.GLOBAL, GateState.SUSPENDED, GateReason.ADMIN);
+        r.engine.gate().addReason(OrderEntryGate.GLOBAL, GateReason.ADMIN);
         final int secBefore = r.orders.user(1).secCount;
         r.markNow();
         s.amend(1, 1, PRICE, 2 * ONE);
@@ -283,7 +284,7 @@ public class AmendAdmissionTest {
         s.amend(again);
         assertEquals(CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, s.rejectOnly("same requestId, newQuantity 3 instead of 2"));
         assertEquals("no second top-up", 200 * ONE, a.holdRemaining(1));
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals("create, UP_TO release, the one amend", 3, r.engine.getDispatchSeq());
         assertEquals("the first window stands", 2 * ONE, s.order(1).pendingQuantity);
     }
 }

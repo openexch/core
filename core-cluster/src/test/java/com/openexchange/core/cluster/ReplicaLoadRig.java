@@ -183,6 +183,7 @@ final class ReplicaLoadRig implements AutoCloseable {
         admin = rig.connect(SessionClass.ADMIN, clientHost);
         rig.adopt(admin);
         final Encoders enc = new Encoders();
+        rig.bindMe(clientHost);
         admin.offer(enc.buf, enc.gateOpen(0xAD1L));
         rig.await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 60_000,
                 "the ADMIN gate open must be ACCEPTED");

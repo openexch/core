@@ -38,6 +38,7 @@ final class LifecycleModelOrder {
     long trailArm;
     int attempt;
     boolean armed;
+    boolean fok;
     boolean terminal;
 
     // current ME leg (the fake ME's resting order)

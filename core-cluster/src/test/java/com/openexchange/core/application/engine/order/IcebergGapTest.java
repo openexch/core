@@ -364,10 +364,13 @@ public class IcebergGapTest {
         assertEquals("available = 1000 - 100", USD_DEPOSIT - notional(PX, ONE), r.engine.account(ICE_USER).available(USD));
         assertEquals("no refill counted", 0L, r.orders.sliceCount());
         final long stale = r.orders.staleOutcomeCount();
+        final long redundant = r.orders.redundantOutcomeCount();
         r.markNow();
         OutcomeFeed.outcome(r, ICE, ICE_USER, MKT, 1, OutcomeFeed.KIND_CANCEL, OutcomeFeed.APPLIED, S1, S1, 0);
         assertEquals("the late cancel outcome emits nothing", 0, r.events().size());
-        assertEquals("the late cancel outcome is stale", stale + 1, r.orders.staleOutcomeCount());
+        assertEquals("the late CANCEL outcome after the parent ended names its last leg: counted redundant (U6), not stale",
+                redundant + 1, r.orders.redundantOutcomeCount());
+        assertEquals(stale, r.orders.staleOutcomeCount());
     }
 
     // ---------------------------------------------------------------- (6) pending-dispatch replay after a refill
@@ -395,11 +398,12 @@ public class IcebergGapTest {
         r.orders.applyRequestPendingDispatch(0x51L, 0L, 1024);
         final List<CoreEngineEvent.MeDispatchReply> replies = new ArrayList<>();
         for (final CoreEngineEvent e : r.events()) {
-            if (e instanceof CoreEngineEvent.MeDispatchReply x) {
+            // the release mints still in flight are re-served too; the property is about the trading commands
+            if (e instanceof CoreEngineEvent.MeDispatchReply x && x.kind() != DispatchKind.RELEASE_ID) {
                 replies.add(x);
             }
         }
-        assertEquals("two pending commands re-served, got " + r.events(), 2, replies.size());
+        assertEquals("two pending trading commands re-served, got " + r.events(), 2, replies.size());
         final CoreEngineEvent.MeDispatchReply rep = replies.get(0);
         assertEquals("ordered by dispatchSeq: the slice first", ICE, rep.omsOrderId());
         assertEquals("the other order second", other, replies.get(1).omsOrderId());
@@ -417,7 +421,8 @@ public class IcebergGapTest {
                         slice.userId(), slice.omsOrderId(), slice.oldOrderId(), slice.marketId(), slice.orderType(), slice.side(),
                         slice.price(), slice.quantity(), slice.budget(), slice.timeInForce()), rep);
         final CoreEngineEvent.PendingDispatchEnd end = r.first(CoreEngineEvent.PendingDispatchEnd.class);
-        assertEquals("end count 2", 2, end.count());
+        assertEquals("end count = every reply (the two trading commands and the in-flight releases)",
+                r.count(CoreEngineEvent.MeDispatchReply.class), end.count());
         assertEquals("end head = engine dispatchSeq", r.engine.getDispatchSeq(), end.headDispatchSeq());
         assertArrayEquals("the replay changes no state", before, k.f.image());
         r.markNow();

@@ -17,6 +17,7 @@ import io.aeron.cluster.ClusterControl;
 import org.agrona.CloseHelper;
 import org.agrona.IoUtil;
 import org.agrona.concurrent.status.AtomicCounter;
+import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
@@ -279,6 +280,12 @@ public class CoreChunkedRestore100kClusterTest {
         CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, l.sessions);
         final Encoders enc = new Encoders();
 
+        // the behaviour-4 genesis: the ADOPT, then the ME epoch bound (GLOBAL opens only on a bound epoch)
+        final UnsafeBuffer adopt = new UnsafeBuffer(new byte[4096]);
+        CoreRestoreRig.offer(admin, adopt, ShadowClusterRig.encodeAdopt(adopt), l.sessions);
+        CoreRestoreRig.await(l.sessions, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
+                System.currentTimeMillis() + OP_TIMEOUT_MS, "the genesis CoreConfig must be ADOPTED");
+        CoreRestoreRig.bindMe(bridge, ShadowClusterRig.GENESIS, l.sessions);
         CoreRestoreRig.offer(admin, enc.buf, enc.gateOpen(0xAD1L), l.sessions);
         CoreRestoreRig.await(l.sessions, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0,
                 System.currentTimeMillis() + OP_TIMEOUT_MS, "the ADMIN gate open must be ACCEPTED");
@@ -328,7 +335,7 @@ public class CoreChunkedRestore100kClusterTest {
         CoreRestoreRig.await(l.sessions, () -> g.acks == orders + 1, System.currentTimeMillis() + OP_TIMEOUT_MS, "the GTD create is acked");
         l.gtdOrderId = g.lastAckOrderId;
         assertEquals("the GTD order id", orders + 1, l.gtdOrderId);
-        CoreRestoreRig.offer(bridge, enc.buf, enc.createApplied(l.gtdOrderId, 1, m1, LEG), l.sessions);
+        CoreRestoreRig.offer(bridge, enc.buf, enc.createApplied(l.gtdOrderId, 1, m1, LEG, ShadowClusterRig.GENESIS, 2), l.sessions);
         final Node n = l.node;
         CoreRestoreRig.await(l.sessions, () -> {
             final CoreOrder o = n.service.engine().orders().orders().get(l.gtdOrderId);

@@ -20,10 +20,16 @@ public class RestoreInvariantTest {
 
     private static ExpandableArrayBuffer image(final int[] lengthOut) {
         final CoreScenarioRunner r = CoreScenarioRunner.newRunner();
+        // past the genesis (behaviour 4); the holds are external (negative orderIds: the core owns >= 1). Section 1
+        // (ACCOUNTS) is still the first section of the image.
         r.execAll(List.of(
+                "V3GENESIS",
                 "DEPOSIT u=100 asset=0 amt=1000.0",
-                "HOLD order=1 u=100 asset=0 amt=400.0",
-                "HOLD order=2 u=100 asset=0 amt=100.0"));
+                "HOLD order=-1 u=100 asset=0 amt=400.0",
+                "HOLD order=-2 u=100 asset=0 amt=100.0"));
+        if (r.engine().account(100).locked(0) != 50_000_000_000L) {
+            throw new AssertionError("fixture: the two holds applied");
+        }
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         lengthOut[0] = BalanceSnapshotCodec.serialize(r.engine(), buf);
         return buf;

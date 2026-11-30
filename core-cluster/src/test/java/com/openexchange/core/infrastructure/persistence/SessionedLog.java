@@ -9,10 +9,14 @@ import com.openexchange.core.infrastructure.generated.CircuitBreakerDecoder;
 import com.openexchange.core.infrastructure.generated.CoreConfigDecoder;
 import com.openexchange.core.infrastructure.generated.CreateOrderDecoder;
 import com.openexchange.core.infrastructure.generated.DepositDecoder;
+import com.openexchange.core.infrastructure.generated.FeedHaltDecoder;
+import com.openexchange.core.infrastructure.generated.FeedLatchClearDecoder;
 import com.openexchange.core.infrastructure.generated.HoldDecoder;
 import com.openexchange.core.infrastructure.generated.InitTradeHighWaterDecoder;
 import com.openexchange.core.infrastructure.generated.MarketTickDecoder;
 import com.openexchange.core.infrastructure.generated.MeCommandOutcomeDecoder;
+import com.openexchange.core.infrastructure.generated.MeCommandReleaseDecoder;
+import com.openexchange.core.infrastructure.generated.MeEngineConfigDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTerminalDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTradeDecoder;
@@ -92,6 +96,7 @@ final class SessionedLog {
             case OrderEntryGateDecoder.TEMPLATE_ID:
             case QuarantineOrderDecoder.TEMPLATE_ID:
             case RequestRiskConfigDecoder.TEMPLATE_ID:
+            case FeedLatchClearDecoder.TEMPLATE_ID:
                 return SessionClass.ADMIN;
             case SettleDecoder.TEMPLATE_ID:
             case SettleBatchDecoder.TEMPLATE_ID:
@@ -100,6 +105,9 @@ final class SessionedLog {
             case MeJournalTradeBatchDecoder.TEMPLATE_ID:
             case MeJournalTerminalDecoder.TEMPLATE_ID:
             case MeCommandOutcomeDecoder.TEMPLATE_ID:
+            case FeedHaltDecoder.TEMPLATE_ID:
+            case MeCommandReleaseDecoder.TEMPLATE_ID:
+            case MeEngineConfigDecoder.TEMPLATE_ID:
                 return SessionClass.BRIDGE;
             case MarketTickDecoder.TEMPLATE_ID:
             case RequestPendingDispatchDecoder.TEMPLATE_ID:

@@ -90,11 +90,11 @@ final class V3CoreFuzzDriver {
     private final List<CreateOrderCommand> sent = new ArrayList<>();
 
     V3CoreFuzzDriver(final long seed, final boolean faults) {
-        this(seed, faults, 3, false);
+        this(seed, faults, 4, false);
     }
 
     /**
-     * {@code behavior} is the recorded core behaviour (3 or 4). With {@code retries} about one step in seven is drawn from
+     * {@code behavior} is the recorded core behaviour (4, the only one the core runs). With {@code retries} about one step in seven is drawn from
      * the retry verbs instead: a retry of an earlier create with the same requestId and payload, an ADMIN close of the
      * market or GLOBAL gate, or a jump past a GTD create's deadline (swept) followed by its retry. Without {@code retries}
      * the random sequence is exactly the original one.
@@ -327,9 +327,6 @@ final class V3CoreFuzzDriver {
         assertEquals(what + ": no order created", ordersBefore, r.engine.orders().orders().size());
         assertEquals(what + ": no orderId consumed", nextOrderBefore, r.engine.getNextOrderId());
         assertTrue(what + ": no balance moved", java.util.Arrays.equals(balancesBefore, balances(r)));
-        if (behavior < 4) {
-            return;
-        }
         final List<CoreEngineEvent.OrderAck> acks = r.all(CoreEngineEvent.OrderAck.class);
         final List<CoreEngineEvent.OrderReject> rejects = r.all(CoreEngineEvent.OrderReject.class);
         if (storedReason == 0) {

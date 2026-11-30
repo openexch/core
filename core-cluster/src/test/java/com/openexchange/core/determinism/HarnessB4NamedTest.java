@@ -49,6 +49,7 @@ public class HarnessB4NamedTest {
             a.add("DEPOSIT u=" + users[i] + " asset=0 amt=1000.0");
             a.add("DEPOSIT u=" + users[i] + " asset=1 amt=5.0");
         }
+        final Feed feed = new Feed();
         final long exp = T0 + 5_000;
         for (int i = 0; i < n; i++) {
             final int orderId = i + 1;
@@ -60,20 +61,20 @@ public class HarnessB4NamedTest {
         for (int k = 0; k < n; k++) {
             final int orderId = 1 + (k * 13) % n; // outcomes in a scrambled order
             if (orderId % 5 != 0) {
-                a.add("MEOUTCOME order=" + orderId + " kind=0 attempt=0 result=0 leg=" + (5_000 + orderId));
+                a.add(feed.entry("MEOUTCOME order=" + orderId + " kind=0 attempt=0 result=0 leg=" + (5_000 + orderId)));
             }
         }
         for (int orderId = 3; orderId <= n; orderId += 3) {
             a.add("CANCEL u=" + users[orderId - 1] + " order=" + orderId + " rid=" + (100 + orderId));
             if (orderId % 5 != 0) {
-                a.add("MEOUTCOME order=" + orderId + " kind=1 attempt=1 result=0");
+                a.add(feed.entry("MEOUTCOME order=" + orderId + " kind=1 attempt=1 result=0"));
             }
         }
         final List<String> b = new ArrayList<>(List.of("TICK 6000"));
         for (int k = 0; k < n; k++) {
             final int orderId = 1 + (k * 7) % n;
             if (orderId % 3 != 0 && orderId % 5 != 0) {
-                b.add("MEOUTCOME order=" + orderId + " kind=1 attempt=1 result=0");
+                b.add(feed.entry("MEOUTCOME order=" + orderId + " kind=1 attempt=1 result=0"));
             }
         }
         final List<String> events = assertSnapshotTransparent(a, b);
@@ -108,7 +109,7 @@ public class HarnessB4NamedTest {
             a.add("DEPOSIT u=" + u + " asset=0 amt=100000.0");
             a.add("DEPOSIT u=" + u + " asset=1 amt=10.0");
         }
-        a.add("MARKETTICK market=1 bid=99.0 ask=100.0 ver=1");
+        a.add("MARKETTICK market=1 bid=99.0 ask=100.0 ver=1" + TICK_EPOCH);
         int rid = 0;
         for (int i = 0; i < users.length; i++) {
             final long u = users[i];
@@ -119,7 +120,7 @@ public class HarnessB4NamedTest {
         a.add("CREATE u=130 market=1 side=1 type=4 px=94.0 qty=1.0 stop=95.0 rid=" + (++rid)); // SELL stop that must not fire
         a.add("CANCEL u=220 order=4 rid=" + (++rid));
         a.add("CANCEL u=300 order=8 rid=" + (++rid));
-        final List<String> b = List.of("MARKETTICK market=1 bid=104.0 ask=105.0 ver=2");
+        final List<String> b = List.of("MARKETTICK market=1 bid=104.0 ask=105.0 ver=2" + TICK_EPOCH);
         final List<String> events = assertSnapshotTransparent(a, b);
         final List<Long> dispatched = new ArrayList<>();
         for (final String e : events.subList(eventsOf(a).size(), events.size())) {
@@ -162,9 +163,10 @@ public class HarnessB4NamedTest {
         a.add("DEPOSIT u=1 asset=0 amt=1000.0");
         a.add("CREATE u=1 market=1 side=0 type=0 px=100.0 qty=1.0 rid=7");     // order 1
         a.add("CREATE u=1 market=1 side=0 type=0 px=100.0 qty=100.0 rid=8");   // INSUFFICIENT_FUNDS, stored
-        a.add("MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=11");
+        final Feed feed = new Feed();
+        a.add(feed.entry("MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=11"));
         a.add("AMEND u=1 order=1 px=101.0 rid=9");
-        a.add("MEOUTCOME order=1 kind=2 attempt=1 result=0 leg=12");
+        a.add(feed.entry("MEOUTCOME order=1 kind=2 attempt=1 result=0 leg=12"));
         final List<String> b = List.of(
                 "CREATE u=1 market=1 side=0 type=0 px=100.0 qty=1.0 rid=7",     // duplicate ack for order 1
                 "CREATE u=1 market=1 side=0 type=0 px=100.0 qty=2.0 rid=7",     // REQUEST_ID_PAYLOAD_MISMATCH
@@ -196,7 +198,7 @@ public class HarnessB4NamedTest {
                 "CREATE u=2 market=9 side=0 type=0 px=100.0 qty=1.0 rid=1",                       // UNKNOWN_MARKET
                 "CREATE u=2 market=1 side=0 type=0 qty=1.0 rid=2",                                // INVALID: LIMIT without price
                 "CREATE u=2 market=1 side=0 type=0 px=100.0 qty=1.0",                             // MISSING_REQUEST_ID
-                "CREATE u=2 market=1 side=0 type=0 px=100.0 qty=1.0 tif=2 rid=3",                 // UNSUPPORTED_TIF
+                "CREATE u=2 market=1 side=0 type=1 qty=1.0 tif=2 rid=3",                          // UNSUPPORTED_TIF: FOK MARKET
                 "CREATE u=2 market=1 side=0 type=0 px=100.0 qty=1.0 tif=3 exp=" + T0 + " rid=4",  // EXPIRED at admission
                 "CANCEL u=2 order=77 rid=5",                                                      // UNKNOWN_ORDER
                 "AMEND u=2 order=77 px=100.0 rid=6",                                              // UNKNOWN_ORDER
@@ -223,10 +225,10 @@ public class HarnessB4NamedTest {
         final List<String> a = start();
         a.add("DEPOSIT u=1 asset=0 amt=100000.0");
         a.add("DEPOSIT u=2 asset=1 amt=10.0");
-        a.add("MARKETTICK market=1 bid=100.0 ask=101.0 ver=1");
+        a.add("MARKETTICK market=1 bid=100.0 ask=101.0 ver=1" + TICK_EPOCH);
         a.add("CREATE u=2 market=1 side=1 type=3 qty=1.0 stop=99.5 rid=1");   // order 1: SELL stop below the bid
         a.add("CREATE u=1 market=1 side=0 type=3 qty=1.0 stop=103.0 rid=2");  // order 2: BUY stop above the ask
-        final List<String> b1 = List.of("MARKETTICK market=1 bid=0 ask=102.0 ver=2"); // the bid side is empty
+        final List<String> b1 = List.of("MARKETTICK market=1 bid=0 ask=102.0 ver=2" + TICK_EPOCH); // the bid side is empty
         final CoreScenarioRunner afterOneSided = runner(concat(a, b1));
         final MarketRisk m = afterOneSided.engine().orders().market(1);
         assertEquals("the ask the tick carries is applied", 102 * ONE, m.bestAsk);
@@ -236,8 +238,8 @@ public class HarnessB4NamedTest {
 
         final List<String> b = new ArrayList<>(b1);
         b.add("CREATE u=1 market=1 side=0 type=1 qty=1.0 rid=3");             // MARKET BUY prices off the retained ask
-        b.add("MARKETTICK market=1 bid=0 ask=103.0 ver=3");                    // fires the BUY stop only
-        b.add("MARKETTICK market=1 bid=99.0 ask=0 ver=4");                     // ask side empty: fires the SELL stop only
+        b.add("MARKETTICK market=1 bid=0 ask=103.0 ver=3" + TICK_EPOCH);                    // fires the BUY stop only
+        b.add("MARKETTICK market=1 bid=99.0 ask=0 ver=4" + TICK_EPOCH);                     // ask side empty: fires the SELL stop only
         final List<String> events = assertSnapshotTransparent(a, b);
         assertTrue("no NO_REFERENCE_PRICE after a one-sided tick", count(events, " reason=NO_REFERENCE_PRICE ") == 0);
         assertTrue("the market buy holds 102 x 1.05: " + events,
@@ -253,8 +255,22 @@ public class HarnessB4NamedTest {
 
     // ---------------------------------------------------------------- shared
 
+    /** Every MARKETTICK carries the bound epoch (a tick of another epoch is dropped). */
+    private static final String TICK_EPOCH = " epoch=" + V3Genesis.GENESIS_ID;
+
+    /** The behaviour-4 genesis (ADOPT 4, the ME FRESH 68 at journalSeq 1), then the gate opens. */
     private static List<String> start() {
-        return new ArrayList<>(List.of("CLOCK " + T0, "GATE market=0 open=1"));
+        return new ArrayList<>(List.of("CLOCK " + T0, "V3GENESIS", "GATE market=0 open=1"));
+    }
+
+    /** The ME journal past the genesis: each entry carries the bound epoch and the exactly-next journalSeq. */
+    private static final class Feed {
+        private long journalSeq = 1;
+
+        String entry(final String body) {
+            journalSeq++;
+            return body + " seq=" + journalSeq + " jseq=" + journalSeq + " epoch=" + V3Genesis.GENESIS_ID;
+        }
     }
 
     /** A+B and A+SNAPSHOT+B end with the same events and image; the kit splices A+B at every cut too. */

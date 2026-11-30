@@ -2,7 +2,6 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.RecordingCoreSink;
 import com.openexchange.cluster.SnapshotEnvelope;
@@ -15,7 +14,7 @@ import java.util.List;
 
 /**
  * (harness B4 test 3, B5 adversarial): one replica at the FRAME level, the in-process shape of a cluster
- * member: {@link CoreEngine} + {@link SettlementProjector} + {@link CoreSbeDemuxer} + a
+ * member: {@link CoreEngine} + {@link CoreSbeDemuxer} + a
  * {@link RecordingCoreSink}. It applies {@link CoreFrameStory.Step}s exactly as the clustered service does
  * (log position set, then the session's dispatch or the trusted dispatch; a TimerEvent is the sweep; a
  * SessionOpen is the registry's open) and exposes the production snapshot image (v4 payload sealed in the
@@ -36,11 +35,9 @@ final class FrameReplica {
 
     private FrameReplica(final CoreEngine engine) {
         this.engine = engine;
-        // The v3 story runs behaviour 3, which the jar supports only through this test seam (node-local)
-        engine.coreConfig().setSupportedBehaviorVersions(1, 2, 3, 4);
         engine.setEventSink(sink);
         engine.setConfigFailFast(() -> failFastCalls++);
-        demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        demuxer = new CoreSbeDemuxer(engine);
     }
 
     /** A cold restart: open the envelope, restore into a FRESH engine (cross-check seam installed first), verify. */
@@ -48,7 +45,6 @@ final class FrameReplica {
         final UnsafeBuffer buffer = new UnsafeBuffer(image);
         final int payloadLength = new SnapshotEnvelope().open(buffer, image.length);
         final CoreEngine fresh = new CoreEngine();
-        fresh.coreConfig().setSupportedBehaviorVersions(1, 2, 3, 4); // before the codec's cross-check of section 8
         final int[] failFast = new int[1];
         fresh.setConfigFailFast(() -> failFast[0]++);
         final BalanceSnapshotCodec.Decoded decoded =

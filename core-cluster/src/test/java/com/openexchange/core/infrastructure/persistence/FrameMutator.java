@@ -165,14 +165,6 @@ final class FrameMutator {
         return out;
     }
 
-    /** Can {@code c} be applied to frame {@code f} in a behaviour-{@code v3} run? {@link Category#V3_RANGE} is v3 only. */
-    static boolean applicable(final Category c, final byte[] f, final boolean v3) {
-        if (c == Category.V3_RANGE) {
-            return v3 && !v3RangeFields(templateOf(f)).isEmpty();
-        }
-        return applicable(c, f);
-    }
-
     /** {name, offset (root; -1 - offset for the first group entry), width 4/8, the refused value}. */
     private static List<long[]> v3RangeFields(final int template) {
         switch (template) {
@@ -217,7 +209,7 @@ final class FrameMutator {
             case GROUP_COUNT_BEYOND_FRAME, GROUP_BLOCK_SHORT -> groupCount(t) > 0;
             case BLOCK_SHORT -> CoreSbeDemuxer.minimumBlockLength(t) > 0;
             case INVALID_ENUM, INVALID_ENUM_WIDE_BLOCK -> !rootFields(t).isEmpty() || groupCount(t) > 0;
-            case V3_RANGE -> false; // v3 only: see applicable(c, f, v3)
+            case V3_RANGE -> !v3RangeFields(t).isEmpty();
             default -> true;
         };
     }

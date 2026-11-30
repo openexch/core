@@ -62,7 +62,7 @@ public class AmendEdgeCasesTest {
         assertEquals(what + ": hold unchanged", 100 * ONE, s.acct(1).holdRemaining(1));
         assertEquals(what + ": locked unchanged", 100 * ONE, s.acct(1).locked(USD));
         assertEquals(what + ": available unchanged", 900 * ONE, s.acct(1).available(USD));
-        assertEquals(what + ": no dispatch", 1, s.r.engine.getDispatchSeq());
+        assertEquals(what + ": no dispatch (the create and its UP_TO release)", 2, s.r.engine.getDispatchSeq());
         assertEquals(what + ": no replace deadline", 0, s.replaceDeadlines());
     }
 
@@ -269,7 +269,7 @@ public class AmendEdgeCasesTest {
         assertEquals(LEG, d.oldOrderId());
         assertEquals(EventKind.DISPATCHED, r.first(CoreEngineEvent.OrderEvent.class).kind());
         assertTrue(s.order(1).has(CoreOrder.F_CANCEL_PENDING));
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals("create, its UP_TO release, the cancel", 3, r.engine.getDispatchSeq());
         assertEquals("a cancel is free of rate budget", secBefore + 1, r.orders.user(1).secCount);
     }
 
@@ -359,7 +359,9 @@ public class AmendEdgeCasesTest {
         b = r.first(CoreEngineEvent.Balance.class);
         assertEquals(900 * ONE, b.available());
         assertEquals(100 * ONE, b.locked());
-        assertEquals("the release and REPLACED(ME_REJECTED), nothing else, got " + r.events(), 2, r.events().size());
+        assertEquals("the release, REPLACED(ME_REJECTED) and the UP_TO release of attempt 1, nothing else, got " + r.events(), 3,
+                r.events().size());
+        OutcomeFeed.oneRelease(r, "the aborted amend", 1, (1L << 2) | 2, com.openexchange.core.domain.ReleaseScope.UP_TO, 4);
         assertEquals(CoreRejectReason.ME_REJECTED, r.first(CoreEngineEvent.OrderEvent.class).reason());
         // a negative delta moves no money in the apply; the release is the one BALANCE at resolution (3.3)
         r.markNow();
@@ -385,12 +387,14 @@ public class AmendEdgeCasesTest {
         r.markNow();
         s.amend(1, 1, 110 * ONE, 2 * ONE); // legQty = 2 - 0.4 = 1.6
         final CoreEngineEvent.MeDispatch minted = r.first(CoreEngineEvent.MeDispatch.class);
-        assertEquals("precondition: the AMEND is dispatch 3", 3, minted.dispatchSeq());
+        assertEquals("precondition: the AMEND is dispatch 5 (two creates, their two UP_TO releases)", 5, minted.dispatchSeq());
         r.markNow();
         r.orders.applyRequestPendingDispatch(0xD7, 0L, 1024);
-        assertEquals("one DISPATCHREPLY + PENDINGEND, got " + r.events(), 2, r.events().size());
-        final CoreEngineEvent.MeDispatchReply d = r.first(CoreEngineEvent.MeDispatchReply.class);
-        assertEquals("original dispatchSeq", 3, d.dispatchSeq());
+        // the two UP_TO releases (seqs 2 and 4) stay pending until the ME answers them; the amend is the one trading command
+        final List<CoreEngineEvent.MeDispatchReply> trading = replies(r).stream().filter(x -> x.kind() != DispatchKind.RELEASE_ID).toList();
+        assertEquals("one trading DISPATCHREPLY, got " + r.events(), 1, trading.size());
+        final CoreEngineEvent.MeDispatchReply d = trading.get(0);
+        assertEquals("original dispatchSeq", 5, d.dispatchSeq());
         assertEquals(DispatchKind.AMEND, d.kind());
         assertEquals(1, d.commandIdHigh());
         assertEquals("attempt 1, kind AMEND", (1L << 2) | 2, d.commandIdLow());
@@ -407,8 +411,8 @@ public class AmendEdgeCasesTest {
         assertEquals("the reply is the minted frame, field for field", minted.render().replace("MEDISPATCH", "DISPATCHREPLY"), d.render());
         final CoreEngineEvent.PendingDispatchEnd end = r.first(CoreEngineEvent.PendingDispatchEnd.class);
         assertEquals(0xD7, end.correlationId());
-        assertEquals(1, end.count());
-        assertEquals(3, end.headDispatchSeq());
+        assertEquals("every reply counted in the end frame", replies(r).size(), end.count());
+        assertEquals(5, end.headDispatchSeq());
     }
 
     // (G6, every behaviour; inverts the recompute): a fill INSIDE the window moves filledQty, but the
@@ -427,20 +431,23 @@ public class AmendEdgeCasesTest {
         assertTrue(s.order(1).has(CoreOrder.F_REPLACE_PENDING));
         r.markNow();
         r.orders.applyRequestPendingDispatch(0xD8, 0L, 1024);
-        final CoreEngineEvent.MeDispatchReply d = r.first(CoreEngineEvent.MeDispatchReply.class);
-        assertEquals(3, d.dispatchSeq());
+        final List<CoreEngineEvent.MeDispatchReply> trading = replies(r).stream().filter(x -> x.kind() != DispatchKind.RELEASE_ID).toList();
+        assertEquals("one trading DISPATCHREPLY (the UP_TO releases ride along), got " + r.events(), 1, trading.size());
+        final CoreEngineEvent.MeDispatchReply d = trading.get(0);
+        assertEquals("two creates, their UP_TO releases, the amend", 5, d.dispatchSeq());
         assertEquals((1L << 2) | 2, d.commandIdLow());
         assertEquals(110 * ONE, d.price());
         assertEquals("the minted legQty 2.0, never recomputed from the in-window fill (2 - 0.5)", 2 * ONE, d.quantity());
         assertEquals("the reply is the minted frame, field for field", minted.render().replace("MEDISPATCH", "DISPATCHREPLY"),
                 d.render());
-        assertEquals(1, r.first(CoreEngineEvent.PendingDispatchEnd.class).count());
+        assertEquals(replies(r).size(), r.first(CoreEngineEvent.PendingDispatchEnd.class).count());
     }
 
     // (froze maxEntries for v7): 1024 asked, cap 4096, continuation from the 1024th seq; 0 is the head probe
     @Test
     public void pendingDispatchPagesAt1024WhenAskedCapsAt4096AndContinuesFromTheCursor() {
-        final OrderRig r = OrderRig.open();
+        // 4250 pending creates: an ME of capacity 8192 keeps the 3.5 capacity rule (80 %) from closing the gate
+        final OrderRig r = OrderRig.openWithCapacity(8_192);
         final RiskConfigSetCommand cfg = r.riskConfig(1, 1);
         cfg.maxOrdersPerSec = 1_000;
         cfg.maxOrdersPerMin = 1_000;

@@ -87,7 +87,7 @@ public class OrderEngineMetricsTest {
         assertEquals(oe.pendingCommands(), (long) m.get("core_pending_commands"));
         assertEquals(oe.meLedgerSize() + oe.pendingCommands(), (long) m.get("core_me_capacity_estimate"));
         assertEquals(4096L, (long) m.get("core_me_ledger_capacity"));
-        assertEquals(3L, (long) m.get("core_behavior_version"));
+        assertEquals(4L, (long) m.get("core_behavior_version"));
         assertEquals(r.cursor(), (long) m.get("core_feed_cursor"));
         assertEquals(r.engine.gate().reasons(0), (long) m.get("core_order_entry_gate_reasons"));
         assertEquals("the summed SEQ discard closes", 7L, (long) m.get("core_egress_discard_closes_total"));

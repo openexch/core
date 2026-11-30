@@ -25,8 +25,12 @@ import static org.junit.Assert.assertTrue;
  *       for every (account, asset) {@code locked == Σ remaining} over that asset's open holds.
  *       Asserted at the end of every scenario in the determinism corpus.</li>
  *   <li><b>Conservation</b>: DEPOSIT/WITHDRAW move a per-asset total by exactly their amount; HOLD,
- *       RELEASE, and SETTLE never change a per-asset total (money is moved, never created/destroyed).</li>
+ *       RELEASE, and a trade's settlement never change a per-asset total (money is moved, never created/destroyed).</li>
  * </ul>
+ *
+ * <p>Behaviour 4: every case runs past the genesis ({@code V3GENESIS}); a hold of the ledger's own is external (a
+ * negative orderId, the core owns {@code >= 1}); a settlement is a trade between two core orders, journalled by the ME
+ * in the bound epoch at the exactly-next journalSeq.</p>
  */
 public class ConservationInvariantTest {
 
@@ -54,6 +58,7 @@ public class ConservationInvariantTest {
     public void depositsAndWithdrawalsMoveTotalsExactly() {
         CoreScenarioRunner r = CoreScenarioRunner.newRunner();
         r.execAll(List.of(
+                "V3GENESIS",
                 "DEPOSIT u=1 asset=0 amt=1000.0",
                 "DEPOSIT u=2 asset=1 amt=5.0",
                 "WITHDRAW u=1 asset=0 amt=200.0"));
@@ -66,9 +71,11 @@ public class ConservationInvariantTest {
     @Test
     public void holdDoesNotChangePerAssetTotal() {
         CoreScenarioRunner r = CoreScenarioRunner.newRunner();
-        r.execAll(List.of("DEPOSIT u=1 asset=0 amt=1000.0"));
+        r.execAll(List.of("V3GENESIS", "DEPOSIT u=1 asset=0 amt=1000.0"));
         long[] before = perAssetTotal(r.engine());
-        r.execAll(List.of("HOLD order=1 u=1 asset=0 amt=600.0"));
+        assertEquals(FixedPoint.fromDouble(1000.0), before[Asset.USD.id()]);
+        r.execAll(List.of("HOLD order=-1 u=1 asset=0 amt=600.0"));
+        assertEquals("the hold applied", FixedPoint.fromDouble(600.0), r.engine().account(1).locked(Asset.USD.id()));
         assertArrayEquals("hold must move avail->locked, not change the total", before, perAssetTotal(r.engine()));
         assertStructural(r.engine(), "hold");
     }
@@ -76,14 +83,11 @@ public class ConservationInvariantTest {
     @Test
     public void settlementConservesEveryAsset() {
         CoreScenarioRunner r = CoreScenarioRunner.newRunner();
-        r.execAll(List.of(
-                "DEPOSIT u=100 asset=1 amt=1.0",          // seller: 1 BTC
-                "DEPOSIT u=200 asset=0 amt=60000.0",      // buyer: 60000 USD
-                "HOLD order=1 u=100 asset=1 amt=1.0",
-                "HOLD order=2 u=200 asset=0 amt=60000.0"));
+        r.execAll(orders(60000.0));
         long[] before = perAssetTotal(r.engine());
         r.execAll(List.of(
-                "SETTLE tradeId=1 market=1 takerOrder=2 takerUser=200 makerOrder=1 makerUser=100 px=60000.0 qty=1.0 takerBuy=1"));
+                "METRADE id=1 market=1 taker=2 maker=1 px=60000.0 qty=1.0 takerBuy=1 seq=4 jseq=4 epoch=24301"));
+        assertEquals("the trade settled", 1L, r.engine().getLastAppliedTradeId());
         assertArrayEquals("settlement must conserve every asset", before, perAssetTotal(r.engine()));
         // And the money actually landed where it should:
         assertEquals(FixedPoint.fromDouble(1.0), r.engine().account(200).available(Asset.BTC.id()));
@@ -93,18 +97,14 @@ public class ConservationInvariantTest {
 
     @Test
     public void buyPriceImprovementResidualIsConservedAndReleased() {
-        // Buyer holds 60000 USD for 1 BTC but fills at 59000; the 1000 residual is released on terminal.
+        // Buyer holds 60000 USD for 1 BTC but fills at the maker's 59000; the 1000 residual is released when the order
+        // ends FILLED (in that trade's apply under behaviour 4, no separate release command)
         CoreScenarioRunner r = CoreScenarioRunner.newRunner();
-        r.execAll(List.of(
-                "DEPOSIT u=100 asset=1 amt=1.0",
-                "DEPOSIT u=200 asset=0 amt=60000.0",
-                "HOLD order=1 u=100 asset=1 amt=1.0",
-                "HOLD order=2 u=200 asset=0 amt=60000.0"));
+        r.execAll(orders(59000.0));
         long[] before = perAssetTotal(r.engine());
         r.execAll(List.of(
-                "SETTLE tradeId=1 market=1 takerOrder=2 takerUser=200 makerOrder=1 makerUser=100 px=59000.0 qty=1.0 takerBuy=1",
-                "RELEASE order=2 u=200",
-                "RELEASE order=1 u=100"));
+                "METRADE id=1 market=1 taker=2 maker=1 px=59000.0 qty=1.0 takerBuy=1 seq=4 jseq=4 epoch=24301"));
+        assertEquals("both orders ended FILLED", 0, r.engine().orders().orders().size());
         assertArrayEquals("price-improvement settle+release must conserve every asset", before, perAssetTotal(r.engine()));
         // Buyer keeps the 1000 USD improvement as available; seller receives 59000 USD.
         assertEquals(FixedPoint.fromDouble(1000.0), r.engine().account(200).available(Asset.USD.id()));
@@ -114,6 +114,22 @@ public class ConservationInvariantTest {
     }
 
     // ---- helpers ----
+
+    /**
+     * Past the genesis: seller 100 rests SELL 1 BTC at {@code sellPx} (order 1, leg 101), buyer 200 BUY 1 BTC at 60000
+     * (order 2, leg 102, hold 60000 USD); both acked by the ME at journalSeq 2 and 3.
+     */
+    private static List<String> orders(final double sellPx) {
+        return List.of(
+                "V3GENESIS",
+                "GATE market=0 open=1",
+                "DEPOSIT u=100 asset=1 amt=1.0",          // seller: 1 BTC
+                "DEPOSIT u=200 asset=0 amt=60000.0",      // buyer: 60000 USD
+                "CREATE u=100 market=1 side=1 type=0 px=" + sellPx + " qty=1.0 rid=1",
+                "CREATE u=200 market=1 side=0 type=0 px=60000.0 qty=1.0 rid=2",
+                "MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301",
+                "MEOUTCOME order=2 kind=0 attempt=0 result=0 leg=102 seq=3 jseq=3 epoch=24301");
+    }
 
     /** Σ(available + locked) over all accounts, per asset. */
     private static long[] perAssetTotal(CoreEngine e) {

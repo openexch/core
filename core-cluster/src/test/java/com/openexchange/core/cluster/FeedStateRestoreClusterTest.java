@@ -42,8 +42,8 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * On a real single-member cluster: behaviour 3 (the supported set widened on EVERY service instance through the
- * engine seam, before its container starts; no env or property knob, review 2 NOTE-F), the ME epoch bound by the FRESH
+ * On a real single-member cluster: behaviour 4 (the genesis ADOPT and two ACCEPTs at the same behaviour), the ME epoch
+ * bound by the FRESH
  * record from a registered BRIDGE, a GAP latch, a service snapshot, a cold restart on the same dirs: the restored node
  * reports the same FeedPositionReport, the missing entries then apply and reach-clear the latch, and ADMIN OPEN passes.
  */
@@ -195,8 +195,6 @@ public class FeedStateRestoreClusterTest {
     private static Node boot(final List<String> hosts, final File baseDir, final String aeronDir) {
         TestAuth.install();
         final CoreClusteredService service = new CoreClusteredService();
-        // the jar ships {1, 2}: every instance (the cold-restarted one included) is widened through the seam
-        service.engine().coreConfig().setSupportedBehaviorVersions(1, 2, 3, 4);
         final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         cfg.baseDir(baseDir);

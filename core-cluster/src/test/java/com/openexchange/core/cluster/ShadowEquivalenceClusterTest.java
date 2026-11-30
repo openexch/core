@@ -48,7 +48,7 @@ import static org.junit.Assert.assertTrue;
  * source, a real backup retrieving every member snapshot) under churn. The story: ADMIN adopt and gate open, TOOL
  * deposits, GATEWAY and BRIDGE registrations, two REFUSED registrations (a GATEWAY asserting BRIDGE, a non-resumable
  * BRIDGE), GATEWAY session churn between toggles, GTD orders expiring three seconds out in two batches (the deadline
- * sweep fires), a CoreConfig switch to behaviour 2, a leader kill after an ALIGNED, and (with at least four
+ * sweep fires), a CoreConfig ACCEPT of config version 2 (behaviour 4), a leader kill after an ALIGNED, and (with at least four
  * ALIGNED) a leader kill while an ALIGNED is held; SNAPSHOT and STANDBY_SNAPSHOT toggles interleaved, every SNAPSHOT at
  * least one backup query after the previous one.
  *

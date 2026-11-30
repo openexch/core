@@ -363,6 +363,7 @@ public class JournalRetentionExternalDriverProcessTest {
 
         Clients clients = rig.new Clients(List.of(node));
         clients.adopt();
+        clients.bindMe();
         final Encoders enc = new Encoders();
         CoreRestoreRig.offer(clients.admin, enc.buf, enc.gateOpen(0xAD1L), clients.all);
         final Clients opened = clients;

@@ -48,6 +48,21 @@ final class LifecycleFakeMe {
         return o.buy() ? best <= o.legPrice : best >= o.legPrice;
     }
 
+    /** Would a priced leg fill whole against the opposite book right now? (a FOK the ME cannot fill whole is killed) */
+    boolean fillsWhole(final LifecycleModelOrder o) {
+        long available = 0;
+        for (final LifecycleModelOrder r : o.buy() ? asks.get(o.market) : bids.get(o.market)) {
+            if (o.buy() ? r.legPrice > o.legPrice : r.legPrice < o.legPrice) {
+                break;
+            }
+            available += r.legRemaining;
+            if (available >= o.legRemaining) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Match an incoming leg against the opposite book and rest what is left of a priced leg. A MARKET leg never
      * rests: whatever {@code legRemaining} is left after the call is for the caller to cancel.

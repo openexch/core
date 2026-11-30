@@ -61,12 +61,9 @@ final class CoreFrameEncoders {
         }
     }
 
-    /** The producer epoch every ME-sourced frame carries (1 in the v1/v2 story; the bound genesisId at v3). */
-    long meEpoch = 1L;
-    /**
-     * The genesisId every CoreConfig frame carries. amendment A7: the core ADOPTs only
-     * {@code genesisId >= 1}, so the v1/v2 story carries the same nonce as the v3 story ({@link CoreFrameStory#GENESIS}).
-     */
+    /** The producer epoch every ME-sourced frame carries: the bound genesisId ({@link CoreFrameStory#GENESIS}). */
+    long meEpoch = CoreFrameStory.GENESIS;
+    /** The genesisId every CoreConfig frame carries (amendment A7: the core ADOPTs only {@code genesisId >= 1}). */
     long genesisId = CoreFrameStory.GENESIS;
 
     private final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
@@ -263,9 +260,14 @@ final class CoreFrameEncoders {
     }
 
     byte[] gate(long corr, int market, boolean open) {
+        return gate(corr, market, open, GateReason.ADMIN);
+    }
+
+    /** An OPEN naming {@code BRIDGE_HALT} is the one that releases a non-GAP halt holder (a 76 skip). */
+    byte[] gate(long corr, int market, boolean open, GateReason reason) {
         zero();
         return out(new OrderEntryGateEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr).marketId(market)
-                .state(open ? GateState.OPEN : GateState.SUSPENDED).reason(GateReason.ADMIN).encodedLength());
+                .state(open ? GateState.OPEN : GateState.SUSPENDED).reason(reason).encodedLength());
     }
 
     byte[] quarantine(long corr, long orderId) {

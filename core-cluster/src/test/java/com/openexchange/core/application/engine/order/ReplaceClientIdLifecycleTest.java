@@ -10,12 +10,7 @@ import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.commands.AmendOrderCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
-import org.junit.runners.Parameterized.Parameters;
 
-import java.util.Collection;
-import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -26,13 +21,12 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The reservation of a replace's new clientOrderId (AmendOrder v11 newClientOrderId) through every way a replace window
- * ends, on behaviour 1 (the v1 outcome rules) and behaviour 3 (the v3 outcome tables): resolve by the AMEND outcome,
- * resolve by a trade or a terminal on the new leg, abort by the outcome (and under v3 by RELEASED and INVALID), fills on
+ * ends under behaviour 4 (the core's only behaviour): resolve by the AMEND outcome,
+ * resolve by a trade or a terminal on the new leg, abort by the outcome (REJECTED, RELEASED and INVALID), fills on
  * the old leg inside the window, an order with no id that adopts one, and a snapshot taken inside the window followed by
  * an abort, a terminal or a resolve. After each step the index (which order each of the two ids names, as a reservation
  * and as an accepted id) is asserted and the engine's image survives a restore byte for byte.
  */
-@RunWith(Parameterized.class)
 public class ReplaceClientIdLifecycleTest {
 
     private static final long ONE = V3Rig.ONE;
@@ -50,21 +44,6 @@ public class ReplaceClientIdLifecycleTest {
     private static final int RELEASED = 7;
     private static final int INVALID = 8;
     private static final int ME_CANCELLED = 3;
-
-    @Parameters(name = "behaviour {0}")
-    public static Collection<Object[]> behaviours() {
-        return List.of(new Object[] {1}, new Object[] {3});
-    }
-
-    private final int behaviour;
-
-    public ReplaceClientIdLifecycleTest(final int behaviour) {
-        this.behaviour = behaviour;
-    }
-
-    private boolean v3() {
-        return behaviour == 3;
-    }
 
     // ------------------------------------------------------------------------------------------ the driver
 
@@ -89,11 +68,11 @@ public class ReplaceClientIdLifecycleTest {
         }
 
         long js() {
-            return v3() ? ++jseq : 0L;
+            return ++jseq;
         }
 
         long epoch() {
-            return v3() ? V3Rig.EPOCH : 0L;
+            return V3Rig.EPOCH;
         }
 
         long create(final long user, final int side, final long px, final long qty, final long cidLow) {
@@ -119,7 +98,7 @@ public class ReplaceClientIdLifecycleTest {
                      final long oldLeg) {
             final CoreOrder o = e.orders().orders().get(orderId);
             assertTrue("outcome applied", e.onMeOutcome(++egress, js(), orderId, ((long) attempt << 2) | kind,
-                    o == null ? 1L : o.userId, orderId, v3() ? 0L : oldLeg, 0L, 0L, 0L, MKT, kind, result, leg, 0, false,
+                    o == null ? 1L : o.userId, orderId, 0L, 0L, 0L, 0L, MKT, kind, result, leg, 0, false,
                     now, epoch(), now));
         }
 
@@ -167,7 +146,7 @@ public class ReplaceClientIdLifecycleTest {
         }
 
         void abort() {
-            outcome(buy, 1, KIND_AMEND, REJECTED, v3() ? OLD_LEG : 0L, OLD_LEG);
+            outcome(buy, 1, KIND_AMEND, REJECTED, OLD_LEG, OLD_LEG);
         }
 
         /** The sell (user 2, leg 202) takes {@code qty} from the buy resting on {@code buyLeg}. */
@@ -178,17 +157,9 @@ public class ReplaceClientIdLifecycleTest {
 
     /** User 1 BUY 100 x 2 (cid A, or none) on leg 101; user 2 SELL 100 x 4 on leg 202; the buy amended to 99 naming B. */
     private D window(final boolean buyHasId) {
-        final D d;
-        if (v3()) {
-            final V3Rig r = ReleaseTestSupport.funded();
-            d = new D(r.engine, r.sink, r.now, r.jseq, r.egress);
-        } else {
-            final OrderRig r = OrderRig.open();
-            r.deposit(1, OrderRig.USD, 1_000_000 * ONE);
-            r.deposit(2, OrderRig.BTC, 1_000 * ONE);
-            d = new D(r.engine, r.sink, r.now, 0L, 0L);
-        }
-        assertEquals("behaviour", behaviour, d.e.coreConfig().behaviorVersion());
+        final V3Rig r = ReleaseTestSupport.funded();
+        final D d = new D(r.engine, r.sink, r.now, r.jseq, r.egress);
+        assertEquals("behaviour", 4L, d.e.coreConfig().behaviorVersion());
         d.buy = d.create(1, 0, 100 * ONE, 2 * ONE, buyHasId ? A : 0);
         d.sell = d.create(2, 1, 100 * ONE, 4 * ONE, 0);
         d.outcome(d.buy, 0, KIND_CREATE, APPLIED, OLD_LEG, 0L);
@@ -284,9 +255,9 @@ public class ReplaceClientIdLifecycleTest {
         state(d, "aborted", d.buy, 0L, A, d.buy, 0L);
     }
 
-    /** The v3 outcome table's RELEASED and INVALID rows (run by {@link ReplaceClientIdV3RowsTest}). */
-    void abortedByReleasedOrInvalid() {
-        assertTrue("the RELEASED and INVALID rows are the v3 outcome table's", v3());
+    /** The outcome table's RELEASED and INVALID rows abort the window like REJECTED. */
+    @Test
+    public void abortedByReleasedOrInvalid() {
         for (final int result : new int[] {RELEASED, INVALID}) {
             final D d = window(true);
             d.outcome(d.buy, 1, KIND_AMEND, result, 0L, OLD_LEG);

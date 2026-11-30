@@ -139,12 +139,12 @@ public class SnapshotChunkingTransportTest {
                             orig.account(user).locked(a), restored.account(user).locked(a));
                 }
                 assertEquals("hold remaining user=" + user,
-                        orig.account(user).holdRemaining(user * 10), restored.account(user).holdRemaining(user * 10));
+                        orig.account(user).holdRemaining(-(user * 10)), restored.account(user).holdRemaining(-(user * 10)));
                 assertEquals("hold remaining user=" + user + " second",
-                        orig.account(user).holdRemaining(user * 10 + 1), restored.account(user).holdRemaining(user * 10 + 1));
+                        orig.account(user).holdRemaining(-(user * 10 + 1)), restored.account(user).holdRemaining(-(user * 10 + 1)));
                 assertEquals("omsManagedRelease user=" + user,
-                        orig.account(user).isOmsManagedRelease(user * 10 + 1),
-                        restored.account(user).isOmsManagedRelease(user * 10 + 1));
+                        orig.account(user).isOmsManagedRelease(-(user * 10 + 1)),
+                        restored.account(user).isOmsManagedRelease(-(user * 10 + 1)));
             }
             System.out.println("[TEST] ledger snapshot " + pos + " B sent in " + chunks + " chunk(s) of <= "
                     + maxLen + " B, reassembled byte-identical, " + ACCOUNTS + " accounts restored.");
@@ -156,6 +156,7 @@ public class SnapshotChunkingTransportTest {
     private static CoreEngine populated() {
         final CoreEngine e = new CoreEngine();
         e.setEventSink(NOOP);
+        com.openexchange.core.determinism.V3Genesis.adopt(e, 1L); // nothing applies before the genesis
         final DepositCommand dep = new DepositCommand();
         final HoldCommand hold = new HoldCommand();
         for (long user = 1; user <= ACCOUNTS; user++) {
@@ -166,11 +167,12 @@ public class SnapshotChunkingTransportTest {
             dep.setCorrelationId(0L); dep.setUserId(user); dep.setAssetId(BASE); dep.setAmount(5_000_000L + user);
             e.applyCommand(CoreEngine.CMD_DEPOSIT, dep, 1L);
             hold.reset();
-            hold.setCorrelationId(0L); hold.setOrderId(user * 10); hold.setUserId(user); hold.setAssetId(QUOTE);
+            // external holds (orderId <= 0): the core owns every orderId >= 1
+            hold.setCorrelationId(0L); hold.setOrderId(-(user * 10)); hold.setUserId(user); hold.setAssetId(QUOTE);
             hold.setAmount(250_000_000L); hold.setOmsManagedRelease(false);
             e.applyCommand(CoreEngine.CMD_HOLD, hold, 1L);
             hold.reset();
-            hold.setCorrelationId(0L); hold.setOrderId(user * 10 + 1); hold.setUserId(user); hold.setAssetId(BASE);
+            hold.setCorrelationId(0L); hold.setOrderId(-(user * 10 + 1)); hold.setUserId(user); hold.setAssetId(BASE);
             hold.setAmount(1_000_000L); hold.setOmsManagedRelease(true);
             e.applyCommand(CoreEngine.CMD_HOLD, hold, 1L);
         }

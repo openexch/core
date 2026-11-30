@@ -152,15 +152,18 @@ public class SnapshotChunkedRestoreClusterTest {
         Replies replies = new Replies();
         try {
             node = boot(hosts, baseDir, aeronDir);
+            // the behaviour-4 genesis: nothing moves money before it
+            CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
             client = connect(hosts, aeronDir, replies);
 
-            // Fund USERS accounts and hold on the first HOLDS of them. correlationId 0 = no ack frame
+            // Fund USERS accounts and hold on the first HOLDS of them (external holds, negative orderIds). correlationId 0 = no ack frame
             // needed; the state is read back over the wire at the end, through the same log.
             for (long user = 1; user <= USERS; user++) {
                 deposit(client, user, UNIT * user, 0L);
             }
             for (long user = 1; user <= HOLDS; user++) {
-                hold(client, user, user, HOLD_AMOUNT, (user & 1) == 1);
+                hold(client, -user, user, HOLD_AMOUNT, (user & 1) == 1); // external: the core owns orderIds >= 1
             }
 
             int fillerDeposits = 0;

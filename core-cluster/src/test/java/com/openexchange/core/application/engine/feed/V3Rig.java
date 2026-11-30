@@ -3,7 +3,6 @@ package com.openexchange.core.application.engine.feed;
 
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.auth.CoreSessionClasses;
 import com.openexchange.cluster.auth.ClusterPrincipal;
 import com.openexchange.core.determinism.CoreEngineEvent;
@@ -51,7 +50,7 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
 
     public final CoreEngine engine = new CoreEngine();
     public final RecordingCoreSink sink = new RecordingCoreSink();
-    public final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+    public final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
     public final List<Long> rejectedSessions = new ArrayList<>();
     public long now = 1_700_000_000_000L;
     /** The last journalSeq this rig's ME produced (1 = the FRESH record). */
@@ -73,14 +72,19 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
         rejectedSessions.add(sessionId);
     }
 
-    /** Behaviour 3 recorded, feed unbound (between the switch and the bind). */
+    /** Nothing recorded: the state before the genesis CoreConfig (no behaviour runs). */
+    public static V3Rig preGenesis() {
+        return new V3Rig();
+    }
+
+    /** The genesis CoreConfig recorded (behaviour 4), feed unbound (between the genesis and the bind). */
     public static V3Rig unbound() {
         final V3Rig r = new V3Rig();
-        V3Genesis.switchTo3(r.engine, r.now);
+        V3Genesis.adopt(r.engine, r.now);
         return r;
     }
 
-    /** Behaviour 3 and the FRESH record applied at journalSeq 1 (egressSeq 1). */
+    /** The genesis CoreConfig and the FRESH record applied at journalSeq 1 (egressSeq 1). */
     public static V3Rig bound() {
         final V3Rig r = unbound();
         r.bindFresh();
@@ -94,16 +98,12 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
         return r;
     }
 
-    /** {@link #open()} then one CoreConfig step per behaviour above 3, up to {@code behavior}. */
+    /** {@link #open()}, which records behaviour 4 at genesis: the only behaviour a rig can be at. */
     public static V3Rig openAt(final long behavior) {
-        final V3Rig r = open();
-        for (long v = 4; v <= behavior; v++) {
-            r.engine.applyCoreConfig(V3Genesis.config(v, v), r.now);
+        if (behavior != 4L) {
+            throw new IllegalArgumentException("the core runs behaviour 4 only, got " + behavior);
         }
-        if (r.engine.coreConfig().behaviorVersion() != behavior) {
-            throw new AssertionError("behaviour " + behavior + " was not recorded: " + r.engine.coreConfig().behaviorVersion());
-        }
-        return r;
+        return open();
     }
 
     /** Copy an encoded frame into the rig buffer; returns its length. */
@@ -112,7 +112,7 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
         return frame.length;
     }
 
-    /** Behaviour 3 bound by a FRESH record with ME ledger capacity {@code capacity}, GLOBAL opened. */
+    /** Bound by a FRESH record with ME ledger capacity {@code capacity}, GLOBAL opened. */
     public static V3Rig openWithCapacity(final long capacity) {
         final V3Rig r = unbound();
         r.jseq = 1;
@@ -121,15 +121,6 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
             throw new AssertionError("FRESH with capacity " + capacity + " did not bind");
         }
         r.engine.applyOrderEntryGate(1L, OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN, r.now);
-        return r;
-    }
-
-    /** Behaviour 2 recorded, for the v1/v2 contrast rows. */
-    public static V3Rig v2() {
-        final V3Rig r = new V3Rig();
-        V3Genesis.widen(r.engine);
-        r.engine.applyCoreConfig(V3Genesis.config(1, 1), r.now);
-        r.engine.applyCoreConfig(V3Genesis.config(2, 2), r.now);
         return r;
     }
 

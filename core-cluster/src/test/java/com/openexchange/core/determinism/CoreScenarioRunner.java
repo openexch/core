@@ -2,14 +2,11 @@
 package com.openexchange.core.determinism;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.commands.DepositCommand;
 import com.openexchange.core.domain.commands.HoldCommand;
-import com.openexchange.core.domain.commands.InitTradeHighWaterCommand;
 import com.openexchange.core.domain.commands.ReleaseCommand;
 import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
-import com.openexchange.core.domain.commands.SettleCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
 import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
 import com.openexchange.cluster.SnapshotEnvelope;
@@ -44,7 +41,6 @@ import java.util.Map;
  *   WITHDRAW u=100 asset=0 amt=50.0
  *   HOLD     order=1 u=100 asset=0 amt=600.0
  *   RELEASE  order=1 u=100 [amt=..]        (no amt = release full residual)
- *   SETTLE   tradeId=1 market=1 takerOrder=2 takerUser=200 makerOrder=1 makerUser=100 px=60000.0 qty=0.5 takerBuy=1
  *   SET_JOURNAL 1                          arm (1) / disarm (0) the money journal, via the log
  *   GATE market=0 open=1                   order-entry gate (ADMIN); RISKCFG market= ver= [maxOpen= perSec= perMin= collarBps= slipBps= ...]
  *   BREAKER market= trip=1|0 ; MARKETTICK market= bid= ask= ver= [last= lastTradeId=]
@@ -53,8 +49,8 @@ import java.util.Map;
  *   MEOUTCOME order= kind= attempt= result= [leg= reason= old=] ; AMEND u= order= [px=] [qty=] [rid=] [cid=] [cidHi=] ; QUARANTINE order=
  *   ORDERSNAP u= [from=] ; PENDINGDISPATCH [from=] [max=]
  *   ORDEREVENTS [from=] [max=] [corr=] ; USERBALANCES u= [corr=] ; CONFIGREPORT [corr=]
- *   LIMITS ver= ttlMs= cap= ring= [corr=]   the limits record (ADMIN); V3GENESIS [behavior=4] one more CoreConfig step
- * (behaviour v3 feed; seq= stays the egressSeq): METRADE/METERMINAL/MEOUTCOME [jseq=] [epoch=],
+ *   LIMITS ver= ttlMs= cap= ring= [corr=]   the limits record (ADMIN); V3GENESIS the genesis CoreConfig (behaviour 4)
+ * (the ME feed; seq= stays the egressSeq): METRADE/METERMINAL/MEOUTCOME [jseq=] [epoch=],
  *   METERMINAL [meReason=], MEOUTCOME [oldCancelled=], MARKETTICK [epoch=], GATE [reason=] [corr=],
  *   V3GENESIS [bind=0], MECONFIG jseq= epoch= cfg= behavior= cap= maxWire= decision=, MERELEASE jseq= epoch=,
  *   FEEDHALT reason= expected= seen= [epoch=] [bridge=] [corr=], LATCHCLEAR reason= jseq= [corr=],
@@ -67,12 +63,9 @@ import java.util.Map;
 public final class CoreScenarioRunner {
 
     private CoreEngine engine;
-    private SettlementProjector projector;
     private long feedPosition = 0L;
     private final RecordingCoreSink sink = new RecordingCoreSink();
     private final LogicalClock clock = new LogicalClock();
-    // Pooled once and re-populated per INIT_HIGH_WATER call, mirroring the projector's pooled commands.
-    private final InitTradeHighWaterCommand initHighWaterCommand = new InitTradeHighWaterCommand();
     private final SetMoneyJournalCommand setMoneyJournalCommand = new SetMoneyJournalCommand();
     /** The snapshot layouts of the build this runner stands for; a test swaps in another build's set. */
     private com.openexchange.cluster.SnapshotLayouts<BalanceSnapshotCodec.Layout> layouts = BalanceSnapshotCodec.LAYOUTS;
@@ -80,7 +73,6 @@ public final class CoreScenarioRunner {
     private CoreScenarioRunner() {
         this.engine = new CoreEngine();
         engine.setEventSink(sink);
-        this.projector = new SettlementProjector(engine);
     }
 
     /** Run a scenario file and return its canonical rendered output. */
@@ -164,7 +156,6 @@ public final class CoreScenarioRunner {
         fresh.verifyRestoredInvariants();
         fresh.setEventSink(sink);
         engine = fresh;
-        projector = new SettlementProjector(fresh);
     }
 
     /** The current engine (post-restart if a SNAPSHOT ran). */
@@ -204,29 +195,6 @@ public final class CoreScenarioRunner {
                 break;
             case "RELEASE":
                 engine.applyCommand(CoreEngine.CMD_RELEASE, buildRelease(kv), clock.now());
-                break;
-            case "SETTLE":
-                engine.applyCommand(CoreEngine.CMD_SETTLE, buildSettle(kv), clock.now());
-                break;
-            case "INIT_HIGH_WATER":
-                // Cutover primer (CMD_INIT_HIGH_WATER): seed the settlement high-water + consume position
-                // on a virgin ledger. Positional args: <tradeId> <consumePosition>. A strict no-op (no
-                // egress) on any non-virgin ledger, so a refusal leaves the stream unchanged.
-                initHighWaterCommand.reset();
-                initHighWaterCommand.setTradeId(Long.parseLong(tokens[1]));
-                initHighWaterCommand.setConsumePosition(Long.parseLong(tokens[2]));
-                engine.applyCommand(CoreEngine.CMD_INIT_HIGH_WATER, initHighWaterCommand, clock.now());
-                break;
-            case "TRADE":
-                // A TradeExecution from the ME recorded stream, fed through the settlement projector.
-                projector.onTrade(++feedPosition, reqLong(kv, "tradeId"), reqInt(kv, "market"),
-                        reqLong(kv, "takerOrder"), reqLong(kv, "takerUser"),
-                        reqLong(kv, "makerOrder"), reqLong(kv, "makerUser"),
-                        reqAmount(kv, "px"), reqAmount(kv, "qty"), reqLong(kv, "takerBuy") != 0, clock.now());
-                break;
-            case "TERMINAL":
-                // A terminal OrderStatus from the ME recorded stream -> release the order's residual hold.
-                projector.onTerminal(++feedPosition, reqLong(kv, "order"), reqLong(kv, "u"), clock.now());
                 break;
             case "QUERY_FEED":
                 // Read-only feed-position query: emit the journal consume position + settlement high-water
@@ -328,11 +296,14 @@ public final class CoreScenarioRunner {
             }
             // ---- the v3 feed verbs (contract section 15) ----
             case "V3GENESIS":
-                // CoreConfig 1 -> 2 -> 3 (genesisId 0x5EED, test seam widened) and, unless bind=0, 68 FRESH jseq 1
+                // The genesis CoreConfig (ADOPT at behaviour 4, genesisId 0x5EED) and, unless bind=0, 68 FRESH jseq 1
+                if (optLong(kv, "behavior", 4L) != 4L) {
+                    throw new IllegalArgumentException("V3GENESIS records behaviour 4 only, got " + kv.get("behavior"));
+                }
                 if (optLong(kv, "bind", 1L) != 0) {
-                    V3Genesis.boot(engine, clock.now(), optLong(kv, "behavior", 3L)); // behavior=4: one more CoreConfig step
+                    V3Genesis.boot(engine, clock.now());
                 } else {
-                    V3Genesis.switchTo3(engine, clock.now());
+                    V3Genesis.adopt(engine, clock.now());
                 }
                 break;
             case "MECONFIG":
@@ -515,20 +486,6 @@ public final class CoreScenarioRunner {
         c.setUserId(reqLong(kv, "u"));
         // No amt = release the full residual (sentinel -1).
         c.setAmount(kv.containsKey("amt") ? FixedPoint.fromDouble(Double.parseDouble(kv.get("amt"))) : -1L);
-        return c;
-    }
-
-    private SettleCommand buildSettle(Map<String, String> kv) {
-        SettleCommand c = new SettleCommand();
-        c.setTradeId(reqLong(kv, "tradeId"));
-        c.setMarketId(reqInt(kv, "market"));
-        c.setTakerOrderId(reqLong(kv, "takerOrder"));
-        c.setTakerUserId(reqLong(kv, "takerUser"));
-        c.setMakerOrderId(reqLong(kv, "makerOrder"));
-        c.setMakerUserId(reqLong(kv, "makerUser"));
-        c.setPrice(reqAmount(kv, "px"));
-        c.setQuantity(reqAmount(kv, "qty"));
-        c.setTakerIsBuy(reqLong(kv, "takerBuy") != 0);
         return c;
     }
 

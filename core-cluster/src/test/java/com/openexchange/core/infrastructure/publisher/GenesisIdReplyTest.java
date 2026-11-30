@@ -88,7 +88,6 @@ public class GenesisIdReplyTest {
 
     private static CoreEngine publishingEngine(final Capture capture) {
         final CoreEngine engine = new CoreEngine();
-        V3Genesis.widen(engine);
         engine.setEventSink(new CoreEventPublisher(capture, () -> false));
         return engine;
     }

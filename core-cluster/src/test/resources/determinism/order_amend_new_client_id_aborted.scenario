@@ -2,16 +2,21 @@
 # cid 22; cancel by cid 22 is UNKNOWN_ORDER while the window is open. The ME rejects the amend: the REPLACED event
 # (reason ME_REJECTED) carries cid 21 and replaceClientOrderId 0/22, and cid 22 is free again: a new order (2)
 # takes it, and cancel by cid 22 then names order 2. Order 1 keeps cid 21: cancel by cid 21 names it.
+# Behaviour 4: past the genesis (V3GENESIS: ADOPT 4 and the ME FRESH 68 binding epoch 24301 at journalSeq 1) every ME
+# entry carries that epoch and the exactly-next journalSeq (seq = journalSeq here); tradeIds are dense. Each resolved
+# create mints its UP_TO RELEASE_ID and each terminal its ORDER RELEASE_ID; nobody answers them here, so they stay in
+# the PENDINGDISPATCH pages.
 CLOCK 1700000000000
+V3GENESIS
 GATE market=0 open=1
 DEPOSIT u=1 asset=0 amt=500.0
 CREATE u=1 market=1 side=0 type=0 px=100.0 qty=2.0 rid=1 cid=21
-MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101
+MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301
 AMEND u=1 order=1 px=110.0 rid=2 corr=1 cid=22
 CANCEL u=1 cid=22 rid=3 corr=2
-MEOUTCOME order=1 kind=2 attempt=1 result=1 reason=7 old=101
+MEOUTCOME order=1 kind=2 attempt=1 result=1 reason=7 old=101 seq=3 jseq=3 epoch=24301
 CREATE u=1 market=1 side=0 type=0 px=90.0 qty=1.0 rid=4 cid=22 corr=3
 CANCEL u=1 cid=22 rid=5 corr=4
 ORDERSNAP u=1 corr=5
 CANCEL u=1 cid=21 rid=6 corr=6
-METERMINAL order=1 leg=101 status=3
+METERMINAL order=1 leg=101 status=3 seq=4 jseq=4 epoch=24301

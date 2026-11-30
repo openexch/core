@@ -155,7 +155,7 @@ public class AuthenticatedClusterTest {
     }
 
     @Test
-    public void sessionsAreAuthenticatedClassedScopedAndRegistered() {
+    public void sessionsAreAuthenticatedClassedScopedAndRegistered() throws Exception {
         TestAuth.install();
         final File tmp = new File(System.getProperty("java.io.tmpdir"), "core-auth-" + PORT_BASE);
         IoUtil.delete(tmp, true);
@@ -216,6 +216,9 @@ public class AuthenticatedClusterTest {
                 Thread.onSpinWait();
             }
             assertTrue("ADMIN may arm the journal", service.engine().isMoneyJournalEnabled());
+            // ADMIN records the behaviour-4 genesis (nothing moves money before it)
+            CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 
             // 3. BRIDGE: unregistered Deposit -> UNREGISTERED_SESSION; registered Deposit -> UNAUTHORIZED_CLASS.
             final Capture bridgeCap = new Capture();

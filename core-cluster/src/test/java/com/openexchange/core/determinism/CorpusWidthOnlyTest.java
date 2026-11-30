@@ -29,6 +29,15 @@ import static org.junit.Assert.assertTrue;
  * {@code corpus-width/determinism-v10.sha256}, which holds the money schema 10 content only. A scenario added since
  * (one that exercises a money schema 11 command field and so has no money schema 10 form) is named in
  * {@link #ADDED_SINCE_V10}: it has no pin, and its golden is pinned by {@code DeterminismCorpusTest} alone.
+ *
+ * <p>Behaviour 4 only: the scenarios in {@link #RE_RECORDED_UNDER_BEHAVIOUR_4} were behaviour-1 order lifecycle runs;
+ * their setup and feed lines were rewritten for behaviour 4 and their goldens re-recorded, so they are not money schema
+ * 10 content and have no {@code v10} pin. Those whose story is unchanged ({@link #BEHAVIOUR_4_SAME_STORY}) carry a
+ * {@code b1} pin instead: their golden, with the appended fields and then the behaviour-4 additions removed
+ * ({@link #withoutBehaviour4Additions}), is the behaviour-1 golden of commit e73590e through the same two functions,
+ * line for line. The other two ({@code order_ioc_rest_cancel}: behaviour 4 ends an IOC at the ME, not with a core
+ * cancel; {@code core_lifecycle_production_shape}: a regenerated stream) are pinned by {@code DeterminismCorpusTest}
+ * alone.</p>
  */
 public class CorpusWidthOnlyTest {
 
@@ -53,17 +62,115 @@ public class CorpusWidthOnlyTest {
     static final Set<String> ADDED_SINCE_V10 =
             Set.of("order_amend_new_client_id_aborted", "order_amend_new_client_id_resolved");
 
+    /** The behaviour-1 order lifecycle scenarios whose setup and feed lines were rewritten for behaviour 4. */
+    static final Set<String> RE_RECORDED_UNDER_BEHAVIOUR_4 = Set.of("core_lifecycle_production_shape",
+            "order_amend_aborted", "order_amend_new_client_id_aborted", "order_amend_new_client_id_resolved",
+            "order_amend_resolved", "order_cancel_terminal_release", "order_fill_partial_then_filled",
+            "order_gtd_expiry_cancel_once", "order_ioc_rest_cancel", "synth_iceberg_three_slices",
+            "synth_stop_buy_budget_child", "synth_stop_sell_trigger_fill", "synth_trailing_buy_arm_trigger");
+
+    /** The re-recorded scenarios whose golden tells the behaviour-1 story once the behaviour-4 additions are removed. */
+    static final Set<String> BEHAVIOUR_4_SAME_STORY = Set.of(
+            "order_amend_aborted", "order_amend_new_client_id_aborted", "order_amend_new_client_id_resolved",
+            "order_amend_resolved", "order_cancel_terminal_release", "order_fill_partial_then_filled",
+            "order_gtd_expiry_cancel_once", "synth_iceberg_three_slices",
+            "synth_stop_buy_budget_child", "synth_stop_sell_trigger_fill", "synth_trailing_buy_arm_trigger");
+
+    /** The genesis lines of {@code V3GENESIS}: the ADOPT at behaviour 4 and its CONFIGAPPLIED. */
+    private static final Set<String> GENESIS_LINES = Set.of("ADMINACK corr=7004 ref=70 result=ADOPTED reason=0 cfg=4",
+            "CONFIGAPPLIED kind=CORE market=0 version=4");
+    /** Fields only behaviour 4 renders: the AMEND's expectedOldRemaining and a terminal's ME reason. */
+    private static final Pattern BEHAVIOUR_4_FIELDS = Pattern.compile(" (eor|meReason)=\\S+");
+    private static final Pattern TIF = Pattern.compile(" tif=\\S+");
+    private static final Pattern SEQ = Pattern.compile(" seq=(\\d+)");
+
+    /**
+     * {@code golden} as behaviour 1 rendered the same story: without the genesis lines, the {@code RELEASE_ID} mints and
+     * their resync replies, {@code RELEASEFX} and {@code FEEDPOS} lines, and the {@code eor} and {@code meReason} fields;
+     * without {@code tif} on dispatch lines (the behaviour-4 wire timeInForce sends GTD and every non-CREATE kind as 0);
+     * every {@code MEDISPATCH} / {@code DISPATCHREPLY} {@code seq} renumbered to the rank of that dispatch among the
+     * trading dispatches (CREATE, CANCEL, AMEND), each {@code PENDINGEND} {@code head} to the rank of the highest trading
+     * dispatch at or below it and its {@code n} to the trading replies of its page. On a behaviour-1 golden (no genesis,
+     * no release mints) it only drops the dispatch {@code tif}.
+     */
+    static String withoutBehaviour4Additions(final String golden) {
+        final String[] lines = golden.split("\n", -1);
+        final TreeMap<Long, Integer> rank = new TreeMap<>();
+        for (final String l : lines) {
+            if (l.startsWith("MEDISPATCH ") && !l.contains(" kind=RELEASE_ID ")) {
+                rank.putIfAbsent(seqOf(l), rank.size() + 1);
+            }
+        }
+        final List<String> out = new ArrayList<>();
+        int tradingReplies = 0;
+        for (String l : lines) {
+            if (GENESIS_LINES.contains(l) || l.contains(" kind=RELEASE_ID ") || l.startsWith("RELEASEFX ")
+                    || l.startsWith("FEEDPOS ")) {
+                continue;
+            }
+            l = BEHAVIOUR_4_FIELDS.matcher(l).replaceAll("");
+            if (l.startsWith("MEDISPATCH ") || l.startsWith("DISPATCHREPLY ")) {
+                final Integer r = rank.get(seqOf(l));
+                if (r == null) {
+                    throw new IllegalStateException("a resync reply of no minted trading dispatch: " + l);
+                }
+                l = SEQ.matcher(TIF.matcher(l).replaceAll("")).replaceFirst(" seq=" + r);
+                if (l.startsWith("DISPATCHREPLY ")) {
+                    tradingReplies++;
+                }
+            } else if (l.startsWith("PENDINGEND ")) {
+                final long head = Long.parseLong(field(l, "head"));
+                final java.util.Map.Entry<Long, Integer> h = rank.floorEntry(head);
+                l = l.replaceFirst(" n=\\d+", " n=" + tradingReplies).replaceFirst(" head=\\d+", " head=" + (h == null ? 0 : h.getValue()));
+                tradingReplies = 0;
+            }
+            out.add(l);
+        }
+        return String.join("\n", out);
+    }
+
+    private static long seqOf(final String line) {
+        final java.util.regex.Matcher m = SEQ.matcher(line);
+        if (!m.find()) {
+            throw new IllegalStateException("no seq= on " + line);
+        }
+        return Long.parseLong(m.group(1));
+    }
+
+    private static String field(final String line, final String name) {
+        for (final String t : line.split(" ")) {
+            if (t.startsWith(name + "=")) {
+                return t.substring(name.length() + 1);
+            }
+        }
+        throw new IllegalStateException("no " + name + "= on " + line);
+    }
+
     private record Pin(int lines, String sha256) {
     }
 
+    /** The {@code v10} pins (rows without a prefix). */
     private static TreeMap<String, Pin> pins() throws IOException {
+        return pins(false);
+    }
+
+    /** The {@code b1} pins (rows prefixed {@code b1}). */
+    private static TreeMap<String, Pin> behaviour1Pins() throws IOException {
+        return pins(true);
+    }
+
+    private static TreeMap<String, Pin> pins(final boolean behaviour1) throws IOException {
         final TreeMap<String, Pin> out = new TreeMap<>();
         for (final String line : Files.readAllLines(PINS, StandardCharsets.UTF_8)) {
             if (line.isBlank() || line.startsWith("#")) {
                 continue;
             }
             final String[] f = line.split(" ");
-            out.put(f[0], new Pin(Integer.parseInt(f[1]), f[2]));
+            final boolean b1 = f[0].equals("b1");
+            if (b1 == behaviour1) {
+                final int o = b1 ? 1 : 0;
+                out.put(f[o], new Pin(Integer.parseInt(f[o + 1]), f[o + 2]));
+            }
         }
         return out;
     }
@@ -78,15 +185,24 @@ public class CorpusWidthOnlyTest {
 
     /** The violations of one golden's text against its money schema 10 pin, empty when it is a width-only change. */
     static List<String> violations(final String name, final String golden, final Pin pin) {
+        return violations(name, withoutAppendedFields(golden), pin, "money schema 10");
+    }
+
+    /** The violations of one re-recorded golden against its behaviour-1 pin, empty when only behaviour-4 additions differ. */
+    static List<String> behaviour1Violations(final String name, final String golden, final Pin pin) {
+        return violations(name, withoutBehaviour4Additions(withoutAppendedFields(golden)), pin, "behaviour 1");
+    }
+
+    private static List<String> violations(final String name, final String stripped, final Pin pin, final String against) {
         final List<String> out = new ArrayList<>();
-        final String stripped = withoutAppendedFields(golden);
         final int lines = (int) stripped.chars().filter(c -> c == '\n').count();
         if (pin == null) {
-            out.add(name + ": a golden with no money schema 10 pin (a scenario added since is named in ADDED_SINCE_V10)");
+            out.add(name + ": a golden with no " + against + " pin (a scenario added since is named in ADDED_SINCE_V10, a"
+                    + " re-recorded one in RE_RECORDED_UNDER_BEHAVIOUR_4)");
         } else if (lines != pin.lines()) {
-            out.add(name + ": " + lines + " lines, money schema 10 had " + pin.lines() + " (an event was added or removed)");
+            out.add(name + ": " + lines + " lines, " + against + " had " + pin.lines() + " (an event was added or removed)");
         } else if (!sha256(stripped).equals(pin.sha256())) {
-            out.add(name + ": the golden without the appended fields differs from money schema 10 (a sequence or an old"
+            out.add(name + ": the golden without the appended fields differs from " + against + " (a sequence or an old"
                     + " field changed)");
         }
         return out;
@@ -95,17 +211,28 @@ public class CorpusWidthOnlyTest {
     @Test
     public void everyGoldenWithoutTheAppendedFieldsIsTheMoneySchema10Golden() throws IOException {
         final TreeMap<String, Pin> pins = pins();
+        final int pinned = pins.size();
         final List<String> failures = new ArrayList<>();
         int checked = 0;
         int added = 0;
+        int reRecorded = 0;
         try (Stream<Path> files = Files.list(DIR)) {
             for (final Path p : files.filter(f -> f.toString().endsWith(".golden")).sorted().toList()) {
                 final String name = p.getFileName().toString().replace(".golden", "");
+                if (RE_RECORDED_UNDER_BEHAVIOUR_4.contains(name)) {
+                    if (pins.containsKey(name)) {
+                        failures.add(name + ": re-recorded under behaviour 4 but pinned as money schema 10 content");
+                    }
+                    reRecorded++;
+                }
                 if (ADDED_SINCE_V10.contains(name)) {
                     if (pins.containsKey(name)) {
                         failures.add(name + ": added since money schema 10 but pinned as money schema 10 content");
                     }
                     added++;
+                    continue;
+                }
+                if (RE_RECORDED_UNDER_BEHAVIOUR_4.contains(name)) {
                     continue;
                 }
                 failures.addAll(violations(name, Files.readString(p, StandardCharsets.UTF_8), pins.remove(name)));
@@ -114,8 +241,41 @@ public class CorpusWidthOnlyTest {
         }
         pins.keySet().forEach(n -> failures.add(n + ": pinned but no longer in the corpus"));
         assertEquals(String.join("\n", failures), List.of(), failures);
-        assertTrue("the corpus was read", checked >= 40);
+        assertEquals("every pinned golden was read", pinned, checked);
+        assertTrue("the corpus was read", checked > 0);
         assertEquals("every scenario added since money schema 10 is in the corpus", ADDED_SINCE_V10.size(), added);
+        assertEquals("every re-recorded scenario is in the corpus", RE_RECORDED_UNDER_BEHAVIOUR_4.size(), reRecorded);
+        assertEquals("the six behaviour-4 goldens that kept their stories keep a v10 pin", 6, checked);
+    }
+
+    /**
+     * A re-recorded golden whose story is unchanged is the behaviour-1 golden once the behaviour-4 additions are removed:
+     * same events, same order, same old fields; only the genesis, the release mints and the listed renderings differ.
+     */
+    @Test
+    public void everySameStoryGoldenWithoutTheBehaviour4AdditionsIsTheBehaviour1Golden() throws IOException {
+        final TreeMap<String, Pin> pins = behaviour1Pins();
+        assertEquals("exactly the same-story scenarios carry a b1 pin", new java.util.TreeSet<>(BEHAVIOUR_4_SAME_STORY), pins.keySet());
+        assertTrue("same-story scenarios are re-recorded ones", RE_RECORDED_UNDER_BEHAVIOUR_4.containsAll(BEHAVIOUR_4_SAME_STORY));
+        final List<String> failures = new ArrayList<>();
+        for (final String name : new java.util.TreeSet<>(BEHAVIOUR_4_SAME_STORY)) {
+            final String golden = Files.readString(DIR.resolve(name + ".golden"), StandardCharsets.UTF_8);
+            assertTrue(name + ": a behaviour-4 golden (the genesis ADOPT)", golden.startsWith("ADMINACK corr=7004 ref=70 result=ADOPTED"));
+            assertTrue(name + ": a behaviour-4 golden (the release mints)", golden.contains(" kind=RELEASE_ID "));
+            failures.addAll(behaviour1Violations(name, golden, pins.get(name)));
+        }
+        assertEquals(String.join("\n", failures), List.of(), failures);
+    }
+
+    /** Negative control: a release mint rendered as a trading command is not a behaviour-4 addition; it fails. */
+    @Test
+    public void negativeControlAReleaseMintTurnedIntoACancelFails() throws IOException {
+        final String golden = Files.readString(DIR.resolve("order_amend_aborted.golden"), StandardCharsets.UTF_8);
+        final String forged = golden.replaceFirst(" kind=RELEASE_ID u=0 order=0 old=0 market=0", " kind=CANCEL u=1 order=1 old=101 market=1");
+        assertTrue("fixture: the golden changed", !forged.equals(golden));
+        assertEquals(List.of(), behaviour1Violations("order_amend_aborted", golden, behaviour1Pins().get("order_amend_aborted")));
+        assertEquals(List.of("order_amend_aborted: 21 lines, behaviour 1 had 20 (an event was added or removed)"),
+                behaviour1Violations("order_amend_aborted", forged, behaviour1Pins().get("order_amend_aborted")));
     }
 
     /** The added scenarios exist to carry the v11 replace fields: their goldens do, so they cannot be v10 content. */

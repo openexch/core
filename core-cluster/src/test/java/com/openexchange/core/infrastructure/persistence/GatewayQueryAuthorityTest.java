@@ -237,7 +237,7 @@ public class GatewayQueryAuthorityTest {
         engine.requestCoreConfig(1L);
         final CoreEngineEvent.CoreConfigReport report = (CoreEngineEvent.CoreConfigReport) sink.events().get(0);
         assertEquals(0L, report.configVersion());
-        assertEquals(1L, report.behaviorVersion());
+        assertEquals("no behaviour runs before the genesis", 0L, report.behaviorVersion());
         assertEquals(0L, report.limitsVersion());
         assertEquals(900_000L, report.requestTtlMs());
         assertEquals(256, report.requestPerUserCap());

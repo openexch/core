@@ -227,13 +227,13 @@ public class TriggerTest {
         final long now = t.r.now;
 
         t.r.markNow();
-        t.r.orders.applyMarketTick(MKT, v + 1, -1L, 101 * ONE, 0L, 0L, 0L, now);        // negative bid
-        t.r.orders.applyMarketTick(MKT, v + 1, PX, -1L, 0L, 0L, 0L, now);               // negative ask
-        t.r.orders.applyMarketTick(MKT, v + 1, 98 * ONE, 97 * ONE, 0L, 0L, 0L, now);    // crossed, the bid would fire
-        t.r.orders.applyMarketTick(MKT, v + 1, 98 * ONE, 98 * ONE, 0L, 0L, 0L, now);    // locked (bid == ask)
-        t.r.orders.applyMarketTick(MKT, v + 1, PX, 101 * ONE, -1L, 9L, 0L, now);        // negative lastTradePrice
-        t.r.orders.applyMarketTick(0, v + 1, PX, 101 * ONE, 0L, 0L, 0L, now);           // unknown market
-        t.r.orders.applyMarketTick(OrderEngine.MARKETS + 1, v + 1, PX, 101 * ONE, 0L, 0L, 0L, now);
+        t.r.orders.applyMarketTick(MKT, v + 1, -1L, 101 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);        // negative bid
+        t.r.orders.applyMarketTick(MKT, v + 1, PX, -1L, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);               // negative ask
+        t.r.orders.applyMarketTick(MKT, v + 1, 98 * ONE, 97 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);    // crossed, the bid would fire
+        t.r.orders.applyMarketTick(MKT, v + 1, 98 * ONE, 98 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);    // locked (bid == ask)
+        t.r.orders.applyMarketTick(MKT, v + 1, PX, 101 * ONE, -1L, 9L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);        // negative lastTradePrice
+        t.r.orders.applyMarketTick(0, v + 1, PX, 101 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);           // unknown market
+        t.r.orders.applyMarketTick(OrderEngine.MARKETS + 1, v + 1, PX, 101 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);
 
         t.assertNoDispatch("3.1 #1: an invalid tick is never evaluated, even a crossed one whose bid would fire");
         assertEquals("3.1 #1: every invalid tick is counted in invalidTickCount", 7L, t.r.orders.invalidTickCount());

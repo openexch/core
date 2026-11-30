@@ -8,6 +8,7 @@ import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.OrderFaultKind;
 import com.openexchange.core.domain.OrderStatus;
+import com.openexchange.core.domain.ReleaseScope;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import org.junit.Test;
@@ -63,7 +64,9 @@ public class FeedEdgeCasesTest {
         final long cancelledBefore = r.orders.cancelledCount();
         r.markNow();
         f.terminal(1, 1, LEG1, ME_EXPIRED);
-        assertEquals("terminal EXPIRED: the release BALANCE then the terminal event (3.8 #12), got " + r.events(), 2, r.events().size());
+        assertEquals("terminal EXPIRED: the release BALANCE, the terminal event (3.8 #12), the ORDER release, got " + r.events(), 3,
+                r.events().size());
+        OutcomeFeed.oneRelease(r, "the terminal", 1, 3L, ReleaseScope.ORDER);
         assertEquals("BALANCE u=1 asset=0 avail=100000000000 locked=0", r.events().get(0).render());
         final List<CoreEngineEvent.OrderEvent> e1 = f.orderEvents(1);
         assertEquals(1, e1.size());
@@ -92,7 +95,7 @@ public class FeedEdgeCasesTest {
         final AmendSupport s = AmendSupport.base();
         final OrderRig r = s.r;
         final FeedRig f = new FeedRig(r);
-        s.amend(1, 1, PRICE, 2 * ONE); // +100 top-up, AMEND = dispatch 2
+        s.amend(1, 1, PRICE, 2 * ONE); // +100 top-up, AMEND = dispatch 3 (2 is the create's UP_TO release)
         CoreOrder o = s.order(1);
         assertTrue("precondition (3.4): window open", o.has(CoreOrder.F_REPLACE_PENDING));
         assertEquals(200 * ONE, s.acct(1).locked(USD));
@@ -108,7 +111,7 @@ public class FeedEdgeCasesTest {
         assertTrue("window intact", o.has(CoreOrder.F_REPLACE_PENDING));
         assertTrue(o.has(CoreOrder.F_DISPATCH_PENDING));
         assertEquals(CoreOrder.PK_AMEND, o.pendingKind);
-        assertEquals(2, o.pendingDispatchSeq);
+        assertEquals(3, o.pendingDispatchSeq);
         assertEquals(OrderStatus.PENDING_REPLACE.code(), o.status);
         assertEquals(100 * ONE, o.pendingHoldDelta);
         assertEquals(LEG, o.oldLegId);
@@ -118,7 +121,8 @@ public class FeedEdgeCasesTest {
 
         r.markNow();
         s.terminal(LEG, 1, 1, FeedRig.ME_REJECTED);
-        assertEquals("abort: the top-up release then REPLACED, got " + r.events(), 2, r.events().size());
+        assertEquals("abort: the top-up release, REPLACED, the UP_TO release of attempt 1, got " + r.events(), 3, r.events().size());
+        OutcomeFeed.oneRelease(r, "the aborted amend", 1, (1L << 2) | 2, ReleaseScope.UP_TO);
         assertEquals(1, r.count(CoreEngineEvent.Balance.class));
         final CoreEngineEvent.OrderEvent ev = event(r, 1, EventKind.REPLACED);
         assertEquals("REPLACED with reason ME_REJECTED is the abort", CoreRejectReason.ME_REJECTED, ev.reason());
@@ -312,7 +316,9 @@ public class FeedEdgeCasesTest {
 
     /** 3.8 #8: an IOC's first trade before the create outcome: ACK_NEW, FILL, then one CANCEL (remaining > 0); fully filled mints nothing. */
     @Test
-    public void iocFirstTradeBeforeTheCreateOutcomeAcksFillsThenMintsOneCancelOnlyWhenRemaining() {
+    public void iocFirstTradeBeforeTheCreateOutcomeAcksAndFillsAndMintsNoCancel() {
+        // behaviour 4: the ME ends an IOC inside its create, so the implicit ack of a first trade mints no cancel whether
+        // or not a residual remains; the residual waits for the ME's own terminal
         final OrderRig r = OrderRig.open();
         r.deposit(1, USD, 1_000 * ONE);
         r.deposit(2, BTC, 5 * ONE);
@@ -326,27 +332,19 @@ public class FeedEdgeCasesTest {
         r.markNow();
         trade(r, 1, 1, 2, LEG_B, 2, 1, LEG_A, 1, 100 * ONE, ONE, false);
         final List<CoreEngineEvent.OrderEvent> e1 = eventsOf(r, 1);
-        assertEquals("implicit ack, fill, then the IOC cancel (3.8 #8), got " + e1,
-                List.of(EventKind.ACK_NEW, EventKind.FILL, EventKind.DISPATCHED), kinds(e1));
+        assertEquals("implicit ack then fill, no cancel (3.8 #8), got " + e1, List.of(EventKind.ACK_NEW, EventKind.FILL), kinds(e1));
         assertEquals(OrderStatus.NEW, e1.get(0).status());
         assertEquals(LEG_A, e1.get(0).meOrderId());
         assertEquals(OrderStatus.PARTIALLY_FILLED, e1.get(1).status());
         assertEquals(ONE, e1.get(1).filledQty());
         assertEquals(ONE, e1.get(1).remainingQty());
-        assertEquals(LEG_A, e1.get(2).meOrderId());
-        assertEquals("exactly one ME command minted", 1, r.count(CoreEngineEvent.MeDispatch.class));
-        final CoreEngineEvent.MeDispatch d = r.first(CoreEngineEvent.MeDispatch.class);
-        assertEquals(DispatchKind.CANCEL, d.kind());
-        assertEquals(1, d.commandIdHigh());
-        assertEquals((1L << 2) | 1, d.commandIdLow());
-        assertEquals(LEG_A, d.oldOrderId());
-        assertEquals(3, d.dispatchSeq());
+        assertEquals("no trading command minted", 0, OutcomeFeed.trading(r));
+        assertReleases(r, "order 2 filled (ORDER), order 1's create resolved by the trade (UP_TO)",
+                java.util.Map.of(2L, ReleaseScope.ORDER, 1L, ReleaseScope.UP_TO));
         final CoreOrder o = live(r, 1);
-        assertTrue("CANCEL_PENDING set by the IOC emulation", o.has(CoreOrder.F_CANCEL_PENDING));
-        assertTrue(o.has(CoreOrder.F_DISPATCH_PENDING));
-        assertEquals(CoreOrder.PK_CANCEL, o.pendingKind);
-        assertEquals(3, o.pendingDispatchSeq);
-        assertEquals(1, o.attempt);
+        assertFalse("no cancel flag: the ME ends the IOC", o.has(CoreOrder.F_CANCEL_PENDING));
+        assertFalse(o.has(CoreOrder.F_DISPATCH_PENDING));
+        assertEquals(0, o.attempt);
         assertEquals(LEG_A, o.currentLegId);
         assertEquals(OrderStatus.PARTIALLY_FILLED.code(), o.status);
         assertEquals(1, r.orders.implicitAckCount());
@@ -354,6 +352,11 @@ public class FeedEdgeCasesTest {
         assertEquals(100 * ONE, r.engine.account(1).locked(USD));
         assertEquals(800 * ONE, r.engine.account(1).available(USD));
         assertEquals(ONE, r.engine.account(1).available(BTC));
+        r.markNow();
+        OutcomeFeed.terminal(r, 1, LEG_A, ME_CANCELLED);
+        assertEquals("the ME's cancel of the residual ends the IOC EXPIRED", OrderStatus.EXPIRED, event(r, 1, EventKind.EXPIRED).status());
+        assertEquals("the residual is back", 900 * ONE, r.engine.account(1).available(USD));
+        assertEquals(0, r.engine.account(1).locked(USD));
 
         final OrderRig r2 = OrderRig.open();
         r2.deposit(1, USD, 1_000 * ONE);
@@ -370,12 +373,21 @@ public class FeedEdgeCasesTest {
                 List.of(EventKind.ACK_NEW, EventKind.FILL), kinds(e2));
         assertEquals(OrderStatus.FILLED, e2.get(1).status());
         assertEquals(0, e2.get(1).holdRemaining());
-        assertEquals("no cancel minted", 0, r2.count(CoreEngineEvent.MeDispatch.class));
-        assertEquals(2, r2.engine.getDispatchSeq());
+        assertEquals("no cancel minted", 0, OutcomeFeed.trading(r2));
+        assertReleases(r2, "both orders filled", java.util.Map.of(2L, ReleaseScope.ORDER, 1L, ReleaseScope.ORDER));
         assertNull(r2.orders.orders().get(1));
         assertEquals(0, r2.engine.account(1).locked(USD));
         assertEquals(900 * ONE, r2.engine.account(1).available(USD));
         assertEquals(ONE, r2.engine.account(1).available(BTC));
         assertFalse(r2.engine.account(1).hasHold(1));
+    }
+
+    /** The RELEASE_ID mints since the mark: exactly one per named order, with the named scope. */
+    private static void assertReleases(final OrderRig r, final String what, final java.util.Map<Long, ReleaseScope> want) {
+        final List<CoreEngineEvent.MeDispatch> rel = OutcomeFeed.releases(r);
+        assertEquals(what + ": one release per order, got " + rel, want.size(), rel.size());
+        for (final CoreEngineEvent.MeDispatch d : rel) {
+            assertEquals(what + ": the scope of order " + d.commandIdHigh() + "'s release", want.get(d.commandIdHigh()), d.releaseScope());
+        }
     }
 }

@@ -3,7 +3,14 @@ package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.application.engine.time.DeadlineIndex;
 import com.openexchange.core.determinism.CoreEngineEvent;
+import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
+import com.openexchange.core.domain.ReleaseScope;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
 
 /**
  * Feeds ME-side events (MeCommandOutcome, MeJournalTrade, MeJournalTerminal) into an {@link OrderRig} with the
@@ -73,7 +80,7 @@ final class OutcomeFeed {
     static void trade(final OrderRig r, final long tradeId, final int marketId, final long takerOrderId, final long takerLegId,
                       final long takerUserId, final long makerOrderId, final long makerLegId, final long makerUserId,
                       final long price, final long qty, final boolean takerIsBuy) {
-        r.orders.applyTrade(++egressSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId, price, qty,
+        r.orders.applyTradeV3(0L, ++egressSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId, price, qty,
                 takerIsBuy, r.now, takerOrderId, makerOrderId, 0L, r.now);
     }
 
@@ -117,5 +124,66 @@ final class OutcomeFeed {
         final int[] n = new int[1];
         r.engine.deadlines().forEach((d, id, k) -> { if (k == DeadlineIndex.KIND_GTD) n[0]++; });
         return n[0];
+    }
+
+    /** The trading ME commands (CREATE, CANCEL, AMEND) minted since the mark; RELEASE_ID mints are not counted. */
+    static long trading(final OrderRig r) {
+        return r.events().stream().filter(e -> e instanceof CoreEngineEvent.MeDispatch d && d.kind() != DispatchKind.RELEASE_ID)
+                .count();
+    }
+
+    /** The first trading ME command (CREATE, CANCEL, AMEND) since the mark, or an assertion failure. */
+    static CoreEngineEvent.MeDispatch firstTrading(final OrderRig r) {
+        for (final CoreEngineEvent e : r.events()) {
+            if (e instanceof CoreEngineEvent.MeDispatch d && d.kind() != DispatchKind.RELEASE_ID) {
+                return d;
+            }
+        }
+        throw new AssertionError("expected a trading MeDispatch, got " + r.events());
+    }
+
+    /** The RELEASE_ID mints since the mark, in order. */
+    static List<CoreEngineEvent.MeDispatch> releases(final OrderRig r) {
+        final List<CoreEngineEvent.MeDispatch> out = new ArrayList<>();
+        for (final CoreEngineEvent e : r.events()) {
+            if (e instanceof CoreEngineEvent.MeDispatch d && d.kind() == DispatchKind.RELEASE_ID) {
+                out.add(d);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The single RELEASE_ID minted since the mark, asserted to name order {@code h}, {@code floor} (attempt << 2 | kind,
+     * or attempt << 2 | 3 for an ORDER release) and {@code scope}, with dispatchSeq {@code seq}.
+     */
+    static CoreEngineEvent.MeDispatch oneRelease(final OrderRig r, final String what, final long h, final long floor,
+                                                 final ReleaseScope scope) {
+        final List<CoreEngineEvent.MeDispatch> rel = releases(r);
+        assertEquals(what + ": exactly one release, got " + rel, 1, rel.size());
+        return oneRelease(r, what, h, floor, scope, rel.get(0).dispatchSeq());
+    }
+
+    static CoreEngineEvent.MeDispatch oneRelease(final OrderRig r, final String what, final long h, final long floor,
+                                                 final ReleaseScope scope, final long seq) {
+        final List<CoreEngineEvent.MeDispatch> rel = releases(r);
+        assertEquals(what + ": exactly one release, got " + rel, 1, rel.size());
+        final CoreEngineEvent.MeDispatch d = rel.get(0);
+        assertEquals(what + ": the release names the order", h, d.commandIdHigh());
+        assertEquals(what + ": the release floor", floor, d.commandIdLow());
+        assertEquals(what + ": the release scope", scope, d.releaseScope());
+        assertEquals(what + ": the release dispatchSeq", seq, d.dispatchSeq());
+        return d;
+    }
+
+    /** The MeDispatchReply frames since the mark that are trading commands (CREATE, CANCEL, AMEND), in order. */
+    static List<CoreEngineEvent.MeDispatchReply> tradingReplies(final OrderRig r) {
+        final List<CoreEngineEvent.MeDispatchReply> out = new ArrayList<>();
+        for (final CoreEngineEvent e : r.events()) {
+            if (e instanceof CoreEngineEvent.MeDispatchReply d && d.kind() != DispatchKind.RELEASE_ID) {
+                out.add(d);
+            }
+        }
+        return out;
     }
 }

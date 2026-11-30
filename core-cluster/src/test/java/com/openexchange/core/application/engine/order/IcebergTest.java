@@ -223,10 +223,13 @@ public class IcebergTest {
         assertEquals("R11a: nothing locked", 0L, r.engine.account(ICE_USER).locked(USD));
         assertEquals("R11a: available = 1000 - 100 spent", USD_DEPOSIT - notional(PX, ONE), r.engine.account(ICE_USER).available(USD));
         final long stale = r.orders.staleOutcomeCount();
+        final long redundant = r.orders.redundantOutcomeCount();
         r.markNow();
         OutcomeFeed.outcome(r, ICE, ICE_USER, MKT, 2, OutcomeFeed.KIND_CANCEL, OutcomeFeed.APPLIED, S2, S2, 0);
         assertEquals("R11a: the late CANCEL outcome emits nothing", 0, r.events().size());
-        assertEquals("R11a: the late CANCEL outcome is counted stale", stale + 1, r.orders.staleOutcomeCount());
+        assertEquals("R11a: the late CANCEL outcome after the parent ended names its last leg: counted redundant (U6), not stale",
+                redundant + 1, r.orders.redundantOutcomeCount());
+        assertEquals(stale, r.orders.staleOutcomeCount());
     }
 
     /** R11b: a cancel in flight on slice 1 and a trade exhausting slice 1: parent CANCELLED in that apply, no refill. */
@@ -258,10 +261,13 @@ public class IcebergTest {
         assertEquals("R11b: bought 1 BTC", ONE, r.engine.account(ICE_USER).available(BTC));
         assertEquals("R11b: no refill counted", 0L, r.orders.sliceCount());
         final long stale = r.orders.staleOutcomeCount();
+        final long redundant = r.orders.redundantOutcomeCount();
         r.markNow();
         OutcomeFeed.outcome(r, ICE, ICE_USER, MKT, 1, OutcomeFeed.KIND_CANCEL, OutcomeFeed.APPLIED, S1, S1, 0);
         assertEquals("R11b: the late CANCEL outcome emits nothing", 0, r.events().size());
-        assertEquals("R11b: the late CANCEL outcome is counted stale", stale + 1, r.orders.staleOutcomeCount());
+        assertEquals("R11b: the late CANCEL outcome after the parent ended names its last leg: counted redundant (U6), not stale",
+                redundant + 1, r.orders.redundantOutcomeCount());
+        assertEquals(stale, r.orders.staleOutcomeCount());
     }
 
     /** Contract 3.4 / D8: the ME cancels the current slice (no cancel asked): the parent ends CANCELLED with the true filled. */

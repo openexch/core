@@ -151,6 +151,7 @@ public class OrderJournalMixedJarsClusterTest {
                 rig.connect(SessionClass.TOOL, leader).deposits(100);
                 final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
                 admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024));
+                rig.bindMe(leader);
                 admin.offer(enc.buf, enc.gateOpen(0x73L));
                 rig.await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 30_000,
                         () -> "the ADMIN OPEN must be accepted");

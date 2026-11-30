@@ -28,18 +28,59 @@ final class OrderRig {
     final RecordingCoreSink sink = new RecordingCoreSink();
     final OrderEngine orders;
     long now = 1_700_000_000_000L;
+    /** The last journalSeq the ME fed this rig (1 = the FRESH record of the genesis bind); a CoreEngine feed entry takes the next. */
+    long jseq = 1;
     private long nextRequest = 1;
     private int mark;
 
+    /** A rig past its genesis: the genesis CoreConfig (behaviour 4) recorded and the ME feed bound; GLOBAL SUSPENDED. */
     OrderRig() {
+        this(com.openexchange.core.determinism.V3Genesis.config(com.openexchange.core.determinism.V3Genesis.GENESIS_CONFIG_VERSION,
+                com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION));
+    }
+
+    /** {@link #OrderRig()} with {@code genesis} as the genesis CoreConfig (its tables, tick, band and lot). */
+    OrderRig(final com.openexchange.core.domain.commands.CoreConfigCommand genesis) {
+        this(genesis, com.openexchange.core.determinism.V3Genesis.ME_CAPACITY);
+    }
+
+    /** {@link #OrderRig(com.openexchange.core.domain.commands.CoreConfigCommand)} bound by an ME with ledger capacity {@code meCapacity}. */
+    OrderRig(final com.openexchange.core.domain.commands.CoreConfigCommand genesis, final long meCapacity) {
         engine.setEventSink(sink);
         orders = engine.orders();
+        engine.applyCoreConfig(genesis, now);
+        if (!engine.onMeEngineConfig(1L, 1L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID,
+                com.openexchange.core.determinism.V3Genesis.ME_CONFIG_VERSION, com.openexchange.core.determinism.V3Genesis.ME_BEHAVIOR,
+                meCapacity, com.openexchange.core.determinism.V3Genesis.ME_MAX_WIRE,
+                com.openexchange.core.domain.ConfigDecision.FRESH, now, id -> { })) {
+            throw new IllegalStateException("OrderRig: the FRESH EngineConfig did not bind the feed");
+        }
+        mark = sink.events().size(); // the genesis events are not the test's
     }
 
     /** A rig with the global gate OPEN (genesis is SUSPENDED). */
     static OrderRig open() {
         final OrderRig r = new OrderRig();
-        r.engine.gate().set(OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN);
+        r.engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        return r;
+    }
+
+    /**
+     * {@link #open()} bound by an ME with ledger capacity {@code meCapacity}: the capacity rule (3.5) suspends GLOBAL at
+     * 80 % of it, so a test that keeps more than 3276 commands pending needs a larger ME.
+     */
+    static OrderRig openWithCapacity(final long meCapacity) {
+        final OrderRig r = new OrderRig(com.openexchange.core.determinism.V3Genesis.config(
+                com.openexchange.core.determinism.V3Genesis.GENESIS_CONFIG_VERSION,
+                com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION), meCapacity);
+        r.engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        return r;
+    }
+
+    /** {@link #open()} with {@code genesis} as the genesis CoreConfig. */
+    static OrderRig open(final com.openexchange.core.domain.commands.CoreConfigCommand genesis) {
+        final OrderRig r = new OrderRig(genesis);
+        r.engine.gate().clearAll(OrderEntryGate.GLOBAL);
         return r;
     }
 
@@ -115,7 +156,7 @@ final class OrderRig {
     }
 
     void tick(final int market, final long bid, final long ask, final long version) {
-        orders.applyMarketTick(market, version, bid, ask, 0L, 0L, 0L, now);
+        orders.applyMarketTick(market, version, bid, ask, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);
     }
 
     void advance(final long ms) {

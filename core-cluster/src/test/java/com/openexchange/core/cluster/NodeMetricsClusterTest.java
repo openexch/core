@@ -86,6 +86,9 @@ public class NodeMetricsClusterTest {
                     cfg.mediaDriverContext().dirDeleteOnStart(true).dirDeleteOnShutdown(true),
                     cfg.archiveContext(), cfg.consensusModuleContext());
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
+            // the behaviour-4 genesis: nothing moves money before it
+            CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
             client = AeronCluster.connect(new AeronCluster.Context()
                     .credentialsSupplier(TestAuth.credentials(SessionClass.TOOL))
                     .egressListener((sessionId, timestamp, buffer, offset, length, header) -> {

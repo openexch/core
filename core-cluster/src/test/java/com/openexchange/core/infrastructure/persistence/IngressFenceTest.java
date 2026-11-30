@@ -2,9 +2,9 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.RecordingCoreSink;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
@@ -12,14 +12,6 @@ import com.openexchange.core.domain.commands.DepositCommand;
 import com.openexchange.core.domain.commands.HoldCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
-import com.openexchange.core.infrastructure.generated.ConfigDecision;
-import com.openexchange.core.infrastructure.generated.FeedHaltEncoder;
-import com.openexchange.core.infrastructure.generated.FeedHaltReason;
-import com.openexchange.core.infrastructure.generated.FeedLatchClearEncoder;
-import com.openexchange.core.infrastructure.generated.MeCommandReleaseEncoder;
-import com.openexchange.core.infrastructure.generated.MeEngineConfigEncoder;
-import com.openexchange.core.infrastructure.generated.ReleaseResult;
-import com.openexchange.core.infrastructure.generated.ReleaseScope;
 import com.openexchange.core.infrastructure.generated.CreateOrderEncoder;
 import com.openexchange.core.infrastructure.generated.CoreConfigEncoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
@@ -29,18 +21,15 @@ import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderType;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder;
 import com.openexchange.core.infrastructure.generated.SettleBatchEncoder;
-import com.openexchange.core.infrastructure.generated.SettleEncoder;
 import com.openexchange.core.infrastructure.generated.Side;
 import com.openexchange.core.infrastructure.generated.TimeInForce;
 import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
-import org.agrona.ExpandableArrayBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
 import java.nio.ByteOrder;
 import java.util.List;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -52,8 +41,9 @@ import static org.junit.Assert.assertTrue;
  * (K5 fence, RED first): the ME's ingress fence (23090c6) ported to the core. Malformed wire
  * input is dropped deterministically BEFORE any application callback and counted; an exception after a
  * mutation latches the demuxer so a partially applied command can never become an applied prefix; a
- * rejected command creates no account; a Settle that would have thrown is a loud deterministic outcome.
- * Scenario ids follow the contract B5 (RED-F1..F12).
+ * rejected command creates no account. Scenario ids follow the contract B5 (RED-F1..F12). Every rig runs past the
+ * behaviour-4 genesis CoreConfig (nothing is applied before it); its holds are external ones (orderId &lt;= 0: the
+ * core owns every orderId &gt;= 1 and refuses a Hold naming one).
  */
 public class IngressFenceTest {
 
@@ -64,13 +54,14 @@ public class IngressFenceTest {
     private static final class Rig {
         final CoreEngine engine = new CoreEngine();
         final RecordingCoreSink sink = new RecordingCoreSink();
-        final SettlementProjector projector = new SettlementProjector(engine);
-        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, projector);
+        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[1024]);
         final MessageHeaderEncoder header = new MessageHeaderEncoder();
 
         Rig() {
             engine.setEventSink(sink);
+            V3Genesis.adopt(engine, TS);
+            markNow();
         }
 
         int deposit(long user, int asset, long amount) {
@@ -83,13 +74,6 @@ public class IngressFenceTest {
             final HoldEncoder e = new HoldEncoder().wrapAndApplyHeader(buf, 0, header)
                     .correlationId(2).orderId(order).userId(user).assetId(asset).amount(amount)
                     .omsManagedRelease(BoolFlag.FALSE);
-            return HEADER + e.encodedLength();
-        }
-
-        int settle(long tradeId, int market, long price, long qty, long journalPosition) {
-            final SettleEncoder e = new SettleEncoder().wrapAndApplyHeader(buf, 0, header)
-                    .tradeId(tradeId).marketId(market).takerOrderId(11).takerUserId(1).makerOrderId(22).makerUserId(2)
-                    .price(price).quantity(qty).takerIsBuy(BoolFlag.TRUE).journalPosition(journalPosition);
             return HEADER + e.encodedLength();
         }
 
@@ -127,18 +111,18 @@ public class IngressFenceTest {
     @Test
     public void truncatedFrameCannotReadStaleBackingBytes() {
         final Rig r = funded();
-        final int full = r.hold(1, 7, 0, 100);
+        final int full = r.hold(1, -7, 0, 100);
         r.dispatch(full); // control: the full frame places the hold
         assertEquals(1, r.count(CoreEngineEvent.HoldAck.class));
         r.markNow();
         final int before = r.engine.accountCount();
-        r.hold(1, 8, 0, 100);   // the backing buffer holds a complete Hold...
+        r.hold(1, -8, 0, 100);  // the backing buffer holds a complete Hold...
         r.dispatch(10);         // ...but THIS frame is 10 bytes long
         assertEquals("truncated frame is a decode reject", 1, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.applyErrorCount());
         assertEquals(0, r.count(CoreEngineEvent.HoldAck.class));
         assertEquals(before, r.engine.accountCount());
-        assertTrue("order 8 must not be held", r.engine.account(1).holdAssetId(8) < 0);
+        assertTrue("order -8 must not be held", r.engine.account(1).holdAssetId(-8) < 0);
     }
 
     @Test
@@ -191,14 +175,15 @@ public class IngressFenceTest {
     @Test
     public void versionOutsideTheJarRangeIsDropped() {
         // This jar speaks [10, 11]; a v7 to v9 producer is not half-understood, it is dropped and counted, and so is a
-        // v12 one.
+        // v12 one: the genesis records the ceiling 11, which decides first (an above-ceiling drop).
         final Rig r = new Rig();
         for (final int version : new int[] {0, 7, 8, 9, 12}) {
             final int len = r.deposit(1, 0, 100);
             r.buf.putShort(6, (short) version, ByteOrder.LITTLE_ENDIAN);
             r.dispatch(len);
         }
-        assertEquals(5, r.demuxer.schemaRejectCount());
+        assertEquals(4, r.demuxer.schemaRejectCount());
+        assertEquals(1, r.demuxer.aboveCeilingDropCount());
         assertEquals(0, r.engine.accountCount());
         r.dispatch(r.deposit(1, 0, 100)); // this jar's version applies
         assertEquals(1, r.engine.accountCount());
@@ -225,7 +210,7 @@ public class IngressFenceTest {
     public void invalidBoolFlagByteIsDecodePoisonNotAThrow() {
         final Rig r = funded();
         // Hold.omsManagedRelease = 2
-        int len = r.hold(1, 9, 0, 100);
+        final int len = r.hold(1, -9, 0, 100);
         r.buf.putByte(HEADER + HoldEncoder.omsManagedReleaseEncodingOffset(), (byte) 2);
         r.dispatch(len);
         assertEquals(1, r.demuxer.decodeRejectCount());
@@ -239,91 +224,32 @@ public class IngressFenceTest {
         r.dispatch(HEADER + sj.encodedLength());
         assertEquals(2, r.demuxer.decodeRejectCount());
         assertFalse(r.engine.isMoneyJournalEnabled());
-        // Settle.takerIsBuy = 2
-        len = r.settle(1, 1, 100_000_000L, 100_000_000L, 5);
-        r.buf.putByte(HEADER + SettleEncoder.takerIsBuyEncodingOffset(), (byte) 2);
-        r.dispatch(len);
-        assertEquals(3, r.demuxer.decodeRejectCount());
-        assertEquals(0, r.engine.getLastAppliedTradeId());
-        assertEquals(0, r.engine.getConsumePosition());
         // the healthy engine continues
-        r.dispatch(r.hold(1, 9, 0, 100));
+        r.dispatch(r.hold(1, -9, 0, 100));
         assertEquals(1, r.count(CoreEngineEvent.HoldAck.class));
     }
 
-    // ---- RED-F6 / F7: SettleBatch is atomic at the decode boundary ----
+    // ---- RED-F7: the group bounds of a SettleBatch are checked before the legacy money refusal ----
 
-    private int settleBatch(Rig r, int entries, int poisonIndex) {
+    private int settleBatch(Rig r, int entries) {
         final SettleBatchEncoder e = new SettleBatchEncoder().wrapAndApplyHeader(r.buf, 0, r.header);
         final SettleBatchEncoder.SettlesEncoder g = e.settlesCount(entries);
         for (int i = 0; i < entries; i++) {
             g.next().tradeId(i + 1).marketId(1).takerOrderId(11).takerUserId(1).makerOrderId(22).makerUserId(2)
                     .price(100_000_000L).quantity(10_000_000L).takerIsBuy(BoolFlag.TRUE).journalPosition(10 + i);
         }
-        final int len = HEADER + e.encodedLength();
-        if (poisonIndex >= 0) {
-            final int entryOffset = HEADER + SettleBatchEncoder.BLOCK_LENGTH + 4
-                    + poisonIndex * SettleBatchEncoder.SettlesEncoder.sbeBlockLength();
-            r.buf.putByte(entryOffset + 8 + 4 + 8 * 6, (byte) 2); // takerIsBuy follows tradeId..quantity
-        }
-        return len;
-    }
-
-    @Test
-    public void poisonInsideASettleBatchDropsTheWholeBatch() {
-        final Rig r = funded();
-        r.dispatch(settleBatch(r, 3, 2));
-        assertEquals("entries 0..1 must NOT have been applied", 0, r.engine.getLastAppliedTradeId());
-        assertEquals(0, r.engine.getConsumePosition());
-        assertEquals(0, r.count(CoreEngineEvent.Settled.class));
-        assertEquals(1, r.demuxer.decodeRejectCount());
-        assertEquals(0, r.demuxer.applyErrorCount());
-        r.dispatch(settleBatch(r, 3, -1)); // the clean batch applies in full
-        assertEquals(3, r.engine.getLastAppliedTradeId());
-        assertEquals(12, r.engine.getConsumePosition());
+        return HEADER + e.encodedLength();
     }
 
     @Test
     public void settleBatchCountBeyondTheFrameIsAFrameBoundsReject() {
         final Rig r = funded();
-        final int len = settleBatch(r, 2, -1);
+        final int len = settleBatch(r, 2);
         r.buf.putShort(HEADER + SettleBatchEncoder.BLOCK_LENGTH + 2, (short) 0xFFFF, ByteOrder.LITTLE_ENDIAN);
         r.dispatch(len);
         assertEquals(1, r.demuxer.decodeRejectCount());
         assertEquals(0, r.engine.getLastAppliedTradeId());
         assertEquals(0, r.count(CoreEngineEvent.Settled.class));
-    }
-
-    // ---- RED-F8: a Settle that used to throw is a loud deterministic outcome ----
-
-    @Test
-    public void settleWithUnknownMarketIsRejectedLoudlyNotThrown() {
-        final Rig r = funded();
-        r.dispatch(r.settle(1, 9, 100_000_000L, 100_000_000L, 77));
-        assertEquals(0, r.demuxer.applyErrorCount());
-        assertEquals(0, r.demuxer.decodeRejectCount());
-        assertEquals(1, r.engine.getSettleRejectCount());
-        assertEquals("a refused settle must not advance the journal cursor", 0, r.engine.getConsumePosition());
-        assertEquals(0, r.engine.getLastAppliedTradeId());
-        final CoreEngineEvent.SettleRejected rejected = (CoreEngineEvent.SettleRejected) r.events().get(0);
-        assertEquals(SettleRejectReason.UNKNOWN_MARKET, rejected.reason());
-        assertEquals(1, rejected.tradeId());
-        assertEquals(77, rejected.journalPosition());
-    }
-
-    @Test
-    public void settleNotionalOverflowAndBadAmountsAreRejectedLoudly() {
-        final Rig r = funded();
-        r.dispatch(r.settle(1, 1, Long.MAX_VALUE / 2, Long.MAX_VALUE / 2, 1));
-        r.dispatch(r.settle(2, 1, 100_000_000L, 0, 2));
-        r.dispatch(r.settle(3, 1, -5, 100_000_000L, 3));
-        assertEquals(0, r.demuxer.applyErrorCount());
-        assertEquals(3, r.engine.getSettleRejectCount());
-        assertEquals(0, r.engine.getConsumePosition());
-        assertEquals(SettleRejectReason.NOTIONAL_OVERFLOW, ((CoreEngineEvent.SettleRejected) r.events().get(0)).reason());
-        assertEquals(SettleRejectReason.INVALID_QUANTITY, ((CoreEngineEvent.SettleRejected) r.events().get(1)).reason());
-        assertEquals(SettleRejectReason.INVALID_PRICE, ((CoreEngineEvent.SettleRejected) r.events().get(2)).reason());
-        assertEquals(2, r.engine.accountCount()); // no account created for the refused trades' parties
     }
 
     // ---- RED-F9: a rejected command creates no account ----
@@ -372,7 +298,7 @@ public class IngressFenceTest {
         final HoldCommand h = new HoldCommand();
         h.reset();
         h.setCorrelationId(10);
-        h.setOrderId(1);
+        h.setOrderId(-1); // an external hold (orderId >= 1 is a core order: refused before any account lookup)
         h.setUserId(7);
         h.setAssetId(0);
         h.setAmount(100);
@@ -403,6 +329,7 @@ public class IngressFenceTest {
         // served (the engine's decision table) and the unhandled counter stays 0. Kept under its old name so the
         // counter's history stays readable; CoreConfigWireTest owns the served behaviour.
         final Rig r = new Rig();
+        final long decided = r.engine.coreConfig().adoptedCount() + r.engine.coreConfig().rejectCount();
         final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(r.buf, 0, r.header)
                 .correlationId(1).configVersion(1).behaviorVersion(1);
         e.marketsCount(0);
@@ -412,45 +339,8 @@ public class IngressFenceTest {
         assertEquals(0, r.demuxer.unknownTemplateCount());
         assertEquals(0, r.demuxer.applyErrorCount());
         assertEquals(0, r.engine.accountCount());
-        assertEquals("served: the engine took a decision", 1, r.engine.coreConfig().adoptedCount() + r.engine.coreConfig().rejectCount());
-    }
-
-    @Test
-    public void knownButUnservedTemplateIsCountedNotApplied() {
-        // FeedHalt 66, MeCommandRelease 67, MeEngineConfig 68 and FeedLatchClear 76 are defined in
-        // money-schema v7 and served under behaviour v3 only. Each well-formed frame is counted unhandled: no state, no egress.
-        final Rig r = funded();
-        final byte[] before = snapshot(r.engine);
-        int len = HEADER + new FeedHaltEncoder().wrapAndApplyHeader(r.buf, 0, r.header).correlationId(1)
-                .reason(FeedHaltReason.GAP).meEpochSeen(1).expectedJournalSeq(5).seenJournalSeq(7).bridgeIdentity(9)
-                .encodedLength();
-        r.dispatch(len);
-        final MeCommandReleaseEncoder rel = new MeCommandReleaseEncoder().wrapAndApplyHeader(r.buf, 0, r.header)
-                .egressSeq(1).journalSeq(2).meEpoch(1).releaseSeq(3).ledgerSize(4).ledgerCapacity(5).tombstoneRanges(0);
-        rel.releasesCount(1).next().commandIdHigh(11).idLowFloor(4).scope(ReleaseScope.ORDER).result(ReleaseResult.APPLIED)
-                .removed(1);
-        r.dispatch(HEADER + rel.encodedLength());
-        len = HEADER + new MeEngineConfigEncoder().wrapAndApplyHeader(r.buf, 0, r.header).egressSeq(1).journalSeq(1)
-                .meEpoch(1).configVersion(1).behaviorVersion(1).ledgerCapacity(100_000).maxWireVersion(12)
-                .decision(ConfigDecision.FRESH).encodedLength();
-        r.dispatch(len);
-        len = HEADER + new FeedLatchClearEncoder().wrapAndApplyHeader(r.buf, 0, r.header).correlationId(2)
-                .haltReason(FeedHaltReason.GAP).journalSeq(0).encodedLength();
-        r.dispatch(len);
-        assertEquals(4, r.demuxer.unhandledTemplateCount());
-        assertEquals(0, r.demuxer.decodeRejectCount());
-        assertEquals(0, r.demuxer.unknownTemplateCount());
-        assertEquals(0, r.demuxer.applyErrorCount());
-        assertEquals("no egress", 0, r.events().size());
-        assertArrayEquals("no state", before, snapshot(r.engine));
-    }
-
-    private static byte[] snapshot(final CoreEngine engine) {
-        final ExpandableArrayBuffer b = new ExpandableArrayBuffer();
-        final int len = BalanceSnapshotCodec.serialize(engine, b);
-        final byte[] out = new byte[len];
-        b.getBytes(0, out);
-        return out;
+        assertEquals("served: the engine took a decision", decided + 1,
+                r.engine.coreConfig().adoptedCount() + r.engine.coreConfig().rejectCount());
     }
 
     // ---- RED-F11 / F12: mutation then throw is an apply failure, never poison ----
@@ -510,12 +400,12 @@ public class IngressFenceTest {
     @Test
     public void poisonInputDoesNotFenceTheHealthyEngine() {
         final Rig r = funded();
-        final int len = r.hold(1, 9, 0, 100);
+        final int len = r.hold(1, -9, 0, 100);
         r.buf.putByte(HEADER + HoldEncoder.omsManagedReleaseEncodingOffset(), (byte) 99);
         r.dispatch(len);
         assertEquals(1, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.applyErrorCount());
-        r.dispatch(r.hold(1, 9, 0, 100));
+        r.dispatch(r.hold(1, -9, 0, 100));
         assertEquals(1, r.count(CoreEngineEvent.HoldAck.class));
         // a withdraw frame still decodes and applies after the poison
         final WithdrawEncoder w = new WithdrawEncoder().wrapAndApplyHeader(r.buf, 0, r.header)

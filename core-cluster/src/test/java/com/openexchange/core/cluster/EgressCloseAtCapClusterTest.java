@@ -91,7 +91,7 @@ public class EgressCloseAtCapClusterTest {
     }
 
     @Test
-    public void closesTheResumableSessionAtItsCapAndTheClusterStaysLive() {
+    public void closesTheResumableSessionAtItsCapAndTheClusterStaysLive() throws Exception {
         final File tmp = new File(System.getProperty("java.io.tmpdir"),
                 "core-close-at-cap-" + PORT_BASE);
         IoUtil.delete(tmp, true);
@@ -130,6 +130,9 @@ public class EgressCloseAtCapClusterTest {
                     cfg.archiveContext(),
                     cfg.consensusModuleContext());
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
+            // the behaviour-4 genesis: the flood's deposits apply only after it
+            CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 
             wedged = AeronCluster.connect(new AeronCluster.Context()
                     .credentialsSupplier(TestAuth.credentials(SessionClass.BRIDGE))

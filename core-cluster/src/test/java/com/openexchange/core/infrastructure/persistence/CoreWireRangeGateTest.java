@@ -2,7 +2,6 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.determinism.RecordingCoreSink;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
@@ -38,7 +37,7 @@ public class CoreWireRangeGateTest {
             engine.setEventSink(new RecordingCoreSink());
             engine.coreConfig().setSupportedMaxWireVersion(jarMax);
             engine.setConfigFailFast(() -> stops.add(engine.coreConfig().crossCheck()));
-            demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine), jarMax);
+            demuxer = new CoreSbeDemuxer(engine, jarMax);
         }
 
         void dispatch(final byte[] frame) {
@@ -57,7 +56,7 @@ public class CoreWireRangeGateTest {
         final Member atTen = new Member(10);
         final Member atEleven = new Member(11);
         for (final Member m : List.of(atTen, atEleven)) {
-            m.dispatch(f.coreConfig(10, 1, 1, 1, 10));
+            m.dispatch(f.coreConfig(10, 1, 1, 4, 10));
             assertEquals(10L, m.engine.coreConfig().recordedMaxWireVersion());
             m.dispatch(f.deposit(10, 2, 1, 0, 5 * ONE));
             assertEquals("v10 accepted", 5 * ONE, m.available(1));
@@ -66,7 +65,7 @@ public class CoreWireRangeGateTest {
             assertEquals(1L, m.demuxer.aboveCeilingDropCount());
             assertEquals("never the jar's schema drop", 0L, m.demuxer.schemaRejectCount());
             // a raise encoded at v11 is itself above the ceiling: dropped, nothing recorded, no ack
-            m.dispatch(f.coreConfig(11, 4, 2, 1, 11));
+            m.dispatch(f.coreConfig(11, 4, 2, 4, 11));
             assertEquals(2L, m.demuxer.aboveCeilingDropCount());
             assertEquals(10L, m.engine.coreConfig().recordedMaxWireVersion());
             assertEquals(1L, m.engine.coreConfig().recorded().configVersion);
@@ -75,8 +74,8 @@ public class CoreWireRangeGateTest {
         assertEquals(List.of(), atEleven.stops);
 
         // the raise, encoded at v10 (by the previous admin tool)
-        atTen.dispatch(f.coreConfig(10, 5, 2, 1, 11));
-        atEleven.dispatch(f.coreConfig(10, 5, 2, 1, 11));
+        atTen.dispatch(f.coreConfig(10, 5, 2, 4, 11));
+        atEleven.dispatch(f.coreConfig(10, 5, 2, 4, 11));
         assertEquals(11L, atTen.engine.coreConfig().recordedMaxWireVersion());
         assertEquals(11L, atEleven.engine.coreConfig().recordedMaxWireVersion());
         assertEquals("the jar at 10 stops itself at the raise",
@@ -98,7 +97,7 @@ public class CoreWireRangeGateTest {
         final Member atTen = new Member(10);
         final Member atEleven = new Member(11);
         for (final Member m : List.of(atTen, atEleven)) {
-            m.dispatch(f.coreConfig(10, 1, 1, 1, 10));
+            m.dispatch(f.coreConfig(10, 1, 1, 4, 10));
             for (final int v : new int[] {11, 12, 65_535}) {
                 m.dispatch(f.deposit(v, 10 + v, 1, 0, ONE));
             }
@@ -109,8 +108,10 @@ public class CoreWireRangeGateTest {
     }
 
     @Test
-    public void withNothingRecordedTheJarRangeDecides() {
-        // the virgin-cluster hole, documented: no ceiling yet, so the next jar takes a v11 frame this jar drops
+    public void withNothingRecordedTheJarRangeDecidesAndNothingApplies() {
+        // no ceiling yet, so the header verdict is the jar range: the next jar takes a v11 frame this jar drops. The
+        // virgin-cluster hole this used to leave is closed by the genesis rule: before a CoreConfig nothing applies, so
+        // the two jars still agree on the state
         final Member atTen = new Member(10);
         final Member atEleven = new Member(11);
         atTen.dispatch(f.deposit(11, 1, 1, 0, ONE));
@@ -118,14 +119,16 @@ public class CoreWireRangeGateTest {
         assertEquals(1L, atTen.demuxer.schemaRejectCount());
         assertEquals(0L, atTen.available(1));
         assertEquals(0L, atEleven.demuxer.schemaRejectCount());
-        assertEquals(ONE, atEleven.available(1));
+        assertEquals("the next jar's header verdict admits it, the genesis rule refuses it", 1L,
+                atEleven.demuxer.unconfiguredRefusedCount());
+        assertEquals(0L, atEleven.available(1));
         assertEquals(0L, atTen.demuxer.aboveCeilingDropCount() + atEleven.demuxer.aboveCeilingDropCount());
     }
 
     @Test
     public void outOfRangeWrongSchemaAndShortBlockAreOneRuleEach() {
         final Member m = new Member(10);
-        m.dispatch(f.coreConfig(10, 1, 1, 1, 10));
+        m.dispatch(f.coreConfig(10, 1, 1, 4, 10));
         // below the floor: the jar range, not the ceiling
         m.dispatch(f.deposit(9, 2, 1, 0, ONE));
         assertEquals(1L, m.demuxer.schemaRejectCount());
@@ -346,7 +349,7 @@ public class CoreWireRangeGateTest {
     @Test
     public void theAboveCeilingDropIsCountedAndLoggedFirstThenOneInAThousand() {
         final Member m = new Member(11);
-        m.dispatch(f.coreConfig(10, 1, 1, 1, 10));
+        m.dispatch(f.coreConfig(10, 1, 1, 4, 10));
         final PrintStream err = System.err;
         final ByteArrayOutputStream captured = new ByteArrayOutputStream();
         System.setErr(new PrintStream(captured, true));

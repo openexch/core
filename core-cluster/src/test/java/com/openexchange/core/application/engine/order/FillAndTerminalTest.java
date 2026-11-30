@@ -95,24 +95,34 @@ public class FillAndTerminalTest {
 
     /** A tradeId at or below lastAppliedTradeId is a byte-level no-op: no event, no state change. */
     @Test
-    public void rC5b_sameTradeIdTwiceIsAByteLevelNoOp() {
+    public void rC5b_sameTradeIdTwiceIsRefusedAndChangesNothing() {
+        // behaviour 4 applies only the exactly-next tradeId: a replay is refused loudly (SettleRejected TRADE_GAP naming the
+        // expected next id) and, like before, moves nothing
         final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 10 * ONE, 100 * ONE, 10 * ONE);
         final OrderRig r = f.r;
         f.sellHits(1, 100 * ONE, 6 * ONE);
         assertEquals("the first apply of tradeId 1 advances the resume key (3.1 step 4)", 1, r.engine.getLastAppliedTradeId());
         assertEquals(6 * ONE, r.orders.orders().get(1).filledQty);
         final byte[] before = f.image();
+        final long gaps = r.orders.tradeGapCount();
         r.markNow();
         f.sellHits(1, 100 * ONE, 6 * ONE);
         f.sellHits(1, 100 * ONE, ONE); // same id, different payload: the id alone decides
-        assertEquals("a replayed tradeId emits nothing: " + r.events(), 0, r.events().size());
+        assertEquals("each replay is one SettleRejected and nothing else: " + r.events(), 2, r.events().size());
+        for (final CoreEngineEvent e : r.events()) {
+            assertTrue("a SettleRejected, got " + e, e instanceof CoreEngineEvent.SettleRejected);
+            final CoreEngineEvent.SettleRejected rej = (CoreEngineEvent.SettleRejected) e;
+            assertEquals(1L, rej.tradeId());
+            assertEquals(com.openexchange.core.domain.SettleRejectReason.TRADE_GAP, rej.reason());
+            assertEquals("names the expected next tradeId", 2L, rej.detail());
+        }
         assertArrayEquals("snapshot bytes identical after the replay", before, f.image());
         assertEquals(1, r.engine.getLastAppliedTradeId());
         assertEquals(6 * ONE, r.orders.orders().get(1).filledQty);
         assertEquals(6 * ONE, r.orders.orders().get(2).filledQty);
         assertEquals(400 * ONE, r.engine.account(1).locked(USD));
         assertEquals(4 * ONE, r.engine.account(2).locked(BTC));
-        assertEquals("a replay is not a gap", 0, r.orders.tradeGapCount());
+        assertEquals("both refusals counted", gaps + 2, r.orders.tradeGapCount());
     }
 
     /** Qty 11 on remaining 10 fills 10, ORDERFAULT OVERFILL 1; money settled the full 11; FILLED in the same apply. */

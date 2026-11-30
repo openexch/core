@@ -59,6 +59,8 @@ public class CoreConfigCrossCheckTest {
         Node() {
             engine.setEventSink(sink);
             engine.setConfigFailFast(() -> failFastCalls++);
+            // a jar that also runs 5: the test's behaviour 2 (see config) stands for the next behaviour of the mechanism
+            engine.coreConfig().setSupportedBehaviorVersions(4, 5);
         }
 
         CoreConfigStateMachine cfg() {
@@ -108,12 +110,13 @@ public class CoreConfigCrossCheckTest {
         }
 
         void openGate() {
-            engine.gate().set(OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN);
+            engine.gate().clearAll(OrderEntryGate.GLOBAL);
         }
     }
 
+    /** The config at {@code version}, behaviour {@code behavior + 3}: the test's 1 is the genesis behaviour 4, its 2 is 5. */
     private static CoreConfigCommand config(final long version, final long behavior) {
-        return CoreScenarioRunner.coreConfigFor(version, behavior, TICK, MIN, MAX, LOT, 900 + version);
+        return CoreScenarioRunner.coreConfigFor(version, behavior + 3, TICK, MIN, MAX, LOT, 900 + version);
     }
 
     /** A v1 config with one market row replaced; the config stays structurally valid. */
@@ -214,7 +217,7 @@ public class CoreConfigCrossCheckTest {
     @Test
     public void switchToBehaviorTwoOnAJarThatSupportsOnlyOneIsRecordedAndFailsFast() {
         final Node n = new Node();
-        n.cfg().setSupportedBehaviorVersions(1);
+        n.cfg().setSupportedBehaviorVersions(4);
         n.apply(config(1, 1));
         assertNotNull(n.cfg().recorded());
         assertEquals("v1 is supported: the adopt does not halt", 0, n.failFastCalls);
@@ -223,33 +226,35 @@ public class CoreConfigCrossCheckTest {
         final CoreEngineEvent.AdminAck ack = n.onlyAdminAck();
         assertEquals("the switch is the replicated decision", AdminResult.ACCEPTED, ack.result());
         assertEquals(2, ack.configVersion());
-        assertEquals(2, n.cfg().recorded().behaviorVersion);
-        assertEquals(2, n.cfg().behaviorVersion());
+        assertEquals(5, n.cfg().recorded().behaviorVersion);
+        assertEquals(5, n.cfg().behaviorVersion());
         assertEquals(1, n.cfg().switchCount());
         assertEquals("this node cannot run v2: it halts exactly once", 1, n.failFastCalls);
         final String reason = n.cfg().crossCheck();
         assertNotNull(reason);
-        assertTrue("names the version: " + reason, reason.contains("2"));
+        assertTrue("names the version: " + reason, reason.contains("5"));
     }
 
     @Test
-    public void restoredImageWhoseBehaviorVersionIsUnsupportedFailsFastAtRestore() {
+    public void restoredImageWhoseBehaviorVersionIsUnsupportedIsRefusedAtRestore() {
         final Node a = new Node();
         a.apply(config(1, 1));
         a.apply(config(2, 2));
-        assertEquals(2, a.cfg().behaviorVersion());
+        assertEquals(5, a.cfg().behaviorVersion());
         final byte[] image = bytes(a.engine);
 
+        // a jar that does not run the image's behaviour refuses the image while decoding it, before anything is installed
         final Node narrowed = new Node();
-        narrowed.cfg().setSupportedBehaviorVersions(1);
-        restoreInto(narrowed, image);
-        assertEquals("a restored v2 image on a {1} jar halts at restore", 1, narrowed.failFastCalls);
-        assertNotNull(narrowed.cfg().crossCheck());
+        narrowed.cfg().setSupportedBehaviorVersions(4);
+        final IllegalStateException refused = org.junit.Assert.assertThrows(IllegalStateException.class,
+                () -> restoreInto(narrowed, image));
+        assertTrue(refused.getMessage(), refused.getMessage().contains("records behaviour 5"));
+        assertNull("nothing installed", narrowed.cfg().recorded());
 
         final Node full = new Node();
         restoreInto(full, image);
         assertEquals("control: the {1, 2} jar restores the same image without halting", 0, full.failFastCalls);
-        assertEquals(2, full.cfg().behaviorVersion());
+        assertEquals(5, full.cfg().behaviorVersion());
         assertNull(full.cfg().crossCheck());
     }
 
@@ -265,7 +270,7 @@ public class CoreConfigCrossCheckTest {
         final Node b = new Node();
         restoreInto(b, image);
         assertNull(b.cfg().recorded());
-        assertEquals(1, b.cfg().behaviorVersion());
+        assertEquals("no behaviour runs before a CoreConfig", 0, b.cfg().behaviorVersion());
         assertEquals(0, b.failFastCalls);
         // "none recorded" is a real state: the first CoreConfig after this restore is an ADOPT
         b.markNow();
@@ -290,7 +295,7 @@ public class CoreConfigCrossCheckTest {
         final CoreConfigCommand back = b.cfg().recorded();
         assertNotNull(back);
         assertEquals(2, back.configVersion);
-        assertEquals(2, back.behaviorVersion);
+        assertEquals(5, back.behaviorVersion);
         assertEquals(recorded.configVersion, back.configVersion);
         assertEquals(recorded.behaviorVersion, back.behaviorVersion);
         assertArrayEquals("markets, ascending marketId, every field", recorded.markets, back.markets);
@@ -299,7 +304,7 @@ public class CoreConfigCrossCheckTest {
         assertEquals(MIN, back.markets[0].minPrice());
         assertEquals(MAX, back.markets[0].maxPrice());
         assertEquals(LOT, back.markets[0].lotSize());
-        assertEquals(2, b.cfg().behaviorVersion());
+        assertEquals(5, b.cfg().behaviorVersion());
         assertEquals(0, b.failFastCalls);
         assertArrayEquals("bytes are a function of state", image, bytes(b.engine));
     }
@@ -307,16 +312,18 @@ public class CoreConfigCrossCheckTest {
     @Test
     public void restoredV2EngineEnforcesTickLotAndBandAtAdmission() {
         final Node a = new Node();
+        a.apply(config(1, 1)); // the genesis: nothing is admitted before it
+        assertTrue("the feed binds before the gate opens (an unbound image with GLOBAL OPEN is refused at restore)",
+                com.openexchange.core.determinism.V3Genesis.bind(a.engine, 1L, TS));
         a.openGate();
         a.deposit(1, 0, 1_000_000 * ONE);
-        a.apply(config(1, 1));
         a.apply(config(2, 2));
-        assertEquals(2, a.cfg().behaviorVersion());
+        assertEquals(5, a.cfg().behaviorVersion());
         final byte[] image = bytes(a.engine);
 
         final Node b = new Node();
         restoreInto(b, image);
-        assertEquals(2, b.cfg().behaviorVersion());
+        assertEquals(5, b.cfg().behaviorVersion());
 
         b.markNow();
         b.engine.orders().applyCreate(limit(1, 100 * ONE + 1, ONE, 1), TS);

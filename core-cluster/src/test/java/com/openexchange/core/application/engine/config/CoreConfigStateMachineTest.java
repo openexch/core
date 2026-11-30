@@ -52,6 +52,7 @@ public final class CoreConfigStateMachineTest {
         engine.setEventSink(sink);
         engine.setConfigFailFast(() -> failFastCalls++);
         sm = engine.coreConfig();
+        sm.setSupportedBehaviorVersions(4, 5, 6); // a later jar: the switch mechanism from 4 is the table's subject
     }
 
     // ------------------------------------------------------------------ section 3 row 1: structural validity
@@ -161,7 +162,7 @@ public final class CoreConfigStateMachineTest {
         assertOnlyAck(c.correlationId, AdminResult.REJECTED, INVALID);
         assertEquals(1L, sm.rejectCount());
         assertRecordedEquals(base(1, 1));
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals(4L, sm.behaviorVersion());
     }
 
     // ------------------------------------------------------------------ section 3 row 2: ADOPT
@@ -175,7 +176,7 @@ public final class CoreConfigStateMachineTest {
         assertEquals(new CoreEngineEvent.AdminAck(c.correlationId, T_CORE, AdminResult.ADOPTED, 0, 1L), e.get(0));
         assertEquals(new CoreEngineEvent.ConfigApplied(ConfigKind.CORE, 0, 1L), e.get(1));
         assertRecordedEquals(base(1, 1));
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals(4L, sm.behaviorVersion());
         assertEquals(1L, sm.adoptedCount());
         assertCounters(1, 0, 0, 0, 0, 0);
         assertEquals("compiled tables: the cross-check holds", 0, failFastCalls);
@@ -196,11 +197,11 @@ public final class CoreConfigStateMachineTest {
         engine.applyCoreConfig(c, now);
         // The decoder reuses its command object; mutating it after apply must not move replicated state.
         c.configVersion = 99;
-        c.behaviorVersion = 2;
+        c.behaviorVersion = 5;
         c.markets[0] = prices(c.markets[0], 5 * TICK, 5 * MIN, MAX, LOT);
         c.assets = new AssetDef[0];
         assertRecordedEquals(base(1, 1));
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals(4L, sm.behaviorVersion());
     }
 
     @Test public void row2_firstRecordWithBehaviorVersionTwoIsRejected() {
@@ -209,7 +210,7 @@ public final class CoreConfigStateMachineTest {
         engine.applyCoreConfig(c, now);
         assertOnlyAck(c.correlationId, AdminResult.REJECTED, INVALID);
         assertNull(sm.recorded());
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals("nothing recorded: no behaviour runs", 0L, sm.behaviorVersion());
         assertCounters(0, 0, 0, 0, 1, 0);
         assertEquals(0, failFastCalls);
     }
@@ -239,31 +240,10 @@ public final class CoreConfigStateMachineTest {
         assertEquals(0x5EEDL, sm.recorded().genesisId);
         final CoreConfigCommand none = withGenesis(base(2, 2), 0L); // 0 against a recorded 0x5EED: a re-genesis too
         engine.applyCoreConfig(none, now);
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals(4L, sm.behaviorVersion());
     }
 
     // ------------------------------------------------------------------ the switch to behaviour 3
-
-    @Test public void row7_targetThreeNeedsGenesisIdFeedVirginAndGlobalSuspended() {
-        sm.setSupportedBehaviorVersions(1, 2, 3);
-        // a recorded genesisId 0 can no longer be ADOPTed (A7); it can still be restored from an image recorded
-        // before A7, and row 7 must keep refusing the switch on it
-        sm.restore(withGenesis(base(2, 2), 0L));
-        mark();
-        final CoreConfigCommand c = withGenesis(base(3, 3), 0L);
-        engine.applyCoreConfig(c, now);
-        assertOnlyAck(c.correlationId, AdminResult.REJECTED, INVALID);
-        assertEquals("recorded genesisId 0: no switch to 3", 2L, sm.behaviorVersion());
-        assertEquals("decide reads the GLOBAL state and the feed-virgin scalars as arguments",
-                CoreConfigStateMachine.Decision.INVALID, sm.decide(withGenesis(base(3, 3), 0L), false, true));
-        final CoreConfigStateMachine fresh = new CoreConfigStateMachine();
-        fresh.setSupportedBehaviorVersions(1, 2, 3);
-        fresh.apply(fresh.decide(withGenesis(base(1, 1), 9L), false, true), withGenesis(base(1, 1), 9L));
-        fresh.apply(fresh.decide(withGenesis(base(2, 2), 9L), false, true), withGenesis(base(2, 2), 9L));
-        assertEquals(CoreConfigStateMachine.Decision.INVALID, fresh.decide(withGenesis(base(3, 3), 9L), true, true));
-        assertEquals(CoreConfigStateMachine.Decision.INVALID, fresh.decide(withGenesis(base(3, 3), 9L), false, false));
-        assertEquals(CoreConfigStateMachine.Decision.SWITCH, fresh.decide(withGenesis(base(3, 3), 9L), false, true));
-    }
 
     // ------------------------------------------------------------------ amendment A7: ADOPT needs genesisId >= 1
 
@@ -272,14 +252,14 @@ public final class CoreConfigStateMachineTest {
         final java.util.List<String> out = new java.util.ArrayList<>();
         for (final long g : new long[] {0L, -1L, -42L, Long.MIN_VALUE}) {
             final CoreConfigStateMachine m = new CoreConfigStateMachine();
-            final CoreConfigStateMachine.Decision d = m.decide(withGenesis(base(1, 1), g), false, true);
+            final CoreConfigStateMachine.Decision d = m.decide(withGenesis(base(1, 1), g));
             if (d != CoreConfigStateMachine.Decision.INVALID) {
                 out.add("ADOPT of genesisId " + g + " accepted (" + d + ")");
             }
         }
         for (final long g : new long[] {1L, 0x5EEDL, Long.MAX_VALUE}) {
             final CoreConfigStateMachine m = new CoreConfigStateMachine();
-            if (m.decide(withGenesis(base(1, 1), g), false, true) != CoreConfigStateMachine.Decision.ADOPT) {
+            if (m.decide(withGenesis(base(1, 1), g)) != CoreConfigStateMachine.Decision.ADOPT) {
                 out.add("ADOPT of genesisId " + g + " refused");
             }
         }
@@ -300,7 +280,7 @@ public final class CoreConfigStateMachineTest {
         engine.applyCoreConfig(negative, now);
         assertOnlyAck(negative.correlationId, AdminResult.REJECTED, INVALID);
         assertNull(sm.recorded());
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals("nothing recorded: no behaviour runs", 0L, sm.behaviorVersion());
         final CoreConfigCommand one = withGenesis(base(1, 1), 1L);
         mark();
         engine.applyCoreConfig(one, now);
@@ -333,7 +313,7 @@ public final class CoreConfigStateMachineTest {
         final CoreConfigCommand c = base(2, 2);
         engine.applyCoreConfig(c, now);
         assertOnlyAck(c.correlationId, AdminResult.DUPLICATE, 0);
-        assertEquals(2L, sm.behaviorVersion());
+        assertEquals(5L, sm.behaviorVersion());
         assertEquals(1L, sm.switchCount());
         assertEquals(1L, sm.duplicateCount());
     }
@@ -346,7 +326,7 @@ public final class CoreConfigStateMachineTest {
         final CoreConfigCommand c = base(1, 2);
         engine.applyCoreConfig(c, now);
         assertStale(c, 1L);
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals(4L, sm.behaviorVersion());
         assertEquals(0L, sm.switchCount());
     }
 
@@ -386,7 +366,7 @@ public final class CoreConfigStateMachineTest {
         final CoreConfigCommand c = base(1, 1);
         engine.applyCoreConfig(c, now);
         assertStale(c, 2L);
-        assertEquals(2L, sm.behaviorVersion());
+        assertEquals(5L, sm.behaviorVersion());
         assertEquals(0L, sm.rejectCount());
     }
 
@@ -438,7 +418,7 @@ public final class CoreConfigStateMachineTest {
 
     @Test public void row5_tableChangeCarryingASwitchIsRejectedAndDoesNotSwitch() {
         assertTableChangeRejected(cfg(2, 2, 2 * TICK, 2 * MIN, MAX, LOT));
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals(4L, sm.behaviorVersion());
         assertEquals(0L, sm.switchCount());
     }
 
@@ -454,7 +434,7 @@ public final class CoreConfigStateMachineTest {
         assertEquals(new CoreEngineEvent.AdminAck(c.correlationId, T_CORE, AdminResult.ACCEPTED, 0, 2L), e.get(0));
         assertEquals(new CoreEngineEvent.ConfigApplied(ConfigKind.CORE, 0, 2L), e.get(1));
         assertRecordedEquals(base(2, 1));
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals(4L, sm.behaviorVersion());
         assertCounters(1, 1, 0, 0, 0, 0);
     }
 
@@ -467,7 +447,7 @@ public final class CoreConfigStateMachineTest {
         assertEquals("AdminAck then ConfigApplied, got " + e, 2, e.size());
         assertEquals(new CoreEngineEvent.AdminAck(c.correlationId, T_CORE, AdminResult.ACCEPTED, 0, 2L), e.get(0));
         assertEquals(new CoreEngineEvent.ConfigApplied(ConfigKind.CORE, 0, 2L), e.get(1));
-        assertEquals(2L, sm.behaviorVersion());
+        assertEquals(5L, sm.behaviorVersion());
         assertRecordedEquals(base(2, 2));
         assertCounters(1, 1, 0, 0, 0, 1);
         assertEquals("v2 is supported: the post-switch cross-check holds", 0, failFastCalls);
@@ -481,7 +461,7 @@ public final class CoreConfigStateMachineTest {
         final CoreConfigCommand c = base(3, 2);
         engine.applyCoreConfig(c, now);
         assertEquals(new CoreEngineEvent.AdminAck(c.correlationId, T_CORE, AdminResult.ACCEPTED, 0, 3L), firstEvent());
-        assertEquals(2L, sm.behaviorVersion());
+        assertEquals(5L, sm.behaviorVersion());
         assertEquals(1L, sm.switchCount());
         assertEquals(2L, sm.acceptedCount());
     }
@@ -492,7 +472,7 @@ public final class CoreConfigStateMachineTest {
         final CoreConfigCommand c = base(2, 3);
         engine.applyCoreConfig(c, now);
         assertOnlyAck(c.correlationId, AdminResult.REJECTED, INVALID);
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals(4L, sm.behaviorVersion());
         assertRecordedEquals(base(1, 1));
         assertCounters(1, 0, 0, 0, 1, 0);
         assertEquals(0, failFastCalls);
@@ -505,7 +485,7 @@ public final class CoreConfigStateMachineTest {
         final CoreConfigCommand c = base(3, 1);
         engine.applyCoreConfig(c, now);
         assertOnlyAck(c.correlationId, AdminResult.REJECTED, INVALID);
-        assertEquals(2L, sm.behaviorVersion());
+        assertEquals(5L, sm.behaviorVersion());
         assertRecordedEquals(base(2, 2));
         assertCounters(1, 1, 0, 0, 1, 1);
     }
@@ -539,7 +519,7 @@ public final class CoreConfigStateMachineTest {
         engine.applyCoreConfig(cfg(2, 2, 2 * TICK, 2 * MIN, MAX, LOT), now); // STALE (same version, other tables)
         assertEquals(version, sm.recorded().configVersion);
         assertRecordedEquals(base(2, 2));
-        assertEquals(2L, sm.behaviorVersion());
+        assertEquals(5L, sm.behaviorVersion());
         assertCounters(1, 1, 1, 3, 0, 1);
     }
 
@@ -565,7 +545,7 @@ public final class CoreConfigStateMachineTest {
         engine.applyCoreConfig(base(3, 2), now);                // accepted, switch
         engine.applyCoreConfig(base(4, 1), now);                // reject (downgrade)
         assertCounters(1, 2, 1, 1, 4, 1);
-        assertEquals(2L, sm.behaviorVersion());
+        assertEquals(5L, sm.behaviorVersion());
         assertRecordedEquals(base(3, 2));
     }
 
@@ -577,7 +557,7 @@ public final class CoreConfigStateMachineTest {
         engine.applyCoreConfig(c, now);
         assertOnlyAck(c.correlationId, AdminResult.REJECTED, INVALID);
         assertNull("an invalid config is never recorded", sm.recorded());
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals("nothing recorded: no behaviour runs", 0L, sm.behaviorVersion());
         assertCounters(0, 0, 0, 0, 1, 0);
         assertEquals("structural rejects never reach the cross-check", 0, failFastCalls);
     }
@@ -588,7 +568,7 @@ public final class CoreConfigStateMachineTest {
         engine.applyCoreConfig(c, now);
         assertOnlyAck(c.correlationId, AdminResult.REJECTED, INVALID);
         assertRecordedEquals(base(1, 1));
-        assertEquals(1L, sm.behaviorVersion());
+        assertEquals(4L, sm.behaviorVersion());
         assertCounters(1, 0, 0, 0, 1, 0);
         assertEquals(0, failFastCalls);
     }
@@ -639,8 +619,13 @@ public final class CoreConfigStateMachineTest {
         assertNotNull("precondition: v1 adopted", sm.recorded());
     }
 
+    /**
+     * The config at {@code version}, behaviour {@code behavior + 3}: the table's rows are written for a genesis behaviour
+     * (here 4, the only one a genesis records) and the next one (5, the switch mechanism a later rule change uses; the
+     * supported set is widened to stand in for that later jar), so the test's 1 is behaviour 4 and its 2 behaviour 5.
+     */
     private CoreConfigCommand base(final long version, final long behavior) {
-        return cfg(version, behavior, TICK, MIN, MAX, LOT);
+        return cfg(version, behavior + 3, TICK, MIN, MAX, LOT);
     }
 
     private CoreConfigCommand cfg(final long version, final long behavior, final long tick, final long min, final long max,

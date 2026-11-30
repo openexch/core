@@ -242,6 +242,12 @@ abstract class SyntheticFuzzHarness {
         return all(type).size();
     }
 
+    /** The trading ME commands (CREATE, CANCEL, AMEND) since the mark; RELEASE_ID mints are the release rule's. */
+    long trading() {
+        return all(CoreEngineEvent.MeDispatch.class).stream()
+                .filter(d -> d.kind() != com.openexchange.core.domain.DispatchKind.RELEASE_ID).count();
+    }
+
     <T extends CoreEngineEvent> T find(final Class<T> type, final Predicate<T> p, final String what) {
         for (final T e : all(type)) {
             if (p.test(e)) {

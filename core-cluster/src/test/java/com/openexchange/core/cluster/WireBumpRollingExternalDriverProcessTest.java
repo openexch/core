@@ -161,7 +161,7 @@ public class WireBumpRollingExternalDriverProcessTest {
         // the raise, encoded at v11. "Raised" means applied: the recorded value on the members, not the ack (when the
         // member left behind leads, it applies the raise and stops before its egress is sent)
         final String roles = nodes.stream().map(n -> n.nodeId + "=" + n.role()).toList().toString();
-        offer(c, f.coreConfig(11, 0x72L, 2, 1, 12));
+        offer(c, f.coreConfig(11, 0x72L, 2, 4, 12));
         final Clients raised = c;
         // the member left behind stops itself with the node-local text; it never rejects
         assertTrue("the member on the earlier jar exits", left.engine.waitFor(60, TimeUnit.SECONDS));

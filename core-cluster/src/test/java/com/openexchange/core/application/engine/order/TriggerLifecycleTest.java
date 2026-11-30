@@ -192,7 +192,7 @@ public class TriggerLifecycleTest {
         assertNull("R12: EXPIRED in the sweep apply, record removed", t.order(id));
         final CoreEngineEvent.OrderEvent exp = event(t.r, id, EventKind.EXPIRED);
         assertEquals("R12: status EXPIRED", OrderStatus.EXPIRED, exp.status());
-        t.assertNoDispatch("R12: no ME command for an armed order's expiry");
+        t.assertOnlyOrderRelease("R12: no ME command for an armed order's expiry", id, 3L);
         assertEquals("R12: hold released", 0L, t.r.engine.account(2).locked(BTC));
         assertEquals("R12: removed from the stop book", 0, t.r.orders.armedStopCount(MKT));
         assertEquals("R12: no GTD deadline left", 0, gtdDeadlines(t.r));
@@ -215,7 +215,7 @@ public class TriggerLifecycleTest {
         assertEquals("C8: the cancel is acknowledged PENDING_CANCEL", OrderStatus.PENDING_CANCEL, ack.status());
         assertNull("C8: CANCELLED in the same apply, record removed", t.order(id));
         assertEquals("C8: status CANCELLED", OrderStatus.CANCELLED, event(t.r, id, EventKind.CANCELLED).status());
-        t.assertNoDispatch("C8: no ME command for an armed order");
+        t.assertOnlyOrderRelease("C8: no ME command for an armed order", id, 3L);
         assertEquals("C8: hold released", 0L, t.r.engine.account(2).locked(BTC));
         assertEquals("C8: slot released", 0, t.r.orders.orders().openCount(2));
         assertEquals("C8: out of the stop book", 0, t.r.orders.armedStopCount(MKT));
@@ -234,7 +234,7 @@ public class TriggerLifecycleTest {
         assertNull("C8: trailing CANCELLED in the cancel apply", t.order(id));
         assertTrue("C8: a CANCELLED event", kindCount(t.r, id, EventKind.CANCELLED) == 1L);
         assertEquals("C8: out of the trailing book", 0, t.r.orders.armedTrailingCount(MKT));
-        t.assertNoDispatch("C8: no ME command");
+        t.assertOnlyOrderRelease("C8: no ME command", id, 3L);
         t.r.markNow();
         t.tick(90 * ONE, 101 * ONE);
         t.assertNoDispatch("C8: a crossing tick after the cancel dispatches nothing");
@@ -281,11 +281,11 @@ public class TriggerLifecycleTest {
         assertEquals("3.5: the newer trade moves the reference", 101 * ONE, m.lastTradePrice);
         assertEquals("3.5: lastTradeId 2", 2L, m.lastTradeId);
 
-        f.r.orders.applyMarketTick(MKT, 1L, 99 * ONE, 102 * ONE, 99 * ONE, 1L, 0L, f.r.now);
+        f.r.orders.applyMarketTick(MKT, 1L, 99 * ONE, 102 * ONE, 99 * ONE, 1L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, f.r.now);
         assertEquals("3.5: a tick whose lastTradeId is older keeps the trade's price", 101 * ONE, m.lastTradePrice);
         assertEquals("3.5: and its id", 2L, m.lastTradeId);
         assertEquals("3.5: the quote part of the tick still applies", 99 * ONE, m.bestBid);
-        f.r.orders.applyMarketTick(MKT, 2L, 99 * ONE, 102 * ONE, 103 * ONE, 3L, 0L, f.r.now);
+        f.r.orders.applyMarketTick(MKT, 2L, 99 * ONE, 102 * ONE, 103 * ONE, 3L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, f.r.now);
         assertEquals("3.5: a newer tick lastTrade applies", 103 * ONE, m.lastTradePrice);
         assertEquals("3.5: newer id", 3L, m.lastTradeId);
     }

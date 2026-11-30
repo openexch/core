@@ -29,7 +29,7 @@ public class SnapshotLayoutServiceRestoreTest {
     private static CoreEngine atBehaviourFive() {
         final CoreEngine engine = new CoreEngine();
         engine.setEventSink(NoopCoreEventSink.INSTANCE);
-        V3Genesis.boot(engine, NOW, 4L);
+        V3Genesis.boot(engine, NOW);
         engine.coreConfig().setSupportedBehaviorVersions(NEXT_BEHAVIORS);
         engine.applyCoreConfig(V3Genesis.config(5L, 5L), NOW);
         assertEquals(5L, engine.coreConfig().behaviorVersion());

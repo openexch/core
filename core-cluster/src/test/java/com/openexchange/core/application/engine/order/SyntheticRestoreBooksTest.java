@@ -107,7 +107,7 @@ public class SyntheticRestoreBooksTest {
         final CoreEngine b = restore(bytes(t.r.engine), sink);
         final long ver = t.version + 1;
         // bid 94: at or below both stops (95, 96) and 6 below the trailing arm (delta 3): all three would fire if armed
-        b.orders().applyMarketTick(MKT, ver, 94 * ONE, 101 * ONE, 0L, 0L, 0L, t.r.now);
+        b.orders().applyMarketTick(MKT, ver, 94 * ONE, 101 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, t.r.now);
         final List<CoreEngineEvent.MeDispatch> d = dispatches(sink.events());
         assertEquals("only one child dispatched on the restored engine, got " + sink.events(), 1, d.size());
         assertEquals("the child belongs to the normal stop (order 3)", 3L, d.get(0).omsOrderId());
@@ -128,7 +128,7 @@ public class SyntheticRestoreBooksTest {
         }
         assertEquals("one TRIGGERED event", 1L, triggered);
         t.r.markNow();
-        t.r.orders.applyMarketTick(MKT, ver, 94 * ONE, 101 * ONE, 0L, 0L, 0L, t.r.now);
+        t.r.orders.applyMarketTick(MKT, ver, 94 * ONE, 101 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, t.r.now);
         assertEquals("the restored engine fires identically to the original", renders(t.r.events()), renders(sink.events()));
     }
 
@@ -138,10 +138,10 @@ public class SyntheticRestoreBooksTest {
         final TriggerRig t = fixture();
         final RecordingCoreSink sink = new RecordingCoreSink();
         final CoreEngine b = restore(bytes(t.r.engine), sink);
-        b.orders().applyMarketTick(MKT, t.version + 1, 105 * ONE, 106 * ONE, 0L, 0L, 0L, t.r.now);
+        b.orders().applyMarketTick(MKT, t.version + 1, 105 * ONE, 106 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, t.r.now);
         assertEquals("the quarantined trailing arm stays at 100", 100 * ONE, b.orders().orders().get(2L).trailingArmPrice);
         assertTrue("no dispatch, got " + sink.events(), dispatches(sink.events()).isEmpty());
-        t.r.orders.applyMarketTick(MKT, t.version + 1, 105 * ONE, 106 * ONE, 0L, 0L, 0L, t.r.now);
+        t.r.orders.applyMarketTick(MKT, t.version + 1, 105 * ONE, 106 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, t.r.now);
         assertArrayEquals("restored and original engines stay byte-identical", bytes(t.r.engine), bytes(b));
     }
 }

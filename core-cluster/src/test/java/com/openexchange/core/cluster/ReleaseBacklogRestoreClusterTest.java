@@ -56,7 +56,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * 7 G9 on a real single-member cluster: behaviour 3 bound, a CREATE acked by the ME (its M6 UP_TO release enters the
+ * 7 G9 on a real single-member cluster: behaviour 4 bound, a CREATE acked by the ME (its M6 UP_TO release enters the
  * backlog), a service snapshot, a cold restart on the same dirs: the restored node's RequestPendingDispatch returns the
  * backlog entry (section 11 restored, the index rebuilt), and the 67 that confirms it drops it.
  */
@@ -154,7 +154,7 @@ public class ReleaseBacklogRestoreClusterTest {
 
     private int coreConfig(final long corr, final long version) {
         final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(ingress, 0, headerEnc).correlationId(corr)
-                .configVersion(version).behaviorVersion(version).genesisId(GENESIS).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
+                .configVersion(version).behaviorVersion(4).genesisId(GENESIS).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
         final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
         for (final Market d : Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id()).quoteAssetId(d.quoteAsset().id())
@@ -229,7 +229,7 @@ public class ReleaseBacklogRestoreClusterTest {
     private static Node boot(final List<String> hosts, final File baseDir, final String aeronDir) {
         TestAuth.install();
         final CoreClusteredService service = new CoreClusteredService();
-        // the jar ships {1, 2, 3}: no seam needed
+        // the jar ships {4}: no seam needed
         final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         cfg.baseDir(baseDir);

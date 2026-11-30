@@ -44,16 +44,16 @@ public class OrderConservationFuzzTest {
         new OrderFuzzDriver(5).run(OPS);
     }
 
-    // ---------------------------------------------------------------- 7 G10: behaviour-3 seeds
+    // ---------------------------------------------------------------- 7 G10: reference-ME seeds
 
     /**
-     * Behaviour 3 against the reference ME of {@link V3CoreFuzzDriver}, with releases, confirmations, LEG_LIVE and orphan
+     * Behaviour 4 against the reference ME of {@link V3CoreFuzzDriver}, with releases, confirmations, LEG_LIVE and orphan
      * rounds, CAPACITY with resync re-offers, INVALID, RELEASED and leg-0 entries: the invariant set (locked ==
      * sum(holds), the 5.1/5.2 rules, no live order with remainingQty 0, the R1 counter) after every apply, a snapshot round
      * trip at random steps, and once the backlog drains no ME ledger entry of a dead order that is not PARKED.
      */
     @Test
-    public void v3SeedsHoldTheS8InvariantsAndDrainTheMeLedger() {
+    public void referenceMeSeedsHoldTheS8InvariantsAndDrainTheMeLedger() {
         long releases = 0, capacity = 0, invalid = 0, released = 0, legLive = 0, legZero = 0, roundTrips = 0, flagged = 0, leaks = 0;
         long parked = 0, orphans = 0, confirmed = 0;
         for (long seed = 101; seed <= 106; seed++) {
@@ -95,12 +95,6 @@ public class OrderConservationFuzzTest {
     @Test
     public void v4SeedsWithRetriesAcrossGateClosesAndGtdDeadlinesHoldTheInvariants() {
         runRetrySeeds(4);
-    }
-
-    /** The same verbs at behaviour 3: the conservation set holds there too (the answer may differ, nothing is created). */
-    @Test
-    public void v3SeedsWithRetriesAcrossGateClosesAndGtdDeadlinesHoldTheInvariants() {
-        runRetrySeeds(3);
     }
 
     private static void runRetrySeeds(final long behavior) {

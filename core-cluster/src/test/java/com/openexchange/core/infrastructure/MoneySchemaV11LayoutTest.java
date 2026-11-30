@@ -2,7 +2,6 @@
 package com.openexchange.core.infrastructure;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.domain.ConfigDecision;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.FeedHaltReason;
@@ -436,7 +435,7 @@ public class MoneySchemaV11LayoutTest {
     public void v6ShapedFramesAreSchemaRejects() {
         final CoreEngine engine = new CoreEngine();
         engine.setEventSink(new com.openexchange.core.determinism.RecordingCoreSink());
-        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[512]);
         // {templateId, v6 root block}
         final int[][] v6 = {{61, 101}, {63, 53}, {64, 124}, {70, 16}};

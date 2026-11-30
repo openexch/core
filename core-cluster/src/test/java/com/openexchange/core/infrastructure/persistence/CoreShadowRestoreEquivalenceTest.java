@@ -285,7 +285,12 @@ public class CoreShadowRestoreEquivalenceTest {
                 () -> MemberModel.run(deposits, 23, lt));
     }
 
-    /** (b) the gate missing on TIMER: an old TimerEvent reaches the restored engine (same two legs as (a)). */
+    /**
+     * (b) the gate missing on TIMER: an old TimerEvent reaches the restored engine (same two legs as (a)). Under behaviour
+     * 4 the ME expires its own GTD legs, so the corpus's sweeps rarely emit; the member leg runs on a story whose every
+     * sweep expires a GTD order ({@link CoreFrameStory#buildGtdExpiries}), where an old timer applied again expires
+     * one early.
+     */
     @Test
     public void negativeControlBGateMissingOnTimer() {
         final Engines engines = new Engines();
@@ -294,7 +299,10 @@ public class CoreShadowRestoreEquivalenceTest {
         CoreShadowRig.nc("11.1-b-gate-no-timer-container", "APPLY_INSIDE_IMAGE: TIMER_EVENT",
                 () -> ShadowRestoreRunner.run(engines, log, STRIDE,
                         ShadowRestoreRunner.Variant.PRODUCTION.withSkipRule(noTimer), engines.probe()));
-        CoreShadowRig.nc("11.1-b-gate-no-timer-member", "SKIP (s=", () -> MemberModel.run(log, STRIDE, noTimer));
+        final RecordedLog expiries = CoreShadowRig.write(fixture, SessionedLog.from(CoreFrameStory.buildGtdExpiries(40)), -1,
+                0, 0).frames();
+        MemberModel.run(expiries, 23, SkipWindow::new);
+        CoreShadowRig.nc("11.1-b-gate-no-timer-member", "SKIP (s=", () -> MemberModel.run(expiries, 23, noTimer));
     }
 
     @Test
@@ -448,7 +456,7 @@ public class CoreShadowRestoreEquivalenceTest {
     private static RecordedLog ringLog;
 
     /**
-     * The corpus with an ADMIN limits record right after the ADMIN session opens (a ring of {@link #RING}, a 10 min TTL,
+     * The corpus with an ADMIN limits record right after the genesis CoreConfig (a ring of {@link #RING}, a 10 min TTL,
      * a cap of 200) and, as its last {@link #QUERIES} frames, the queries whose replies must not depend on how a member
      * came to its state: the whole wrapped ring, a short page, an overrun, the config report and one user's balances.
      */
@@ -459,15 +467,18 @@ public class CoreShadowRestoreEquivalenceTest {
         final List<SessionedLog.LogStep> steps = new ArrayList<>(CoreReplayParityTest.coreSteps(CoreReplayParityTest.SEED,
                 CoreReplayParityTest.FRAMES));
         final long admin = SessionedLog.sessionOf(com.openexchange.core.infrastructure.generated.SessionClass.ADMIN);
-        int open = -1;
-        for (int i = 0; i < steps.size() && open < 0; i++) {
-            if (steps.get(i).kind() == SessionedLog.Kind.OPEN && steps.get(i).sessionId() == admin) {
-                open = i;
+        int genesis = -1; // nothing but a CoreConfig, a registration or a query is served before the genesis
+        for (int i = 0; i < steps.size() && genesis < 0; i++) {
+            final SessionedLog.LogStep s = steps.get(i);
+            if (s.kind() == SessionedLog.Kind.MESSAGE && s.sessionId() == admin && FrameMutator.templateOf(s.bytes())
+                    == com.openexchange.core.infrastructure.generated.CoreConfigDecoder.TEMPLATE_ID) {
+                genesis = i;
             }
         }
-        assertTrue("the corpus opens an ADMIN session", open >= 0);
+        assertTrue("the corpus records its genesis CoreConfig from the ADMIN session", genesis >= 0);
         final CoreFrameEncoders enc = new CoreFrameEncoders();
-        steps.add(open + 1, SessionedLog.message(admin, steps.get(open).timestamp(), enc.limits(77_001L, 1, 600_000L, 200, RING)));
+        steps.add(genesis + 1, SessionedLog.message(admin, steps.get(genesis).timestamp(),
+                enc.limits(77_001L, 1, 600_000L, 200, RING)));
         // one pass to learn the head of the event sequence, so the last queries can name it
         final RecordedLog first = CoreShadowRig.write(fixture, steps, -1, 0, 0).frames();
         final Engines engines = new Engines();

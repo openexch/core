@@ -59,6 +59,8 @@ import static org.junit.Assert.fail;
  */
 public class SweepSurvivesRestoreClusterTest {
 
+    private static final long GENESIS = ShadowClusterRig.GENESIS;
+
     private static final int PORT_BASE = 20300;
     private static final long TIMEOUT_MS = 20_000;
     private static final long GTD_WINDOW_MS = 20_000;
@@ -222,7 +224,7 @@ public class SweepSurvivesRestoreClusterTest {
         }
     }
 
-    private final UnsafeBuffer ingress = new UnsafeBuffer(new byte[512]);
+    private final UnsafeBuffer ingress = new UnsafeBuffer(new byte[4096]); // a CoreConfig does not fit 512
     private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
 
     private int encodeDeposit(final long userId, final long amount) {
@@ -247,13 +249,31 @@ public class SweepSurvivesRestoreClusterTest {
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 
-    /** MeCommandOutcome APPLIED (result 0) for commandId (orderId, attempt 0 << 2 | CREATE) with the ME leg id in {@code orderId}. */
+    /**
+     * MeCommandOutcome APPLIED (result 0) for commandId (orderId, attempt 0 << 2 | CREATE) with the ME leg id in
+     * {@code orderId}: the ME journal entry 2 of the bound epoch (the FRESH bind is entry 1).
+     */
     private int encodeCreateApplied(final long omsOrderId, final long userId, final long legId) {
         final MeCommandOutcomeEncoder e = new MeCommandOutcomeEncoder().wrapAndApplyHeader(ingress, 0, headerEnc)
-                .egressSeq(1).commandIdHigh(omsOrderId).commandIdLow(0L).userId(userId).omsOrderId(omsOrderId).oldOrderId(0)
+                .egressSeq(2).commandIdHigh(omsOrderId).commandIdLow(0L).userId(userId).omsOrderId(omsOrderId).oldOrderId(0)
                 .price(100 * ONE).quantity(ONE).budget(0).marketId(1).commandKind((short) 0).orderType((short) 0).orderSide((short) 0)
-                .appliedPosition(0).meTimestamp(0L).orderId(legId).status(0).reason(0).oldCancelled((short) 0).result(0).meEpoch(0L);
+                .appliedPosition(2).meTimestamp(1L).orderId(legId).status(0).reason(0).oldCancelled((short) 0).result(0)
+                .meEpoch(GENESIS).journalSeq(2).timeInForce((short) 0).expectedOldRemaining(0).ledgerSize(1)
+                .ledgerCapacity(CoreRestoreRig.ME_CAPACITY).behaviorVersion(2);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
+    }
+
+    /** The behaviour-4 genesis: the ADMIN CoreConfig ADOPT of {@link #GENESIS}. */
+    private int encodeAdopt() {
+        return CoreRestoreRig.Encoders.coreConfig(ingress, 0x70L, 1, GENESIS);
+    }
+
+    /** The ME's FRESH 68 (journal entry 1) binding {@link #GENESIS}: GLOBAL opens only on a bound epoch. */
+    private int encodeMeFresh() {
+        final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+        final int len = enc.meFresh(GENESIS);
+        ingress.putBytes(0, enc.buf, 0, len);
+        return len;
     }
 
     private void offer(final AeronCluster client, final int length) {
@@ -357,6 +377,12 @@ public class SweepSurvivesRestoreClusterTest {
             final Capture fwd = new Capture();
             forwarder = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.FORWARDER), fwd);
             register(forwarder, SessionClass.FORWARDER, false, false, true);
+            // the behaviour-4 genesis first: nothing moves money before it
+            final Capture adminCap = new Capture();
+            admin = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.ADMIN), adminCap);
+            offer(admin, encodeAdopt());
+            assertTrue(adminCap.await(admin, f -> f.startsWith("ADMINACK ref=70"), System.currentTimeMillis() + TIMEOUT_MS,
+                    "the genesis CoreConfig must be acked").contains("result=ADOPTED"));
             final Capture toolCap = new Capture();
             tool = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.TOOL), toolCap);
             offer(tool, encodeDeposit(USER, 1_000 * ONE));
@@ -369,8 +395,20 @@ public class SweepSurvivesRestoreClusterTest {
             assertTrue("cluster time is epoch milliseconds (K3), got " + clusterNow, Math.abs(clusterNow - System.currentTimeMillis()) < 60_000);
             final long expiresAtMs = clusterNow + GTD_WINDOW_MS;
 
-            final Capture adminCap = new Capture();
-            admin = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.ADMIN), adminCap);
+            // the ME epoch bound by the FRESH 68 of a registered BRIDGE (the same session answers the create below)
+            final Capture bridgeCap = new Capture();
+            bridge = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.BRIDGE), bridgeCap);
+            register(bridge, SessionClass.BRIDGE, true, false, false);
+            bridgeCap.await(bridge, f -> f.startsWith("ADMINACK ref=80"), System.currentTimeMillis() + TIMEOUT_MS,
+                    "the BRIDGE RegisterSession must be acked");
+            offer(bridge, encodeMeFresh());
+            final Node bound = node;
+            final long bindDeadline = System.currentTimeMillis() + TIMEOUT_MS;
+            while (bound.service.engine().feed().boundMeEpoch() != GENESIS) {
+                assertTrue("the FRESH 68 must bind the epoch", System.currentTimeMillis() < bindDeadline);
+                bridge.pollEgress();
+                Thread.sleep(20);
+            }
             offer(admin, encodeGateOpen(0xAD1L));
             assertTrue(adminCap.await(admin, f -> f.startsWith("ADMINACK ref=73"), System.currentTimeMillis() + TIMEOUT_MS,
                     "the ADMIN gate open must be acked").contains("result=ACCEPTED"));
@@ -385,11 +423,6 @@ public class SweepSurvivesRestoreClusterTest {
             assertTrue(create, create.contains("kind=CREATE") && create.contains(" order=" + ORDER_ID + " "));
 
             // BRIDGE: the ME applied the create as leg 77. First observable step of contract 3.3: ACK_NEW on the orders channel.
-            final Capture bridgeCap = new Capture();
-            bridge = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.BRIDGE), bridgeCap);
-            register(bridge, SessionClass.BRIDGE, true, false, false);
-            bridgeCap.await(bridge, f -> f.startsWith("ADMINACK ref=80"), System.currentTimeMillis() + TIMEOUT_MS,
-                    "the BRIDGE RegisterSession must be acked");
             offer(bridge, encodeCreateApplied(ORDER_ID, USER, LEG));
             gw.await(gateway, f -> f.startsWith("EVENT") && f.contains(" order=" + ORDER_ID + " ") && f.contains("kind=ACK_NEW"),
                     System.currentTimeMillis() + TIMEOUT_MS,

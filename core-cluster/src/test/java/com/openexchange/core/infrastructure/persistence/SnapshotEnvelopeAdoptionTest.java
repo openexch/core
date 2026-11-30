@@ -19,7 +19,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class SnapshotEnvelopeAdoptionTest {
 
+    /** The behaviour-4 genesis, a deposit and an external hold (orderId -1: the core owns every orderId >= 1). */
     private static void fund(final CoreEngine engine) {
+        com.openexchange.core.determinism.V3Genesis.adopt(engine, 9);
         final DepositCommand d = new DepositCommand();
         d.reset();
         d.setUserId(7);
@@ -28,7 +30,7 @@ public class SnapshotEnvelopeAdoptionTest {
         engine.applyCommand(CoreEngine.CMD_DEPOSIT, d, 10);
         final HoldCommand h = new HoldCommand();
         h.reset();
-        h.setOrderId(1);
+        h.setOrderId(-1);
         h.setUserId(7);
         h.setAssetId(0);
         h.setAmount(400);

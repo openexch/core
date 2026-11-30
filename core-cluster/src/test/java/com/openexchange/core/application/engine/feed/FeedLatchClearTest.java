@@ -197,7 +197,6 @@ public class FeedLatchClearTest {
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int len = BalanceSnapshotCodec.serialize(r.engine, buf, 0);
         final CoreEngine fresh = new CoreEngine();
-        V3Genesis.widen(fresh);
         fresh.setEventSink(new RecordingCoreSink());
         BalanceSnapshotCodec.deserialize(buf, 0, len, fresh);
         fresh.verifyRestoredInvariants();

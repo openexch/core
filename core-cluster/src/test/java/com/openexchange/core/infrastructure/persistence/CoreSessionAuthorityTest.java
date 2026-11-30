@@ -258,7 +258,8 @@ public class CoreSessionAuthorityTest {
 
     /**
      * A4: the producer is an in-process cluster-log recording (the kit's ClusterLogWriter on a RecordedLogFixture)
-     * whose third entry is a SessionOpen with empty principal bytes, the shape of the v0.5.0-beta core log. Two
+     * whose fifth entry (after an ADMIN open with the genesis CoreConfig, a TOOL open and its deposit) is a SessionOpen
+     * with empty principal bytes, the shape of the v0.5.0-beta core log. Two
      * independent members replay it through the kit reader and replay container: both refuse at the same entry, and
      * both CRITICAL texts name one and the same logPosition, the writer's own frame end for that open.
      */
@@ -270,6 +271,9 @@ public class CoreSessionAuthorityTest {
             final long t0 = 1_700_000_000_000L;
             w.newLeadershipTerm(0, t0, 0, 0, rec.publication().sessionId(), TimeUnit.MILLISECONDS,
                     CoreReplayParityTest.APP_VERSION);
+            w.sessionOpen(900, 7_000_000L, t0 + 1, 102, "aeron:udp?endpoint=localhost:20900",
+                    SessionedLog.principalOf(SessionClass.ADMIN));
+            w.message(900, t0 + 1, new CoreFrameEncoders().coreConfig(1, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // genesis
             final byte[] tool = SessionedLog.principalOf(SessionClass.TOOL);
             w.sessionOpen(901, 7_000_001L, t0 + 1, 102, "aeron:udp?endpoint=localhost:20901", tool);
             final UnsafeBuffer frame = deposit();

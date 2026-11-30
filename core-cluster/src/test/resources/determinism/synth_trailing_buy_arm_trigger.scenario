@@ -3,18 +3,23 @@
 # that tick does not fire (the advance consumes it); 93 - 90 < 5 does not fire; 95 - 90 >= 5 fires a MARKET BUY
 # child with budget = hold remaining. A stale tick and a crossed tick change nothing. The child fills at 95 and
 # the parent ends FILLED with the 6.85 residual released.
+# Behaviour 4: past the genesis (V3GENESIS: ADOPT 4 and the ME FRESH 68 binding epoch 24301 at journalSeq 1) every ME
+# entry carries that epoch and the exactly-next journalSeq (seq = journalSeq here); tradeIds are dense. Each resolved
+# create mints its UP_TO RELEASE_ID and each terminal its ORDER RELEASE_ID; nobody answers them here, so they stay in
+# the PENDINGDISPATCH pages.
 CLOCK 1700000000000
+V3GENESIS
 GATE market=0 open=1
 DEPOSIT u=1 asset=0 amt=1000.0
 DEPOSIT u=2 asset=1 amt=5.0
-MARKETTICK market=1 bid=91.0 ask=92.0 ver=1
+MARKETTICK market=1 bid=91.0 ask=92.0 ver=1 epoch=24301
 CREATE u=1 market=1 side=0 type=5 qty=1.0 delta=5.0 rid=1       # order 1: armed, arm 92, hold 101.85
 CREATE u=2 market=1 side=1 type=0 px=95.0 qty=1.0 rid=2         # order 2: resting SELL
-MEOUTCOME order=2 kind=0 attempt=0 result=0 leg=201
-MARKETTICK market=1 bid=89.0 ask=90.0 ver=2                     # arm 92 -> 90, no trigger
-MARKETTICK market=1 bid=92.0 ask=93.0 ver=3                     # 93 - 90 = 3 < 5
-MARKETTICK market=1 bid=92.0 ask=96.0 ver=3                     # stale bookVersion: dropped
-MARKETTICK market=1 bid=97.0 ask=96.0 ver=4                     # crossed: invalid, dropped
-MARKETTICK market=1 bid=94.0 ask=95.0 ver=4                     # 95 - 90 = 5 >= 5: fires
-MEOUTCOME order=1 kind=0 attempt=1 result=0 leg=101
-METRADE id=1 market=1 taker=1 maker=2 px=95.0 qty=1.0 takerBuy=1  # parent FILLED, residual 6.85 released
+MEOUTCOME order=2 kind=0 attempt=0 result=0 leg=201 seq=2 jseq=2 epoch=24301
+MARKETTICK market=1 bid=89.0 ask=90.0 ver=2 epoch=24301   # arm 92 -> 90, no trigger
+MARKETTICK market=1 bid=92.0 ask=93.0 ver=3 epoch=24301   # 93 - 90 = 3 < 5
+MARKETTICK market=1 bid=92.0 ask=96.0 ver=3 epoch=24301   # stale bookVersion: dropped
+MARKETTICK market=1 bid=97.0 ask=96.0 ver=4 epoch=24301   # crossed: invalid, dropped
+MARKETTICK market=1 bid=94.0 ask=95.0 ver=4 epoch=24301   # 95 - 90 = 5 >= 5: fires
+MEOUTCOME order=1 kind=0 attempt=1 result=0 leg=101 seq=3 jseq=3 epoch=24301
+METRADE id=1 market=1 taker=1 maker=2 px=95.0 qty=1.0 takerBuy=1 seq=4 jseq=4 epoch=24301   # parent FILLED, residual 6.85 released

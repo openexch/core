@@ -29,6 +29,7 @@ import java.util.TreeSet;
 import static com.openexchange.core.application.engine.order.OrderRig.ONE;
 import static com.openexchange.core.application.engine.order.OrderRig.USD;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /** The pending-dispatch index and the RequestPendingDispatch 65 reply rules (3.8, every behaviour). */
@@ -77,7 +78,8 @@ public class PendingDispatchIndexTest {
 
     /** A v1 core with {@code live} orders, all acked but the last {@code pending} creates. */
     private static OrderRig book(final int live, final int pending) {
-        final OrderRig r = OrderRig.open();
+        // an ME this large never trips the 3.5 capacity rule with 100 000 resting legs
+        final OrderRig r = OrderRig.openWithCapacity((1L << 31) - 1);
         final RiskConfigSetCommand cfg = r.riskConfig(1, 1);
         cfg.maxOrdersPerSec = Integer.MAX_VALUE;
         cfg.maxOrdersPerMin = Integer.MAX_VALUE;
@@ -94,6 +96,12 @@ public class PendingDispatchIndexTest {
             final long h = i + 1;
             if (i < live - pending) {
                 r.orders.applyOutcome(i + 1, h, 0, u, h, 0, 0, 0, 0, 1, 0, 0, 10_000 + h, 0, r.now, 0, r.now);
+                // behaviour 4: the resolved create minted its UP_TO release; the ME answers it, so only the creates stay pending
+                final MeReleaseView v = new MeReleaseView();
+                v.ledgerSize = r.orders.meLedgerSize();
+                v.ledgerCapacity = r.engine.feed().meLedgerCapacity();
+                r.orders.applyReleaseV3(v.add(h, 0L, ReleaseBacklog.SCOPE_UP_TO, 0 /* APPLIED */, 1), r.now);
+                assertNull("the answered release left the backlog", r.orders.backlog().get(h));
             }
         }
         assertEquals(live, r.orders.orders().size());

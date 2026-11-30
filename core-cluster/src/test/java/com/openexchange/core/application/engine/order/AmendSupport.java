@@ -97,7 +97,7 @@ final class AmendSupport {
 
     /** User 2's sell leg (taker) takes {@code qty} out of the base BUY (maker, leg 77) at 100; dense tradeIds from 1. */
     void fillBase(final long qty) {
-        r.orders.applyTrade(++egress, nextTradeId++, 1, SELL_LEG, 2, LEG, 1, PRICE, qty, false, r.now, 2, 1, 0L, r.now);
+        r.orders.applyTradeV3(0L, ++egress, nextTradeId++, 1, SELL_LEG, 2, LEG, 1, PRICE, qty, false, r.now, 2, 1, 0L, r.now);
     }
 
     void terminal(final long legId, final long userId, final long orderId, final int statusCode) {

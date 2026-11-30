@@ -55,6 +55,33 @@ public class ShadowRefusalTest {
 
     private static long lastPcm;
 
+    /**
+     * The pre-ADOPT shape: the same log, but before any CoreConfig every deposit is refused (ORIGIN OrderReject
+     * GATE_CLOSED) and applies nothing; each one is still a log entry, so the stub and the shadows have the same
+     * frame structure.
+     */
+    private static RecordedLog preAdoptStory(final StubStory s) {
+        refusedDeposits(s, DEPOSITS_BEFORE);
+        final long pCm = s.snapshot();
+        refusedDeposits(s, DEPOSITS_AFTER);
+        final RecordedLog log = s.log();
+        StubStory.indexOf(log, pCm);
+        lastPcm = pCm;
+        return log;
+    }
+
+    private static void refusedDeposits(final StubStory s, final int n) {
+        final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+        final int before = s.tool.in.rejects;
+        for (int i = 0; i < n; i++) {
+            s.tool.offer(enc.buf, enc.deposit(1 + i, 1 + (i % 5), CoreRestoreRig.usd(), ShadowClusterRig.ONE));
+        }
+        s.rig.await(() -> s.tool.in.rejects >= before + n, 60_000,
+                () -> "every pre-ADOPT deposit must be refused: " + (s.tool.in.rejects - before) + " of " + n);
+        assertTrue(s.tool.in.firstReject, s.tool.in.firstReject.contains("reason=GATE_CLOSED"));
+        assertEquals("nothing acked before the ADOPT", 0, s.tool.in.depositAcks);
+    }
+
     private static long at(final RecordedLog log, final long pCm, final int delta) {
         return log.positions()[StubStory.indexOf(log, pCm) + delta];
     }
@@ -183,7 +210,7 @@ public class ShadowRefusalTest {
     @Test
     public void aPreAdoptStubRefusesEveryCandidateGenesisUnverifiedThenVirtualGenesis() throws Exception {
         try (StubStory s = new StubStory(24300, "rcs-s4-11.3-preadopt", StubStory.shadow()).start(false)) {
-            final RecordedLog log = story(s);
+            final RecordedLog log = preAdoptStory(s);
             final long pCm = lastPcm;
             // the node never ADOPTed: the only way a shadow carries a nonce is a producer that has one
             assertTrue(s.producer().produceForeignGenesis(s.who(), log, pCm, 0x5EEDL).ok());

@@ -35,9 +35,5 @@ public class MarketTickEpochTest {
         r.tick(1, 99 * ONE, 101 * ONE, EPOCH);
         assertEquals("no ME is bound: the tick cannot be attributed", 0L, m.bestBid);
         assertEquals(1L, r.feed().tickUnboundCount());
-        // v2 keeps the v1/v2 rule: meEpoch is not read
-        final V3Rig v2 = V3Rig.v2();
-        v2.tick(1, 99 * ONE, 101 * ONE, 0L);
-        assertEquals(99 * ONE, v2.engine.orders().market(V3Rig.MKT).bestBid);
     }
 }

@@ -239,13 +239,13 @@ public class OrderQueryAndSnapshotTest {
         r.create(r.limit(1, 1, 0, 100 * ONE, ONE));        // order 1: dispatch 1 (create), stays pending
         r.create(r.limit(2, 1, 1, 100 * ONE, 2 * ONE));    // order 2: dispatch 2 (create)
         r.create(r.limit(1, 1, 0, 101 * ONE, ONE));        // order 3: dispatch 3 (create), stays pending
-        ackCreate(r, 1, 2, 2, 102);                         // order 2 rests as leg 102: dispatch 2 resolved
-        r.cancel(2, 2);                                     // order 2: cancel minted as dispatch 4 (attempt 1)
+        ackCreate(r, 1, 2, 2, 102);                         // order 2 rests as leg 102: dispatch 2 resolved, UP_TO release 4
+        r.cancel(2, 2);                                     // order 2: cancel minted as dispatch 5 (attempt 1)
         final OrderStore s = r.orders.orders();
         assertEquals("the create mint must record its dispatchSeq on the order", 1L, s.get(1).pendingDispatchSeq);
         assertEquals(3L, s.get(3).pendingDispatchSeq);
-        assertEquals("the create outcome cleared dispatch 2 and the cancel mint recorded dispatch 4", 4L, s.get(2).pendingDispatchSeq);
-        assertEquals(4L, r.engine.getDispatchSeq());
+        assertEquals("the create outcome cleared dispatch 2 and the cancel mint recorded dispatch 5", 5L, s.get(2).pendingDispatchSeq);
+        assertEquals(5L, r.engine.getDispatchSeq());
 
         final byte[] image = bytes(r.engine);
         final CoreEngine b = restore(image);
@@ -259,15 +259,18 @@ public class OrderQueryAndSnapshotTest {
         r.markNow();
         r.orders.applyRequestPendingDispatch(601L, 0L, 1024);
         final List<String> original = renders(r.events());
-        final String cancelReply = new CoreEngineEvent.MeDispatchReply(4, 2, (1L << 2) | 1, DispatchKind.CANCEL, 2, 2, 102, 1, 0, 1,
+        final String cancelReply = new CoreEngineEvent.MeDispatchReply(5, 2, (1L << 2) | 1, DispatchKind.CANCEL, 2, 2, 102, 1, 0, 1,
+                0, 0, 0, 0).render();
+        final String releaseReply = new CoreEngineEvent.MeDispatchReply(4, 2, 0, DispatchKind.RELEASE_ID, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0).render();
         final List<String> expected = List.of(
                 new CoreEngineEvent.MeDispatchReply(1, 1, 0, DispatchKind.CREATE, 1, 1, 0, 1, 0, 0, 100 * ONE, ONE, 0, 0).render(),
                 new CoreEngineEvent.MeDispatchReply(3, 3, 0, DispatchKind.CREATE, 1, 3, 0, 1, 0, 0, 101 * ONE, ONE, 0, 0).render(),
+                releaseReply,
                 cancelReply,
-                new CoreEngineEvent.PendingDispatchEnd(601L, 3, 4L).render());
-        assertEquals("pending commands replay in dispatchSeq order with their original payloads, then PENDINGEND n=3 head=4",
-                expected, original);
+                new CoreEngineEvent.PendingDispatchEnd(601L, 4, 5L).render());
+        assertEquals("pending commands (and order 2's UP_TO release) replay in dispatchSeq order with their original payloads, then"
+                + " PENDINGEND n=4 head=5", expected, original);
 
         final RecordingCoreSink sinkB = (RecordingCoreSink) b.eventSink();
         final int before = sinkB.events().size();
@@ -277,50 +280,58 @@ public class OrderQueryAndSnapshotTest {
 
         final int beforeCursor = sinkB.events().size();
         b.orders().applyRequestPendingDispatch(602L, 3L, 1024);
-        assertEquals("the forwarder cursor (fromDispatchSeq 3) survives restore: only dispatch 4 is re-offered",
-                List.of(cancelReply, new CoreEngineEvent.PendingDispatchEnd(602L, 1, 4L).render()),
+        assertEquals("the forwarder cursor (fromDispatchSeq 3) survives restore: only dispatches 4 and 5 are re-offered",
+                List.of(releaseReply, cancelReply, new CoreEngineEvent.PendingDispatchEnd(602L, 2, 5L).render()),
                 renders(sinkB.events().subList(beforeCursor, sinkB.events().size())));
     }
 
     @Test
     public void theSpliceRunnerHoldsWithTheOrderVerbs() {
         // contract 6 DSL verbs; A+B == A+SNAPSHOT+B at every cut once the verbs do something (today they produce nothing)
+        // past the genesis (behaviour 4, the feed bound at journalSeq 1, epoch 0x5EED = 24301): every ME entry carries the
+        // exactly-next journalSeq of that epoch; the second METRADE id=1 is the same entry delivered again
+        final String feed = " epoch=24301";
         final List<String> lines = List.of(
                 "CLOCK 1700000000000",
+                "V3GENESIS",
                 "GATE market=0 open=1",
                 "DEPOSIT u=1 asset=0 amt=1000.0",
                 "DEPOSIT u=2 asset=1 amt=10.0",
                 "CREATE u=1 market=1 side=0 type=0 px=100.0 qty=2.0 rid=1",
                 "CREATE u=2 market=1 side=1 type=0 px=100.0 qty=3.0 rid=2",
                 "CREATE u=1 market=1 side=0 type=0 px=100.0 qty=1.0 tif=3 exp=1700000030000 rid=3",
-                "MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101",
-                "MEOUTCOME order=2 kind=0 attempt=0 result=0 leg=102",
+                "MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2" + feed,
+                "MEOUTCOME order=2 kind=0 attempt=0 result=0 leg=102 seq=3 jseq=3" + feed,
                 "PENDINGDISPATCH corr=1",
-                "METRADE id=1 market=1 taker=2 maker=1 px=100.0 qty=0.5 takerBuy=0",
-                "METRADE id=1 market=1 taker=2 maker=1 px=100.0 qty=0.5 takerBuy=0",
+                "METRADE id=1 market=1 taker=2 maker=1 px=100.0 qty=0.5 takerBuy=0 seq=4 jseq=4" + feed,
+                "METRADE id=1 market=1 taker=2 maker=1 px=100.0 qty=0.5 takerBuy=0 seq=4 jseq=4" + feed,
                 "AMEND u=1 order=1 px=110.0 rid=4 corr=2",
-                "METRADE id=2 market=1 taker=2 maker=1 px=100.0 qty=0.5 takerBuy=0",
-                "MEOUTCOME order=1 kind=2 attempt=1 result=0 leg=103 old=101",
+                "METRADE id=2 market=1 taker=2 maker=1 px=100.0 qty=0.5 takerBuy=0 seq=5 jseq=5" + feed,
+                "MEOUTCOME order=1 kind=2 attempt=1 result=0 leg=103 old=101 seq=6 jseq=6" + feed,
                 "ORDERSNAP u=1 corr=3",
                 "QUARANTINE order=2 corr=4",
                 "CANCEL u=2 order=2 rid=5",
-                "METERMINAL order=2 leg=102 status=3",
+                "METERMINAL order=2 leg=102 status=3 seq=7 jseq=7" + feed,
                 "TICK 30000",
-                "MEOUTCOME order=3 kind=0 attempt=0 result=0 leg=104",
+                "MEOUTCOME order=3 kind=0 attempt=0 result=0 leg=104 seq=8 jseq=8" + feed,
                 "PENDINGDISPATCH corr=5",
-                "MEOUTCOME order=3 kind=1 attempt=1 result=0",
-                "METERMINAL order=3 leg=104 status=3",
+                "MEOUTCOME order=3 kind=1 attempt=1 result=0 seq=9 jseq=9" + feed,
+                "METERMINAL order=3 leg=104 status=3 seq=10 jseq=10" + feed,
                 "CANCEL u=1 order=1 rid=6",
-                "METERMINAL order=1 leg=103 status=3",
+                "METERMINAL order=1 leg=103 status=3 seq=11 jseq=11" + feed,
                 "ORDERSNAP u=0 corr=6",
                 "PENDINGDISPATCH corr=7");
         final String out = CoreScenarioRunner.runLines(lines);
         for (final String must : new String[] {"SETTLED tradeId=1 buyer=1 seller=2", "SETTLED tradeId=2 buyer=1 seller=2",
                 "kind=ACK_NEW", "kind=FILL", "kind=REPLACED", "kind=QUARANTINED", "kind=EXPIRED", "kind=CANCELLED",
-                "ORDERSNAPEND corr=3 n=2 next=0", "ORDERSNAPEND corr=6 n=0 next=0", "PENDINGEND corr=1 n=1 head=3",
-                "PENDINGEND corr=5 n=1 head=5", "PENDINGEND corr=7 n=0 head=6"}) {
+                "ORDERSNAPEND corr=3 n=2 next=0", "ORDERSNAPEND corr=6 n=0 next=0",
+                // the resync pages carry the in-flight release mints too: the two UP_TO releases of the acked creates; then
+                // the amend's UP_TO, order 2's ORDER release, order 3's cancel and UP_TO; at the end the three ORDER releases
+                "PENDINGEND corr=1 n=3 head=5", "PENDINGEND corr=5 n=4 head=10", "PENDINGEND corr=7 n=3 head=13"}) {
             assertTrue("the order verbs must produce '" + must + "' ; the rendered output was:\n" + out, out.contains(must));
         }
+        assertEquals("the re-delivered METRADE id=1 settles nothing: one SETTLED tradeId=1", 1,
+                out.split("SETTLED tradeId=1 ", -1).length - 1);
         SnapshotSpliceRunner.run(CoreReplica::new, lines);
     }
 }

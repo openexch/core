@@ -318,7 +318,12 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         if (after.currentLegId != leg || (after.has(CoreOrder.F_DISPATCH_PENDING) && after.pendingKind == CoreOrder.PK_CREATE)) {
             throw fail("CREATE APPLIED learns leg " + leg + " and clears the pending create, got leg " + after.currentLegId);
         }
-        if (cancelPending && !after.has(CoreOrder.F_QUARANTINED) && after.pendingKind != CoreOrder.PK_CANCEL) {
+        // behaviour 4: the ME ends a MARKET leg (a STOP_LOSS or TRAILING child) inside its create, so its ACK mints no cancel
+        final boolean meEnds = OrderEngine.meOrderType(after) == OrderEngine.TYPE_MARKET;
+        if (cancelPending && meEnds && trading() != 0) {
+            throw fail("no cancel for a MARKET child at the ACK, got " + r.events());
+        }
+        if (cancelPending && !meEnds && !after.has(CoreOrder.F_QUARANTINED) && after.pendingKind != CoreOrder.PK_CANCEL) {
             throw fail("a cancel asked for meanwhile is minted at the ACK (R11)");
         }
         return true;
@@ -442,13 +447,16 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         r.cancel(o.userId, id);
         if (armed) {
             gone(id, EventKind.CANCELLED);
-            if (count(CoreEngineEvent.MeDispatch.class) != 0) {
-                throw fail("cancel of an armed order sends nothing to the ME (3.3)");
+            // behaviour 4: no trading command; the core-side terminal mints the order's ORDER release (attempt 0)
+            final List<CoreEngineEvent.MeDispatch> d = all(CoreEngineEvent.MeDispatch.class);
+            if (d.size() != 1 || d.get(0).kind() != com.openexchange.core.domain.DispatchKind.RELEASE_ID || d.get(0).commandIdHigh() != id
+                    || d.get(0).commandIdLow() != 3L || d.get(0).releaseScope() != com.openexchange.core.domain.ReleaseScope.ORDER) {
+                throw fail("cancel of an armed order sends no trading command to the ME (3.3), only its ORDER release, got " + d);
             }
             return true;
         }
         final CoreOrder after = record(id);
-        if (!after.has(CoreOrder.F_CANCEL_PENDING) || count(CoreEngineEvent.MeDispatch.class) != (mint ? 1 : 0)) {
+        if (!after.has(CoreOrder.F_CANCEL_PENDING) || trading() != (mint ? 1 : 0)) {
             throw fail("cancel sets CANCEL_PENDING and mints only on a resting leg, got " + r.events());
         }
         return true;
@@ -527,8 +535,15 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         final int pending = live(o -> o.has(CoreOrder.F_DISPATCH_PENDING)).size();
         r.orders.applyRequestPendingDispatch(corr++, 0L, 1024);
         final List<CoreEngineEvent.MeDispatchReply> replies = all(CoreEngineEvent.MeDispatchReply.class);
-        if (replies.size() != Math.min(pending, OrderEngine.PENDING_DISPATCH_DEFAULT)) {
-            throw fail("one reply per pending dispatch: " + pending + ", got " + replies.size());
+        // behaviour 4: the release mints still in flight are re-served too, each naming an order with a backlog entry
+        final long releases = replies.stream().filter(x -> x.kind() == com.openexchange.core.domain.DispatchKind.RELEASE_ID).count();
+        for (final CoreEngineEvent.MeDispatchReply x : replies) {
+            if (x.kind() == com.openexchange.core.domain.DispatchKind.RELEASE_ID && r.orders.backlog().get(x.commandIdHigh()) == null) {
+                throw fail("a re-served release names an order with a backlog entry, got " + x.render());
+            }
+        }
+        if (replies.size() != Math.min(pending + releases, OrderEngine.PENDING_DISPATCH_DEFAULT)) {
+            throw fail("one reply per pending dispatch: " + pending + " (and " + releases + " releases), got " + replies.size());
         }
         for (final CoreEngineEvent.MeDispatchReply x : replies) {
             final CoreEngineEvent.MeDispatch d = dispatched.get(x.dispatchSeq());

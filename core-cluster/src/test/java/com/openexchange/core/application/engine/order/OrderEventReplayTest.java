@@ -199,7 +199,8 @@ public class OrderEventReplayTest {
 
     /** {@code n} accepted creates on a v1 core: one ACCEPTED event each. */
     private static OrderRig withEvents(final int n) {
-        final OrderRig r = OrderRig.open();
+        // n pending creates: an ME of capacity 4n keeps the 3.5 capacity rule (80 %) from closing the gate
+        final OrderRig r = OrderRig.openWithCapacity(Math.max(4_096L, 4L * n));
         final int users = Math.max(1, (n + 199) / 200);
         for (int u = 1; u <= users; u++) {
             r.deposit(u, USD, 1_000_000_000L * ONE);

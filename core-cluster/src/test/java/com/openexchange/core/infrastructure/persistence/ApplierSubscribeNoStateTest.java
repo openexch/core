@@ -212,7 +212,7 @@ public class ApplierSubscribeNoStateTest {
     private static ApplierArm seededWithCeiling(final int ceiling) {
         final List<LogStep> log = new java.util.ArrayList<>(setupLog());
         log.add(SessionedLog.message(SessionedLog.sessionOf(SessionClass.ADMIN), CoreFrameStory.T0 + 1,
-                new WireVersionFrames().coreConfig(CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION, 9_100L, 1, 1, ceiling)));
+                new WireVersionFrames().coreConfig(CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION, 9_100L, 1, 4, ceiling)));
         final ApplierArm arm = new ApplierArm();
         for (final LogStep s : SessionedLog.renumber(log)) {
             arm.apply(s);

@@ -90,6 +90,7 @@ public class CmSnapshotSizeClusterTest {
             final List<Session> all = rig.sessions();
             CoreRestoreRig.register(gw.session, SessionClass.GATEWAY, false, false, all);
             final Encoders enc = new Encoders();
+            rig.bindMe(m);
             CoreRestoreRig.offer(admin.session, enc.buf, enc.gateOpen(0xAD1L), all);
             rig.await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 60_000,
                     "the ADMIN gate open must be ACCEPTED");

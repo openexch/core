@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine;
 
+import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.determinism.RecordingCoreSink;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.MoneyJournalSink;
+import com.openexchange.core.domain.commands.CreateOrderCommand;
 import com.openexchange.core.domain.commands.DepositCommand;
-import com.openexchange.core.domain.commands.HoldCommand;
-import com.openexchange.core.domain.commands.ReleaseCommand;
 import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
-import com.openexchange.core.domain.commands.SettleCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
 import org.junit.Test;
 
@@ -22,7 +22,8 @@ import static org.junit.Assert.assertTrue;
 /**
  * Engine-level contract of the money journal port: exact record sequence (opening-balance epoch on a
  * pre-funded ledger, then movements), journalSeq density (no gaps, no dupes), and the negative space
- * (rejects, deduped settles, holds/releases, and the dark default journal NOTHING).
+ * (rejects, refused trades, holds/releases, and the dark default journal NOTHING). Runs past a behaviour-4 genesis; the
+ * holds are core orders' and a trade goes through the order engine's trade apply.
  */
 public class MoneyJournalEngineTest {
 
@@ -87,9 +88,12 @@ public class MoneyJournalEngineTest {
     private CoreEngine engine;
     private RecordingJournal journal;
 
+    /** An engine past its genesis (behaviour 4 recorded, feed bound, GLOBAL open), journal sink wired but dark. */
     private void newEngine() {
         engine = new CoreEngine();
         engine.setEventSink(new RecordingCoreSink());
+        V3Genesis.boot(engine, TS);
+        engine.gate().clearAll(OrderEntryGate.GLOBAL);
         journal = new RecordingJournal();
         // The sink is node-local and always wired; arming is a replicated command (see armJournal).
         engine.setMoneyJournalSink(journal);
@@ -117,10 +121,10 @@ public class MoneyJournalEngineTest {
         engine.setLogPosition(4_160L);
         deposit(300, USD, FixedPoint.fromDouble(100.0)); // engages journaling: two epoch rows, then the deposit
         engine.setLogPosition(8_384L);
-        hold(1L, 100, BTC, FixedPoint.fromDouble(1.0));
-        hold(2L, 200, USD, FixedPoint.fromDouble(60000.0));
+        final long sell = order(100, SELL, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), LEG_SELL);
+        final long buy = order(200, BUY, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), LEG_BUY);
         engine.setLogPosition(12_608L);
-        settle(1L, 1, 2L, 200, 1L, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
+        trade(1L, buy, LEG_BUY, 200, sell, LEG_SELL, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
         engine.setLogPosition(16_832L);
         withdraw(200, BTC, FixedPoint.fromDouble(0.4));
         assertEquals("epoch rows carry the engaging movement's position; each movement its own entry's",
@@ -141,15 +145,15 @@ public class MoneyJournalEngineTest {
 
         armJournal();
 
-        // Holds journal nothing and do not trigger the epoch (they do not change totals).
-        hold(1L, 100, BTC, FixedPoint.fromDouble(1.0));
-        hold(2L, 200, USD, FixedPoint.fromDouble(60000.0));
+        // Holds (the orders' own) journal nothing and do not trigger the epoch (they do not change totals).
+        final long sell = order(100, SELL, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), LEG_SELL);
+        final long buy = order(200, BUY, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), LEG_BUY);
         assertEquals(0, journal.lines.size());
 
         // First journaled event: the epoch (PRE-event totals, ascending userId then assetId) precedes it.
         deposit(300, USD, FixedPoint.fromDouble(100.0));
         // Taker 200 buys 1 BTC @ 60000 from maker 100.
-        settle(1L, 1, 2L, 200, 1L, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
+        trade(1L, buy, LEG_BUY, 200, sell, LEG_SELL, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
         withdraw(200, BTC, FixedPoint.fromDouble(0.4));
 
         assertEquals(List.of(
@@ -202,20 +206,22 @@ public class MoneyJournalEngineTest {
     }
 
     @Test
-    public void dedupedSettleJournalsNothingAndConsumesNoSeq() {
+    public void refusedTradeJournalsNothingAndConsumesNoSeq() {
         newEngine();
         armJournal();
         deposit(100, BTC, FixedPoint.fromDouble(1.0));
         deposit(200, USD, FixedPoint.fromDouble(60000.0));
-        hold(1L, 100, BTC, FixedPoint.fromDouble(1.0));
-        hold(2L, 200, USD, FixedPoint.fromDouble(60000.0));
-        settle(5L, 1, 2L, 200, 1L, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
+        final long sell = order(100, SELL, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(0.5), LEG_SELL);
+        final long buy = order(200, BUY, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(0.5), LEG_BUY);
+        trade(1L, buy, LEG_BUY, 200, sell, LEG_SELL, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(0.25), true);
         assertEquals(3, journal.lines.size()); // 2 deposits + 1 settle
         final long seqAfter = engine.getJournalSeq();
 
-        // Re-delivery of the same trade and an older tradeId: idempotent no-ops.
-        settle(5L, 1, 2L, 200, 1L, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
-        settle(4L, 1, 2L, 200, 1L, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
+        // A re-delivery of the applied tradeId and a tradeId that skips one: refused (behaviour 4 applies only the
+        // exactly-next tradeId), so neither settles nor journals.
+        trade(1L, buy, LEG_BUY, 200, sell, LEG_SELL, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(0.25), true);
+        trade(3L, buy, LEG_BUY, 200, sell, LEG_SELL, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(0.25), true);
+        assertEquals("the high-water stays at the applied trade", 1L, engine.getLastAppliedTradeId());
         assertEquals(3, journal.lines.size());
         assertEquals(seqAfter, engine.getJournalSeq());
         journal.assertDense();
@@ -226,8 +232,11 @@ public class MoneyJournalEngineTest {
         newEngine();
         deposit(7, USD, FixedPoint.fromDouble(50.0));
         armJournal();
-        hold(9L, 7, USD, FixedPoint.fromDouble(20.0));
-        release(9L, 7);
+        // the hold is an order's (BUY 0.2 @ 100 = 20 USD), the release its terminal (the ME refuses the create)
+        final long id = order(7, BUY, FixedPoint.fromDouble(100.0), FixedPoint.fromDouble(0.2), 0L);
+        assertEquals("precondition: the order holds 20 USD", FixedPoint.fromDouble(20.0), engine.account(7).locked(USD));
+        outcome(id, 7, 1 /* REJECTED */, 0L);
+        assertEquals("precondition: the terminal released the hold", 0L, engine.account(7).locked(USD));
         assertEquals(0, journal.lines.size());
         assertEquals(0L, engine.getJournalSeq());
 
@@ -268,35 +277,45 @@ public class MoneyJournalEngineTest {
         engine.applyCommand(CoreEngine.CMD_WITHDRAW, c, TS);
     }
 
-    private void hold(long orderId, long userId, int assetId, long amount) {
-        HoldCommand c = new HoldCommand();
-        c.setOrderId(orderId);
-        c.setUserId(userId);
-        c.setAssetId(assetId);
-        c.setAmount(amount);
-        engine.applyCommand(CoreEngine.CMD_HOLD, c, TS);
+    private static final int BUY = 0;
+    private static final int SELL = 1;
+    private static final long LEG_SELL = 101;
+    private static final long LEG_BUY = 202;
+    private long nextRequest = 1;
+    private long egress;
+
+    /**
+     * A GTC LIMIT order of {@code userId} on market 1 (BTC-USD), its hold the order's own; with {@code leg > 0} the ME's
+     * CREATE outcome APPLIED rests it on that leg. Returns the orderId.
+     */
+    private long order(long userId, int side, long price, long qty, long leg) {
+        final long id = engine.getNextOrderId() <= 0 ? 1L : engine.getNextOrderId();
+        final CreateOrderCommand c = new CreateOrderCommand();
+        c.reset();
+        c.userId = userId;
+        c.marketId = 1;
+        c.side = side;
+        c.price = price;
+        c.quantity = qty;
+        c.requestIdHigh = 0xC0DEL;
+        c.requestIdLow = nextRequest++;
+        engine.orders().applyCreate(c, TS);
+        assertTrue("order " + id + " admitted", engine.orders().orders().get(id) != null);
+        if (leg > 0) {
+            outcome(id, userId, 0 /* APPLIED */, leg);
+        }
+        return id;
     }
 
-    private void release(long orderId, long userId) {
-        ReleaseCommand c = new ReleaseCommand();
-        c.setOrderId(orderId);
-        c.setUserId(userId);
-        c.setAmount(-1L);
-        engine.applyCommand(CoreEngine.CMD_RELEASE, c, TS);
+    /** The ME's CREATE outcome (attempt 0) for {@code orderId}. */
+    private void outcome(long orderId, long userId, int result, long leg) {
+        engine.orders().applyOutcome(++egress, orderId, 0L, userId, orderId, 0L, 0L, 0L, 0L, 1, 0, result, leg, 0, TS, 0L, TS);
     }
 
-    private void settle(long tradeId, int marketId, long takerOrder, long takerUser,
-                        long makerOrder, long makerUser, long price, long quantity, boolean takerIsBuy) {
-        SettleCommand c = new SettleCommand();
-        c.setTradeId(tradeId);
-        c.setMarketId(marketId);
-        c.setTakerOrderId(takerOrder);
-        c.setTakerUserId(takerUser);
-        c.setMakerOrderId(makerOrder);
-        c.setMakerUserId(makerUser);
-        c.setPrice(price);
-        c.setQuantity(quantity);
-        c.setTakerIsBuy(takerIsBuy);
-        engine.applyCommand(CoreEngine.CMD_SETTLE, c, TS);
+    /** One MeJournalTrade between two resting core orders (the order engine's trade apply, which settles through the ledger). */
+    private void trade(long tradeId, long takerOrder, long takerLeg, long takerUser, long makerOrder, long makerLeg, long makerUser,
+                       long price, long quantity, boolean takerIsBuy) {
+        engine.orders().applyTradeV3(0L, ++egress, tradeId, 1, takerLeg, takerUser, makerLeg, makerUser, price, quantity,
+                takerIsBuy, TS, takerOrder, makerOrder, 0L, TS);
     }
 }

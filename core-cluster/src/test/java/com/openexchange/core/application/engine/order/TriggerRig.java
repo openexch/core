@@ -151,6 +151,19 @@ final class TriggerRig {
         assertEquals(what + ": no MeDispatch, got " + r.events(), 0, dispatches().size());
     }
 
+    /**
+     * The order ended in the core since the mark: no trading ME command, only its ORDER release (behaviour 4 mints one
+     * for every terminal) with {@code floor} = attempt << 2 | 3.
+     */
+    void assertOnlyOrderRelease(final String what, final long orderId, final long floor) {
+        final List<CoreEngineEvent.MeDispatch> d = dispatches();
+        assertEquals(what + ": no trading MeDispatch, only the ORDER release, got " + r.events(), 1, d.size());
+        assertEquals(what + ": a RELEASE_ID", DispatchKind.RELEASE_ID, d.get(0).kind());
+        assertEquals(what + ": it names the order", orderId, d.get(0).commandIdHigh());
+        assertEquals(what + ": floor", floor, d.get(0).commandIdLow());
+        assertEquals(what + ": scope ORDER", com.openexchange.core.domain.ReleaseScope.ORDER, d.get(0).releaseScope());
+    }
+
     /** The contract 3.2 child shape: a durable CREATE (idHigh = orderId, idLow = 1<<2|0) with the table's payload. */
     void assertChild(final String what, final CoreEngineEvent.MeDispatch d, final long orderId, final long user, final int side,
                      final int wireType, final long price, final long qty, final long budget) {

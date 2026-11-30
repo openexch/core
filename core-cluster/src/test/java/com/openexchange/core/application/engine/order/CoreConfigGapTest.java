@@ -17,8 +17,8 @@ import org.junit.Test;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static com.openexchange.core.application.engine.order.BehaviorSwitchSupport.LOT;
-import static com.openexchange.core.application.engine.order.BehaviorSwitchSupport.PX_OFF_TICK;
+import static com.openexchange.core.application.engine.order.TickLotBandSupport.LOT;
+import static com.openexchange.core.application.engine.order.TickLotBandSupport.PX_OFF_TICK;
 import static com.openexchange.core.application.engine.order.OrderRig.ONE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -26,7 +26,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Gap tests for the coverage critic's list (contract sections 2, 4 and 5): restore cross-check of the tables,
- * an extra compiled-unknown asset, precedence of the v2 shape against the gate and between band and tick, the
+ * an extra compiled-unknown asset, precedence of the tick/lot/band shape against the gate and between band and tick, the
  * trailing-stop lot rule, and "only when a config is recorded".
  */
 public class CoreConfigGapTest {
@@ -52,7 +52,7 @@ public class CoreConfigGapTest {
         // a node that adopted a foreign table (it halted, but the image exists) is restored by a correct jar
         final CoreEngine source = new CoreEngine();
         source.setEventSink(new RecordingCoreSink());
-        source.applyCoreConfig(withMarket1Symbol(BehaviorSwitchSupport.config(1, 1, LOT, 1), "XBT-USD"), 1L);
+        source.applyCoreConfig(withMarket1Symbol(TickLotBandSupport.genesis(LOT), "XBT-USD"), 1L);
         assertNotNull(source.coreConfig().recorded());
         final byte[] image = bytes(source);
 
@@ -72,7 +72,7 @@ public class CoreConfigGapTest {
         e.setEventSink(sink);
         final AtomicInteger halts = new AtomicInteger();
         e.setConfigFailFast(halts::incrementAndGet);
-        final CoreConfigCommand c = BehaviorSwitchSupport.config(1, 1, LOT, 2);
+        final CoreConfigCommand c = TickLotBandSupport.genesis(LOT);
         final CoreConfigCommand.AssetDef[] assets = java.util.Arrays.copyOf(c.assets, c.assets.length + 1);
         assets[assets.length - 1] = new CoreConfigCommand.AssetDef(6, "ADA", 8);
         c.assets = assets;
@@ -83,8 +83,8 @@ public class CoreConfigGapTest {
     }
 
     @Test
-    public void s5_aClosedGateWinsOverTheV2Shape() {
-        final OrderRig r = BehaviorSwitchSupport.fundedV2();
+    public void s5_aClosedGateWinsOverTheShapeRules() {
+        final OrderRig r = TickLotBandSupport.funded();
         r.engine.applyOrderEntryGate(0L, 1, GateState.SUSPENDED, GateReason.ADMIN, r.now);
         r.markNow();
         r.create(r.limit(1, 1, 0, PX_OFF_TICK, ONE));
@@ -93,7 +93,7 @@ public class CoreConfigGapTest {
 
     @Test
     public void s5_outOfBandIsReportedBeforeOffTick() {
-        final OrderRig r = BehaviorSwitchSupport.fundedV2();
+        final OrderRig r = TickLotBandSupport.funded();
         r.markNow();
         r.create(r.limit(1, 1, 0, 5 * ONE + 30_000_000L, ONE)); // 5.3: below min AND off the 0.5 tick
         assertEquals(CoreRejectReason.PRICE_OUT_OF_BAND, r.reject().reason());
@@ -101,7 +101,7 @@ public class CoreConfigGapTest {
 
     @Test
     public void s5_aTrailingStopFollowsTheLotRule() {
-        final OrderRig r = BehaviorSwitchSupport.fundedV2();
+        final OrderRig r = TickLotBandSupport.funded();
         r.tick(1, 99 * ONE, 101 * ONE, 1);
         final CreateOrderCommand c = r.limit(2, 1, 1, 0L, 15_000_000L); // 0.15 off the 0.1 lot
         c.orderType = OrderEngine.TYPE_TRAILING_STOP;
@@ -118,10 +118,15 @@ public class CoreConfigGapTest {
     }
 
     @Test
-    public void s5_withNothingRecordedNothingIsChecked() {
-        final OrderRig r = BehaviorSwitchSupport.funded();
-        r.markNow();
-        r.create(r.limit(1, 1, 0, PX_OFF_TICK, 15_000_000L));
-        assertEquals("no CoreConfig recorded: behaviour 1, off-tick and off-lot admitted", 1, r.count(CoreEngineEvent.OrderAck.class));
+    public void s5_withNothingRecordedNothingIsAdmitted() {
+        // no silent default: before the genesis CoreConfig there are no rules to admit under, so the create is refused
+        final CoreEngine e = new CoreEngine();
+        final RecordingCoreSink sink = new RecordingCoreSink();
+        e.setEventSink(sink);
+        final CreateOrderCommand c = new OrderRig().limit(1, 1, 0, PX_OFF_TICK, 15_000_000L);
+        e.orders().applyCreate(c, 1L);
+        assertEquals("no CoreConfig recorded: nothing is admitted, got " + sink.events(), 0, sink.events().size());
+        assertEquals("no record", 0, e.orders().orders().size());
+        assertEquals("the refusal is counted", 1L, e.unconfiguredRefusedCount());
     }
 }

@@ -46,14 +46,14 @@ public class ApplierOwnershipGuardTest {
             "getEventSeq", "recordedGenesisId", // the order journal checks and gauges read the event sequence and genesis
             "recordedMaxWireVersion", // the wire ceiling gauge
             "recordedBehaviorVersion", // the capability tokens of /ready (S4)
-            "getSettleFaultCount", "getSuppressedFeedReleaseCount", "getExhaustedHoldsReaped", "getSettleRejectCount",
+            "getSettleFaultCount", "getExhaustedHoldsReaped", "getSettleRejectCount",
             "getLastLogTime", "sessions().size", "gate().state", "deadlines().size", "deadlines().isEmpty",
             "forEachAccountByUserId", "orders().orders", "metricsView"); // The read-only metrics view
     /** Engine members that are sub-component accessors: the access is judged one call deeper. */
     static final Set<String> ENGINE_COMPONENTS = Set.of("sessions", "gate", "deadlines", "orders");
     static final Set<String> DEMUXER_ALLOWED = Set.of(
             "schemaRejectCount", "decodeRejectCount", "applyErrorCount", "unknownTemplateCount", "unhandledTemplateCount",
-            "unauthorisedCount", "aboveCeilingDropCount", "maxSupportedVersion");
+            "unauthorisedCount", "aboveCeilingDropCount", "unconfiguredRefusedCount", "maxSupportedVersion");
 
     private static final Pattern ACCESS = Pattern.compile(
             "\\b(engine|demuxer)\\s*(?:\\(\\s*\\))?\\s*(?:\\.|::)\\s*([A-Za-z_$][A-Za-z0-9_$]*)(\\s*\\(\\s*\\)\\s*\\.\\s*([A-Za-z_$][A-Za-z0-9_$]*))?");

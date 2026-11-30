@@ -2,7 +2,6 @@
 package com.openexchange.core.infrastructure;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndDecoder;
@@ -161,7 +160,7 @@ public class WireRoundTripTest {
         CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
-        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         // seller (100) deposits 1 BTC, buyer (200) deposits 60000 USD (correlationIds echoed on the acks)
         deposit(demuxer, 11, 100, Asset.BTC.id(), FixedPoint.fromDouble(1.0));
@@ -201,7 +200,7 @@ public class WireRoundTripTest {
         CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
-        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         deposit(demuxer, 1, 100, Asset.BTC.id(), FixedPoint.fromDouble(2.0));
         deposit(demuxer, 2, 200, Asset.USD.id(), FixedPoint.fromDouble(120000.0));
@@ -245,7 +244,7 @@ public class WireRoundTripTest {
         CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
-        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         // Seller has 2 BTC held, buyer has 120k USD held: room for exactly two 1-BTC settles.
         deposit(demuxer, 1, 100, Asset.BTC.id(), FixedPoint.fromDouble(2.0));
@@ -298,7 +297,7 @@ public class WireRoundTripTest {
         CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
-        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         deposit(demuxer, 1, 300, Asset.USD.id(), FixedPoint.fromDouble(1000.0));
         withdraw(demuxer, 2, 300, Asset.USD.id(), FixedPoint.fromDouble(300.0));   // accepted
@@ -318,7 +317,7 @@ public class WireRoundTripTest {
         CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
-        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         deposit(demuxer, 0, 100, Asset.USD.id(), FixedPoint.fromDouble(1000.0));
         deposit(demuxer, 0, 200, Asset.BTC.id(), FixedPoint.fromDouble(2.0));
@@ -346,7 +345,7 @@ public class WireRoundTripTest {
         CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
-        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         // Virgin ledger: the primer is accepted and seeds the scalars, emitting no egress.
         initTradeHighWater(demuxer, 500L, 12345L);
@@ -714,7 +713,7 @@ public class WireRoundTripTest {
         final CoreEngine engine = new CoreEngine();
         final RawEgress egress = new RawEgress();
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
-        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final int usd = Asset.USD.id();
         final long u = 300L;
 
@@ -1030,7 +1029,7 @@ public class WireRoundTripTest {
         final com.openexchange.core.determinism.RecordingCoreSink sink = new com.openexchange.core.determinism.RecordingCoreSink();
         engine.setEventSink(sink);
         engine.setConfigFailFast(() -> { throw new AssertionError("the compiled tables must pass the cross-check"); });
-        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         demuxer.dispatchTrusted(b, 0, len, 1_000L);
         assertEquals(1, engine.coreConfig().adoptedCount());
         assertEquals("recorded as sent", 0x1234_5678_9ABCL, engine.coreConfig().recorded().genesisId);

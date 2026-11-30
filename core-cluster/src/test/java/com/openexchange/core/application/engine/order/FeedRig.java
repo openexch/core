@@ -64,7 +64,7 @@ final class FeedRig {
 
     void trade(final long tradeId, final long takerOrder, final long takerLeg, final long takerUser, final long makerOrder,
                final long makerLeg, final long makerUser, final long px, final long qty, final boolean takerIsBuy) {
-        r.orders.applyTrade(++egress, tradeId, MKT, takerLeg, takerUser, makerLeg, makerUser, px, qty, takerIsBuy, r.now,
+        r.orders.applyTradeV3(0L, ++egress, tradeId, MKT, takerLeg, takerUser, makerLeg, makerUser, px, qty, takerIsBuy, r.now,
                 takerOrder, makerOrder, 0L, r.now);
     }
 

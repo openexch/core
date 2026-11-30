@@ -4,9 +4,8 @@ package com.openexchange.core.application.engine.order;
 import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.CoreScenarioRunner;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Account;
-import com.openexchange.core.domain.AdminResult;
-import com.openexchange.core.domain.ConfigKind;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
@@ -23,12 +22,11 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Fixture for {@link BehaviorSwitchTest} (contract section 5): the CoreConfig built from the compiled tables
- * with tick 0.5, band [10, 1000] and lot 0.1 on every market, the ADOPT (v1) and SWITCH (v2) steps with their
- * AdminAck / ConfigApplied preconditions, and the structural-refusal check (no rate budget, no stored request, no
- * hold, no record). Package-private.
+ * Fixture for {@link TickLotBandAdmissionTest}: a genesis CoreConfig (behaviour 4) built from the compiled tables
+ * with tick 0.5, band [10, 1000] and lot 0.1 on every market, and the structural-refusal check (no rate budget, no
+ * stored request, no hold, no record). Package-private.
  */
-final class BehaviorSwitchSupport {
+final class TickLotBandSupport {
 
     static final int T_CORE_CONFIG = 70;
     static final int T_CREATE = 50;
@@ -43,69 +41,43 @@ final class BehaviorSwitchSupport {
     static final long QTY_OFF_LOT = 15_000_000L;              // 0.15
     static final long QTY_ON_LOT = 30_000_000L;               // 0.3
 
-    private BehaviorSwitchSupport() {
+    private TickLotBandSupport() {
     }
 
     static CoreConfigCommand config(final long version, final long behavior, final long lot, final long corr) {
         return CoreScenarioRunner.coreConfigFor(version, behavior, TICK, MIN, MAX, lot, corr);
     }
 
-    /** Gate open, user 1 holds 100 000 USD, user 2 holds 100 BTC, no CoreConfig recorded. */
+    /** The genesis CoreConfig at behaviour 4 with tick 0.5, band [10, 1000] and {@code lot}. */
+    static CoreConfigCommand genesis(final long lot) {
+        return config(V3Genesis.GENESIS_CONFIG_VERSION, CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, lot, 701);
+    }
+
+    /** A rig booted from {@link #genesis(long)}, GLOBAL open; the recorded tables are asserted. */
+    static OrderRig open(final long lot) {
+        final OrderRig r = OrderRig.open(genesis(lot));
+        final CoreConfigCommand rec = r.engine.coreConfig().recorded();
+        assertNotNull("precondition: the genesis CoreConfig is recorded", rec);
+        assertEquals("precondition: behaviour 4", CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, r.engine.coreConfig().behaviorVersion());
+        assertEquals("precondition: tick 0.5 recorded", TICK, rec.markets[0].tickSize());
+        assertEquals("precondition: lot recorded", lot, rec.markets[0].lotSize());
+        return r;
+    }
+
+    /** {@link #open(long)} with lot 0.1; user 1 holds 100 000 USD, user 2 holds 100 BTC. */
     static OrderRig funded() {
-        final OrderRig r = OrderRig.open();
+        return funded(LOT);
+    }
+
+    static OrderRig funded(final long lot) {
+        final OrderRig r = open(lot);
         r.deposit(1, USD, 100_000 * ONE);
         r.deposit(2, BTC, 100 * ONE);
         return r;
     }
 
-    /** {@link #funded()} then ADOPT v1 (behaviour 1) and SWITCH v2 (behaviour 2), both with lot 0.1. */
-    static OrderRig fundedV2() {
-        final OrderRig r = funded();
-        adoptV1(r, LOT);
-        switchToV2(r, LOT);
-        return r;
-    }
-
     static CoreConfigStateMachine sm(final OrderRig r) {
         return r.engine.coreConfig();
-    }
-
-    /** Contract 3 row 2: the first CoreConfig (behaviour 1) is ADOPTED, recorded, broadcast; behaviour stays 1. */
-    static void adoptV1(final OrderRig r, final long lot) {
-        r.markNow();
-        r.engine.applyCoreConfig(config(1, 1, lot, 701), r.now);
-        final CoreEngineEvent.AdminAck ack = r.first(CoreEngineEvent.AdminAck.class);
-        assertEquals("precondition (contract 3 row 2): the AdminAck names CoreConfig (70)", T_CORE_CONFIG, ack.refTemplateId());
-        assertEquals("precondition (contract 3 row 2): the first CoreConfig is ADOPTED", AdminResult.ADOPTED, ack.result());
-        assertEquals("precondition (contract 3 row 6): the AdminAck carries the recorded configVersion", 1L, ack.configVersion());
-        assertEquals("precondition (contract 3 row 6): ConfigApplied{CORE, market 0, v1}",
-                new CoreEngineEvent.ConfigApplied(ConfigKind.CORE, 0, 1L), r.first(CoreEngineEvent.ConfigApplied.class));
-        assertNotNull("precondition (contract 2): the adopted config is recorded", sm(r).recorded());
-        assertEquals("precondition (contract 2): behaviour 1 after the ADOPT", 1L, sm(r).behaviorVersion());
-    }
-
-    /** Contract 3 row 5: configVersion 2 with behaviour current + 1 is accepted and switches at this log position. */
-    static void switchToV2(final OrderRig r, final long lot) {
-        final long switchesBefore = sm(r).switchCount();
-        r.markNow();
-        r.engine.applyCoreConfig(config(2, 2, lot, 702), r.now);
-        final List<CoreEngineEvent> e = r.events();
-        for (final CoreEngineEvent ev : e) {
-            assertFalse("contract 5: the switch takes no action on any order (no retroactive effect); got " + e,
-                    ev instanceof CoreEngineEvent.OrderEvent || ev instanceof CoreEngineEvent.OrderReject
-                            || ev instanceof CoreEngineEvent.MeDispatch);
-        }
-        final CoreEngineEvent.AdminAck ack = r.first(CoreEngineEvent.AdminAck.class);
-        assertEquals("contract 3 row 5: the AdminAck names CoreConfig (70)", T_CORE_CONFIG, ack.refTemplateId());
-        assertEquals("contract 3 row 5: behaviour current + 1 is ACCEPTED (the switch)", AdminResult.ACCEPTED, ack.result());
-        assertEquals("contract 3 row 6: the AdminAck carries configVersion 2", 2L, ack.configVersion());
-        assertEquals("contract 3 row 6: ConfigApplied{CORE, market 0, v2}",
-                new CoreEngineEvent.ConfigApplied(ConfigKind.CORE, 0, 2L), r.first(CoreEngineEvent.ConfigApplied.class));
-        assertEquals("contract 5: behaviour 2 from this log position on", 2L, sm(r).behaviorVersion());
-        assertNotNull("contract 2: the v2 config is recorded", sm(r).recorded());
-        assertEquals("contract 2: recorded configVersion 2", 2L, sm(r).recorded().configVersion);
-        assertEquals("contract 2: recorded behaviorVersion 2", 2L, sm(r).recorded().behaviorVersion);
-        assertEquals("contract 5: exactly one switch counted", switchesBefore + 1, sm(r).switchCount());
     }
 
     /** Create and require admission: an OrderAck (not a replay), no OrderReject. Returns the orderId. */
@@ -123,7 +95,7 @@ final class BehaviorSwitchSupport {
     }
 
     /**
-     * Contract 5: the v2 rules are checked right after the gate, so a refusal is structural: exactly one OrderReject
+     * Contract 5: the tick, lot and band rules are checked right after the gate, so a refusal is structural: exactly one OrderReject
      * naming CreateOrder with {@code reason}; no rate budget consumed; no request stored; no hold; no record; the
      * orderId, request and dispatch counters do not move.
      */

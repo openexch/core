@@ -485,7 +485,8 @@ public class SyntheticAdmissionTest {
         assertEquals("cancel of an armed stop is terminal in the same apply", EventKind.CANCELLED, ev.kind());
         assertEquals(OrderStatus.CANCELLED, ev.status());
         assertEquals("residual released before the terminal event", 0L, ev.holdRemaining());
-        assertEquals("no ME command for an armed cancel", 0, r.count(CoreEngineEvent.MeDispatch.class));
+        assertEquals("no trading ME command for an armed cancel", 0, OutcomeFeed.trading(r));
+        OutcomeFeed.oneRelease(r, "the armed order's terminal", stopId, 3L, com.openexchange.core.domain.ReleaseScope.ORDER);
         assertNull("record removed", r.orders.orders().get(stopId));
         assertEquals("BTC hold released", 0L, r.engine.account(1).locked(BTC));
         assertEquals(BTC_FUNDS, r.engine.account(1).available(BTC));

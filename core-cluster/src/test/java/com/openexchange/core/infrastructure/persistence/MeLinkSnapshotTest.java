@@ -185,8 +185,8 @@ public class MeLinkSnapshotTest {
     }
 
     @Test
-    public void section11BelowV3Refused() {
-        final V3Rig v2 = V3Rig.v2();
+    public void section11WithoutAConfigRefused() {
+        final V3Rig v2 = V3Rig.preGenesis();
         final byte[] img = image(v2.engine);
         // spliced in where section 11 belongs: before the limits record (13), which with the event ring ends the image
         final byte[] longer = FeedStateSnapshotTest.appendSection(img, BalanceSnapshotCodec.SECTION_ME_LINK, new byte[16]);
@@ -195,7 +195,7 @@ public class MeLinkSnapshotTest {
             x.setEventSink(new RecordingCoreSink());
             BalanceSnapshotCodec.deserialize(new UnsafeBuffer(longer), 0, longer.length, x);
         });
-        assertTrue(e.getMessage(), e.getMessage().contains("below behaviour 3 carries an ME_LINK section (11)"));
+        assertTrue(e.getMessage(), e.getMessage().contains("without a CoreConfig carries an ME_LINK section (11)"));
     }
 
     @Test

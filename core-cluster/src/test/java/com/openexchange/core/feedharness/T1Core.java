@@ -196,10 +196,11 @@ public final class T1Core {
         final CoreFrames enc = new CoreFrames();
         final T1Session admin = c.session(SessionClass.ADMIN);
         long corr = 1; // CoreApplyRunner.boot's numbering, so the model and the live core see the same requests
-        for (long v = 1; v <= 3; v++) {
+        corr += 2; // the genesis CoreConfig keeps the id the last step of the old 1 -> 2 -> 3 ladder had
+        {
             final long k = corr++;
-            admin.offer(enc.coreConfig(k, v, v, genesisId));
-            c.out.println("CoreConfig " + v + ": " + ack(admin.reply(k, 110)));
+            admin.offer(enc.coreConfig(k, 3L, 4L, genesisId));
+            c.out.println("CoreConfig 3 (behaviour 4): " + ack(admin.reply(k, 110)));
         }
         if (story != null) {
             final T1Session treasury = c.session(SessionClass.TREASURY);
