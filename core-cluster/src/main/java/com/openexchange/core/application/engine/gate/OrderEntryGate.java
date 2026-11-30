@@ -12,11 +12,9 @@ import com.openexchange.core.domain.GateState;
  * an ADMIN opens it, so the cutover checklist has a hard step instead of a hope. Rules may close a gate
  * (retention budget, bridge halt, ME capacity); only an ADMIN opens one. Snapshotted (layout v4 section 5).
  *
- * <p><b>The reason set.</b> Under behaviour v1/v2 a gate holds ONE state and ONE reason and
- * {@link #set} overwrites both (the v1/v2 rule, unchanged); {@code reasons} is derived from them ({@code OPEN -> 0},
- * {@code SUSPENDED -> 1 << reason}). Under v3 {@code reasons} is the authority: {@link #addReason} and
- * {@link #clearReason} touch one bit, and state and reason are derived ({@code reasons == 0 -> OPEN/ADMIN}, else
- * SUSPENDED with the lowest set bit), so one cause can never overwrite or clear another.</p>
+ * <p><b>The reason set.</b> {@code reasons} is the authority: {@link #addReason} and {@link #clearReason} touch one
+ * bit, and state and reason are derived ({@code reasons == 0 -> OPEN/ADMIN}, else SUSPENDED with the lowest set bit), so
+ * one cause can never overwrite or clear another.</p>
  */
 public final class OrderEntryGate {
 
@@ -57,21 +55,7 @@ public final class OrderEntryGate {
         return state[GLOBAL] == GateState.OPEN && state[marketId] == GateState.OPEN;
     }
 
-    /** The v1/v2 overwrite rule. @return true when the state or reason changed */
-    public boolean set(final int marketId, final GateState newState, final GateReason newReason) {
-        if (!validMarket(marketId)) {
-            throw new IllegalArgumentException("marketId " + marketId);
-        }
-        if (state[marketId] == newState && reason[marketId] == newReason) {
-            return false;
-        }
-        state[marketId] = newState;
-        reason[marketId] = newReason;
-        reasons[marketId] = derived(newState, newReason);
-        return true;
-    }
-
-    /** v3: {@code reasons |= bit}. @return true when the bit was new */
+    /** {@code reasons |= bit}. @return true when the bit was new */
     public boolean addReason(final int marketId, final GateReason r) {
         final int bit = 1 << r.code();
         if ((reasons[marketId] & bit) != 0) {
@@ -81,7 +65,7 @@ public final class OrderEntryGate {
         return true;
     }
 
-    /** v3: {@code reasons &= ~bit} (only that bit). @return true when it was set */
+    /** {@code reasons &= ~bit} (only that bit). @return true when it was set */
     public boolean clearReason(final int marketId, final GateReason r) {
         final int bit = 1 << r.code();
         if ((reasons[marketId] & bit) == 0) {
@@ -91,7 +75,7 @@ public final class OrderEntryGate {
         return true;
     }
 
-    /** v3: ADMIN OPEN, every bit cleared. @return true when anything was set */
+    /** ADMIN OPEN, every bit cleared. @return true when anything was set */
     public boolean clearAll(final int marketId) {
         if (reasons[marketId] == 0) {
             return false;
@@ -100,28 +84,11 @@ public final class OrderEntryGate {
         return true;
     }
 
-    /** v3: install a bitmask and derive state and reason from it (6.1). */
+    /** Install a bitmask and derive state and reason from it (6.1). */
     public void setReasons(final int marketId, final int bits) {
         reasons[marketId] = bits;
         state[marketId] = bits == 0 ? GateState.OPEN : GateState.SUSPENDED;
         reason[marketId] = bits == 0 ? GateReason.ADMIN : GateReason.fromCode(Integer.numberOfTrailingZeros(bits));
-    }
-
-    /**
-     * 6.1: the conversion at the SWITCH to behaviour 3 (same apply as the CoreConfig). OPEN markets get no bit; a SUSPENDED
-     * market keeps an ADMIN-owned reason, and an engine-owned one becomes ADMIN (feed-virgin: no engine rule has run, so
-     * ADMIN set it); GLOBAL keeps its reason and gains GENESIS, which only an ADMIN OPEN after the bind clears.
-     */
-    public void convertToReasonSet() {
-        for (int m = 0; m <= MARKETS; m++) {
-            if (m == GLOBAL) {
-                setReasons(m, (state[m] == GateState.OPEN ? 0 : 1 << reason[m].code()) | 1 << GateReason.GENESIS.code());
-            } else if (state[m] == GateState.OPEN) {
-                setReasons(m, 0);
-            } else {
-                setReasons(m, adminOwned(reason[m]) ? 1 << reason[m].code() : 1 << GateReason.ADMIN.code());
-            }
-        }
     }
 
     /** 6.2 bit ownership: ADMIN 0, RETENTION_BUDGET 1, RECOVERY 3, APPLY_FAULT 6 are ADMIN's; the rest are engine-owned. */
@@ -129,12 +96,7 @@ public final class OrderEntryGate {
         return r == GateReason.ADMIN || r == GateReason.RETENTION_BUDGET || r == GateReason.RECOVERY || r == GateReason.APPLY_FAULT;
     }
 
-    /** Derivation of the bitmask from one (state, reason). */
-    public static int derived(final GateState s, final GateReason r) {
-        return s == GateState.OPEN ? 0 : 1 << r.code();
-    }
-
-    /** Restore only (section 5 layout v2); {@link #restoreBreach} validates once the behaviour is known. */
+    /** Restore only (section 5 layout v2); {@link #restoreBreach} validates it. */
     public void restore(final int marketId, final GateState s, final GateReason r, final int bits) {
         state[marketId] = s;
         reason[marketId] = r;
@@ -142,14 +104,10 @@ public final class OrderEntryGate {
     }
 
     /** 6.3 restore validation for one market, or null. */
-    public String restoreBreach(final int marketId, final boolean v3) {
+    public String restoreBreach(final int marketId) {
         final int bits = reasons[marketId];
         if ((bits & ~((1 << (MAX_REASON_BIT + 1)) - 1)) != 0) {
             return "gate " + marketId + " reasons 0x" + Integer.toHexString(bits) + " has a bit above " + MAX_REASON_BIT;
-        }
-        if (!v3) {
-            return bits == derived(state[marketId], reason[marketId]) ? null
-                    : "gate " + marketId + " reasons 0x" + Integer.toHexString(bits) + " is not " + state[marketId] + "/" + reason[marketId];
         }
         final GateState s = bits == 0 ? GateState.OPEN : GateState.SUSPENDED;
         final GateReason r = bits == 0 ? GateReason.ADMIN : GateReason.fromCode(Integer.numberOfTrailingZeros(bits));

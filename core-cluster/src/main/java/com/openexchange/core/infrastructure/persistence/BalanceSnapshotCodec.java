@@ -35,7 +35,8 @@ import org.agrona.MutableDirectBuffer;
  * <p><b>PAYLOAD v8 (the v7 layout with 320-byte order records in section 2, the pending clientOrderId of a replace
  * window appended, and 192-byte money-schema v11 OrderEvent records in section 14; v7 was the v6 layout with the wire
  * ceiling in section 8; v6 was the v5 layout plus section 13, the limits record, and section 14, the order-event replay
- * ring; v8 is written from behaviour 1, the only layout this build carries; v4 to v7 are retired and refused):</b></p>
+ * ring; v8 is written by behaviour 4, the only behaviour and the only layout this build carries; v4 to v7 are retired
+ * and refused; an image recorded under any other behaviour is refused):</b></p>
  * <pre>
  *   [layoutTag          : long]   // LAYOUT_V8_TAG (-8)
  *   [lastAppliedTradeId : long]
@@ -52,8 +53,9 @@ import org.agrona.MutableDirectBuffer;
  * </pre>
  * Section 1 ACCOUNTS: {@code [numAccounts:int]} then per account {@code userId:long, numAssets:int,
  * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long,
- * omsManagedRelease:byte) x numHolds}. A reader refuses an id it does not know. Sections 10 to 12 are written
- * from behaviour 3 on and are mandatory then; sections 13 and 14 are mandatory on every behaviour.
+ * omsManagedRelease:byte) x numHolds}. A reader refuses an id it does not know. Sections 8 and 10 to 12 are written
+ * once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has none of them);
+ * sections 13 and 14 are mandatory on every image.
  *
  * <p>The engine scalars are written first, so the consume position and the journal sequence are restored
  * <em>atomically</em> with the balances they produced: recovery has no skew between "which trades are
@@ -102,20 +104,20 @@ public final class BalanceSnapshotCodec {
     public static final short SECTION_SESSIONS = 9;
     /**
      * The feed state ({@code FeedState}), exactly {@link FeedState#SNAPSHOT_BYTES} bytes. Written
-     * iff the recorded behaviour is 3 or more, and mandatory then; an image below behaviour 3 that carries it is refused.
+     * iff a CoreConfig is recorded, and mandatory then; an image without one that carries it is refused.
      * Presence is tracked by the codec, because an absent section and a present all-zero one restore the same state.
      */
     public static final short SECTION_FEED_STATE = 10;
     /**
      * The ME link (head 16 B: meLedgerSize, backlogCount, capacityHigh, reserved; then 56 B per release
-     * backlog entry, ascending orderId). Written iff the recorded behaviour is 3 or more and mandatory then, refused below
-     * 3; presence tracked as for section 10. meLedgerCapacity and meBehaviorVersion stay in section 10.
+     * backlog entry, ascending orderId). Written iff a CoreConfig is recorded and mandatory then, refused without one;
+     * presence tracked as for section 10. meLedgerCapacity and meBehaviorVersion stay in section 10.
      */
     public static final short SECTION_ME_LINK = 11;
     /**
      * The lane-halt table, the overflow record and the holder set, in their own section with their
      * own version byte ({@code FeedState#writeHaltSection}); an unknown version is refused naming section and version.
-     * Written iff the recorded behaviour is 3 or more and mandatory then, refused below 3.
+     * Written iff a CoreConfig is recorded and mandatory then, refused without one.
      */
     public static final short SECTION_FEED_HALTS = 12;
     /**
@@ -172,12 +174,14 @@ public final class BalanceSnapshotCodec {
     };
 
     /**
-     * The layouts this build carries. v8 is written from behaviour 1 on, so every behaviour this build runs writes
-     * v8. The next layout joins as the current one with the behaviour version that adopts it, and v8 becomes the
-     * previous one: read, and still written below that behaviour.
+     * The layouts this build carries. v8 is written by behaviour 4, the only behaviour this build runs (an image taken
+     * before the genesis CoreConfig is written in the layout of the behaviour the genesis records, see
+     * {@link #layoutBehavior}). The next layout joins as the current one with the behaviour version that adopts it, and
+     * v8 becomes the previous one: read, and still written below that behaviour.
      */
     public static final SnapshotLayouts<Layout> LAYOUTS = SnapshotLayouts.<Layout>of("balance snapshot")
-            .current(8, LAYOUT_V8_TAG, 1L, V8)
+            .current(8, LAYOUT_V8_TAG,
+                    com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, V8)
             .retired(7, LAYOUT_V7_TAG)
             .retired(6, LAYOUT_V6_TAG)
             .retired(5, LAYOUT_V5_TAG)
@@ -232,7 +236,16 @@ public final class BalanceSnapshotCodec {
      * the one the engine's recorded behaviour version maps to.
      */
     public static int serialize(SnapshotLayouts<Layout> layouts, CoreEngine engine, MutableDirectBuffer dst, int offset) {
-        return layouts.writtenBy(engine.coreConfig().behaviorVersion()).codec().write(engine, dst, offset);
+        return layouts.writtenBy(layoutBehavior(engine)).codec().write(engine, dst, offset);
+    }
+
+    /**
+     * The behaviour whose layout an image of {@code engine} is written and read in: the recorded one, or, before any
+     * CoreConfig, the one the genesis will record (a pre-genesis image carries no behaviour of its own).
+     */
+    public static long layoutBehavior(final CoreEngine engine) {
+        return engine.configured() ? engine.coreConfig().behaviorVersion()
+                : com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION;
     }
 
     private static int serializeV8(CoreEngine engine, MutableDirectBuffer dst, int offset) {
@@ -260,7 +273,7 @@ public final class BalanceSnapshotCodec {
         // Sections, ascending by id: 1 ACCOUNTS, 2 ORDERS, 3 USER_RISK, 4 MARKET_STATE, 5 GATES, 6 REQUEST_IDS,
         // 9 SESSIONS on this build; 7 and 8 land with their slices.
         final boolean withConfig = engine.coreConfig().recorded() != null;
-        final boolean withFeed = engine.behaviorV3(); // Section 10 iff behaviour >= 3
+        final boolean withFeed = withConfig; // Sections 10 to 12 iff a CoreConfig is recorded
         dst.putInt(pos[0], (withConfig ? 8 : 7) + (withFeed ? 3 : 0) + 2); // 10, 11, 12 together; 13 and 14 always
         pos[0] += 4;
         pos[0] = writeAccountsSection(engine, dst, pos[0]);
@@ -909,6 +922,13 @@ public final class BalanceSnapshotCodec {
         c.reset();
         c.configVersion = src.getLong(pos); pos += 8;
         c.behaviorVersion = src.getLong(pos); pos += 8;
+        // This build runs behaviour 4 only: an image recorded under any other behaviour is refused here, before anything
+        // of it is installed (a 1 to 3 image comes from a log this build never replays; a later one needs a later jar)
+        final long behavior = c.behaviorVersion;
+        if (java.util.Arrays.stream(engine.coreConfig().supportedBehaviorVersions()).noneMatch(v -> v == behavior)) {
+            throw new IllegalStateException("balance snapshot CORE_CONFIG records behaviour " + behavior
+                    + "; this build runs only " + java.util.Arrays.toString(engine.coreConfig().supportedBehaviorVersions()));
+        }
         c.genesisId = src.getLong(pos); pos += 8;
         c.maxWireVersion = src.getLong(pos); pos += 8;
         // The same rule as a CoreConfig command: a recorded ceiling outside the range is not a state any log produces
@@ -1029,7 +1049,7 @@ public final class BalanceSnapshotCodec {
         final long tag = layoutTag(src, offset, length);
         final Decoded decoded = layouts.readerFor(tag).codec().read(src, offset, length, engine);
         // the behaviour version the image itself recorded decides which layout it had to be written in
-        layouts.requireWrittenBy(tag, engine.coreConfig().behaviorVersion());
+        layouts.requireWrittenBy(tag, layoutBehavior(engine));
         return decoded;
     }
 
@@ -1197,30 +1217,30 @@ public final class BalanceSnapshotCodec {
             pos = sectionEnd;
             previousId = id;
         }
-        // (review 2 FIX-B): section 10 is mandatory under a recorded behaviour of 3 and refused below it
-        final boolean v3 = engine.behaviorV3();
-        if (v3 && !feedSection) {
+        // (review 2 FIX-B): section 10 is mandatory once a CoreConfig is recorded and refused without one
+        final boolean configured = engine.configured();
+        if (configured && !feedSection) {
             throw new IllegalStateException("balance snapshot of a behaviour-" + engine.coreConfig().behaviorVersion()
                     + " core has no FEED_STATE section (10)");
         }
-        if (!v3 && feedSection) {
-            throw new IllegalStateException("balance snapshot below behaviour 3 carries a FEED_STATE section (10)");
+        if (!configured && feedSection) {
+            throw new IllegalStateException("balance snapshot without a CoreConfig carries a FEED_STATE section (10)");
         }
         // Section 11 exactly as section 10
-        if (v3 && !linkSection) {
+        if (configured && !linkSection) {
             throw new IllegalStateException("balance snapshot of a behaviour-" + engine.coreConfig().behaviorVersion()
                     + " core has no ME_LINK section (11)");
         }
-        if (!v3 && linkSection) {
-            throw new IllegalStateException("balance snapshot below behaviour 3 carries an ME_LINK section (11)");
+        if (!configured && linkSection) {
+            throw new IllegalStateException("balance snapshot without a CoreConfig carries an ME_LINK section (11)");
         }
         // Section 12 exactly as section 10
-        if (v3 && !haltsSection) {
+        if (configured && !haltsSection) {
             throw new IllegalStateException("balance snapshot of a behaviour-" + engine.coreConfig().behaviorVersion()
                     + " core has no FEED_HALTS section (12)");
         }
-        if (!v3 && haltsSection) {
-            throw new IllegalStateException("balance snapshot below behaviour 3 carries a FEED_HALTS section (12)");
+        if (!configured && haltsSection) {
+            throw new IllegalStateException("balance snapshot without a CoreConfig carries a FEED_HALTS section (12)");
         }
         // Sections 13 and 14 are mandatory on every behaviour: an image without them is not a v8 image
         if (!limitsSection) {

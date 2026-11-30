@@ -40,6 +40,10 @@ public enum CoreRejectReason
 
     NOT_OPEN((short)17),
 
+
+    /**
+     * the order-entry gate is SUSPENDED; also the refusal (detail 0) of every money and order command that arrives before the genesis CoreConfig is recorded
+     */
     GATE_CLOSED((short)18),
 
     UNKNOWN_MARKET((short)19),

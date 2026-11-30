@@ -3,7 +3,6 @@ package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.session.SessionAuthority;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
@@ -120,7 +119,6 @@ public final class CoreSbeDemuxer {
     private static final long REJECT_LOG_INTERVAL = 1000L;
 
     private final CoreEngine engine;
-    private final SettlementProjector projector;
     private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
     /** The frame view: decoders see exactly [offset, offset + length), never the backing buffer. */
     private final UnsafeBuffer frame = new UnsafeBuffer();
@@ -129,9 +127,6 @@ public final class CoreSbeDemuxer {
     private final WithdrawDecoder withdrawDecoder = new WithdrawDecoder();
     private final HoldDecoder holdDecoder = new HoldDecoder();
     private final ReleaseDecoder releaseDecoder = new ReleaseDecoder();
-    private final SettleDecoder settleDecoder = new SettleDecoder();
-    private final SettleBatchDecoder settleBatchDecoder = new SettleBatchDecoder();
-    private final TerminalReleaseDecoder terminalReleaseDecoder = new TerminalReleaseDecoder();
     private final QueryFeedPositionDecoder queryFeedPositionDecoder = new QueryFeedPositionDecoder();
     private final InitTradeHighWaterDecoder initHighWaterDecoder = new InitTradeHighWaterDecoder();
     private final SetMoneyJournalDecoder setMoneyJournalDecoder = new SetMoneyJournalDecoder();
@@ -151,7 +146,8 @@ public final class CoreSbeDemuxer {
     private long aboveCeilingDropCount; // header version above the recorded wire ceiling
     private long decodeRejectCount;    // frame bounds / group bounds / invalid enum or field byte
     private long unknownTemplateCount; // templateId not in this schema at all
-    private long unhandledTemplateCount; // in the schema, not served by this build (v7 66/67/68/76)
+    private long unhandledTemplateCount; // in the schema, not served by this build
+    private long unconfiguredRefusedCount; // money and order commands refused before the genesis CoreConfig
     private long applyErrorCount;
     // Service-thread only. Once a command may have partially applied, this instance cannot establish
     // another applied prefix. Decode-only poison never enters this state.
@@ -181,14 +177,13 @@ public final class CoreSbeDemuxer {
         this.entryLengths = lengths;
     }
 
-    public CoreSbeDemuxer(CoreEngine engine, SettlementProjector projector) {
-        this(engine, projector, EXPECTED_SCHEMA_VERSION);
+    public CoreSbeDemuxer(CoreEngine engine) {
+        this(engine, EXPECTED_SCHEMA_VERSION);
     }
 
     /** Test seam: a demuxer that accepts header versions up to {@code maxSupportedVersion}. */
-    CoreSbeDemuxer(CoreEngine engine, SettlementProjector projector, int maxSupportedVersion) {
+    CoreSbeDemuxer(CoreEngine engine, int maxSupportedVersion) {
         this.engine = engine;
-        this.projector = projector;
         this.maxSupportedVersion = maxSupportedVersion;
     }
 
@@ -439,7 +434,7 @@ public final class CoreSbeDemuxer {
     private final long[] laneSession = new long[LANES];
     private final long[] laneHighest = new long[LANES];
     private int laneCount;
-    /** The highest journalSeq of the feed frame being handled (0 = none); set by the feed handlers under v3. */
+    /** The highest journalSeq of the feed frame being handled (0 = none); set by the feed handlers. */
     private long frameJournalSeq;
 
     /**
@@ -545,18 +540,19 @@ public final class CoreSbeDemuxer {
             return;
         }
 
-        // Under behaviour v3 the v5 money templates are refused for EVERY authority, the trusted
-        //     path included, before the trusted bypass of step 5. There is no manual money hatch on a v3 core; repair goes
-        //     through FeedLatchClear 76 or a dual genesis. CLASS_MASK stays a static table (review 2 FIX-A).
-        if ((templateId == SettleDecoder.TEMPLATE_ID || templateId == TerminalReleaseDecoder.TEMPLATE_ID
-                || templateId == SettleBatchDecoder.TEMPLATE_ID) && engine.behaviorV3()) {
+        // The legacy settle templates (Settle 5, TerminalRelease 6, SettleBatch 33) are refused for EVERY authority, the
+        //     trusted path included, before the trusted bypass of step 5: money moves only through the order engine's
+        //     feed. There is no manual money hatch; repair goes through FeedLatchClear 76 or a dual genesis. CLASS_MASK
+        //     stays a static table (review 2 FIX-A).
+        if (templateId == SettleDecoder.TEMPLATE_ID || templateId == TerminalReleaseDecoder.TEMPLATE_ID
+                || templateId == SettleBatchDecoder.TEMPLATE_ID) {
             engine.refuseV5Money(templateId, correlationIdOf(templateId), userIdOf(templateId), authority.sessionClass().value());
             return;
         }
 
-        // Under v3 a Hold 3 or Release 4 from TOOL or ADMIN, the trusted path included, naming
-        //     orderId >= 1 (the core's whole id space: past, live and future orders) is refused before the trusted bypass.
-        if ((templateId == HoldDecoder.TEMPLATE_ID || templateId == ReleaseDecoder.TEMPLATE_ID) && engine.behaviorV3()
+        // A Hold 3 or Release 4 from TOOL or ADMIN, the trusted path included, naming orderId >= 1 (the core's whole id
+        //     space: past, live and future orders) is refused before the trusted bypass.
+        if ((templateId == HoldDecoder.TEMPLATE_ID || templateId == ReleaseDecoder.TEMPLATE_ID)
                 && (authority.isTrusted() || authority.sessionClass() == SessionClass.TOOL
                         || authority.sessionClass() == SessionClass.ADMIN)
                 && orderIdOf(templateId) >= 1) {
@@ -596,6 +592,16 @@ public final class CoreSbeDemuxer {
             }
         }
 
+        // 5b. No behaviour runs before the genesis CoreConfig is recorded: every money and order command is refused
+        //     until then (nothing moves). Allowed before it: the CoreConfig itself, RegisterSession, the read-only
+        //     queries and SetMoneyJournal (the genesis arms the journal first; arming moves nothing). A feed frame is
+        //     counted and dropped without a reply (a FORWARDER/BRIDGE resends from its cursor); every other command
+        //     gets the ORIGIN OrderReject{GATE_CLOSED} (the global gate is SUSPENDED/GENESIS until the genesis opens it).
+        if (!engine.configured() && !servedBeforeConfig(templateId)) {
+            refuseUnconfigured(templateId);
+            return;
+        }
+
         // 6. Body decode and apply. Decode poison (IAE/IOOBE before any application callback) is dropped
         //    deterministically; any failure after `applying = true` latches and escapes to the service.
         frameJournalSeq = 0L;
@@ -620,9 +626,6 @@ public final class CoreSbeDemuxer {
                 case CoreConfigDecoder.TEMPLATE_ID:             handleCoreConfig(timestamp); break;
                 case HoldDecoder.TEMPLATE_ID:                   handleHold(timestamp); break;
                 case ReleaseDecoder.TEMPLATE_ID:                handleRelease(timestamp); break;
-                case SettleDecoder.TEMPLATE_ID:                 handleSettle(timestamp); break;
-                case SettleBatchDecoder.TEMPLATE_ID:            handleSettleBatch(timestamp); break;
-                case TerminalReleaseDecoder.TEMPLATE_ID:        handleTerminalRelease(timestamp); break;
                 case QueryFeedPositionDecoder.TEMPLATE_ID:      handleQueryFeedPosition(); break;
                 case InitTradeHighWaterDecoder.TEMPLATE_ID:     handleInitHighWater(timestamp); break;
                 case RequestBalanceSnapshotDecoder.TEMPLATE_ID: handleRequestBalanceSnapshot(); break;
@@ -630,8 +633,7 @@ public final class CoreSbeDemuxer {
                 case SetMoneyJournalDecoder.TEMPLATE_ID:        handleSetMoneyJournal(timestamp); break;
                 case RegisterSessionDecoder.TEMPLATE_ID:     handleRegisterSession(authority, timestamp); break;
                 case OrderEntryGateDecoder.TEMPLATE_ID:      handleOrderEntryGate(timestamp); break;
-                // v7: raw ranges validated, then counted unserved (no mutation, no egress) below behaviour v3.
-                // Served under behaviour v3 (section 7.2 row 1); below v3 counted unserved.
+                // v7: raw ranges validated, then served (section 7.2 row 1)
                 case FeedHaltDecoder.TEMPLATE_ID:            handleFeedHalt(authority, timestamp); break;
                 case MeCommandReleaseDecoder.TEMPLATE_ID:    handleMeCommandRelease(timestamp); break;
                 case MeEngineConfigDecoder.TEMPLATE_ID:      handleMeEngineConfig(timestamp); break;
@@ -651,7 +653,7 @@ public final class CoreSbeDemuxer {
                     unhandled(templateId);
                     break;
             }
-            if (isFeedTemplate(templateId) && engine.behaviorV3()) {
+            if (isFeedTemplate(templateId)) {
                 noteLane(authority); // node-local, after the apply (the cursor it compares against has moved)
             }
         } catch (final RuntimeException | Error failure) {
@@ -855,28 +857,23 @@ public final class CoreSbeDemuxer {
     }
 
     /**
-     * 61. Under v1/v2 {@code journalSeq} is decoded and not used (the apply); under v3 it is the cursor key
-     * and a range failure is decode poison reported to the engine with the raw journalSeq, meEpoch and tradeId (5.4).
+     * 61. {@code journalSeq} is the cursor key and a range failure is decode poison reported to the engine with the raw
+     * journalSeq, meEpoch and tradeId (5.4).
      */
     private void handleMeJournalTrade(long timestamp) {
         meJournalTradeDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
         final int buy = meJournalTradeDecoder.takerIsBuyRaw();
-        final boolean v3 = engine.behaviorV3();
-        if (v3) {
-            frameJournalSeq = meJournalTradeDecoder.journalSeq();
-        }
-        if (!validBool(buy) || (v3 && !tradeRangesV3(meJournalTradeDecoder.tradeId(), meJournalTradeDecoder.price(),
+        frameJournalSeq = meJournalTradeDecoder.journalSeq();
+        if (!validBool(buy) || (!tradeRanges(meJournalTradeDecoder.tradeId(), meJournalTradeDecoder.price(),
                 meJournalTradeDecoder.quantity(), meJournalTradeDecoder.marketId(), meJournalTradeDecoder.takerOrderId(),
                 meJournalTradeDecoder.makerOrderId(), meJournalTradeDecoder.takerUserId(), meJournalTradeDecoder.makerUserId(),
                 meJournalTradeDecoder.takerOmsOrderId(), meJournalTradeDecoder.makerOmsOrderId()))) {
-            rejectDecode("MeJournalTrade takerIsBuy " + buy + " or a v3 range");
-            if (engine.behaviorV3()) {
-                applying = true;
-                engine.onFeedPoison(MeJournalTradeDecoder.TEMPLATE_ID,
-                        frame.getLong(HEADER + MeJournalTradeDecoder.journalSeqEncodingOffset(), ByteOrder.LITTLE_ENDIAN),
-                        frame.getLong(HEADER + MeJournalTradeDecoder.meEpochEncodingOffset(), ByteOrder.LITTLE_ENDIAN),
-                        frame.getLong(HEADER + MeJournalTradeDecoder.tradeIdEncodingOffset(), ByteOrder.LITTLE_ENDIAN), timestamp);
-            }
+            rejectDecode("MeJournalTrade takerIsBuy " + buy + " or a range");
+            applying = true;
+            engine.onFeedPoison(MeJournalTradeDecoder.TEMPLATE_ID,
+                    frame.getLong(HEADER + MeJournalTradeDecoder.journalSeqEncodingOffset(), ByteOrder.LITTLE_ENDIAN),
+                    frame.getLong(HEADER + MeJournalTradeDecoder.meEpochEncodingOffset(), ByteOrder.LITTLE_ENDIAN),
+                    frame.getLong(HEADER + MeJournalTradeDecoder.tradeIdEncodingOffset(), ByteOrder.LITTLE_ENDIAN), timestamp);
             return;
         }
         applying = true;
@@ -888,44 +885,13 @@ public final class CoreSbeDemuxer {
                 timestamp);
     }
 
-    private void handleMeJournalTradeBatch(long timestamp) {
-        if (engine.behaviorV3()) {
-            handleMeJournalTradeBatchV3(timestamp);
-            return;
-        }
-        meJournalTradeBatchDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
-        // Raw enum bytes are validated for the WHOLE group before the first entry is applied (K5: no partial batch).
-        // The frame's OWN dimensions (root block, group entry block) locate the bytes, exactly as the generated decoder
-        // will read them (fuzz finding: the generated constants misread a widened block).
-        final int groupOffset = HEADER + headerDecoder.blockLength();
-        final int blockLength = Short.toUnsignedInt(frame.getShort(groupOffset, ByteOrder.LITTLE_ENDIAN));
-        final int count = Short.toUnsignedInt(frame.getShort(groupOffset + 2, ByteOrder.LITTLE_ENDIAN));
-        final int groupStart = groupOffset + GROUP_HEADER;
-        for (int i = 0; i < count; i++) {
-            final int raw = frame.getByte(groupStart + i * blockLength + MeJournalTradeBatchDecoder.TradesDecoder.takerIsBuyEncodingOffset()) & 0xFF;
-            if (!validBool(raw)) {
-                rejectDecode("MeJournalTradeBatch takerIsBuy " + raw + " at " + i);
-                return;
-            }
-        }
-        meJournalTradeBatchDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
-        applying = true;
-        for (final MeJournalTradeBatchDecoder.TradesDecoder t : meJournalTradeBatchDecoder.trades()) {
-            // below v3 the engine's entry is exactly the order engine's apply, plus the per-entry ME cause of the journal
-            engine.onMeTradeEntry(MeJournalTradeBatchDecoder.TEMPLATE_ID, t.egressSeq(), t.journalSeq(), t.tradeId(),
-                    t.marketId(), t.takerOrderId(), t.takerUserId(), t.makerOrderId(), t.makerUserId(), t.price(), t.quantity(),
-                    t.takerIsBuyRaw() == BoolFlag.TRUE.value(), t.meTimestamp(), t.takerOmsOrderId(), t.makerOmsOrderId(),
-                    t.meEpoch(), timestamp);
-        }
-    }
-
     /**
-     * 62 under v3, entry by entry in group order, each through D1 with its own raw {@code takerIsBuy} check
+     * 62, entry by entry in group order, each through D1 with its own raw {@code takerIsBuy} check
      * right before it. DUPLICATE entries are passed over, APPLY entries applied and committed one by one; the first REFUSED
      * entry, or a poisoned one that latched (5.4 rows 1 and 2), stops the batch. A poison that is only counted (a corrupt
      * duplicate or gap entry) is passed over (review 2 NOTE-D). Partial application is exact under the dense cursor.
      */
-    private void handleMeJournalTradeBatchV3(long timestamp) {
+    private void handleMeJournalTradeBatch(long timestamp) {
         final int groupOffset = HEADER + headerDecoder.blockLength();
         final int blockLength = Short.toUnsignedInt(frame.getShort(groupOffset, ByteOrder.LITTLE_ENDIAN));
         final int groupStart = groupOffset + GROUP_HEADER;
@@ -940,9 +906,9 @@ public final class CoreSbeDemuxer {
             if (entrySeq > frameJournalSeq) {
                 frameJournalSeq = entrySeq;
             }
-            if (!validBool(raw) || !tradeRangesV3(t.tradeId(), t.price(), t.quantity(), t.marketId(), t.takerOrderId(),
+            if (!validBool(raw) || !tradeRanges(t.tradeId(), t.price(), t.quantity(), t.marketId(), t.takerOrderId(),
                     t.makerOrderId(), t.takerUserId(), t.makerUserId(), t.takerOmsOrderId(), t.makerOmsOrderId())) {
-                rejectDecode("MeJournalTradeBatch takerIsBuy " + raw + " or a v3 range at " + (i - 1));
+                rejectDecode("MeJournalTradeBatch takerIsBuy " + raw + " or a range at " + (i - 1));
                 if (engine.onFeedPoison(MeJournalTradeBatchDecoder.TEMPLATE_ID,
                         frame.getLong(at + MeJournalTradeBatchDecoder.TradesDecoder.journalSeqEncodingOffset(), ByteOrder.LITTLE_ENDIAN),
                         frame.getLong(at + MeJournalTradeBatchDecoder.TradesDecoder.meEpochEncodingOffset(), ByteOrder.LITTLE_ENDIAN),
@@ -962,28 +928,22 @@ public final class CoreSbeDemuxer {
 
     /**
      * 63. v7 {@code rejectReason} is the ME code verbatim ({@code 0 = NONE}); 255 is never written by the bridge and is
-     * decode poison. It and {@code journalSeq} are not passed to the engine below behaviour v3.
+     * decode poison.
      */
     private void handleMeJournalTerminal(long timestamp) {
         meJournalTerminalDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
         final int status = meJournalTerminalDecoder.statusRaw();
         final int meReject = meJournalTerminalDecoder.rejectReason();
-        final boolean v3 = engine.behaviorV3();
-        if (v3) {
-            frameJournalSeq = meJournalTerminalDecoder.journalSeq();
-        }
-        // v3: status 2..4 (5 EXPIRED never comes from the ME); v1/v2 keep 2..5. (PJ:74-76):
-        // leg, user, market and OMS ids > 0 under v3
-        if (status < 2 || status > (v3 ? 4 : 5) || meReject < 0 || meReject > 254
-                || (v3 && (meJournalTerminalDecoder.orderId() <= 0 || meJournalTerminalDecoder.userId() <= 0
-                        || meJournalTerminalDecoder.marketId() <= 0 || meJournalTerminalDecoder.omsOrderId() <= 0))) {
+        frameJournalSeq = meJournalTerminalDecoder.journalSeq();
+        // status 2..4 (5 EXPIRED never comes from the ME); (PJ:74-76): leg, user, market and OMS ids > 0
+        if (status < 2 || status > 4 || meReject < 0 || meReject > 254
+                || meJournalTerminalDecoder.orderId() <= 0 || meJournalTerminalDecoder.userId() <= 0
+                || meJournalTerminalDecoder.marketId() <= 0 || meJournalTerminalDecoder.omsOrderId() <= 0) {
             rejectDecode("MeJournalTerminal status " + status + " rejectReason " + meReject);
-            if (v3) {
-                applying = true;
-                engine.onFeedPoison(MeJournalTerminalDecoder.TEMPLATE_ID,
-                        frame.getLong(HEADER + MeJournalTerminalDecoder.journalSeqEncodingOffset(), ByteOrder.LITTLE_ENDIAN),
-                        frame.getLong(HEADER + MeJournalTerminalDecoder.meEpochEncodingOffset(), ByteOrder.LITTLE_ENDIAN), 0L, timestamp);
-            }
+            applying = true;
+            engine.onFeedPoison(MeJournalTerminalDecoder.TEMPLATE_ID,
+                    frame.getLong(HEADER + MeJournalTerminalDecoder.journalSeqEncodingOffset(), ByteOrder.LITTLE_ENDIAN),
+                    frame.getLong(HEADER + MeJournalTerminalDecoder.meEpochEncodingOffset(), ByteOrder.LITTLE_ENDIAN), 0L, timestamp);
             return;
         }
         applying = true;
@@ -993,7 +953,7 @@ public final class CoreSbeDemuxer {
     }
 
     /**
-     * 64. v1/v2 ranges: {@code commandKind 0..2}, {@code result 0..8}, {@code timeInForce 0..2}. Under v3 the
+     * 64. Base ranges {@code commandKind 0..2}, {@code result 0..8}, {@code timeInForce 0..2}, then the
      * superset of the projector's rules ({@code PJ:92-101} verbatim, plus core-only (a) {@code ledgerCapacity >= 1}), and
      * every field reaches the engine through the reusable view (zero allocation).
      */
@@ -1003,7 +963,6 @@ public final class CoreSbeDemuxer {
         final int result = meCommandOutcomeDecoder.result();
         final int tif = meCommandOutcomeDecoder.timeInForce();
         final int oldCancelled = meCommandOutcomeDecoder.oldCancelled();
-        final boolean v3 = engine.behaviorV3();
         final com.openexchange.core.application.engine.order.MeOutcomeView v = outcomeView.reset();
         v.egressSeq = meCommandOutcomeDecoder.egressSeq();
         v.journalSeq = meCommandOutcomeDecoder.journalSeq();
@@ -1032,18 +991,14 @@ public final class CoreSbeDemuxer {
         v.ledgerSize = meCommandOutcomeDecoder.ledgerSize();
         v.ledgerCapacity = meCommandOutcomeDecoder.ledgerCapacity();
         v.behaviorVersion = meCommandOutcomeDecoder.behaviorVersion();
-        if (v3) {
-            frameJournalSeq = v.journalSeq;
-        }
+        frameJournalSeq = v.journalSeq;
         final boolean base = kind >= 0 && kind <= 2 && result >= 0 && result <= 8 && tif >= 0 && tif <= 2;
-        // v3: (oldCancelled 0..1, result >= 2 carries 0) and the superset of the projector's rules
-        if (!base || (v3 && (oldCancelled > 1 || (result >= 2 && oldCancelled != 0) || !outcomeRangesV3(v, oldCancelled)))) {
+        // (oldCancelled 0..1, result >= 2 carries 0) and the superset of the projector's rules
+        if (!base || oldCancelled > 1 || (result >= 2 && oldCancelled != 0) || !outcomeRanges(v, oldCancelled)) {
             rejectDecode("MeCommandOutcome kind " + kind + " result " + result + " timeInForce " + tif + " oldCancelled "
-                    + oldCancelled + (v3 ? " or a v3 range" : ""));
-            if (v3) {
-                applying = true;
-                engine.onFeedPoison(MeCommandOutcomeDecoder.TEMPLATE_ID, v.journalSeq, v.meEpoch, 0L, timestamp);
-            }
+                    + oldCancelled + " or a range");
+            applying = true;
+            engine.onFeedPoison(MeCommandOutcomeDecoder.TEMPLATE_ID, v.journalSeq, v.meEpoch, 0L, timestamp);
             return;
         }
         applying = true;
@@ -1051,7 +1006,7 @@ public final class CoreSbeDemuxer {
     }
 
     /** {@code PJ:92-101} verbatim, then core-only (a). */
-    private static boolean outcomeRangesV3(final com.openexchange.core.application.engine.order.MeOutcomeView v,
+    private static boolean outcomeRanges(final com.openexchange.core.application.engine.order.MeOutcomeView v,
                                            final int oldCancelledRaw) {
         final int kind = v.commandKind;
         final int result = v.result;
@@ -1071,7 +1026,7 @@ public final class CoreSbeDemuxer {
     }
 
     /** For 61 and each 62 entry ({@code PJ:61-63}); takerIsBuy is checked by the caller. */
-    private static boolean tradeRangesV3(final long tradeId, final long price, final long quantity, final int marketId,
+    private static boolean tradeRanges(final long tradeId, final long price, final long quantity, final int marketId,
                                          final long takerLeg, final long makerLeg, final long takerUser, final long makerUser,
                                          final long takerOms, final long makerOms) {
         return tradeId > 0 && price > 0 && quantity > 0 && marketId > 0 && takerLeg > 0 && makerLeg > 0 && takerUser > 0
@@ -1184,7 +1139,7 @@ public final class CoreSbeDemuxer {
         c.correlationId = coreConfigDecoder.correlationId();
         c.configVersion = coreConfigDecoder.configVersion();
         c.behaviorVersion = coreConfigDecoder.behaviorVersion();
-        // v7: decoded only; excluded from the DUPLICATE equality and not recorded below behaviour v3.
+        // v7: the genesis identity; ADOPT records it and every later CoreConfig must carry the same one
         c.genesisId = coreConfigDecoder.genesisId();
         // v10: the wire ceiling; every accepted header is at least v10, so the field is always present
         c.maxWireVersion = coreConfigDecoder.maxWireVersion();
@@ -1252,86 +1207,6 @@ public final class CoreSbeDemuxer {
         releaseCommand.setAmount(releaseDecoder.amount());
         applying = true;
         engine.applyCommand(CoreEngine.CMD_RELEASE, releaseCommand, timestamp);
-    }
-
-    /**
-     * All settles route through the {@link SettlementProjector} so the journal cursor (consumePosition)
-     * advances atomically with the money mutation. Semantic validity (market, price, quantity, notional)
-     * is the engine's deterministic, loud refusal ({@code SettleRejected}); only wire validity is checked
-     * here. Direct ingress (tests/tools) carries journalPosition=0, which never advances the cursor.
-     */
-    private void handleSettle(long timestamp) {
-        settleDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
-        final int takerIsBuy = settleDecoder.takerIsBuyRaw();
-        if (!validBool(takerIsBuy)) {
-            rejectDecode("Settle takerIsBuy " + takerIsBuy);
-            return;
-        }
-        applying = true;
-        projector.onTrade(
-                settleDecoder.journalPosition(),
-                settleDecoder.tradeId(),
-                settleDecoder.marketId(),
-                settleDecoder.takerOrderId(),
-                settleDecoder.takerUserId(),
-                settleDecoder.makerOrderId(),
-                settleDecoder.makerUserId(),
-                settleDecoder.price(),
-                settleDecoder.quantity(),
-                takerIsBuy == BoolFlag.TRUE.value(),
-                timestamp);
-    }
-
-    /**
-     * A {@link SettleBatchDecoder SettleBatch}: the WHOLE group is wire-validated before the first entry
-     * is applied, so a poison byte in entry k never leaves entries 0..k-1 applied with the cursor
-     * advanced (atomic at the decode boundary). Entries then apply strictly in group order through the
-     * identical {@link SettlementProjector#onTrade} path as a single Settle. An entry the engine REFUSES
-     * (unknown market, bad amounts) stops the batch there: the entries behind it stay unapplied and the
-     * cursor stays below the refused position, so the feed resumes exactly at the refusal.
-     */
-    private void handleSettleBatch(long timestamp) {
-        settleBatchDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
-        final int groupOffset = HEADER + headerDecoder.blockLength();
-        final int entryBlock = Short.toUnsignedInt(frame.getShort(groupOffset, ByteOrder.LITTLE_ENDIAN));
-        final int count = Short.toUnsignedInt(frame.getShort(groupOffset + 2, ByteOrder.LITTLE_ENDIAN));
-        final int flagOffset = SettleBatchDecoder.SettlesDecoder.takerIsBuyEncodingOffset();
-        for (int i = 0; i < count; i++) {
-            final int flag = frame.getByte(groupOffset + GROUP_HEADER + i * entryBlock + flagOffset) & 0xFF;
-            if (!validBool(flag)) {
-                rejectDecode("SettleBatch entry " + i + " takerIsBuy " + flag);
-                return;
-            }
-        }
-        applying = true;
-        for (final SettleBatchDecoder.SettlesDecoder s : settleBatchDecoder.settles()) {
-            final boolean applied = projector.onTrade(
-                    s.journalPosition(),
-                    s.tradeId(),
-                    s.marketId(),
-                    s.takerOrderId(),
-                    s.takerUserId(),
-                    s.makerOrderId(),
-                    s.makerUserId(),
-                    s.price(),
-                    s.quantity(),
-                    s.takerIsBuyRaw() == BoolFlag.TRUE.value(),
-                    timestamp);
-            if (!applied) {
-                return; // refused loudly by the engine: stop here, the feed resumes at this position
-            }
-        }
-    }
-
-    /** Feed-forward terminal from the ME journal: release the order's full residual hold. */
-    private void handleTerminalRelease(long timestamp) {
-        terminalReleaseDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
-        applying = true;
-        projector.onTerminal(
-                terminalReleaseDecoder.journalPosition(),
-                terminalReleaseDecoder.orderId(),
-                terminalReleaseDecoder.userId(),
-                timestamp);
     }
 
     /** Read-only: the engine answers with a FeedPositionReport through the sink. */
@@ -1430,18 +1305,14 @@ public final class CoreSbeDemuxer {
         engine.applyOrderEntryGate(orderEntryGateDecoder.correlationId(), orderEntryGateDecoder.marketId(), state, reason, timestamp);
     }
 
-    // ---- v7: defined, bounds- and range-checked, not served ----
+    // ---- v7: the feed control templates ----
 
-    /** FeedHalt (66, BRIDGE): {@code reason 1..5}; NONE (0) is not a halt. Served under v3. */
+    /** FeedHalt (66, BRIDGE): {@code reason 1..5}; NONE (0) is not a halt. */
     private void handleFeedHalt(final SessionAuthority authority, final long timestamp) {
         feedHaltDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
         final int reason = feedHaltDecoder.reasonRaw();
         if (reason < 1 || reason > 5) {
             rejectDecode("FeedHalt reason " + reason);
-            return;
-        }
-        if (!engine.behaviorV3()) {
-            unhandled(FeedHaltDecoder.TEMPLATE_ID);
             return;
         }
         applying = true;
@@ -1452,20 +1323,17 @@ public final class CoreSbeDemuxer {
 
     /**
      * MeCommandRelease (67, BRIDGE): every entry's {@code scope 0..1} and {@code result 0..2}, located by the frame's own
-     * dimensions as for 62; under v3 also the ranges ({@code PJ:118-125} and core-only (c)), then the content goes to
+     * dimensions as for 62, and the ranges ({@code PJ:118-125} and core-only (c)), then the content goes to
      * the engine through the reusable view.
      */
     private void handleMeCommandRelease(final long timestamp) {
-        final boolean v3 = engine.behaviorV3();
         final int groupOffset = HEADER + headerDecoder.blockLength();
         final int entryBlock = Short.toUnsignedInt(frame.getShort(groupOffset, ByteOrder.LITTLE_ENDIAN));
         final int count = Short.toUnsignedInt(frame.getShort(groupOffset + 2, ByteOrder.LITTLE_ENDIAN));
         final int groupStart = groupOffset + GROUP_HEADER;
         final long journalSeq = frame.getLong(HEADER + MeCommandReleaseDecoder.journalSeqEncodingOffset(), ByteOrder.LITTLE_ENDIAN);
         final long meEpoch = frame.getLong(HEADER + MeCommandReleaseDecoder.meEpochEncodingOffset(), ByteOrder.LITTLE_ENDIAN);
-        if (v3) {
-            frameJournalSeq = journalSeq;
-        }
+        frameJournalSeq = journalSeq;
         final com.openexchange.core.application.engine.order.MeReleaseView v = releaseView.reset();
         v.egressSeq = frame.getLong(HEADER + MeCommandReleaseDecoder.egressSeqEncodingOffset(), ByteOrder.LITTLE_ENDIAN);
         v.journalSeq = journalSeq;
@@ -1474,7 +1342,7 @@ public final class CoreSbeDemuxer {
         v.ledgerSize = frame.getInt(HEADER + MeCommandReleaseDecoder.ledgerSizeEncodingOffset(), ByteOrder.LITTLE_ENDIAN);
         v.ledgerCapacity = frame.getInt(HEADER + MeCommandReleaseDecoder.ledgerCapacityEncodingOffset(), ByteOrder.LITTLE_ENDIAN);
         v.tombstoneRanges = frame.getInt(HEADER + MeCommandReleaseDecoder.tombstoneRangesEncodingOffset(), ByteOrder.LITTLE_ENDIAN);
-        boolean poison = v3 && (v.releaseSeq < 0 || v.ledgerSize < 0 || v.ledgerCapacity < 1 || v.tombstoneRanges < 0);
+        boolean poison = (v.releaseSeq < 0 || v.ledgerSize < 0 || v.ledgerCapacity < 1 || v.tombstoneRanges < 0);
         for (int i = 0; i < count; i++) {
             final int at = groupStart + i * entryBlock;
             final int scope = frame.getByte(at + MeCommandReleaseDecoder.ReleasesDecoder.scopeEncodingOffset()) & 0xFF;
@@ -1485,51 +1353,38 @@ public final class CoreSbeDemuxer {
                     ByteOrder.LITTLE_ENDIAN);
             final int removed = frame.getInt(at + MeCommandReleaseDecoder.ReleasesDecoder.removedEncodingOffset(),
                     ByteOrder.LITTLE_ENDIAN);
-            if (scope > 1 || result > 2 || (v3 && (removed < 0 || high < 1 || floor < 0 || (result == 2 && scope != 1)))) {
+            if (scope > 1 || result > 2 || removed < 0 || high < 1 || floor < 0 || (result == 2 && scope != 1)) {
                 poison = true;
             }
-            if (!poison && v3) {
+            if (!poison) {
                 v.add(high, floor, scope, result, removed);
             }
             if (poison) {
-                rejectDecode("MeCommandRelease entry " + i + ": scope " + scope + " result " + result + " or a v3 range");
+                rejectDecode("MeCommandRelease entry " + i + ": scope " + scope + " result " + result + " or a range");
                 break;
             }
         }
         if (poison) {
             if (count == 0) {
-                rejectDecode("MeCommandRelease root: a v3 range");
+                rejectDecode("MeCommandRelease root: a range");
             }
-            if (v3) {
-                applying = true;
-                engine.onFeedPoison(MeCommandReleaseDecoder.TEMPLATE_ID, journalSeq, meEpoch, 0L, timestamp);
-            }
-            return;
-        }
-        if (!v3) {
-            unhandled(MeCommandReleaseDecoder.TEMPLATE_ID);
+            applying = true;
+            engine.onFeedPoison(MeCommandReleaseDecoder.TEMPLATE_ID, journalSeq, meEpoch, 0L, timestamp);
             return;
         }
         applying = true;
         engine.onMeRelease(v, timestamp); // The content is served
     }
 
-    /** MeEngineConfig (68, BRIDGE): {@code decision 0..3}. Served under v3. */
+    /** MeEngineConfig (68, BRIDGE): {@code decision 0..3}. */
     private void handleMeEngineConfig(final long timestamp) {
         meEngineConfigDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
         final int decision = meEngineConfigDecoder.decisionRaw();
-        final boolean v3 = engine.behaviorV3();
         if (decision > 3) {
             rejectDecode("MeEngineConfig decision " + decision);
-            if (v3) {
-                applying = true;
-                engine.onFeedPoison(MeEngineConfigDecoder.TEMPLATE_ID, meEngineConfigDecoder.journalSeq(),
-                        meEngineConfigDecoder.meEpoch(), 0L, timestamp);
-            }
-            return;
-        }
-        if (!v3) {
-            unhandled(MeEngineConfigDecoder.TEMPLATE_ID);
+            applying = true;
+            engine.onFeedPoison(MeEngineConfigDecoder.TEMPLATE_ID, meEngineConfigDecoder.journalSeq(),
+                    meEngineConfigDecoder.meEpoch(), 0L, timestamp);
             return;
         }
         frameJournalSeq = meEngineConfigDecoder.journalSeq();
@@ -1540,7 +1395,7 @@ public final class CoreSbeDemuxer {
                 hooks::onSessionRejected);
     }
 
-    /** FeedLatchClear (76, ADMIN): {@code haltReason 1..5}. Served under v3. */
+    /** FeedLatchClear (76, ADMIN): {@code haltReason 1..5}. */
     private void handleFeedLatchClear(final long timestamp) {
         feedLatchClearDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
         final int reason = feedLatchClearDecoder.haltReasonRaw();
@@ -1548,13 +1403,38 @@ public final class CoreSbeDemuxer {
             rejectDecode("FeedLatchClear haltReason " + reason);
             return;
         }
-        if (!engine.behaviorV3()) {
-            unhandled(FeedLatchClearDecoder.TEMPLATE_ID);
-            return;
-        }
         applying = true;
         engine.applyFeedLatchClear(feedLatchClearDecoder.correlationId(), com.openexchange.core.domain.FeedHaltReason.fromCode(reason),
                 feedLatchClearDecoder.journalSeq(), timestamp);
+    }
+
+    /**
+     * The templates served before the genesis CoreConfig is recorded: the CoreConfig itself, RegisterSession,
+     * Subscribe (consumed before dispatch), the read-only queries and SetMoneyJournal. Nothing else runs without a
+     * recorded behaviour.
+     */
+    static boolean servedBeforeConfig(final int templateId) {
+        return templateId == CoreConfigDecoder.TEMPLATE_ID || templateId == RegisterSessionDecoder.TEMPLATE_ID
+                || templateId == SubscribeDecoder.TEMPLATE_ID || templateId == SetMoneyJournalDecoder.TEMPLATE_ID
+                || isQuery(templateId);
+    }
+
+    /**
+     * Step 5b: a command that needs a recorded CoreConfig arrived before one. A feed frame is counted and dropped
+     * (no reply: the source resends from its cursor once the feed binds); every other command gets the ORIGIN
+     * {@code OrderReject{GATE_CLOSED}} with detail 0 naming the template. Nothing is applied.
+     */
+    private void refuseUnconfigured(final int templateId) {
+        final long n = ++unconfiguredRefusedCount;
+        if (shouldLogReject(n)) {
+            System.err.println("INGRESS REFUSED (no CoreConfig recorded): templateId=" + templateId
+                    + "; unconfiguredRefusals=" + n);
+        }
+        if (isFeedTemplate(templateId) || templateId == FeedHaltDecoder.TEMPLATE_ID) {
+            return;
+        }
+        engine.rejectUnauthorised(templateId, correlationIdOf(templateId), userIdOf(templateId),
+                CoreRejectReason.GATE_CLOSED, 0L);
     }
 
     /** The frame's correlationId when its template starts with one, else 0. Frame already bounds-checked. */
@@ -1696,4 +1576,7 @@ public final class CoreSbeDemuxer {
 
     /** Frames whose templateId is in the schema but not served by this build (later slices). */
     public long unhandledTemplateCount() { return unhandledTemplateCount; }
+
+    /** Money and order commands refused because no CoreConfig is recorded yet (step 5b). */
+    public long unconfiguredRefusedCount() { return unconfiguredRefusedCount; }
 }

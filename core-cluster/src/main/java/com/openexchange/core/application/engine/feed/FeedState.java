@@ -4,12 +4,12 @@ package com.openexchange.core.application.engine.feed;
 import com.openexchange.core.domain.FeedHaltReason;
 
 /**
- * The core's replicated view of the ME feed under
- * behaviour v3. {@code lastAppliedJournalSeq} is THE cursor of the new path: no entry applies unless its journalSeq is
+ * The core's replicated view of the ME feed. {@code lastAppliedJournalSeq} is THE cursor of the new path: no entry applies unless its journalSeq is
  * exactly the next one, so a lost entry can never be applied over (the G29 class). One latch slot records a non-GAP
  * halt; a GAP lives in the per-lane halt table (8 records + one overflow record) with the holder set
  * that decides when the BRIDGE_HALT gate bit clears. Every field above the counters is replicated and snapshotted
- * (section 10, 92 bytes, and section 12 for the table, both written iff v3); under v1/v2 every field stays 0.
+ * (section 10, 92 bytes, and section 12 for the table, both written once a CoreConfig is recorded); before it every
+ * field stays 0.
  *
  * <p>The counters are node-local diagnostics (not replicated, not snapshotted), like {@code OrderEngine}'s.</p>
  */
@@ -550,7 +550,7 @@ public final class FeedState {
         return null;
     }
 
-    /** Below behaviour 3 the table, the overflow and the holder set are empty. */
+    /** True when the table, the overflow and the holder set are empty (always so before a CoreConfig is recorded). */
     public boolean haltTableEmpty() {
         return haltCount == 0 && !haltOverflow && holders == 0;
     }

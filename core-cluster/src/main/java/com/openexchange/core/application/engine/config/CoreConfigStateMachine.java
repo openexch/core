@@ -20,8 +20,16 @@ import java.util.Comparator;
  */
 public final class CoreConfigStateMachine {
 
-    /** Behaviour versions this jar can run (contract section 4c). */
-    public static final int[] SUPPORTED_BEHAVIOR_VERSIONS = {1, 2, 3, 4}; // Behaviour 4: the create requestId lookup runs first
+    /**
+     * Behaviour versions this jar can run (contract section 4c). Only 4: behaviours 1 to 3 were deleted with the clean
+     * genesis of v1.0.0, so no log recorded under them is ever replayed by this build. A later rule change starts at 5.
+     */
+    public static final int[] SUPPORTED_BEHAVIOR_VERSIONS = {4};
+    /**
+     * The one behaviour a genesis may record (the ADOPT row). A cluster starts at it and nowhere else; until a CoreConfig
+     * is recorded the engine runs no behaviour at all and the demuxer refuses every money and order command.
+     */
+    public static final long GENESIS_BEHAVIOR_VERSION = 4L;
     /** The highest money-schema version this jar decodes; a recorded ceiling above it stops this node. */
     public static final int SUPPORTED_MAX_WIRE_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
     /** The lowest wire ceiling a config may record: the first money-schema version that carries the ceiling. */
@@ -50,9 +58,14 @@ public final class CoreConfigStateMachine {
         return recorded;
     }
 
-    /** 1 when nothing is recorded. */
+    /** The recorded behaviour, 0 when nothing is recorded (no behaviour runs then: see {@link #configured}). */
     public long behaviorVersion() {
-        return recorded == null ? 1L : recorded.behaviorVersion;
+        return recorded == null ? 0L : recorded.behaviorVersion;
+    }
+
+    /** True once a CoreConfig is recorded; before that every money and order command is refused. */
+    public boolean configured() {
+        return recorded != null;
     }
 
     /** The recorded market row, or null (no config, or an unknown market). */
@@ -83,29 +96,17 @@ public final class CoreConfigStateMachine {
         return recorded == null ? 0L : recorded.maxWireVersion;
     }
 
-    /**
-     * The decision for {@code c}, without mutating anything.
-     * {@code globalOpen} and {@code feedVirgin} are replicated inputs the engine passes in (review 2 NOTE-E: this method
-     * never reaches into the engine); they matter only to row 7, the switch to behaviour 3.
-     */
-    public Decision decide(final CoreConfigCommand c, final boolean globalOpen, final boolean feedVirgin) {
-        return decide(c, globalOpen, feedVirgin, false);
-    }
-
-    /**
-     * {@link #decide(CoreConfigCommand, boolean, boolean)} with the input: {@code foreignCoreHold} (some
-     * account holds a hold with {@code orderId >= 1} that is not a live core order's own) refuses row 7, the switch to 3.
-     */
-    public Decision decide(final CoreConfigCommand c, final boolean globalOpen, final boolean feedVirgin,
-                           final boolean foreignCoreHold) {
+    /** The decision for {@code c}, without mutating anything. */
+    public Decision decide(final CoreConfigCommand c) {
         if (invalidReason(c) != null) {
             return Decision.INVALID;
         }
         if (recorded == null) {
             // Amendment A7: the nonce becomes the shadow identity (H10, alias g<genesisId>) and the replica's
             // genesis, so ADOPT records only [1, 2^63 - 1]; 0 or a negative draw is refused here,
-            // before anything is recorded, instead of producing a cluster that can never shadow
-            return c.behaviorVersion == 1 && c.genesisId > 0 ? Decision.ADOPT : Decision.INVALID;
+            // before anything is recorded, instead of producing a cluster that can never shadow. A genesis records
+            // behaviour 4 directly; any other behaviour at ADOPT is refused.
+            return c.behaviorVersion == GENESIS_BEHAVIOR_VERSION && c.genesisId > 0 ? Decision.ADOPT : Decision.INVALID;
         }
         // row 2b: a genesisId other than the recorded one is a re-genesis attempt
         if (c.genesisId != recorded.genesisId) {
@@ -129,16 +130,9 @@ public final class CoreConfigStateMachine {
         if (c.behaviorVersion == recorded.behaviorVersion) {
             return Decision.ACCEPT;
         }
-        // row 7: the switch to 3 needs a recorded genesisId, a feed-virgin core and GLOBAL SUSPENDED (no order can be admitted
-        // between the switch and the bind)
-        if (c.behaviorVersion == 3 && recorded.behaviorVersion == 2
-                && (recorded.genesisId == 0 || !feedVirgin || globalOpen || foreignCoreHold)) {
-            return Decision.INVALID;
-        }
-        // The switch from 3 to 4 has no precondition: behaviour 4 moves one lookup in the create path and touches no
-        // hold, no feed rule and no gate bit, so it may be taken with the gate open and orders live; every rule that
-        // holds from 3 on holds under 4. A genesis reaches 4 by the same ladder as any other version (ADOPT at 1, then
-        // one SWITCH per step, the step to 3 under its own preconditions above): no config is ADOPTED at 4 directly.
+        // The mechanism stays for a later rule change: one step up is a SWITCH, decided alike by every jar (a jar that
+        // does not run the new behaviour stops on the cross-check, exit 78, instead of deciding differently). A step
+        // down or a jump is refused.
         return c.behaviorVersion == recorded.behaviorVersion + 1 ? Decision.SWITCH : Decision.INVALID;
     }
 

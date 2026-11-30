@@ -122,7 +122,7 @@
             <validValue name="INVALID">15</validValue>
             <validValue name="EXPIRED">16</validValue>
             <validValue name="NOT_OPEN">17</validValue>
-            <validValue name="GATE_CLOSED">18</validValue>
+            <validValue name="GATE_CLOSED" description="the order-entry gate is SUSPENDED; also the refusal (detail 0) of every money and order command that arrives before the genesis CoreConfig is recorded">18</validValue>
             <validValue name="UNKNOWN_MARKET">19</validValue>
             <validValue name="UNAUTHORIZED_CLASS">20</validValue>
             <validValue name="MISSING_REQUEST_ID">21</validValue>
