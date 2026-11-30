@@ -38,7 +38,6 @@ public class ShadowRestore100kClusterTest {
     private static final int USERS = ORDERS / OrderLoad.ORDERS_PER_USER;
     private static final int TAIL_DEPOSITS = 50_000;
     private static final int SAMPLE_EVERY = 10_000;
-    private static final int IMAGE_CAPACITY = 256 << 20;
 
     @Before
     public void nightlyOnly() {
@@ -148,7 +147,7 @@ public class ShadowRestore100kClusterTest {
     }
 
     private static void produce(final ShadowClusterRig rig, final Member m, final RecordedLog log, final long p) {
-        final Written w = rig.producer(m).capacity(IMAGE_CAPACITY).produce(new Who(ProducerKind.FOLLOWER, (int)(p % 10_000) + 700),
+        final Written w = rig.producer(m).produce(new Who(ProducerKind.FOLLOWER, (int)(p % 10_000) + 700),
                 log, p);
         assertTrue(w.toString(), w.ok());
         System.out.println("[11.2-100k] shadow " + w);

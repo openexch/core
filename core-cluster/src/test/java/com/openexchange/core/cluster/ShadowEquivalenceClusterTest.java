@@ -319,6 +319,21 @@ public class ShadowEquivalenceClusterTest {
             r.rig.await(() -> r.metric("shadow_retrieved_sets") == flags0, 60_000,
                     () -> "shadow_retrieved_sets " + r.metric("shadow_retrieved_sets") + " != " + flags0);
 
+            // (3) was the last reader of the older member images: keep each member's newest only (control (e) below
+            // reads the map in that shape). At 100k open orders an image is about 50 MB, and the splice in (6) holds one
+            // per checkpoint on top: with every member image kept the 2 GB test heap runs out.
+            final Map<ReplicaRig.MemberPosition, byte[]> lastOnly = new HashMap<>();
+            final Map<Integer, Long> newest = new HashMap<>();
+            for (final ReplicaRig.MemberPosition k : r.imageAt.keySet()) {
+                newest.merge(k.memberId(), k.logPosition(), Math::max);
+            }
+            for (final Map.Entry<Integer, Long> e : newest.entrySet()) {
+                lastOnly.put(new ReplicaRig.MemberPosition(e.getKey(), e.getValue()),
+                        r.imageAt.get(new ReplicaRig.MemberPosition(e.getKey(), e.getValue())));
+            }
+            r.imageAt.clear();
+            r.imageAt.putAll(lastOnly);
+
             // (4) the recorded log carries the story
             final Member stable = stable(r, killed);
             final RecordedLog log = r.rig.captureCommitted(stable);
@@ -330,14 +345,16 @@ public class ShadowEquivalenceClusterTest {
             assertTrue("the replica fenced: " + r.replica.follower().fenced(), r.replica.follower().fenced() == null);
             assertSupplierNotLeader(r.replica.events());
 
-            // (6) the splice runner on the recorded log with the production applier
-            final LogSpliceRunner.Report splice = LogSpliceRunner.run(() -> new CoreLogApplier(() -> {
-                throw new AssertionError("the recorded log must not trip the CoreConfig stop");
-            }), log, LogSpliceRunner.Cuts.actions(), e -> List.of(),
+            // (6) the splice runner on the recorded log with the production applier. Off the poll thread: at 100k
+            // open orders it runs longer than the session timeout, and the controls below still offer on the clients
+            final LogSpliceRunner.Report splice = r.rig.offPollThread("splice", 1_800_000, () -> LogSpliceRunner.run(
+                    () -> new CoreLogApplier(() -> {
+                        throw new AssertionError("the recorded log must not trip the CoreConfig stop");
+                    }), log, LogSpliceRunner.Cuts.actions(), e -> List.of(),
                     com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT.appVersion(),
                     com.openexchange.cluster.MemberCompat.validator(
                             com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT,
-                            (own, other) -> { throw new AssertionError(own + " refused " + other); }));
+                            (own, other) -> { throw new AssertionError(own + " refused " + other); })));
             if (splice.comparisons() < splice.cuts()) {
                 throw new AssertionError("vacuous: " + splice.comparisons() + " comparisons for " + splice.cuts()
                         + " cuts");
@@ -355,17 +372,6 @@ public class ShadowEquivalenceClusterTest {
             // ------------------------------------------------------------------------------------ controls
             // (e) the image map keyed by member only keeps the last image: the first P has none
             final long firstP = alignedAt.get(0);
-            final Map<ReplicaRig.MemberPosition, byte[]> lastOnly = new HashMap<>();
-            final Map<Integer, Long> newest = new HashMap<>();
-            for (final ReplicaRig.MemberPosition k : r.imageAt.keySet()) {
-                newest.merge(k.memberId(), k.logPosition(), Math::max);
-            }
-            for (final Map.Entry<Integer, Long> e : newest.entrySet()) {
-                lastOnly.put(new ReplicaRig.MemberPosition(e.getKey(), e.getValue()),
-                        r.imageAt.get(new ReplicaRig.MemberPosition(e.getKey(), e.getValue())));
-            }
-            r.imageAt.clear();
-            r.imageAt.putAll(lastOnly);
             RestoreDrillDryRun.nc("IMAGE_MAP_KEYED_BY_MEMBER", "no member image captured at " + firstP + " for member",
                     () -> r.memberImage(stable.id, firstP));
 

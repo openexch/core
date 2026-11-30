@@ -572,6 +572,34 @@ final class ShadowClusterRig implements AutoCloseable {
         await(() -> System.currentTimeMillis() >= until, ms + 1_000, "pump");
     }
 
+    /**
+     * Runs {@code work} (offline work that touches no client: a splice, a replay) on its own thread while this
+     * thread keeps polling every client. Run inline, work longer than the members' session timeout starves the
+     * clients' keep-alives and the members close every session: the next offer on any of them is never accepted.
+     */
+    <T> T offPollThread(final String what, final long timeoutMs, final java.util.concurrent.Callable<T> work) {
+        final java.util.concurrent.FutureTask<T> task = new java.util.concurrent.FutureTask<>(work);
+        final Thread t = new Thread(task, "rig-" + what);
+        t.setDaemon(true);
+        t.start();
+        await(task::isDone, timeoutMs, () -> what + " did not finish within " + timeoutMs + " ms");
+        try {
+            return task.get();
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(what + " interrupted", e);
+        } catch (final java.util.concurrent.ExecutionException e) {
+            final Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            if (cause instanceof Error err) {
+                throw err;
+            }
+            throw new IllegalStateException(what + " failed", cause);
+        }
+    }
+
     /** Each live member's role, for failure texts. */
     String roles() {
         final StringBuilder sb = new StringBuilder();

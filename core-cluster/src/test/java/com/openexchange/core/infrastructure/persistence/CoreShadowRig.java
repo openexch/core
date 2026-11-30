@@ -223,10 +223,16 @@ final class CoreShadowRig {
         }
     }
 
-    /** Serializes the arm's state behind the header slot. */
-    static ShadowImageBuffer image(final Arm arm, final int capacity) {
-        final ShadowImageBuffer image = new ShadowImageBuffer(new UnsafeBuffer(ByteBuffer.allocateDirect(capacity)));
-        image.setPayloadLength(arm.container.serialize(image.payloadView()));
+    /**
+     * Serializes the arm's state behind the header slot. The image is written into the arm's growable buffer first,
+     * so the shadow buffer is sized from the state (a fixed size failed the 100k-account leg at 4 MiB).
+     */
+    static ShadowImageBuffer image(final Arm arm) {
+        final int n = arm.container.serialize(arm.buffer);
+        final ShadowImageBuffer image = new ShadowImageBuffer(
+                new UnsafeBuffer(ByteBuffer.allocateDirect(ShadowHeader.LENGTH + Math.max(1, n))));
+        image.payloadView().putBytes(0, arm.buffer, 0, n);
+        image.setPayloadLength(n);
         return image;
     }
 
