@@ -11,6 +11,7 @@ import com.openexchange.core.infrastructure.journal.CoreJournalProfiles;
 import com.openexchange.core.infrastructure.journal.MoneyJournal;
 import com.openexchange.core.infrastructure.journal.MoneyJournalWriterAgent;
 import com.openexchange.core.infrastructure.journal.OrderJournalSettings;
+import com.openexchange.core.infrastructure.journal.OrderJournalTail;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import io.aeron.archive.client.AeronArchive;
 import org.agrona.CloseHelper;
@@ -41,10 +42,42 @@ import java.util.function.Supplier;
 final class RetentionStory implements AutoCloseable {
 
     static final int SEG = 64 * 1024;
-    static final int ORDER_FRAME = 256;
+    /** The order journal's term ({@code CORE_ORDER_JOURNAL_TERM_LENGTH} of every story). */
+    static final int ORDER_TERM = 64 * 1024;
+    /** One order journal record's aligned frame, the format constant of the codec. */
+    static final int ORDER_FRAME = OrderJournalTail.MAX_FRAME_LENGTH;
+    /**
+     * Whole records in one order journal term. The frame does not divide the term, so a record never straddles a
+     * term: the record that does not fit starts the next term and the archive records a padding frame before it.
+     */
+    static final int ORDER_RECORDS_PER_TERM = ORDER_TERM / ORDER_FRAME;
     static final long GENESIS = ShadowClusterRig.GENESIS;
     /** The money journal's term is a constant of the engine, and a recording's segment is never below its term. */
     static final int MONEY_SEG = 4 * 1024 * 1024;
+
+    /** The position at which order journal record {@code journalSeq} (from 1) starts in a recording from position 0. */
+    static long orderStart(final long journalSeq) {
+        final long index = journalSeq - 1;
+        return index / ORDER_RECORDS_PER_TERM * ORDER_TERM + index % ORDER_RECORDS_PER_TERM * ORDER_FRAME;
+    }
+
+    /** The end position of a recording from position 0 that holds order journal records 1..{@code head}. */
+    static long orderEnd(final long head) {
+        return head == 0 ? 0 : orderStart(head) + ORDER_FRAME;
+    }
+
+    /** The journalSeq of the first record at {@code position}, a term base of an order journal recording. */
+    static long orderSeqAt(final long position) {
+        if (position % ORDER_TERM != 0) {
+            throw new IllegalArgumentException("not a term base of the order journal: " + position);
+        }
+        return position / ORDER_TERM * ORDER_RECORDS_PER_TERM + 1;
+    }
+
+    /** The greatest {@code segment} base whose first record is at most {@code journalSeq}, as a position. */
+    static long orderBaseAtOrBelow(final long journalSeq, final int segment) {
+        return orderStart(journalSeq) & -(long) segment;
+    }
 
     /** One recording as a member's archive lists it. */
     record Rec(long id, long start, long end, boolean active) {
@@ -109,7 +142,7 @@ final class RetentionStory implements AutoCloseable {
         System.setErr(new PrintStream(new Capture(originalErr), true));
         rig = new ShadowClusterRig(port, name, 3, "64k", SEG);
         wiring = new OrderJournalReplicationClusterTest.Wiring(rig, OrderJournalSettings.with(
-                Map.of(OrderJournalSettings.Key.CORE_ORDER_JOURNAL_TERM_LENGTH, "64k")));
+                Map.of(OrderJournalSettings.Key.CORE_ORDER_JOURNAL_TERM_LENGTH, ORDER_TERM / 1024 + "k")));
         for (final ShadowClusterRig.Member m : rig.members) {
             final MoneyJournal[] ring = {null};
             final java.util.function.Consumer<com.openexchange.core.infrastructure.persistence.CoreClusteredService>

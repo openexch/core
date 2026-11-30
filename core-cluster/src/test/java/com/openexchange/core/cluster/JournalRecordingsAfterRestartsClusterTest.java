@@ -7,7 +7,7 @@ import org.junit.Test;
 
 import java.util.List;
 
-import static com.openexchange.core.cluster.RetentionStory.ORDER_FRAME;
+import static com.openexchange.core.cluster.RetentionStory.orderEnd;
 import static com.openexchange.core.cluster.RetentionStory.order;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -54,7 +54,7 @@ public class JournalRecordingsAfterRestartsClusterTest {
                 // the old recording went or is going; the new one is cut again after the recovery
                 s.pump(List.of(reader), List.of(pusher), 1_000, () -> s.recordingsWithBytes(f, order()) <= 2
                         && s.recordings(f, order()).stream().anyMatch(r -> r.active() && r.start() > 0
-                                && r.end() == head * ORDER_FRAME)
+                                && r.end() == orderEnd(head))
                         && s.status(f, order()).report != null && s.status(f, order()).report.tailSeq == head
                         && s.status(f, order()).report.recordings == 1, 120_000,
                         () -> "restart " + n + ": the start position of member " + f.id + " does not advance after"

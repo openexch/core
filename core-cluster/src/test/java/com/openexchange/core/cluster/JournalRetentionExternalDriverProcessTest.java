@@ -52,7 +52,6 @@ import static org.junit.Assert.assertTrue;
 public class JournalRetentionExternalDriverProcessTest {
 
     private static final int SEG = 128 * 1024;
-    private static final int FRAME = 256;
     private static final long GENESIS = ShadowClusterRig.GENESIS;
     private static final String TOOL = "com.openexchange.cluster.journal.JournalReaderTool";
     private static final int USERS = 400;
@@ -87,7 +86,7 @@ public class JournalRetentionExternalDriverProcessTest {
         // the log's receiver window is at least 64k and at most half its term, and a segment is never below the
         // log term: 128k segments, the smallest the boot accepts
         env.put("ARCHIVE_SEGMENT_LENGTH", "128k");
-        env.put("CORE_ORDER_JOURNAL_TERM_LENGTH", "64k");
+        env.put("CORE_ORDER_JOURNAL_TERM_LENGTH", RetentionStory.ORDER_TERM / 1024 + "k");
         env.put("TRANSPORT_LOG_TERM_LENGTH", "128k");
         env.put("TRANSPORT_LOG_RCV_WINDOW", "64k");
         env.put("TRANSPORT_LOG_SO_RCVBUF", "64k");
@@ -386,13 +385,13 @@ public class JournalRetentionExternalDriverProcessTest {
         place(gw, 1, 1_600);
         long head = 1_600;
         final long h0 = head;
-        await(() -> active(node) != null && active(node)[2] == h0 * FRAME, 60_000,
+        await(() -> active(node) != null && active(node)[2] == RetentionStory.orderEnd(h0), 60_000,
                 () -> "the member records " + h0 + ": " + describe(node));
         assertEquals("held at the reader's cursor 0", 0, active(node)[1]);
 
         // 1. the start position rises behind the reader
         setReader(node, head);
-        await(() -> active(node)[1] == expectedStart(h0 * FRAME), 60_000,
+        await(() -> active(node)[1] == expectedStart(RetentionStory.orderEnd(h0)), 60_000,
                 () -> "the order journal start position never rose on the external driver: " + describe(node));
         final long firstStart = active(node)[1];
         assertTrue(firstStart > 0);
