@@ -26,6 +26,12 @@ final class MemberLevels {
             .generation();
 
     final Map<Integer, Integer> level = new ConcurrentHashMap<>();
+    /**
+     * The member every member boots appointed as the only one that may nominate itself in an election (Aeron
+     * {@code appointedLeaderId}), -1 = none. Read at each boot: a member already running keeps the appointment it booted
+     * with.
+     */
+    volatile int appointedLeader = -1;
     /** Every refusal, as {@code member <id>: <own> refused <other>}. */
     final List<String> refusals = new CopyOnWriteArrayList<>();
     private final ShadowClusterRig rig;
@@ -34,8 +40,13 @@ final class MemberLevels {
         this.rig = rig;
         for (final ShadowClusterRig.Member m : rig.members) {
             level.put(m.id, initialLevel);
-            m.afterConfig = mm -> mm.cfg.memberCompat(MemberCompat.of(GENERATION, level.get(mm.id)),
-                    (own, other) -> refusals.add("member " + mm.id + ": " + own + " refused " + other));
+            m.afterConfig = mm -> {
+                mm.cfg.memberCompat(MemberCompat.of(GENERATION, level.get(mm.id)),
+                        (own, other) -> refusals.add("member " + mm.id + ": " + own + " refused " + other));
+                if (appointedLeader >= 0) {
+                    mm.cfg.consensusModuleContext().appointedLeaderId(appointedLeader);
+                }
+            };
         }
     }
 

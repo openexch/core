@@ -985,7 +985,9 @@ public final class OrderEngine {
         }
         long orderId = c.orderId;
         if (orderId == 0) {
-            orderId = orders.activeByClientId(c.userId, c.origClientOrderIdHigh, c.origClientOrderIdLow);
+            // only an order's accepted id names it: the id an open replace reserves is no cancel handle until the
+            // replace resolves (UNKNOWN_ORDER, as an id no order has)
+            orderId = orders.acceptedByClientId(c.userId, c.origClientOrderIdHigh, c.origClientOrderIdLow);
         }
         final CoreOrder o = orderId == 0 ? null : orders.get(orderId);
         if (o == null) {
@@ -2450,6 +2452,9 @@ public final class OrderEngine {
                 breach[0] = "order " + o.orderId + " carries an amend reference outside a replace window";
             } else if (o.hasPendingClientOrderId() && !o.has(CoreOrder.F_REPLACE_PENDING)) {
                 breach[0] = "order " + o.orderId + " carries a pending clientOrderId outside a replace window";
+            } else if (o.hasPendingClientOrderId() && o.pendingClientOrderIdHigh == o.clientOrderIdHigh
+                    && o.pendingClientOrderIdLow == o.clientOrderIdLow) {
+                breach[0] = "order " + o.orderId + " has a pending clientOrderId equal to its own";
             } else if (v3 && o.has(CoreOrder.F_REPLACE_PENDING) && (o.pendingLegQty < 1 || o.pendingExpectedOldRemaining < 1
                     || o.pendingExpectedOldRemaining != o.quantity - o.pendingQuantity + o.pendingLegQty)) {
                 breach[0] = "order " + o.orderId + " has an amend reference that breaks 3.7 (leg " + o.pendingLegQty + ", eor "
@@ -2644,8 +2649,15 @@ public final class OrderEngine {
             rejectAmend(sink, c, amendShape, c.newPrice, now, false);
             return;
         }
-        // v11 newClientOrderId: 0/0, or the order's own id, keeps it; a new one must be free among the user's ACTIVE
-        // orders (as at create, reserved ids of open replace windows included); detail = the order that holds it
+        // v11 newClientOrderId: 0/0 is the one "keep" value. A half equal to the SBE int64 null value is no id and no
+        // keep: INVALID, never reserved (detail = the null value)
+        if (c.newClientOrderIdHigh == AmendOrderCommand.CLIENT_ORDER_ID_NULL
+                || c.newClientOrderIdLow == AmendOrderCommand.CLIENT_ORDER_ID_NULL) {
+            rejectAmend(sink, c, CoreRejectReason.INVALID, AmendOrderCommand.CLIENT_ORDER_ID_NULL, now, false);
+            return;
+        }
+        // Naming the order's own id changes nothing (no reservation, as 0/0); a new one must be free among the user's
+        // ACTIVE orders (as at create, reserved ids of open replace windows included); detail = the order that holds it
         final boolean newClientId = (c.newClientOrderIdHigh != 0 || c.newClientOrderIdLow != 0)
                 && (c.newClientOrderIdHigh != o.clientOrderIdHigh || c.newClientOrderIdLow != o.clientOrderIdLow);
         if (newClientId) {

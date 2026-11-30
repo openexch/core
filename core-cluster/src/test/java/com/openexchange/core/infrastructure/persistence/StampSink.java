@@ -133,10 +133,26 @@ final class StampSink implements CoreEventSink {
         recording.onOrderAck(c, rh, rl, o, u, m, st, dup, ha, hm, at, seq);
     }
 
+    /** The engine's ack (money schema 11 quantities): recorded with them. */
+    @Override
+    public void onOrderAck(long c, long rh, long rl, long o, long u, int m, OrderStatus st, boolean dup, int ha, long hm,
+                           long at, long seq, long filled, long remaining, long cumQuote) {
+        call();
+        recording.onOrderAck(c, rh, rl, o, u, m, st, dup, ha, hm, at, seq, filled, remaining, cumQuote);
+    }
+
     public void onOrderEvent(long seq, long lp, CoreOrderView o, EventKind k, CoreRejectReason r, long lpx, long lq, long t,
                              long hr, long up) {
         stamp(lp);
         recording.onOrderEvent(seq, lp, o, k, r, lpx, lq, t, hr, up);
+    }
+
+    /** The engine's event (ME reason and money schema 11 liquidity): recorded with them. */
+    @Override
+    public void onOrderEvent(long seq, long lp, CoreOrderView o, EventKind k, CoreRejectReason r, long lpx, long lq, long t,
+                             long hr, long up, int meReason, int liquidity) {
+        stamp(lp);
+        recording.onOrderEvent(seq, lp, o, k, r, lpx, lq, t, hr, up, meReason, liquidity);
     }
 
     public void onMeDispatch(long ds, long ih, long il, DispatchKind k, long u, long o, long old, int m, int ot, int sd,

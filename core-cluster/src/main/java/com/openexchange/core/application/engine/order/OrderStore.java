@@ -122,6 +122,19 @@ public final class OrderStore {
         return id == null ? 0L : id;
     }
 
+    /**
+     * The live order whose ACCEPTED clientOrderId is (userId, high, low), or 0. Unlike {@link #activeByClientId} an id
+     * an open replace has only reserved does not name its order here (cancel by origClientOrderId).
+     */
+    public long acceptedByClientId(final long userId, final long high, final long low) {
+        final Long id = byClientId.get(new ClientKey(userId, high, low));
+        if (id == null) {
+            return 0L;
+        }
+        final CoreOrder o = byId.get(id);
+        return o != null && o.clientOrderIdHigh == high && o.clientOrderIdLow == low ? id : 0L;
+    }
+
     /** Visit live orders in ascending orderId (canonical). Not reentrant. */
     public void forEachByOrderId(final Consumer<CoreOrder> visitor) {
         int n = 0;

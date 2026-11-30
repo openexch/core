@@ -145,7 +145,7 @@ public class MoneySchemaV11ValuesTest {
     /**
      * Three fills of one BUY (a partial whose quote truncates, a partial, then the full fill): every FILL event carries
      * the running sum of the per-fill terms, exactly, on the wire and on the record; the full fill's event carries the
-     * total; the seller's credited quote equals the sell order's cumQuoteQty (it is what the ledger moved). The
+     * total; the seller's credited quote equals the sell order's cumQuoteQty (no OVERFILL here, so the sum of the terms is what the ledger moved). The
      * resting BUY is MAKER and the SELL that hits it TAKER, on every fill.
      */
     @Test
@@ -489,6 +489,166 @@ public class MoneySchemaV11ValuesTest {
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int length = BalanceSnapshotCodec.serialize(engine, buf, 0);
         return Arrays.copyOf(buf.byteArray(), length);
+    }
+
+    // ------------------------------------------------------------------------------------------ the replace rules
+
+    /** Cancel by origClientOrderId inside the window: the accepted id names the order, the reserved one does not. */
+    private static CancelOrderCommand cancelByCid(final long cidLow, final long requestLow) {
+        final CancelOrderCommand c = new CancelOrderCommand();
+        c.reset();
+        c.correlationId = 600 + requestLow;
+        c.userId = 1;
+        c.orderId = 0;
+        c.origClientOrderIdHigh = CID_HI;
+        c.origClientOrderIdLow = cidLow;
+        c.requestIdHigh = 0xCC;
+        c.requestIdLow = requestLow;
+        return c;
+    }
+
+    /**
+     * The reserved new id is no cancel handle while the window is open (UNKNOWN_ORDER, detail 0, nothing changes); once
+     * the replace resolves it names the order, and the old id no longer does.
+     */
+    @Test
+    public void theReservedIdIsNoCancelHandleUntilTheReplaceResolves() {
+        final AmendSupport s = replaceBase();
+        s.amend(amendWithId(s, 99 * ONE, 2));
+        final byte[] before = image(s.r.engine);
+        s.r.markNow();
+        s.r.orders.applyCancel(cancelByCid(2, 1), s.r.now);
+        assertEquals(CoreRejectReason.UNKNOWN_ORDER, s.r.reject().reason());
+        assertEquals(0L, s.r.reject().detail());
+        assertEquals("no cancel pending", 0, s.order(1).stateFlags & CoreOrder.F_CANCEL_PENDING);
+        assertEquals("the reservation stands", 1L, s.r.orders.orders().activeByClientId(1, CID_HI, 2));
+        assertTrue("the refused cancel changes no state", Arrays.equals(before, image(s.r.engine)));
+
+        s.outcome(1, 1, 1, KIND_AMEND, APPLIED, NEW_LEG, LEG);
+        s.r.markNow();
+        s.r.orders.applyCancel(cancelByCid(1, 2), s.r.now);
+        assertEquals("the old id no longer names it", CoreRejectReason.UNKNOWN_ORDER, s.r.reject().reason());
+        s.r.markNow();
+        s.r.orders.applyCancel(cancelByCid(2, 3), s.r.now);
+        assertEquals("the resolved id names the order", 1L, s.r.first(CoreEngineEvent.OrderAck.class).orderId());
+        assertTrue(s.order(1).has(CoreOrder.F_CANCEL_PENDING));
+    }
+
+    /** The same inside the window, then the replace aborts: the refused id still names nothing, the kept id the order. */
+    @Test
+    public void theReservedIdIsNoCancelHandleAndAnAbortKeepsItThatWay() {
+        final AmendSupport s = replaceBase();
+        s.amend(amendWithId(s, 99 * ONE, 2));
+        s.r.markNow();
+        s.r.orders.applyCancel(cancelByCid(2, 1), s.r.now);
+        assertEquals(CoreRejectReason.UNKNOWN_ORDER, s.r.reject().reason());
+        s.outcome(1, 1, 1, KIND_AMEND, ME_REJECTED, 0L, LEG);
+        s.r.markNow();
+        s.r.orders.applyCancel(cancelByCid(2, 2), s.r.now);
+        assertEquals("the refused id names nothing", CoreRejectReason.UNKNOWN_ORDER, s.r.reject().reason());
+        s.r.markNow();
+        s.r.orders.applyCancel(cancelByCid(1, 3), s.r.now);
+        assertEquals("the kept id names the order", 1L, s.r.first(CoreEngineEvent.OrderAck.class).orderId());
+    }
+
+    /** Inside the window the accepted id still names the order: the cancel is accepted. */
+    @Test
+    public void theAcceptedIdNamesTheOrderInsideTheWindow() {
+        final AmendSupport s = replaceBase();
+        s.amend(amendWithId(s, 99 * ONE, 2));
+        s.r.markNow();
+        s.r.orders.applyCancel(cancelByCid(1, 1), s.r.now);
+        assertEquals(1L, s.r.first(CoreEngineEvent.OrderAck.class).orderId());
+        assertEquals(0L, s.r.count(CoreEngineEvent.OrderReject.class));
+    }
+
+    /** The SBE int64 null value in either half is no id: INVALID, nothing reserved, no window. */
+    @Test
+    public void aNullHalfOfTheNewClientOrderIdIsAnInvalidAmend() {
+        assertEquals("the command's null is the generated decoder's",
+                com.openexchange.core.infrastructure.generated.AmendOrderDecoder.newClientOrderIdHighNullValue(),
+                AmendOrderCommand.CLIENT_ORDER_ID_NULL);
+        assertEquals(com.openexchange.core.infrastructure.generated.AmendOrderDecoder.newClientOrderIdLowNullValue(),
+                AmendOrderCommand.CLIENT_ORDER_ID_NULL);
+        final long[][] ids = {{Long.MIN_VALUE, 5}, {CID_HI, Long.MIN_VALUE}, {Long.MIN_VALUE, Long.MIN_VALUE},
+            {Long.MIN_VALUE, 0}, {0, Long.MIN_VALUE}};
+        for (final long[] id : ids) {
+            final AmendSupport s = replaceBase();
+            final byte[] before = image(s.r.engine);
+            final AmendOrderCommand c = s.amendCmd(1, 1, 99 * ONE, 0L);
+            c.newClientOrderIdHigh = id[0];
+            c.newClientOrderIdLow = id[1];
+            s.r.markNow();
+            s.amend(c);
+            final String w = id[0] + "/" + id[1];
+            assertEquals(w, CoreRejectReason.INVALID, s.rejectOnly(w));
+            assertEquals(w, AmendOrderCommand.CLIENT_ORDER_ID_NULL, s.r.reject().detail());
+            assertEquals(w + ": no window", 0, s.order(1).stateFlags & CoreOrder.F_REPLACE_PENDING);
+            assertEquals(w + ": nothing reserved", 0L, s.order(1).pendingClientOrderIdHigh | s.order(1).pendingClientOrderIdLow);
+            assertEquals(w + ": nothing reserved", 0L, s.r.orders.orders().activeByClientId(1, id[0], id[1]));
+            assertTrue(w + ": no state change (not remembered)", Arrays.equals(before, image(s.r.engine)));
+        }
+    }
+
+    /** A restored window whose pending id equals the order's own is refused (live admission never writes one). */
+    @Test
+    public void aRestoredPendingIdEqualToTheOwnIdIsRefused() {
+        final AmendSupport s = replaceBase();
+        s.amend(amendWithId(s, 99 * ONE, 2));
+        s.order(1).pendingClientOrderIdLow = 1; // the order's own id
+        final byte[] image = image(s.r.engine);
+        final CoreEngine restored = new CoreEngine();
+        try {
+            BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, restored);
+            restored.verifyRestoredInvariants();
+        } catch (final IllegalStateException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("has a pending clientOrderId equal to its own"));
+            return;
+        }
+        org.junit.Assert.fail("a pending clientOrderId equal to the own id was restored");
+    }
+
+    // ------------------------------------------------------------------------------------------ acks with a live record
+
+    /**
+     * The production OrderAck frames of an accepted amend, a duplicate amend and a duplicate create while the record
+     * is live carry its quantities after the apply.
+     */
+    @Test
+    public void theAmendAckAndTheDuplicateAcksCarryTheLiveQuantities() {
+        final AmendSupport s = replaceBase();
+        s.sellSide();
+        meTrade(s.r, 1, 2, AmendSupport.SELL_LEG, 2, 1, LEG, 1, AmendSupport.PRICE, ONE / 4, false);
+        final Frames frames = wire(s.r);
+        final long filled = ONE / 4;
+        final long remaining = 2 * ONE - ONE / 4;
+        final long cum = term(AmendSupport.PRICE, ONE / 4);
+
+        int from = frames.mark();
+        final AmendOrderCommand amend = amendWithId(s, 99 * ONE, 2);
+        s.amend(amend);
+        OrderAckDecoder ack = frames.acks(from).get(0);
+        assertEquals("the amend ack", com.openexchange.core.infrastructure.generated.BoolFlag.FALSE, ack.duplicate());
+        assertEquals(List.of(filled, remaining, cum), List.of(ack.filledQty(), ack.remainingQty(), ack.cumQuoteQty()));
+
+        from = frames.mark();
+        s.amend(amend); // the same requestId and payload
+        ack = frames.acks(from).get(0);
+        assertEquals("a duplicate amend", com.openexchange.core.infrastructure.generated.BoolFlag.TRUE, ack.duplicate());
+        assertEquals(List.of(filled, remaining, cum), List.of(ack.filledQty(), ack.remainingQty(), ack.cumQuoteQty()));
+
+        // the create of order 1 replayed under its requestId (CreateOrder's own fixture command, the same payload)
+        final CreateOrderCommand create = s.r.limit(1, 1, 0, AmendSupport.PRICE, 2 * ONE);
+        create.clientOrderIdHigh = CID_HI;
+        create.clientOrderIdLow = 1;
+        create.requestIdLow = 1;   // replaceBase's create took the rig's first requestId
+        create.correlationId = 7_001;
+        from = frames.mark();
+        s.r.create(create);
+        ack = frames.acks(from).get(0);
+        assertEquals("a duplicate create", com.openexchange.core.infrastructure.generated.BoolFlag.TRUE, ack.duplicate());
+        assertEquals(1L, ack.orderId());
+        assertEquals(List.of(filled, remaining, cum), List.of(ack.filledQty(), ack.remainingQty(), ack.cumQuoteQty()));
     }
 
     // ------------------------------------------------------------------------------------------ OrderSnapshotBatch

@@ -226,6 +226,32 @@ public class CoreWireRangeGateTest {
         assertEquals("reserved for the order", id, r.engine.orders().orders().activeByClientId(1L, 0x77L, 0x78L));
     }
 
+    /**
+     * A v11 AmendOrder whose newClientOrderId halves are the int64 null value (what an encoder that never set them
+     * writes) is an INVALID amend: nothing is reserved and no window opens.
+     */
+    @Test
+    public void v11AmendWithANullNewClientOrderIdIsInvalid() {
+        final com.openexchange.core.application.engine.feed.V3Rig r = restingBuy();
+        final long id = 1L;
+        final byte[] frame = new byte[HEADER + com.openexchange.core.infrastructure.generated.AmendOrderDecoder.BLOCK_LENGTH];
+        new com.openexchange.core.infrastructure.generated.AmendOrderEncoder()
+                .wrapAndApplyHeader(new UnsafeBuffer(frame), 0,
+                        new com.openexchange.core.infrastructure.generated.MessageHeaderEncoder())
+                .correlationId(52_003L).userId(1L).orderId(id).requestIdHigh(0xABCDL).requestIdLow(902L).newPrice(0L)
+                .newQuantity(2 * ONE)
+                .newClientOrderIdHigh(com.openexchange.core.infrastructure.generated.AmendOrderEncoder.newClientOrderIdHighNullValue())
+                .newClientOrderIdLow(com.openexchange.core.infrastructure.generated.AmendOrderEncoder.newClientOrderIdLowNullValue());
+        r.mark();
+        dispatch(r, frame);
+        final com.openexchange.core.determinism.CoreEngineEvent.OrderReject rej =
+                r.first(com.openexchange.core.determinism.CoreEngineEvent.OrderReject.class);
+        assertEquals(com.openexchange.core.domain.CoreRejectReason.INVALID, rej.reason());
+        assertEquals("no window", com.openexchange.core.domain.OrderStatus.NEW.code(), r.order(id).status);
+        assertEquals("nothing reserved", 0L, r.order(id).pendingClientOrderIdHigh | r.order(id).pendingClientOrderIdLow);
+        assertEquals(0L, r.engine.orders().orders().activeByClientId(1L, Long.MIN_VALUE, Long.MIN_VALUE));
+    }
+
     /** One rule for every version: a block below the root of the header's version is a bounds reject. */
     @Test
     public void aBlockBelowTheRootOfItsVersionIsRefused() {

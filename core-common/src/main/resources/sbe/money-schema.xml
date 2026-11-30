@@ -414,7 +414,7 @@
         <field name="orderId"                id="3" type="int64"/>
         <field name="requestIdHigh"          id="4" type="int64"/>
         <field name="requestIdLow"           id="5" type="int64"/>
-        <field name="origClientOrderIdHigh"  id="6" type="int64"/>
+        <field name="origClientOrderIdHigh"  id="6" type="int64" description="used when orderId = 0: only an order's accepted clientOrderId names it; an id an open replace has only reserved (AmendOrder newClientOrderId) is UNKNOWN_ORDER until the replace resolves"/>
         <field name="origClientOrderIdLow"   id="7" type="int64"/>
     </sbe:message>
 
@@ -426,7 +426,7 @@
         <field name="requestIdLow"   id="5" type="int64"/>
         <field name="newPrice"       id="6" type="int64"/>
         <field name="newQuantity"    id="7" type="int64"/>
-        <field name="newClientOrderIdHigh" id="8" type="int64" sinceVersion="11" description="v11: the clientOrderId the order takes when the replace succeeds; 0/0 = keep"/>
+        <field name="newClientOrderIdHigh" id="8" type="int64" sinceVersion="11" description="v11: the clientOrderId the order takes when the replace succeeds. 0/0 = keep, and so does the order's own id. Either half equal to the int64 null value (-2^63) is REJECTED INVALID, never reserved. A new id held by another active order (its accepted id or one an open replace reserved) is REJECTED DUPLICATE_CLIENT_ORDER_ID, detail = that orderId. While the window is open the new id is reserved for the order: a create naming it is a duplicate, but it is no cancel handle (CancelOrder by origClientOrderId resolves only accepted ids) until the replace resolves; an abort frees it."/>
         <field name="newClientOrderIdLow"  id="9" type="int64" sinceVersion="11"/>
     </sbe:message>
 
@@ -841,7 +841,7 @@
         <field name="holdAmount"    id="10" type="int64"/>
         <field name="acceptedAtMs"  id="11" type="int64"/>
         <field name="eventSeq"      id="12" type="int64"/>
-        <!-- v11: the live record's cumulative quantities after the apply; 0 when the record is gone. Absent below v11: unknown, never a quantity. -->
+        <!-- v11: the live record's cumulative quantities after the apply (cumQuoteQty as OrderEvent.cumQuoteQty); 0 when the record is gone. Absent below v11: unknown, never a quantity. -->
         <field name="filledQty"     id="13" type="int64" sinceVersion="11"/>
         <field name="remainingQty"  id="14" type="int64" sinceVersion="11"/>
         <field name="cumQuoteQty"   id="15" type="int64" sinceVersion="11"/>
@@ -893,8 +893,8 @@
         <field name="meReason"          id="28" type="uint8" sinceVersion="7"/>
         <!-- v11: liquidity first so the three int64 fields after it are 8-byte aligned. -->
         <field name="liquidity"         id="29" type="Liquidity" sinceVersion="11" description="TAKER or MAKER on a fill with tradeId above 0, NONE on every other event"/>
-        <field name="cumQuoteQty"       id="30" type="int64" sinceVersion="11" description="the quote amount the ledger moved for this order's fills, each fill truncated to 10^-8; Long.MAX_VALUE = saturated (CUM_QUOTE_OVERFLOW): unknown"/>
-        <field name="replaceClientOrderIdHigh" id="31" type="int64" sinceVersion="11" description="the clientOrderId on the other side of a replace; 0/0 when none"/>
+        <field name="cumQuoteQty"       id="30" type="int64" sinceVersion="11" description="the sum of price x filled quantity over this order's fills, each term truncated to 10^-8 as the ledger computes it; not the quote the ledger moved (on an OVERFILL fault the ledger moves more). Long.MAX_VALUE = saturated (CUM_QUOTE_OVERFLOW): unknown"/>
+        <field name="replaceClientOrderIdHigh" id="31" type="int64" sinceVersion="11" description="the clientOrderId on the other side of a replace that names a new one (AmendOrder newClientOrderId), 0/0 when none. From the amend's DISPATCHED event until the window closes, every event (fills on the old leg included) carries the new id. REPLACED with reason NONE (resolved): clientOrderId is the new id and this the old one. REPLACED with any other reason (aborted): clientOrderId is the kept id and this the refused one. A terminal event of an order that ends inside the window carries the abandoned new id. An order without a clientOrderId (0/0) that adopts one: DISPATCHED carries the new id here, the resolving REPLACED carries clientOrderId = the new id and 0/0 here, the aborting REPLACED clientOrderId 0/0 and the refused id here. Every other event: 0/0."/>
         <field name="replaceClientOrderIdLow"  id="32" type="int64" sinceVersion="11"/>
     </sbe:message>
 
@@ -930,8 +930,8 @@
             <field name="meReason"          id="28" type="uint8" sinceVersion="7"/>
             <!-- v11: liquidity first so the three int64 fields after it are 8-byte aligned. -->
             <field name="liquidity"         id="29" type="Liquidity" sinceVersion="11" description="TAKER or MAKER on a fill with tradeId above 0, NONE on every other event"/>
-            <field name="cumQuoteQty"       id="30" type="int64" sinceVersion="11" description="the quote amount the ledger moved for this order's fills, each fill truncated to 10^-8; Long.MAX_VALUE = saturated (CUM_QUOTE_OVERFLOW): unknown"/>
-            <field name="replaceClientOrderIdHigh" id="31" type="int64" sinceVersion="11" description="the clientOrderId on the other side of a replace; 0/0 when none"/>
+            <field name="cumQuoteQty"       id="30" type="int64" sinceVersion="11" description="the sum of price x filled quantity over this order's fills, each term truncated to 10^-8 as the ledger computes it; not the quote the ledger moved (on an OVERFILL fault the ledger moves more). Long.MAX_VALUE = saturated (CUM_QUOTE_OVERFLOW): unknown"/>
+            <field name="replaceClientOrderIdHigh" id="31" type="int64" sinceVersion="11" description="the clientOrderId on the other side of a replace that names a new one (AmendOrder newClientOrderId), 0/0 when none. From the amend's DISPATCHED event until the window closes, every event (fills on the old leg included) carries the new id. REPLACED with reason NONE (resolved): clientOrderId is the new id and this the old one. REPLACED with any other reason (aborted): clientOrderId is the kept id and this the refused one. A terminal event of an order that ends inside the window carries the abandoned new id. An order without a clientOrderId (0/0) that adopts one: DISPATCHED carries the new id here, the resolving REPLACED carries clientOrderId = the new id and 0/0 here, the aborting REPLACED clientOrderId 0/0 and the refused id here. Every other event: 0/0."/>
             <field name="replaceClientOrderIdLow"  id="32" type="int64" sinceVersion="11"/>
         </group>
     </sbe:message>
@@ -1110,8 +1110,8 @@
             <field name="meReason"          id="28" type="uint8"/>
             <!-- v11: liquidity first so the three int64 fields after it are 8-byte aligned. -->
             <field name="liquidity"         id="29" type="Liquidity" sinceVersion="11" description="TAKER or MAKER on a fill with tradeId above 0, NONE on every other event"/>
-            <field name="cumQuoteQty"       id="30" type="int64" sinceVersion="11" description="the quote amount the ledger moved for this order's fills, each fill truncated to 10^-8; Long.MAX_VALUE = saturated (CUM_QUOTE_OVERFLOW): unknown"/>
-            <field name="replaceClientOrderIdHigh" id="31" type="int64" sinceVersion="11" description="the clientOrderId on the other side of a replace; 0/0 when none"/>
+            <field name="cumQuoteQty"       id="30" type="int64" sinceVersion="11" description="the sum of price x filled quantity over this order's fills, each term truncated to 10^-8 as the ledger computes it; not the quote the ledger moved (on an OVERFILL fault the ledger moves more). Long.MAX_VALUE = saturated (CUM_QUOTE_OVERFLOW): unknown"/>
+            <field name="replaceClientOrderIdHigh" id="31" type="int64" sinceVersion="11" description="the clientOrderId on the other side of a replace that names a new one (AmendOrder newClientOrderId), 0/0 when none. From the amend's DISPATCHED event until the window closes, every event (fills on the old leg included) carries the new id. REPLACED with reason NONE (resolved): clientOrderId is the new id and this the old one. REPLACED with any other reason (aborted): clientOrderId is the kept id and this the refused one. A terminal event of an order that ends inside the window carries the abandoned new id. An order without a clientOrderId (0/0) that adopts one: DISPATCHED carries the new id here, the resolving REPLACED carries clientOrderId = the new id and 0/0 here, the aborting REPLACED clientOrderId 0/0 and the refused id here. Every other event: 0/0."/>
             <field name="replaceClientOrderIdLow"  id="32" type="int64" sinceVersion="11"/>
         </group>
     </sbe:message>

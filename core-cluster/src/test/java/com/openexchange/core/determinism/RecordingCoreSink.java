@@ -167,7 +167,15 @@ public final class RecordingCoreSink implements CoreEventSink {
     @Override
     public void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId, int marketId,
                            OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtMs, long eventSeq) {
-        events.add(new CoreEngineEvent.OrderAck(correlationId, orderId, userId, marketId, status, duplicate, holdAssetId, holdAmount, eventSeq));
+        throw new UnsupportedOperationException("the engine acks with the money schema 11 quantities");
+    }
+
+    @Override
+    public void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId, int marketId,
+                           OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtMs, long eventSeq,
+                           long filledQty, long remainingQty, long cumQuoteQty) {
+        events.add(new CoreEngineEvent.OrderAck(correlationId, orderId, userId, marketId, status, duplicate, holdAssetId, holdAmount,
+                eventSeq, filledQty, remainingQty, cumQuoteQty));
     }
 
     @Override
@@ -244,7 +252,7 @@ public final class RecordingCoreSink implements CoreEventSink {
             final CoreOrderView o = page[i];
             events.add(new CoreEngineEvent.OrderSnapshotEntry(correlationId, o.orderId(), o.userId(), o.marketId(),
                     OrderStatus.fromCode(o.statusCode()), o.price(), o.quantity(), o.filledQty(), o.remainingQty(), o.holdAssetId(),
-                    o.holdAmount(), o.meOrderId(), o.sliceSeq()));
+                    o.holdAmount(), o.meOrderId(), o.sliceSeq(), o.cumQuoteQty()));
         }
     }
 

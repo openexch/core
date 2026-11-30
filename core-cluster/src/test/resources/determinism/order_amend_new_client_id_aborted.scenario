@@ -1,0 +1,17 @@
+# Money schema 11: a replace that names a new clientOrderId and aborts. BUY 100 x 2 (cid 21) is amended to 110 with
+# cid 22; cancel by cid 22 is UNKNOWN_ORDER while the window is open. The ME rejects the amend: the REPLACED event
+# (reason ME_REJECTED) carries cid 21 and replaceClientOrderId 0/22, and cid 22 is free again: a new order (2)
+# takes it, and cancel by cid 22 then names order 2. Order 1 keeps cid 21: cancel by cid 21 names it.
+CLOCK 1700000000000
+GATE market=0 open=1
+DEPOSIT u=1 asset=0 amt=500.0
+CREATE u=1 market=1 side=0 type=0 px=100.0 qty=2.0 rid=1 cid=21
+MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101
+AMEND u=1 order=1 px=110.0 rid=2 corr=1 cid=22
+CANCEL u=1 cid=22 rid=3 corr=2
+MEOUTCOME order=1 kind=2 attempt=1 result=1 reason=7 old=101
+CREATE u=1 market=1 side=0 type=0 px=90.0 qty=1.0 rid=4 cid=22 corr=3
+CANCEL u=1 cid=22 rid=5 corr=4
+ORDERSNAP u=1 corr=5
+CANCEL u=1 cid=21 rid=6 corr=6
+METERMINAL order=1 leg=101 status=3

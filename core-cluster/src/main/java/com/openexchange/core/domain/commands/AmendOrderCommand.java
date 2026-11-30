@@ -10,6 +10,12 @@ public final class AmendOrderCommand {
     public long requestIdLow;
     public long newPrice;
     public long newQuantity;
+    /**
+     * The SBE int64 null value of either half of {@code newClientOrderId}: never an id. An amend carrying it in either half
+     * is refused INVALID ({@code MoneySchemaV11ValuesTest} pins it to the generated decoder's null value).
+     */
+    public static final long CLIENT_ORDER_ID_NULL = Long.MIN_VALUE;
+
     /** v11: the clientOrderId the order takes when the replace succeeds; 0/0 keeps it (a frame below v11 reads 0/0). */
     public long newClientOrderIdHigh;
     public long newClientOrderIdLow;

@@ -50,7 +50,7 @@ import java.util.Map;
  *   BREAKER market= trip=1|0 ; MARKETTICK market= bid= ask= ver= [last= lastTradeId=]
  *   CREATE u= market= side= type= [px=] qty= [budget=] [tif=] [exp=] [cid=] [rid=] [stop=] [delta=] [display=] ; CANCEL u= [order=|cid=] [rid=]
  *   METRADE id= market= taker= maker= px= qty= takerBuy= [takerLeg= makerLeg= takerUser= makerUser= seq=] ; METERMINAL order= leg= status=
- *   MEOUTCOME order= kind= attempt= result= [leg= reason= old=] ; AMEND u= order= [px=] [qty=] [rid=] ; QUARANTINE order=
+ *   MEOUTCOME order= kind= attempt= result= [leg= reason= old=] ; AMEND u= order= [px=] [qty=] [rid=] [cid=] [cidHi=] ; QUARANTINE order=
  *   ORDERSNAP u= [from=] ; PENDINGDISPATCH [from=] [max=]
  *   ORDEREVENTS [from=] [max=] [corr=] ; USERBALANCES u= [corr=] ; CONFIGREPORT [corr=]
  *   LIMITS ver= ttlMs= cap= ring= [corr=]   the limits record (ADMIN); V3GENESIS [behavior=4] one more CoreConfig step
@@ -320,6 +320,9 @@ public final class CoreScenarioRunner {
                 c.newPrice = kv.containsKey("px") ? reqAmount(kv, "px") : 0L;
                 c.newQuantity = kv.containsKey("qty") ? reqAmount(kv, "qty") : 0L;
                 c.requestIdLow = kv.containsKey("rid") ? reqLong(kv, "rid") : 0L;
+                // money schema 11: the new clientOrderId (low half; cidHi= the high half), 0/0 keeps it
+                c.newClientOrderIdLow = kv.containsKey("cid") ? reqLong(kv, "cid") : 0L;
+                c.newClientOrderIdHigh = kv.containsKey("cidHi") ? reqLong(kv, "cidHi") : 0L;
                 engine.orders().applyAmend(c, clock.now());
                 break;
             }

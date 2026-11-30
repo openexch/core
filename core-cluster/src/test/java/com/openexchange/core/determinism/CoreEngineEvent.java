@@ -197,12 +197,16 @@ public sealed interface CoreEngineEvent
         }
     }
 
+    /** The money schema 11 quantities always render, appended: {@code filledQty= remainingQty= cumQuoteQty=}. */
     record OrderAck(long correlationId, long orderId, long userId, int marketId, OrderStatus status, boolean duplicate,
-                    int holdAssetId, long holdAmount, long eventSeq) implements CoreEngineEvent {
+                    int holdAssetId, long holdAmount, long eventSeq, long filledQty, long remainingQty, long cumQuoteQty)
+            implements CoreEngineEvent {
         @Override
         public String render() {
-            return String.format("ORDERACK corr=%d order=%d u=%d market=%d status=%s dup=%s holdAsset=%d hold=%d seq=%d",
-                    correlationId, orderId, userId, marketId, status.name(), duplicate ? "1" : "0", holdAssetId, holdAmount, eventSeq);
+            return String.format("ORDERACK corr=%d order=%d u=%d market=%d status=%s dup=%s holdAsset=%d hold=%d seq=%d"
+                            + " filledQty=%d remainingQty=%d cumQuoteQty=%d",
+                    correlationId, orderId, userId, marketId, status.name(), duplicate ? "1" : "0", holdAssetId, holdAmount, eventSeq,
+                    filledQty, remainingQty, cumQuoteQty);
         }
     }
 
@@ -308,14 +312,17 @@ public sealed interface CoreEngineEvent
         }
     }
 
+    /** {@code corr=} is the OrderSnapshotBatch correlationId; the money schema 11 {@code cumQuoteQty=} renders when not 0. */
     record OrderSnapshotEntry(long correlationId, long orderId, long userId, int marketId, OrderStatus status, long price, long quantity,
-                              long filledQty, long remainingQty, int holdAssetId, long holdAmount, long meOrderId, int sliceSeq)
+                              long filledQty, long remainingQty, int holdAssetId, long holdAmount, long meOrderId, int sliceSeq,
+                              long cumQuoteQty)
             implements CoreEngineEvent {
         @Override
         public String render() {
             return String.format("ORDERSNAP corr=%d order=%d u=%d market=%d status=%s px=%d qty=%d filled=%d remaining=%d holdAsset=%d hold=%d leg=%d attempt=%d",
                     correlationId, orderId, userId, marketId, status == null ? "?" : status.name(), price, quantity, filledQty, remainingQty,
-                    holdAssetId, holdAmount, meOrderId, sliceSeq);
+                    holdAssetId, holdAmount, meOrderId, sliceSeq)
+                    + (cumQuoteQty == 0 ? "" : " cumQuoteQty=" + cumQuoteQty);
         }
     }
 

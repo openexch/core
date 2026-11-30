@@ -48,8 +48,12 @@ public class RecordedBehaviourReplayTest {
         }
     }
 
+    /**
+     * The recorded digests are of money schema 10 output, so the replay is compared with the fields money schema 11
+     * appended removed ({@link CorpusWidthOnlyTest#withoutAppendedFields}): any other byte still has to match.
+     */
     private static void assertRecorded(final String name, final String output) {
-        final String digest = sha256(output);
+        final String digest = sha256(CorpusWidthOnlyTest.withoutAppendedFields(output));
         if (!RECORDED.get(name).equals(digest)) {
             fail("v3 replay digest differs: " + name + " recorded " + RECORDED.get(name) + " replayed " + digest);
         }

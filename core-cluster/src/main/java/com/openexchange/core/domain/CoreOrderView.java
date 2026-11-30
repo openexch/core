@@ -26,9 +26,10 @@ public interface CoreOrderView {
     long createdAtMs();
     long updatedAtMs();
     /**
-     * Money schema 11: the quote amount the ledger moved for this order's fills, each fill's term
-     * {@code FixedPoint.multiply(price, fillQty)} truncated to 10^-8; {@link Long#MAX_VALUE} once saturated (an
-     * OrderFault CUM_QUOTE_OVERFLOW said so): unknown from then on.
+     * Money schema 11: the sum over this order's fills of price x filled quantity, each term
+     * {@code FixedPoint.multiply(price, fillQty)} truncated to 10^-8 as the ledger computes it. Not the quote the ledger
+     * moved: on an OVERFILL fault the ledger moves more than the filled quantity's term. {@link Long#MAX_VALUE} once
+     * saturated (an OrderFault CUM_QUOTE_OVERFLOW said so): unknown from then on.
      */
     long cumQuoteQty();
     /**

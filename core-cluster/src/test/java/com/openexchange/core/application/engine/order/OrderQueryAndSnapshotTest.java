@@ -69,7 +69,8 @@ public class OrderQueryAndSnapshotTest {
     /** The ORDERSNAP line the recording sink renders for a live record. */
     private static String snapOf(final long corr, final CoreOrder o) {
         return new CoreEngineEvent.OrderSnapshotEntry(corr, o.orderId, o.userId, o.marketId, OrderStatus.fromCode(o.status),
-                o.price, o.quantity, o.filledQty, o.remainingQty, o.holdAssetId, o.holdAmount, o.currentLegId, o.attempt).render();
+                o.price, o.quantity, o.filledQty, o.remainingQty, o.holdAssetId, o.holdAmount, o.currentLegId, o.attempt,
+                o.cumQuoteQty).render();
     }
 
     private static String endOf(final long corr, final int n, final long next) {

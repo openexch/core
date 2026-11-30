@@ -5,11 +5,11 @@ BALANCE u=1 asset=0 avail=1000000000000 locked=0
 DEPOSITACK corr=0 u=2 asset=1 amt=500000000 newAvail=500000000
 BALANCE u=2 asset=1 avail=500000000 locked=0
 BALANCE u=2 asset=1 avail=400000000 locked=100000000
-ORDERACK corr=0 order=1 u=2 market=1 status=PENDING_TRIGGER dup=0 holdAsset=1 hold=100000000 seq=1
+ORDERACK corr=0 order=1 u=2 market=1 status=PENDING_TRIGGER dup=0 holdAsset=1 hold=100000000 seq=1 filledQty=0 remainingQty=100000000 cumQuoteQty=0
 ORDEREVENT seq=1 order=1 u=2 market=1 kind=ACCEPTED status=PENDING_TRIGGER reason=NONE px=0 qty=100000000 filled=0 remaining=100000000 lastPx=0 lastQty=0 trade=0 leg=0 holdAsset=1 hold=100000000 holdRemaining=100000000
 BALANCE u=1 asset=0 avail=980600000000 locked=19400000000
 MEDISPATCH seq=1 id=2/0 kind=CREATE u=1 order=2 old=0 market=1 type=0 side=0 px=9700000000 qty=200000000 budget=0 tif=0
-ORDERACK corr=0 order=2 u=1 market=1 status=PENDING_NEW dup=0 holdAsset=0 hold=19400000000 seq=2
+ORDERACK corr=0 order=2 u=1 market=1 status=PENDING_NEW dup=0 holdAsset=0 hold=19400000000 seq=2 filledQty=0 remainingQty=200000000 cumQuoteQty=0
 ORDEREVENT seq=2 order=2 u=1 market=1 kind=ACCEPTED status=PENDING_NEW reason=NONE px=9700000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=0 holdAsset=0 hold=19400000000 holdRemaining=19400000000
 ORDEREVENT seq=3 order=2 u=1 market=1 kind=ACK_NEW status=NEW reason=NONE px=9700000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=201 holdAsset=0 hold=19400000000 holdRemaining=19400000000
 MEDISPATCH seq=2 id=1/4 kind=CREATE u=2 order=1 old=0 market=1 type=1 side=1 px=0 qty=100000000 budget=0 tif=0
