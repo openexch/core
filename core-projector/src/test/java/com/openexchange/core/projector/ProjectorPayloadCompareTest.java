@@ -92,26 +92,36 @@ public class ProjectorPayloadCompareTest {
     }
 
     /**
-     * A deposit written before the journal carried the requestId says version 2 with the shorter block: refused, never
-     * decoded with a requestId read past its block.
+     * A deposit or withdrawal written before the journal carried the requestId says version 2 with the shorter block:
+     * refused, never decoded with a requestId read past its block.
      */
     @Test
     public void aDepositOfThePreRequestIdLayoutIsRefused() throws Exception {
+        preRequestIdLayoutRefused(5, "deposit"); // record(5) is a deposit
+    }
+
+    /** The same for a withdrawal. */
+    @Test
+    public void aWithdrawalOfThePreRequestIdLayoutIsRefused() throws Exception {
+        preRequestIdLayoutRefused(6, "withdrawal"); // record(6) is a withdrawal
+    }
+
+    private void preRequestIdLayoutRefused(final long seq, final String kind) throws Exception {
         assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
         procs.startPostgres();
         try (InProcessJournalSource source = new InProcessJournalSource(procs);
              InProcessProjector p = projector("core", source).start()) {
-            source.newRecording().publish(JournalRecords.range(1, 4));
-            source.publish(JournalRecords.withoutRequestId(JournalRecords.record(5)), JournalRecords.record(6));
-            InProcessProjector.await(() -> p.state.halted || p.hasRows(6), 60_000,
+            source.newRecording().publish(JournalRecords.range(1, seq - 1));
+            source.publish(JournalRecords.withoutRequestId(JournalRecords.record(seq)), JournalRecords.record(seq + 1));
+            InProcessProjector.await(() -> p.state.halted || p.hasRows(seq + 1), 60_000,
                     () -> "neither refused nor projected: " + p.state.render());
             Thread.sleep(300);
             if (!p.state.halted) {
-                throw new AssertionError("a deposit without the requestId projected: " + p.state.render());
+                throw new AssertionError("a " + kind + " without the requestId projected: " + p.state.render());
             }
             assertEquals("VERSION", p.state.haltReason);
             assertEquals(1, p.state.versionRefusals);
-            assertEquals("everything before the refused record is projected, nothing past it", 4, p.rows());
+            assertEquals("everything before the refused record is projected, nothing past it", seq - 1, p.rows());
         }
     }
 

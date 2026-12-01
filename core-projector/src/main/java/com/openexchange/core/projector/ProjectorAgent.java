@@ -46,7 +46,8 @@ import java.util.Set;
  *  - of a journal version other than {@link #JOURNAL_VERSION}: PARKS the projector (a version 1 record
  *    has no log position; a later version is unknown to this build), or of a version 2 block length other
  *    than this build's (a deposit or withdrawal written before the journal carried its requestId);
- * A retention mark the login may not read PARKS it too (RETENTION_MARK).
+ * A retention mark the login may not read PARKS it too (RETENTION_MARK), and so does a projection schema without a
+ * column this build writes (SCHEMA: a migration not applied), checked at the start of every epoch.
  * A parked projector keeps serving /health and /metrics; a human decides, then restarts it.
  *
  * Source death is detected the same three ways as the settlement bridge, because a dead source
@@ -207,8 +208,15 @@ public final class ProjectorAgent implements Runnable {
     }
 
     private void runEpoch() throws SQLException {
-        final long hwm = store.highWater();
+        final List<String> missing = store.missingColumns();
         state.connectedToPg = true;
+        if (!missing.isEmpty()) {
+            park("SCHEMA", "*** HALTED - MONEY PROJECTION SCHEMA INCOMPLETE *** the database lacks " + missing
+                    + ", which this build writes: apply the packaged migrations in order (V004 adds the requestId "
+                    + "columns), then restart the projector. Nothing is projected.");
+            return;
+        }
+        final long hwm = store.highWater();
         if (hwm != gapHighWater) {
             clearGap(); // the high-water moved: an earlier gap was filled
         }

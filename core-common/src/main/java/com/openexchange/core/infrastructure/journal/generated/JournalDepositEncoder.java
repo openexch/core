@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * An APPLIED deposit: amount credited to the user's available balance. balanceAfter = post-credit (available + locked) total. clusterTimeMs = deterministic cluster timestamp of the applying log entry. requestIdHigh/requestIdLow = the requestId of the applying command, as it carried it; 0/0 only when that command carried none (a trusted tool session: the gateway and treasury boundaries refuse a 0/0 requestId before the engine).
+ * An APPLIED deposit: amount credited to the user's available balance. balanceAfter = post-credit (available + locked) total. clusterTimeMs = deterministic cluster timestamp of the applying log entry. requestIdHigh/requestIdLow = the requestId of the applying command, as it carried it; 0/0 only when that command carried none (an ADMIN or TOOL session, or the in-process trusted dispatch, may omit it; a TREASURY session's 0/0 is refused before the engine; a GATEWAY session cannot send a Deposit). Not finding a deposit by its requestId does not prove it was not applied (see the schema description).
  */
 @SuppressWarnings("all")
 public final class JournalDepositEncoder

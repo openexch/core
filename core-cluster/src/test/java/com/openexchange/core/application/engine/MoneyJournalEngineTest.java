@@ -360,7 +360,8 @@ public class MoneyJournalEngineTest {
     /**
      * The fixed story of the byte pin, through the production writer ({@link MoneyJournal}): a ledger funded dark,
      * armed, then deposits and withdrawals with requestIds (one deposit retried within the TTL), a settle, a deposit
-     * of a session that carries no requestId, and a withdrawal past the TTL. Returns every ring payload in order.
+     * of a command that carries no requestId, a refused withdrawal and a withdrawal that reuses the refused one's
+     * requestId (a refused request is not remembered). Returns every ring payload in order.
      */
     private List<byte[]> productionStoryPayloads() {
         newEngine();
@@ -463,7 +464,7 @@ public class MoneyJournalEngineTest {
     /**
      * The production writer journals each applied deposit and withdrawal with the requestId of the command that applied
      * it, read back with the generated decoders; a refused command and a replayed request journal nothing, and a
-     * command without a requestId (a trusted tool session) journals 0/0.
+     * command without a requestId (an ADMIN or TOOL session may omit it) journals 0/0.
      */
     @Test
     public void aDepositAndAWithdrawalAreJournaledWithTheirRequestIds() {
@@ -514,7 +515,9 @@ public class MoneyJournalEngineTest {
 
     /**
      * Past the TTL the core has forgotten the requestId, and the journal still answers for it: a reader of the journal
-     * finds the deposit and the withdrawal it applied by the user and the requestId alone (no amount, no time).
+     * finds the deposit and the withdrawal it applied by the user and the requestId alone (no amount, no time). Only
+     * while the journal holds the record: an empty answer is not proof that a request was not applied (a dark journal,
+     * retention, a lagging reader).
      */
     @Test
     public void pastTheTtlTheJournalStillFindsTheRecordByItsRequestId() {
@@ -541,23 +544,57 @@ public class MoneyJournalEngineTest {
             buffer.getBytes(index, copy);
             journalBytes.add(copy);
         });
-        assertEquals("DEPOSIT seq=1 u=7 amt=" + FixedPoint.fromDouble(50.0),
+        assertEquals(List.of("DEPOSIT seq=1 u=7 amt=" + FixedPoint.fromDouble(50.0)),
                 findByRequestId(journalBytes, 7, 0xC1L, 1L));
-        assertEquals("DEPOSIT seq=2 u=8 amt=" + FixedPoint.fromDouble(50.0),
+        assertEquals(List.of("DEPOSIT seq=2 u=8 amt=" + FixedPoint.fromDouble(50.0)),
                 findByRequestId(journalBytes, 8, 0xC1L, 1L));
-        assertEquals("WITHDRAW seq=3 u=7 amt=" + FixedPoint.fromDouble(20.0),
+        assertEquals(List.of("WITHDRAW seq=3 u=7 amt=" + FixedPoint.fromDouble(20.0)),
                 findByRequestId(journalBytes, 7, 0xC1L, 2L));
-        assertEquals("DEPOSIT seq=4 u=7 amt=" + FixedPoint.fromDouble(1.0),
+        assertEquals(List.of("DEPOSIT seq=4 u=7 amt=" + FixedPoint.fromDouble(1.0)),
                 findByRequestId(journalBytes, 7, 0xC1L, 3L));
-        assertEquals("a request never applied is not in the journal", "none", findByRequestId(journalBytes, 7, 0xC1L, 4L));
+        assertEquals("a request never applied is not in the journal", List.of(),
+                findByRequestId(journalBytes, 7, 0xC1L, 4L));
     }
 
     /**
-     * The one deposit or withdrawal of {@code userId} with the requestId {@code high}/{@code low} in {@code journal}
-     * (generated decoders), rendered; "none" when there is none. Two matches fail.
+     * (user, requestId) is unique in the journal only within the TTL: a request sent again past the TTL is a new
+     * request to the core, applied and journaled again. A rail adapter reads the journal before it sends a request
+     * again past the TTL; this test pins that the journal then shows both applications.
      */
-    private static String findByRequestId(final List<byte[]> journal, final long userId, final long high,
-                                          final long low) {
+    @Test
+    public void aRequestSentAgainPastTheTtlIsAppliedAndJournaledAgain() {
+        newEngine();
+        final MoneyJournal ring = new MoneyJournal(1 << 16);
+        engine.setMoneyJournalSink(ring);
+        armJournal();
+        engine.observeLogTime(TS);
+        deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);
+        withdraw(7, USD, FixedPoint.fromDouble(20.0), 0xC1L, 2L);
+        final long past = TS + RequestTable.DEFAULT_TTL_MS + 1;
+        engine.observeLogTime(past);
+        engine.sweep(past);
+        deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);
+        withdraw(7, USD, FixedPoint.fromDouble(20.0), 0xC1L, 2L);
+        assertEquals("applied twice: credited and debited twice", FixedPoint.fromDouble(60.0),
+                engine.account(7).available(USD));
+        final List<byte[]> journalBytes = new ArrayList<>();
+        ring.ringBuffer().read((msgTypeId, buffer, index, length) -> {
+            final byte[] copy = new byte[length];
+            buffer.getBytes(index, copy);
+            journalBytes.add(copy);
+        });
+        assertEquals(List.of("DEPOSIT seq=1 u=7 amt=" + FixedPoint.fromDouble(50.0),
+                "DEPOSIT seq=3 u=7 amt=" + FixedPoint.fromDouble(50.0)), findByRequestId(journalBytes, 7, 0xC1L, 1L));
+        assertEquals(List.of("WITHDRAW seq=2 u=7 amt=" + FixedPoint.fromDouble(20.0),
+                "WITHDRAW seq=4 u=7 amt=" + FixedPoint.fromDouble(20.0)), findByRequestId(journalBytes, 7, 0xC1L, 2L));
+    }
+
+    /**
+     * Every deposit or withdrawal of {@code userId} with the requestId {@code high}/{@code low} in {@code journal}
+     * (generated decoders), rendered, in journal order.
+     */
+    private static List<String> findByRequestId(final List<byte[]> journal, final long userId, final long high,
+                                                final long low) {
         final List<String> found = new ArrayList<>();
         for (final byte[] p : journal) {
             final org.agrona.concurrent.UnsafeBuffer b = new org.agrona.concurrent.UnsafeBuffer(p);
@@ -574,8 +611,7 @@ public class MoneyJournalEngineTest {
                 }
             }
         }
-        assertTrue("one record per (user, requestId): " + found, found.size() <= 1);
-        return found.isEmpty() ? "none" : found.get(0);
+        return found;
     }
 
     // ---- command helpers ----

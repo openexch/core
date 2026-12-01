@@ -13,7 +13,8 @@ package com.openexchange.core.domain;
  * (user, asset): the journal carries no hold/release events, and holds do not change totals, so
  * totals are the only self-consistent balance representation. {@code clusterTimeMs} is the cluster's
  * deterministic log timestamp, never wall clock. A deposit or withdrawal carries the requestId of the command that
- * applied it, so the journal answers "was this request applied" after the requestId table forgot it. {@code logPosition} is the frame-end position of the log entry
+ * applied it, so a record found by (userId, requestId) proves the request was applied after the requestId table forgot it;
+ * a record not found proves nothing (a dark journal, retention, a lagging reader). {@code logPosition} is the frame-end position of the log entry
  * being applied (the engine's stamped position), the same on every member; epoch rows carry the position of the
  * movement that engaged journaling.</p>
  */
@@ -54,7 +55,9 @@ public interface MoneyJournalSink {
 
     /**
      * An applied deposit. {@code requestIdHigh}/{@code requestIdLow} are the applying command's requestId as it
-     * carried it: 0/0 only for a command that carried none (a trusted tool session), never in place of a real one.
+     * carried it: 0/0 only for a command that carried none (an ADMIN or TOOL session, or the in-process trusted
+     * dispatch, may omit it; a TREASURY session's 0/0 is refused before the engine; a GATEWAY session cannot send a
+     * Deposit or Withdraw), never in place of a real one.
      */
     void onDeposit(long journalSeq, long userId, int assetId, long amount,
                    long balanceAfter, long clusterTimeMs, long logPosition, long requestIdHigh, long requestIdLow);

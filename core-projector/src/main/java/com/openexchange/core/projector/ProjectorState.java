@@ -11,7 +11,7 @@ public final class ProjectorState {
     public volatile boolean halted;
     /**
      * Why the projector parked (empty while it runs): a gap on every source, a payload conflict, a refused version, a
-     * retention mark its login may not read.
+     * retention mark its login may not read, a projection schema without a column this build writes (SCHEMA).
      */
     public volatile String haltReason = "";
     /** True while a Postgres connection is usable (flips false on a flush failure / connect error). */

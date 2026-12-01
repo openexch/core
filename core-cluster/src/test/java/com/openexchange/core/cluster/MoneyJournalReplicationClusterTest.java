@@ -7,6 +7,7 @@ import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.journal.MoneyJournal;
 import com.openexchange.core.infrastructure.journal.MoneyJournalWriterAgent;
 import com.openexchange.core.infrastructure.journal.generated.JournalDepositDecoder;
+import com.openexchange.core.infrastructure.journal.generated.JournalWithdrawDecoder;
 import com.openexchange.core.infrastructure.journal.generated.MessageHeaderDecoder;
 import org.agrona.CloseHelper;
 import org.agrona.concurrent.AgentRunner;
@@ -30,7 +31,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * The money journal (version 2) on every member of a real three-member core, with the production ring and writer
  * agent on each: every record carries the log position of the entry that produced it (a frame end of the committed
- * log) and the requestId its deposit carried on the wire, and the members' journals are byte equal per journalSeq.
+ * log) and the requestId its deposit or withdrawal carried on the wire, and the members' journals are byte equal per journalSeq.
  *
  * <p>Control: {@code -Dmoney.journal.control=member-local} wires one member's sink to write a member-local value in
  * the log position (the position plus the member id); the test then fails with
@@ -39,6 +40,10 @@ import static org.junit.Assert.assertTrue;
 public class MoneyJournalReplicationClusterTest {
 
     private static final int DEPOSITS = 30;
+    /** Withdrawals after the deposits, half a unit each from users 1..5 (each holds six units). */
+    private static final int WITHDRAWALS = 10;
+    /** The withdrawals' requestId high word (the deposits use the client's own). */
+    private static final long WITHDRAW_REQUEST_HIGH = 0x57D2L << 32;
 
     @Test
     public void everyMemberJournalsTheSameBytesWithTheLogPositionOfEachEntry() throws Exception {
@@ -69,8 +74,18 @@ public class MoneyJournalReplicationClusterTest {
                 rig.armMoneyJournal(admin);
                 final ShadowClusterRig.Client tool = rig.connect(SessionClass.TOOL, f).withIdentity();
                 tool.deposits(DEPOSITS);
-                rig.await(() -> rig.members.stream().allMatch(m -> journal(rig, m).size() == DEPOSITS), 60_000,
-                        () -> "every member journals " + DEPOSITS + " records");
+                final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+                final Map<Long, Long> withdrawUser = new HashMap<>(); // requestIdLow -> user
+                for (int i = 0; i < WITHDRAWALS; i++) {
+                    final long user = 1 + (i % 5);
+                    final long low = 1_000 + i;
+                    withdrawUser.put(low, user);
+                    tool.offer(enc.buf, enc.withdraw(tool.corr++, user, com.openexchange.core.domain.Asset.USD.id(),
+                            ShadowClusterRig.ONE / 2, WITHDRAW_REQUEST_HIGH, low));
+                }
+                final int records = DEPOSITS + WITHDRAWALS;
+                rig.await(() -> rig.members.stream().allMatch(m -> journal(rig, m).size() == records), 60_000,
+                        () -> "every member journals " + records + " records");
 
                 final Set<Long> committed = new HashSet<>();
                 Arrays.stream(rig.captureCommitted(leader).positions()).forEach(committed::add);
@@ -91,27 +106,43 @@ public class MoneyJournalReplicationClusterTest {
                 final Map<Long, long[]> sent = new HashMap<>(); // requestIdLow (the correlation id) -> {corr, user}
                 tool.depositLog.forEach(d -> sent.put(d[0], d));
                 final Set<Long> journaledRequests = new HashSet<>();
+                final Set<Long> journaledWithdrawals = new HashSet<>();
                 long previous = 0;
                 final List<Long> positions = new ArrayList<>();
                 for (final byte[] r : journals.get(first.id).values()) {
                     final UnsafeBuffer b = new UnsafeBuffer(r);
                     final MessageHeaderDecoder h = new MessageHeaderDecoder().wrap(b, 0);
                     assertEquals("version 2 on every record", 2, h.version());
-                    assertEquals(JournalDepositDecoder.TEMPLATE_ID, h.templateId());
-                    final JournalDepositDecoder d = new JournalDepositDecoder().wrapAndApplyHeader(b, 0, h);
-                    final long position = d.logPosition();
-                    assertEquals("the requestId the deposit carried on the wire", tool.requestHigh, d.requestIdHigh());
-                    assertTrue("a requestId this client sent: " + d.requestIdLow(), sent.containsKey(d.requestIdLow()));
-                    assertEquals("the requestId's own user", sent.get(d.requestIdLow())[1], d.userId());
-                    assertTrue("one record per request", journaledRequests.add(d.requestIdLow()));
+                    final long position;
+                    if (h.templateId() == JournalWithdrawDecoder.TEMPLATE_ID) {
+                        final JournalWithdrawDecoder w = new JournalWithdrawDecoder().wrapAndApplyHeader(b, 0, h);
+                        position = w.logPosition();
+                        assertEquals("the requestId the withdrawal carried on the wire", WITHDRAW_REQUEST_HIGH,
+                                w.requestIdHigh());
+                        assertEquals("the requestId's own user", withdrawUser.get(w.requestIdLow()),
+                                Long.valueOf(w.userId()));
+                        assertEquals(ShadowClusterRig.ONE / 2, w.amount());
+                        assertTrue("one record per request", journaledWithdrawals.add(w.requestIdLow()));
+                    } else {
+                        assertEquals(JournalDepositDecoder.TEMPLATE_ID, h.templateId());
+                        final JournalDepositDecoder d = new JournalDepositDecoder().wrapAndApplyHeader(b, 0, h);
+                        position = d.logPosition();
+                        assertEquals("the requestId the deposit carried on the wire", tool.requestHigh,
+                                d.requestIdHigh());
+                        assertTrue("a requestId this client sent: " + d.requestIdLow(),
+                                sent.containsKey(d.requestIdLow()));
+                        assertEquals("the requestId's own user", sent.get(d.requestIdLow())[1], d.userId());
+                        assertTrue("one record per request", journaledRequests.add(d.requestIdLow()));
+                    }
                     assertTrue("journalSeq order is log order: " + position + " after " + previous, position > previous);
                     assertTrue("the log position " + position + " is a frame end of the committed log",
                             committed.contains(position));
                     positions.add(position);
                     previous = position;
                 }
-                assertEquals("every request journaled once", sent.keySet(), journaledRequests);
-                System.out.println("money journal v2: " + DEPOSITS + " records byte equal on " + rig.members.size()
+                assertEquals("every deposit request journaled once", sent.keySet(), journaledRequests);
+                assertEquals("every withdrawal request journaled once", withdrawUser.keySet(), journaledWithdrawals);
+                System.out.println("money journal v2: " + records + " records byte equal on " + rig.members.size()
                         + " members; log positions " + positions.get(0) + ".." + positions.get(positions.size() - 1));
             } finally {
                 writers.values().forEach(CloseHelper::quietClose);

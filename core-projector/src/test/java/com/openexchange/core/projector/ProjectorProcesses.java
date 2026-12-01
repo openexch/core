@@ -101,8 +101,16 @@ final class ProjectorProcesses implements AutoCloseable {
         return pgPort;
     }
 
-    /** A throwaway cluster: trust auth, TCP on 127.0.0.1 only, socket in its own dir, V001 applied to "core". */
+    /**
+     * A throwaway cluster: trust auth, TCP on 127.0.0.1 only, socket in its own dir, {@link #PROJECTOR_MIGRATIONS}
+     * applied to "core".
+     */
     int startPostgres() throws Exception {
+        return startPostgres(PROJECTOR_MIGRATIONS);
+    }
+
+    /** {@link #startPostgres()} with {@code migrations} applied to "core", in that order. */
+    int startPostgres(final List<String> migrations) throws Exception {
         final Path bin = pgBin();
         assertTrue("no PostgreSQL server binaries", bin != null);
         final Path root = dir("projector-pg-");
@@ -128,7 +136,7 @@ final class ProjectorProcesses implements AutoCloseable {
         }
         run(root.resolve("createdb.log"), psql(port, "postgres", "-v", "ON_ERROR_STOP=1", "-c", "CREATE DATABASE core"));
         pgPort = port;
-        for (final String file : PROJECTOR_MIGRATIONS) {
+        for (final String file : migrations) {
             migrate("core", file);
         }
         return port;
@@ -166,6 +174,40 @@ final class ProjectorProcesses implements AutoCloseable {
             Files.copy(in, migration);
         }
         run(root.resolve("migrate.log"), psql(pgPort, database, "-v", "ON_ERROR_STOP=1", "-f", migration.toString()));
+    }
+
+    /** What psql answered: its exit status and its output. */
+    record PsqlResult(int exit, String out) {
+    }
+
+    /**
+     * Runs the packaged migration {@code file} on "core" as an operator would with a plain {@code psql -f}: no
+     * ON_ERROR_STOP, never asserting; the exit status and the output for the caller to judge.
+     */
+    PsqlResult migratePlain(final String file) throws Exception {
+        final Path root = dir("projector-pg-migrate-plain-");
+        final Path migration = root.resolve(file);
+        try (var in = ProjectorProcesses.class.getResourceAsStream("/db/migration/" + file)) {
+            assertTrue(file + " on the classpath", in != null);
+            Files.copy(in, migration);
+        }
+        return psqlResult(psql(pgPort, "core", "-f", migration.toString()));
+    }
+
+    /** Runs {@code sql} on "core" with ON_ERROR_STOP (tuples only, unaligned), never asserting. */
+    PsqlResult sql(final String sql) throws Exception {
+        return psqlResult(psql(pgPort, "core", "-v", "ON_ERROR_STOP=1", "-Atc", sql));
+    }
+
+    private PsqlResult psqlResult(final String[] cmd) throws Exception {
+        final Path out = Files.createTempFile("projector-psql-", ".out");
+        try {
+            final Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(out.toFile()).start();
+            assertTrue(String.join(" ", cmd) + " timed out", p.waitFor(60, TimeUnit.SECONDS));
+            return new PsqlResult(p.exitValue(), Files.readString(out));
+        } finally {
+            Files.deleteIfExists(out);
+        }
     }
 
     /** The JDBC URL of database {@code name} on the throwaway cluster (user core, trust auth). */

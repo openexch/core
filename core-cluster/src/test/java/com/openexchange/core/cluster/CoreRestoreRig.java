@@ -24,6 +24,7 @@ import com.openexchange.core.infrastructure.generated.RequestOrderSnapshotEncode
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.Side;
 import com.openexchange.core.infrastructure.generated.TimeInForce;
+import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
 import io.aeron.cluster.ClusteredMediaDriver;
@@ -340,6 +341,7 @@ final class CoreRestoreRig {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[512]);
         private final MessageHeaderEncoder header = new MessageHeaderEncoder();
         private final DepositEncoder deposit = new DepositEncoder();
+        private final WithdrawEncoder withdraw = new WithdrawEncoder();
         private final CreateOrderEncoder create = new CreateOrderEncoder();
         private final OrderEntryGateEncoder gate = new OrderEntryGateEncoder();
         private final MeCommandOutcomeEncoder outcome = new MeCommandOutcomeEncoder();
@@ -355,6 +357,14 @@ final class CoreRestoreRig {
             deposit.wrapAndApplyHeader(buf, 0, header).correlationId(corr).userId(user).assetId(asset).amount(amount)
                     .requestIdHigh(requestHigh).requestIdLow(requestLow);
             return MessageHeaderEncoder.ENCODED_LENGTH + deposit.encodedLength();
+        }
+
+        /** A withdrawal with its requestId. */
+        int withdraw(final long corr, final long user, final int asset, final long amount, final long requestHigh,
+                     final long requestLow) {
+            withdraw.wrapAndApplyHeader(buf, 0, header).correlationId(corr).userId(user).assetId(asset).amount(amount)
+                    .requestIdHigh(requestHigh).requestIdLow(requestLow);
+            return MessageHeaderEncoder.ENCODED_LENGTH + withdraw.encodedLength();
         }
 
         int gateOpen(final long corr) {
