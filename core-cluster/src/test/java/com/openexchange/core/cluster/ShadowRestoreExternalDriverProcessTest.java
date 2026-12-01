@@ -1056,9 +1056,18 @@ public class ShadowRestoreExternalDriverProcessTest {
     /** Deposits a test client keeps unacked; far below what fills the engine's 16 MiB per-session egress queue. */
     private static final long DEPOSITS_IN_FLIGHT = 8192;
 
+    /**
+     * A test session unpolled this long is replaced before the rig sends on it: half the cluster's session timeout. The
+     * cluster closes a session that sent no keep-alive for {@code SESSION_TIMEOUT_NS} and drops what it is offered
+     * after that without an answer (the offer itself succeeds), so a rig wait that does not poll the sessions (a
+     * member restart, a catch-up wait, a pause) must not be followed by a send on them.
+     */
+    static final long SESSION_IDLE_LIMIT_MS =
+            TimeUnit.NANOSECONDS.toMillis(com.openexchange.core.infrastructure.InfrastructureConstants.SESSION_TIMEOUT_NS) / 2;
+
     final class Clients implements AutoCloseable {
-        final Session admin;
-        final Session tool;
+        Session admin;
+        Session tool;
         final List<Session> all = new ArrayList<>();
         long corr = 1;
 
@@ -1104,6 +1113,38 @@ public class ShadowRestoreExternalDriverProcessTest {
             throw new IllegalStateException("could not connect a " + cls + " session", last);
         }
 
+        /**
+         * Before a send after a rig wait: {@code s}, or a new session of class {@code cls} when {@link #expired} says
+         * the cluster may have closed {@code s} (it would drop what {@code s} is sent; a new GATEWAY session registers,
+         * as {@link #gateway} does). Nothing that was sent is sent again.
+         */
+        Session renewIfExpired(final Session s, final SessionClass cls) {
+            if (!expired(s, cls)) {
+                return s;
+            }
+            all.remove(s);
+            CloseHelper.quietClose(s.client);
+            try {
+                return cls == SessionClass.GATEWAY ? gateway() : session(nodes, cls);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while opening a new " + cls + " session", e);
+            }
+        }
+
+        /** {@code s} was unpolled for {@link #SESSION_IDLE_LIMIT_MS}, or the cluster closed it (polled here). */
+        private boolean expired(final Session s, final SessionClass cls) {
+            final long idle = s.idleMs();
+            s.poll(); // a CLOSED event already sent is seen now
+            if (idle < SESSION_IDLE_LIMIT_MS && !s.closed()) {
+                return false;
+            }
+            System.out.println("[rig] " + cls + " session " + s.client.clusterSessionId() + " idle " + idle
+                    + " ms (limit " + SESSION_IDLE_LIMIT_MS + " ms), closed by the cluster: " + s.in.closedBy
+                    + ": a new session before the next send");
+            return true;
+        }
+
         void adopt() {
             final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
             CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeAdopt(buf), all);
@@ -1133,6 +1174,11 @@ public class ShadowRestoreExternalDriverProcessTest {
             CoreRestoreRig.offer(admin, enc.buf, enc.gateOpen(0x73L), all);
             CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0,
                     System.currentTimeMillis() + 60_000, "the ADMIN OPEN must be accepted");
+            return gateway();
+        }
+
+        /** A new registered GATEWAY session (the order path must be open). */
+        Session gateway() throws InterruptedException {
             final Session gateway = session(nodes, SessionClass.GATEWAY);
             CoreRestoreRig.register(gateway, SessionClass.GATEWAY, false, false, all);
             return gateway;
@@ -1144,6 +1190,7 @@ public class ShadowRestoreExternalDriverProcessTest {
         }
 
         void deposits(final int n) {
+            tool = renewIfExpired(tool, SessionClass.TOOL);
             final Encoders enc = new Encoders();
             long lastCorr = 0;
             for (int i = 0; i < n; i++) {
@@ -1162,10 +1209,16 @@ public class ShadowRestoreExternalDriverProcessTest {
 
         private void awaitDepositAck(final long target, final long timeoutMs) {
             try {
-                CoreRestoreRig.await(all, () -> tool.in.lastDepositAckCorr >= target,
+                // a session the cluster closed answers nothing more: fail at the CLOSED event, not at the deadline
+                CoreRestoreRig.await(all, () -> tool.in.lastDepositAckCorr >= target || tool.closed(),
                         System.currentTimeMillis() + timeoutMs, "deposit ack " + target);
             } catch (final AssertionError e) {
                 throw new AssertionError(e.getMessage() + " (last acked " + tool.in.lastDepositAckCorr + ")", e);
+            }
+            if (tool.in.lastDepositAckCorr < target) {
+                throw new AssertionError("deposit ack " + target + ": the cluster closed the TOOL session "
+                        + tool.client.clusterSessionId() + " (" + tool.in.closedBy + ", last acked "
+                        + tool.in.lastDepositAckCorr + ")");
             }
         }
 
