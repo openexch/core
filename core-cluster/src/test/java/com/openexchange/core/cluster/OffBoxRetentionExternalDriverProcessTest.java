@@ -268,8 +268,25 @@ public class OffBoxRetentionExternalDriverProcessTest {
                     && expected.getMessage().contains(": log start ")
                     && expected.getMessage().contains("passed the off-box position " + at(1)));
         }
-        assertTrue("the leader says the floor is not applied", s.leader.log().contains(
-                "RETENTION_OFFBOX=report: the off-box floor " + at(1) + " (VALID) is not applied"));
+        // the purge pass prints its report after the purge (the kit's SnapshotLogPruner: purgeBelow, then
+        // reportPass), so the log start can pass X before the pass that moved it has said why: wait for the line
+        final String notApplied = "RETENTION_OFFBOX=report: the off-box floor " + at(1) + " (VALID) is not applied";
+        final long passedAt = System.currentTimeMillis();
+        while (!s.leader.log().contains(notApplied) && System.currentTimeMillis() - passedAt < 30_000) {
+            Thread.sleep(50);
+        }
+        final String leaderLog = s.leader.log();
+        if (!leaderLog.contains(notApplied)) {
+            final StringBuilder retention = new StringBuilder();
+            for (final String line : leaderLog.split("\n")) {
+                if (line.contains("[RETENTION]") || line.contains("[PRUNE]")) {
+                    retention.append('\n').append(line);
+                }
+            }
+            fail("the leader says the floor is not applied; its retention lines:" + retention);
+        }
+        System.out.println("[rig] the leader's not-applied line was in its log "
+                + (System.currentTimeMillis() - passedAt) + " ms after its log start passed " + at(1));
         System.out.println("NC off-box unapplied (external drivers) -> a member passed " + at(1));
     }
 }
