@@ -245,8 +245,11 @@ public class ShadowEquivalenceClusterTest {
             for (int round = 1; round <= rounds; round++) {
                 churn(r, 2);
                 if (round <= 2) {
-                    r.orders(v.users(), 2 * v.users(), System.currentTimeMillis() + GTD_EXPIRY_MS);
+                    // cluster time is epoch microseconds: an expiry in epoch ms is decades in the past, refused EXPIRED
+                    final long expiresAtUs = (System.currentTimeMillis() + GTD_EXPIRY_MS) * 1_000L;
+                    final long[] batch = r.orders(v.users(), 2 * v.users(), expiresAtUs);
                     r.rig.pumpMs(GTD_EXPIRY_MS + 2_000);
+                    r.awaitExpired(batch, expiresAtUs, 30_000);
                 }
                 if (round == 2) {
                     r.configSwitch(2);
