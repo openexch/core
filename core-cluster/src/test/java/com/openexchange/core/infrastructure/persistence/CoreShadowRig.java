@@ -171,7 +171,7 @@ final class CoreShadowRig {
         Arm(final int appVersion) {
             applier.setEventSink(sink);
             container = new ReplayContainer(engine(applier), appVersion,
-                    AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR, ShadowTriggerListener.NONE);
+                    AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR, com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
         }
 
         Arm genesis() {

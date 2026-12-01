@@ -126,12 +126,54 @@ public class ReplicaClosureNeverSchedulesTest {
         return false;
     }
 
+    /**
+     * The cluster time unit setting: the follower's closure reaches it through the replica config builder, which names
+     * its variable ({@code CLUSTER_TIME_UNIT}) in a refusal text. The setting can make the members' cluster clock
+     * ({@code newClock}), which the replica never calls: {@link #noMemberIsCalled} proves no class of the closure calls
+     * one of its members (the replica takes the parsed {@code ClusterTime} from its config).
+     */
+    static final String TIME_UNIT_SETTING = "com/openexchange/cluster/time/ClusterTimeUnitSetting";
+
+    /**
+     * The archive durability settings: a value the replica config carries for the replica archive, whose boot
+     * ({@code ArchiveBoot.prepare}) runs in {@code ReplicaProcess} before the follower exists. The follower's closure
+     * reaches the archive boot only through the settings' refusal type; {@link #noMemberIsCalled} proves no class of
+     * the closure (the settings, the loss flag reader and the boot's own classes aside) calls the boot.
+     */
+    static final String ARCHIVE_DURABILITY = "com/openexchange/cluster/ArchiveDurability";
+    static final String ARCHIVE_BOOT = "com/openexchange/cluster/ArchiveBoot";
+
+    static boolean throughSettingsValue(final NeverSchedulesScan.Finding f) {
+        return through(f, TIME_UNIT_SETTING) || through(f, ARCHIVE_DURABILITY);
+    }
+
+    private static boolean through(final NeverSchedulesScan.Finding f, final String type) {
+        for (final String hop : f.path()) {
+            if (hop.equals(type) || hop.startsWith(type + "$")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static void noMemberOfTheMemberReadinessIsCalled(final String root, final NeverSchedulesScan.Report closure) {
+        noMemberIsCalled(root, closure, NODE_READINESS);
+    }
+
+    /** No class of {@code closure} outside {@code owner} (and its nested types) calls a member of {@code owner}. */
+    static void noMemberIsCalled(final String root, final NeverSchedulesScan.Report closure, final String owner) {
+        noMemberIsCalled(root, closure, owner, Set.of());
+    }
+
+    /** As above; the classes {@code skip} (and their nested types) may call {@code owner}. */
+    static void noMemberIsCalled(final String root, final NeverSchedulesScan.Report closure, final String owner,
+                                 final Set<String> skip) {
         final NeverSchedulesScan.Rules noCalls = new NeverSchedulesScan.Rules(Set.of(), List.of(), Set.of(), Map.of(),
-                Map.of(), Map.of(NODE_READINESS, Map.of()));
+                Map.of(), Map.of(owner, Map.of()));
         final List<NeverSchedulesScan.Finding> calls = new ArrayList<>();
         for (final String c : closure.classes()) {
-            if (c.equals(NODE_READINESS) || c.startsWith(NODE_READINESS + "$")) {
+            if (c.equals(owner) || c.startsWith(owner + "$")
+                    || skip.stream().anyMatch(k -> c.equals(k) || c.startsWith(k + "$"))) {
                 continue;
             }
             final Path file = kitRoot().resolve(c + ".class");
@@ -141,7 +183,7 @@ public class ReplicaClosureNeverSchedulesTest {
                 throw new java.io.UncheckedIOException(e);
             }
         }
-        assertTrue("closure from " + root + " calls the member readiness: " + calls, calls.isEmpty());
+        assertTrue("closure from " + root + " calls " + owner + ": " + calls, calls.isEmpty());
     }
 
     @Test
@@ -150,9 +192,12 @@ public class ReplicaClosureNeverSchedulesTest {
             final NeverSchedulesScan.Report all = kitClosure(root);
             final List<NeverSchedulesScan.Finding> own = new ArrayList<>();
             int viaProbe = 0;
+            int viaSetting = 0;
             for (final NeverSchedulesScan.Finding f : all.findings()) {
                 if (throughNodeReadiness(f)) {
                     viaProbe++;
+                } else if (throughSettingsValue(f)) {
+                    viaSetting++;
                 } else {
                     own.add(f);
                 }
@@ -161,9 +206,16 @@ public class ReplicaClosureNeverSchedulesTest {
                     List.copyOf(own));
             System.out.println("GREEN scan: closure from " + root + " = " + r.classesScanned() + " kit classes, findings "
                     + own.size() + " (" + viaProbe + " inside " + NODE_READINESS + ", reached as the Probe record's"
-                    + " outer class, never called), root " + kitRoot().toUri());
+                    + " outer class, never called; " + viaSetting + " inside " + TIME_UNIT_SETTING + " or "
+                    + ARCHIVE_DURABILITY
+                    + ", settings values the follower never calls into),"
+                    + " root " + kitRoot().toUri());
             assertClean(root, r);
             noMemberOfTheMemberReadinessIsCalled(root, all);
+            noMemberIsCalled(root, all, TIME_UNIT_SETTING);
+            // the boot's own family (the settings, the loss flag reader) aside: nothing in the closure calls the boot
+            noMemberIsCalled(root, all, ARCHIVE_BOOT,
+                    Set.of(ARCHIVE_DURABILITY, "com/openexchange/cluster/ArchiveLossAck"));
             assertTrue("the closure from " + root + " reaches the replay container",
                     root.equals(POLICY) || r.classes().contains("com/openexchange/cluster/log/ReplayContainer"));
             assertTrue("the closure from " + root + " does not reach ReplicaProcess (the one launcher)",

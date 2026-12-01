@@ -260,6 +260,11 @@ check_launcher() { # launcher
             "external "*"-Xms1g -Xmx1g -Da=1 -Db=2 -jar $tmp/core-cluster.jar member ") ;;
             *) fail launcher "unexpected java command: $args"; ok=0 ;;
         esac
+        # the archives' record checksum (CRC-32C) needs java.util.zip opened; without it every archive refuses
+        case "$args" in
+            *"--add-opens java.base/java.util.zip=ALL-UNNAMED "*) ;;
+            *) fail launcher "the java command does not open java.util.zip: $args"; ok=0 ;;
+        esac
     else
         fail launcher "a valid member start did not exec java (rc $rc): $out"; ok=0
     fi

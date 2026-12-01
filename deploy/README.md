@@ -26,7 +26,7 @@ The external media driver unit, `aeronmd@.service`, ships with cluster-tools (`d
 
    | File | Scope | Holds |
    |---|---|---|
-   | `cluster.env` | the same on every host (members and replica) | `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, transport settings |
+   | `cluster.env` | the same on every host (members and replica) | `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, the four archive durability settings (`ARCHIVE_FILE_SYNC_LEVEL`, `ARCHIVE_HOST_RESTART_VERIFY`, `ARCHIVE_HOST_RESTART_MIN_SEGMENTS`, `ARCHIVE_EVIDENCE_MAX_BYTES`, required), `CLUSTER_TIME_UNIT` (required by the replica), transport settings |
    | `member.env` | this host | `CLUSTER_NODE` (and `CORE_NODE_PORT` only as an optional override) |
    | `host.env` | this host | `JAVA_HEAP`, `CPU_SET`, `JAVA_OPTS` |
    | `secrets.env` | root:root 0600 | `CORE_AUTH_KEYS` (systemd reads it before dropping privileges) |

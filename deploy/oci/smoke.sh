@@ -47,7 +47,9 @@ pass "image $TAG built from $(sha256sum "$JAR" | cut -c1-12) $(basename "$JAR")"
 
 ENVS=(-e CLUSTER_ADDRESSES=localhost -e CLUSTER_PORT_BASE=9300 -e CLUSTER_PORT_STRIDE=0 -e CLUSTER_NODE=0
       -e JAVA_HEAP=512m -e TRANSPORT_LOG_TERM_LENGTH=8m -e TRANSPORT_TERM_LENGTH=1m
-      -e TRANSPORT_SNAPSHOT_TERM_LENGTH=1m -e CORE_AUTH_KEYS=)
+      -e TRANSPORT_SNAPSHOT_TERM_LENGTH=1m -e CORE_AUTH_KEYS=
+      -e ARCHIVE_FILE_SYNC_LEVEL=0 -e ARCHIVE_HOST_RESTART_VERIFY=recent -e ARCHIVE_HOST_RESTART_MIN_SEGMENTS=2
+      -e ARCHIVE_EVIDENCE_MAX_BYTES=268435456)
 RO=(--read-only --tmpfs "/tmp:rw,size=64m")
 
 # The licence and the third-party notices travel with the image.

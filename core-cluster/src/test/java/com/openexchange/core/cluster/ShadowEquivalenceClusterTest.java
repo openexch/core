@@ -350,7 +350,7 @@ public class ShadowEquivalenceClusterTest {
             final LogSpliceRunner.Report splice = r.rig.offPollThread("splice", 1_800_000, () -> LogSpliceRunner.run(
                     () -> new CoreLogApplier(() -> {
                         throw new AssertionError("the recorded log must not trip the CoreConfig stop");
-                    }), log, LogSpliceRunner.Cuts.actions(), e -> List.of(),
+                    }), log, com.openexchange.core.TestClusterTime.MS, LogSpliceRunner.Cuts.actions(), e -> List.of(),
                     com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT.appVersion(),
                     com.openexchange.cluster.MemberCompat.validator(
                             com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT,

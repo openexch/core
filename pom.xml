@@ -36,9 +36,9 @@
         <!-- cluster-kit, Aeron and Agrona are pinned identical to the match engine so the two
              Aeron clusters share a substrate and one aeronmd can drive both. SBE is pinned
              independently of match. -->
-        <cluster-kit.version>0.1.39-runtime.20261127.observability.gbf6bcd7</cluster-kit.version>
-        <aeron.version>1.53.1</aeron.version>
-        <agrona.version>2.6.0</agrona.version>
+        <cluster-kit.version>0.1.42-runtime.20261201.clustertime.gf1fdd8c</cluster-kit.version>
+        <aeron.version>1.54.3</aeron.version>
+        <agrona.version>2.7.2</agrona.version>
         <sbe.version>1.40.1</sbe.version>
         <disruptor.version>4.0.0</disruptor.version>
         <!-- Postgres + pool for the money projector (versions match the OMS repo). -->
@@ -209,7 +209,18 @@
                             --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
                             --add-opens java.base/java.nio=ALL-UNNAMED
                             --add-opens java.base/sun.nio.ch=ALL-UNNAMED
+                            --add-opens java.base/java.util.zip=ALL-UNNAMED
                         </argLine>
+                        <!-- The archive durability settings every archive reads at boot, with the values every
+                             profile carries, and the cluster time unit the replica reads; none has a default. Child
+                             processes of the tests inherit them. -->
+                        <environmentVariables>
+                            <ARCHIVE_FILE_SYNC_LEVEL>0</ARCHIVE_FILE_SYNC_LEVEL>
+                            <ARCHIVE_HOST_RESTART_VERIFY>recent</ARCHIVE_HOST_RESTART_VERIFY>
+                            <ARCHIVE_HOST_RESTART_MIN_SEGMENTS>2</ARCHIVE_HOST_RESTART_MIN_SEGMENTS>
+                            <ARCHIVE_EVIDENCE_MAX_BYTES>268435456</ARCHIVE_EVIDENCE_MAX_BYTES>
+                            <CLUSTER_TIME_UNIT>ms</CLUSTER_TIME_UNIT>
+                        </environmentVariables>
                     </configuration>
                 </plugin>
                 <plugin>

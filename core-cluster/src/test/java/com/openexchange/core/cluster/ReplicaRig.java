@@ -419,6 +419,9 @@ final class ReplicaRig implements AutoCloseable {
                 .deepReadPaceMs(0)
                 .socketBufferLength(1024 * 1024)
                 .archiveSegmentLength(Math.max(rig.segmentLength, 4 * 1024 * 1024))
+                // the profile's archive durability settings (the surefire environment carries every profile's values)
+                .archiveDurability(com.openexchange.cluster.ArchiveDurability.fromEnv())
+                .clusterTime(com.openexchange.core.TestClusterTime.MS)
                 .testHooks(faults, EnumSet.noneOf(ReplicaNegativeControl.class));
     }
 

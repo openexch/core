@@ -317,7 +317,8 @@ public class FeedHarnessClusterTest {
         try {
             for (int i = 0; i < 3; i++) {
                 final List<String> cmd = new ArrayList<>(List.of(java, "--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED",
-                        "--add-opens", "java.base/java.nio=ALL-UNNAMED", "-Xmx384m", "-Daeron.dir=" + new File(tmp, "core" + i + "-driver")));
+                        "--add-opens", "java.base/java.nio=ALL-UNNAMED", "--add-opens", "java.base/java.util.zip=ALL-UNNAMED",
+                        "-Xmx384m", "-Daeron.dir=" + new File(tmp, "core" + i + "-driver")));
                 if (coreJar != null) {
                     cmd.addAll(List.of("-jar", coreJar));
                 } else {
