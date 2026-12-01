@@ -161,6 +161,16 @@ public final class T1Journal {
                 client.stopRecording(pub);
                 CloseHelper.quietClose(pub);
                 pub = null;
+                // the stop request returns before the catalog holds the stop position: a LIST in between would read
+                // the recording as still active (stop position NULL_POSITION), a replay of it as empty
+                final long deadline = System.currentTimeMillis() + 10_000;
+                while (client.getStopPosition(recordingId) == io.aeron.archive.client.AeronArchive.NULL_POSITION) {
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new IllegalStateException("source " + index + ": recording " + recordingId
+                                + " has no stop position");
+                    }
+                    Thread.onSpinWait();
+                }
             }
         }
 

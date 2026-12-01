@@ -150,9 +150,41 @@ final class ArchiveRestartRig implements AutoCloseable {
             assertTrue("member " + n.nodeId + " died", n.engine.waitFor(20, TimeUnit.SECONDS));
         }
         Thread.sleep(12_000);
+        for (final Node n : targets) {
+            if (!n.embedded) {
+                awaitReceiveEndpointsClosed(n);
+            }
+        }
         // the client sessions were not polled during the wait: new ones (a session may have timed out)
         if (clients != null) {
             reconnect();
+        }
+    }
+
+    /**
+     * External mode: the driver process outlives the killed engine and closes the engine's receive channel endpoints
+     * only after it times the client out. A member launched while one of them is still CLOSING fails its consensus
+     * subscription ({@code ReceiveChannelEndpoint found in CLOSING state, please retry}), so the restart waits until the
+     * driver holds no receive channel at all (the node's driver serves that engine only).
+     */
+    private static void awaitReceiveEndpointsClosed(final Node n) throws Exception {
+        try (io.aeron.Aeron probe = io.aeron.Aeron.connect(new io.aeron.Aeron.Context()
+                .aeronDirectoryName(n.aeronDir.toString()))) {
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (true) {
+                final List<String> open = new ArrayList<>();
+                probe.countersReader().forEach((id, typeId, key, label) -> {
+                    if (typeId == io.aeron.AeronCounters.DRIVER_RECEIVE_CHANNEL_STATUS_TYPE_ID) {
+                        open.add(label);
+                    }
+                });
+                if (open.isEmpty()) {
+                    return;
+                }
+                assertTrue("member " + n.nodeId + "'s driver still holds receive channels: " + open,
+                        System.nanoTime() < deadline);
+                Thread.sleep(100);
+            }
         }
     }
 
