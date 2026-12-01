@@ -86,7 +86,7 @@ public final class CoreSetMoneyJournal {
                     .egressListener(confirmation)
                     .errorHandler(t -> t.printStackTrace(System.err)));
 
-            final long deadline = System.currentTimeMillis() + OVERALL_TIMEOUT_MS;
+            final long giveUpWallMs = System.currentTimeMillis() + OVERALL_TIMEOUT_MS;
             final UnsafeBuffer buf = new UnsafeBuffer(new byte[64]);
             final MessageHeaderEncoder header = new MessageHeaderEncoder();
 
@@ -94,17 +94,17 @@ public final class CoreSetMoneyJournal {
             set.wrapAndApplyHeader(buf, 0, header)
                     .correlationId(confirmation.setCorr)
                     .enabled(enable ? BoolFlag.TRUE : BoolFlag.FALSE);
-            offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + set.encodedLength(), deadline);
+            offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + set.encodedLength(), giveUpWallMs);
 
             // Read back through the same session: the query is ordered behind the command in the log,
             // so a report that arrives can only reflect a state at or after it.
             final QueryFeedPositionEncoder query = new QueryFeedPositionEncoder();
             query.wrapAndApplyHeader(buf, 0, header).correlationId(confirmation.queryCorr);
-            offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + query.encodedLength(), deadline);
+            offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + query.encodedLength(), giveUpWallMs);
 
             final IdleStrategy idle = new BackoffIdleStrategy();
             while (!confirmation.answered) {
-                if (System.currentTimeMillis() > deadline) {
+                if (System.currentTimeMillis() > giveUpWallMs) {
                     System.err.println("set-money-journal: no FeedPositionReport within "
                             + OVERALL_TIMEOUT_MS + "ms — the setting is UNKNOWN, not unchanged");
                     return EXIT_TIMEOUT;
@@ -132,10 +132,10 @@ public final class CoreSetMoneyJournal {
     }
 
     private static void offerBlocking(final AeronCluster cluster, final DirectBuffer buffer,
-                                      final int length, final long deadline) {
+                                      final int length, final long giveUpWallMs) {
         final IdleStrategy idle = new BackoffIdleStrategy();
         while (cluster.offer(buffer, 0, length) < 0) {
-            if (System.currentTimeMillis() > deadline) {
+            if (System.currentTimeMillis() > giveUpWallMs) {
                 throw new IllegalStateException("timed out offering to the core cluster");
             }
             idle.idle();

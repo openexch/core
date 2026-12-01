@@ -217,11 +217,11 @@ public final class BalanceFeedAgent implements Agent {
      * driver never blocks node boot, and the store conflates in the meantime.
      */
     private boolean tryConnect() {
-        final long nowMs = System.currentTimeMillis();
-        if (nowMs - lastConnectAttemptMs < CONNECT_RETRY_BACKOFF_MS) {
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs - lastConnectAttemptMs < CONNECT_RETRY_BACKOFF_MS) {
             return false;
         }
-        lastConnectAttemptMs = nowMs;
+        lastConnectAttemptMs = wallMs;
         try {
             if (aeron == null) {
                 aeron = Aeron.connect(new Aeron.Context().aeronDirectoryName(aeronDirectoryName));
@@ -241,11 +241,11 @@ public final class BalanceFeedAgent implements Agent {
 
     /** Periodic, change-gated stats line, mirroring the money-journal writer's. */
     private void maybeLogStats() {
-        final long nowMs = System.currentTimeMillis();
-        if (nowMs - lastStatsMs < STATS_INTERVAL_MS) {
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs - lastStatsMs < STATS_INTERVAL_MS) {
             return;
         }
-        lastStatsMs = nowMs;
+        lastStatsMs = wallMs;
         final long frames = publishedFrames;
         if (frames != lastStatsFrames) {
             lastStatsFrames = frames;

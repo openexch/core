@@ -274,7 +274,7 @@ public final class ProjectorAgent implements Runnable {
                     + (recording.isActive() ? " (ACTIVE, live-follow)" : " (stopped)"));
             try (Subscription replay = source.openReplay(recording)) {
                 final boolean liveFollow = recording.isActive();
-                final long connectDeadlineMs = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
+                final long connectGiveUpWallMs = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
                 long nextSourceCheckMs = System.currentTimeMillis() + SOURCE_CHECK_INTERVAL_MS;
                 long consumedAtLastCheck = NO_PRIOR_CHECK;
                 boolean imageWasLive = false;
@@ -301,7 +301,7 @@ public final class ProjectorAgent implements Runnable {
                             sourceStall("journal replay image lost on recording "
                                     + recording.recordingId());
                         }
-                        if (!imageWasLive && System.currentTimeMillis() > connectDeadlineMs) {
+                        if (!imageWasLive && System.currentTimeMillis() > connectGiveUpWallMs) {
                             // Replay accepted but no image ever arrived: dead source, not slow start.
                             sourceStall("journal replay never connected on recording "
                                     + recording.recordingId() + " within " + CONNECT_TIMEOUT_MS + "ms");
@@ -683,9 +683,9 @@ public final class ProjectorAgent implements Runnable {
     }
 
     private void maybeLogStatus() {
-        final long nowMs = System.currentTimeMillis();
-        if (nowMs - lastStatusLogMs >= STATUS_LOG_INTERVAL_MS) {
-            lastStatusLogMs = nowMs;
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs - lastStatusLogMs >= STATUS_LOG_INTERVAL_MS) {
+            lastStatusLogMs = wallMs;
             System.out.println("[PROJECTOR] " + state.render());
         }
     }

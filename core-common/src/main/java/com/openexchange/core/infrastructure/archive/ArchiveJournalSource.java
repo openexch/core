@@ -228,10 +228,10 @@ public final class ArchiveJournalSource implements AutoCloseable {
 
         final Subscription sub = archive.context().aeron()
                 .addSubscription("aeron:udp?endpoint=" + replayHost + ":0", replayStreamId);
-        final long deadline = System.currentTimeMillis() + 10_000;
+        final long giveUpWallMs = System.currentTimeMillis() + 10_000;
         String resolved;
         while ((resolved = sub.resolvedEndpoint()) == null) {
-            if (System.currentTimeMillis() > deadline) {
+            if (System.currentTimeMillis() > giveUpWallMs) {
                 CloseHelper.quietClose(sub);
                 throw new IllegalStateException("replay endpoint did not resolve within 10s");
             }

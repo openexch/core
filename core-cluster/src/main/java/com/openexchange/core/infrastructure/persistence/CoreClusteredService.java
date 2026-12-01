@@ -1899,7 +1899,7 @@ public final class CoreClusteredService implements ClusteredService {
                                     final DirectBuffer buffer, final int length,
                                     final IdleStrategy idleStrategy) {
         final int maxLen = snapshotPublication.maxMessageLength();
-        final long deadlineMs = System.currentTimeMillis() + SNAPSHOT_OFFER_DEADLINE_MS;
+        final long giveUpWallMs = System.currentTimeMillis() + SNAPSHOT_OFFER_DEADLINE_MS;
         int sent = 0;
         int chunks = 0;
         long attempts = 0;
@@ -1914,7 +1914,7 @@ public final class CoreClusteredService implements ClusteredService {
                             + " sent=" + sent + "/" + length + " bytes");
                 }
                 attempts++;
-                if (System.currentTimeMillis() > deadlineMs) {
+                if (System.currentTimeMillis() > giveUpWallMs) {
                     throw new IllegalStateException("core snapshot offer stuck after "
                             + SNAPSHOT_OFFER_DEADLINE_MS + "ms: lastResult=" + result
                             + " attempts=" + attempts + " sent=" + sent + "/" + length + " bytes");
@@ -1942,13 +1942,13 @@ public final class CoreClusteredService implements ClusteredService {
         final String channel = snapshotPublication.channel();
         final int streamId = snapshotPublication.streamId();
         final int sessionId = snapshotPublication.sessionId();
-        final long deadlineMs = System.currentTimeMillis() + SNAPSHOT_RECORD_DEADLINE_MS;
+        final long giveUpWallMs = System.currentTimeMillis() + SNAPSHOT_RECORD_DEADLINE_MS;
 
         long recordingId;
         idleStrategy.reset();
         while ((recordingId = snapshotArchive.findLastMatchingRecording(0L, channel, streamId, sessionId))
                 == Aeron.NULL_VALUE) {
-            if (System.currentTimeMillis() > deadlineMs) {
+            if (System.currentTimeMillis() > giveUpWallMs) {
                 throw new IllegalStateException("core snapshot recording not registered within "
                         + SNAPSHOT_RECORD_DEADLINE_MS + "ms (channel=" + channel + " stream=" + streamId
                         + " session=" + sessionId + ")");
@@ -1957,7 +1957,7 @@ public final class CoreClusteredService implements ClusteredService {
         }
         long observedPosition;
         while ((observedPosition = snapshotArchive.getRecordingPosition(recordingId)) < writtenPosition) {
-            if (System.currentTimeMillis() > deadlineMs) {
+            if (System.currentTimeMillis() > giveUpWallMs) {
                 throw new IllegalStateException("core snapshot archive ingestion stalled: recordingId="
                         + recordingId + " written=" + writtenPosition + " recorded=" + observedPosition);
             }

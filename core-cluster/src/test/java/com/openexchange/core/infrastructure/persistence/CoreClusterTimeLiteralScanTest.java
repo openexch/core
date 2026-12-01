@@ -14,28 +14,48 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The build fails when a duration is mixed into cluster time without {@code ClusterTime} in the core's replicated
- * code: {@code application} and {@code domain} (core-cluster), {@code CoreLogApplier}, and {@code domain}
- * (core-common). The scan is a regex over the sources (literals that are multiples of 1000, {@code TimeUnit.} calls,
- * {@code *_MS}-style constants next to a cluster-time name); camelCase {@code *Ms} names are not caught, so those sites
- * were converted by reading (the request TTL, the client GTD instant). ScalingInvarianceCorpusTest is the semantic
- * backstop.
+ * The build fails when a duration is mixed into cluster time without {@code ClusterTime} anywhere in the repository's
+ * main sources: every package of core-cluster (the replicated {@code application} and {@code domain}, the service and
+ * its timers in {@code infrastructure/persistence}, the journal and feed agents, the replica), core-common, and the
+ * modules that read cluster time off the wire (core-projector, core-bridge, core-loadgen). The whole trees are scanned
+ * so a package is never left out by choice: the egress pressure throttle in the service compared a timer timestamp
+ * with a millisecond constant and was outside the old package list. The scan is a regex over the sources (literals
+ * that are multiples of 1000, {@code TimeUnit.} calls, {@code *_MS}-style constants next to a cluster-time name);
+ * camelCase {@code *Ms} names are not caught, so those sites were converted by reading (the request TTL, the client
+ * GTD instant). A wall-clock variable that shared a cluster-time name was renamed with its unit ({@code wallMs},
+ * {@code giveUpWallMs}, {@code nowNs}, {@code deadlineNs}); the allowlist is empty. ScalingInvarianceCorpusTest is
+ * the semantic backstop.
  */
 public class CoreClusterTimeLiteralScanTest {
 
     private static final Path ALLOWLIST = Path.of("src", "test", "resources", "cluster-time-allowlist.txt");
 
     @Test
-    public void theEnginesReplicatedPackagesAreClean() {
-        ClusterTimeLiteralScan.assertClean(Path.of("src", "main", "java"), List.of("com/openexchange/core/application",
-                "com/openexchange/core/domain", "com/openexchange/core/infrastructure/persistence/CoreLogApplier.java"),
+    public void theClusterModuleIsClean() {
+        ClusterTimeLiteralScan.assertClean(Path.of("src", "main", "java"), List.of("com"), ALLOWLIST);
+    }
+
+    @Test
+    public void theCommonModuleIsClean() {
+        ClusterTimeLiteralScan.assertClean(Path.of("..", "core-common", "src", "main", "java"), List.of("com"),
                 ALLOWLIST);
     }
 
     @Test
-    public void theCommonDomainPackageIsClean() {
-        ClusterTimeLiteralScan.assertClean(Path.of("..", "core-common", "src", "main", "java"),
-                List.of("com/openexchange/core/domain"), ALLOWLIST);
+    public void theProjectorBridgeAndLoadgenModulesAreClean() {
+        for (final String module : List.of("core-projector", "core-bridge", "core-loadgen")) {
+            ClusterTimeLiteralScan.assertClean(Path.of("..", module, "src", "main", "java"), List.of("com"), ALLOWLIST);
+        }
+    }
+
+    /** Control: the service's egress report, as it stood, is found by the wider scan (path and line). */
+    @Test
+    public void controlTheRawEgressReportThrottleIsReported() {
+        final List<Finding> found = ClusterTimeLiteralScan.scanLines("CoreClusteredService.java",
+                List.of("        if (nowMs - lastEgressReportMs < EGRESS_REPORT_INTERVAL_MS) {"),
+                EnumSet.allOf(Rule.class));
+        assertEquals(found.toString(), 1, found.size());
+        assertEquals(Rule.UNIT_CONSTANT, found.get(0).rule());
     }
 
     /** Control: a raw duration added to cluster time is reported by path and line; the converted one is not. */

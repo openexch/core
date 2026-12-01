@@ -485,12 +485,12 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
             snapshotModeCounters.increment(SnapshotModeCounters.C.JOURNAL_TAIL_READS_SKIPPED_TOTAL);
             return;
         }
-        final long now = clock.nanoTime();
+        final long nowNs = clock.nanoTime();
         if (lastJournalReadNs != NEVER
-                && now - lastJournalReadNs < TimeUnit.MILLISECONDS.toNanos(settings.scanPeriodMs())) {
+                && nowNs - lastJournalReadNs < TimeUnit.MILLISECONDS.toNanos(settings.scanPeriodMs())) {
             return;
         }
-        lastJournalReadNs = now;
+        lastJournalReadNs = nowNs;
         snapshotModeCounters.increment(SnapshotModeCounters.C.JOURNAL_TAIL_READS_TOTAL);
         final long t0 = clock.nanoTime();
         final MoneyJournalTail.Result r = new MoneyJournalTail(archive.context().aeron(), archive, clock, journalTail,

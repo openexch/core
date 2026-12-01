@@ -638,7 +638,7 @@ final class ShadowRestore {
     private ShadowPuller.Report pull(final Aeron aeron, final long pCm, final long logStart, final long genesisId) {
         final ShadowPullSettings ps = pull.settings();
         final long t0 = clock.nanoTime();
-        final long deadline = t0 + TimeUnit.MILLISECONDS.toNanos(ps.startupWaitMs());
+        final long deadlineNs = t0 + TimeUnit.MILLISECONDS.toNanos(ps.startupWaitMs());
         final String detail = "restore: pulling a shadow for P_cm=" + pCm + " from " + ps.sources();
         pull.status().accept(detail);
         System.out.println("[shadow restore] 3b " + detail + " (deadline " + ps.startupWaitMs() + " ms, log start "
@@ -653,7 +653,7 @@ final class ShadowRestore {
         pull.created().accept(puller);
         final org.agrona.concurrent.AgentInvoker invoker = aeron.conductorAgentInvoker();
         try {
-            final ShadowPuller.Report report = puller.pullOnce(target, deadline, () -> {
+            final ShadowPuller.Report report = puller.pullOnce(target, deadlineNs, () -> {
                 if (invoker != null) {
                     invoker.invoke();
                 }
