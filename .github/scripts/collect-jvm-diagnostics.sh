@@ -19,4 +19,20 @@ for rep in $(grep -lE '<(failure|error)[ >]' */target/surefire-reports/TEST-*.xm
     done
   fi
 done
+# A class whose fork was killed (the surefire fork timeout, or a crash) wrote no report, so the loop above misses it:
+# every class in a pid map without a TEST-<class>.xml is named here, with its JVM logs and, under a fork timeout, the
+# listener's report (the class still running and a thread dump, target/fork-timeout-<pid>.txt).
+for map in */target/jvm-pids.tsv; do
+  [ -f "$map" ] || continue
+  mod=${map%%/target/*}
+  while IFS=$'\t' read -r pid cls; do
+    [ -n "$cls" ] || continue
+    [ -f "$mod/target/surefire-reports/TEST-$cls.xml" ] && continue
+    echo "::error::$mod: $cls wrote no surefire report: its fork (pid $pid) was killed by the fork timeout or crashed"
+    dest="jvm-diagnostics/$mod/$cls"
+    mkdir -p "$dest"
+    cp "$mod"/target/jvm-"$pid".log* "$dest/" 2>/dev/null || true
+    cp "$mod/target/fork-timeout-$pid.txt" "$dest/" 2>/dev/null || true
+  done < "$map"
+done
 du -sh jvm-diagnostics || true

@@ -7,7 +7,6 @@ import com.openexchange.cluster.replica.ReplicaReadiness;
 import com.openexchange.cluster.shadow.ShadowEntry;
 import com.openexchange.cluster.shadow.ShadowKind;
 import org.agrona.IoUtil;
-import org.junit.Assume;
 import org.junit.Test;
 
 import java.io.File;
@@ -40,21 +39,11 @@ import static org.junit.Assert.assertTrue;
  * text}. The alignment trust still keeps every new-history frame out of the shadows under the control (asserted
  * first).</p>
  *
- * <p>Two more rows for a replica that keeps RUNNING across the re-genesis (VERIFIED, {@code cluster/} kept):</p>
+ * <p>Rows for a replica that keeps RUNNING across the re-genesis (VERIFIED, {@code cluster/} kept); the window-A row
+ * ({@code standbyInANewHistoryIsPurgedAtTheHistoryFence}, a STANDBY written in the new history and purged at the
+ * history fence) is {@link ReplicaReGenesisStandbyWindowTest}, a class of its own: its attempts at window A make it the
+ * longest and the most variable row, and a test class runs in one fork under the surefire fork timeout.</p>
  * <ul>
- *   <li>{@code standbyInANewHistoryIsPurgedAtTheHistoryFence}: the new history passes the old L stop, so the backup
- *       extends L and the replica applies new-history frames. A STANDBY toggle there, before the new cluster has any
- *       snapshot, is written (nothing new is named: the freshness rule allows it, and nothing can know yet). The new
- *       cluster's first snapshot is then named: the replica fences as another history (the compare reads another
- *       genesis, or the genesis check fires first), the STANDBY shadow of the window is purged BEFORE the exit
- *       ({@code shadow_poisoned_purged_total >= 1} when the fatal is seen), and it is gone from the archive. Controls:
- *       {@code GENESIS_CHECK_OFF} -> {@code a kept re-genesis was latched as a byte mismatch hold};
- *       {@code SUSPECT_PURGE_OFF} -> {@code poisoned shadow at <Q> kept after a history fence}. The backup extends L
- *       at the old stop only while that stop is a frame end of the new log (the archive refuses a replay from inside a
- *       frame: {@code replayPosition=<P> ... does not point to a valid frame}), so the STANDBY of the window is
- *       often never reached; the row then asserts what holds in every case (a history fence, never a hold, and no
- *       shadow above the last EQUAL position left) and is reported SKIPPED ({@code window A not reached in <n>
- *       attempts}), never passed, as is a row whose controls did not reach window A.</li>
  *   <li>{@code aVerifiedReplicaNotFollowingANewHistoryFencesAtTheNamedSnapshot}: the new history is SHORTER than what
  *       the replica applied, so L is not extended; the new cluster's first snapshot lands between the replica's last
  *       EQUAL position and its applied position, where it applied no SNAPSHOT action: a VERIFIED replica fences
@@ -212,83 +201,19 @@ public class ReplicaReGenesisMatrixTest {
 
     // ------------------------------------------------------------------- a running replica across a re-genesis
 
-    private static final int PORT_BASE_RUNNING_FOLLOWS = 44400;
-    private static final int PORT_BASE_RUNNING_FOLLOWS_NC_GENESIS = 45000;
-    private static final int PORT_BASE_RUNNING_FOLLOWS_NC_PURGE = 45600;
+    static final int PORT_BASE_RUNNING_FOLLOWS = 44400;
+    static final int PORT_BASE_RUNNING_FOLLOWS_NC_GENESIS = 45000;
+    static final int PORT_BASE_RUNNING_FOLLOWS_NC_PURGE = 45600;
     private static final int PORT_BASE_RUNNING_PAST = 46200;
     private static final int PORT_BASE_RUNNING_PAST_NC = 46800;
-    private static final long REGENESIS_RUNNING = 0x3EED5EEDL;
+    static final long REGENESIS_RUNNING = 0x3EED5EEDL;
 
     /**
      * Whether the backup extends L into the new history depends on the old stop being a frame end of the new log, which
      * the cluster's timer frames make a matter of timing: each run of the window-A shape is tried up to this many
      * times (a fresh rig each), and a row that never reached it says so.
      */
-    private static final int WINDOW_A_ATTEMPTS = 3;
-
-    @Test(timeout = 5_400_000)
-    public void standbyInANewHistoryIsPurgedAtTheHistoryFence() throws Exception {
-        final Running main = untilWindowA(PORT_BASE_RUNNING_FOLLOWS, "follows", ReplicaRig.off());
-        if (main.fatal == null || !(main.fatal.startsWith(AlignmentTrustTexts.differs(main.firstSnapshot))
-                || main.fatal.equals(clusterGenesisText(REGENESIS_RUNNING, main.oldGenesis)))) {
-            throw new AssertionError("follows: not fenced as another history: fatal " + main.fatal + ", holds "
-                    + main.holds);
-        }
-        if (!main.holds.isEmpty()) {
-            throw new AssertionError("a kept re-genesis was latched as a byte mismatch hold: " + main.holds);
-        }
-        if (main.newShadowsKept) {
-            throw new AssertionError("follows: a shadow above the last EQUAL position survived the history fence");
-        }
-        // the backup extends L at the old stop only while that stop is a frame end of the new log: the archive
-        // refuses a replay from inside a frame. The fence above holds in every case; without window A the purge
-        // rows and their controls are not evaluated, and the row is reported SKIPPED, not passed.
-        System.out.println("[regenesis] running follows: fenced: " + main.fatal + "; nothing of the new history"
-                + " survived" + (main.standby < 0 ? "; window A not reached: " + main.notReached : ""));
-        Assume.assumeTrue("window A not reached in " + WINDOW_A_ATTEMPTS + " attempts: the purge rows and their"
-                + " controls were not evaluated (" + main.notReached + ")", main.standby >= 0);
-        if (main.purgedAtFatal < 1) {
-            throw new AssertionError("follows: the fatal came before the suspect purge (purged " + main.purgedAtFatal
-                    + " when the fatal was seen)");
-        }
-        if (main.standbyKept) {
-            throw new AssertionError("poisoned shadow at " + main.standby + " kept after a history fence");
-        }
-        System.out.println("GREEN running re-genesis followed: STANDBY at " + main.standby + " written in the window,"
-                + " purged (" + main.purgedAtFatal + ") before the fatal: " + main.fatal + "; stale_named_total "
-                + main.staleNamed + "; other_genesis_total " + main.otherGenesis);
-        final List<String> notEvaluated = new java.util.ArrayList<>();
-        final Running ncGenesis = untilWindowA(PORT_BASE_RUNNING_FOLLOWS_NC_GENESIS, "follows-nc-genesis",
-                ReplicaRig.off(ReplicaNegativeControl.GENESIS_CHECK_OFF));
-        if (ncGenesis.standby < 0) {
-            System.out.println("NC follows GENESIS_CHECK_OFF NOT EVALUATED: window A not reached in "
-                    + WINDOW_A_ATTEMPTS + " attempts");
-            notEvaluated.add("GENESIS_CHECK_OFF");
-        } else {
-            RestoreDrillDryRun.nc("follows GENESIS_CHECK_OFF", "a kept re-genesis was latched as a byte mismatch hold",
-                    () -> {
-                        if (!ncGenesis.holds.isEmpty()) {
-                            throw new AssertionError("a kept re-genesis was latched as a byte mismatch hold: "
-                                    + ncGenesis.holds);
-                        }
-                    });
-        }
-        final Running ncPurge = untilWindowA(PORT_BASE_RUNNING_FOLLOWS_NC_PURGE, "follows-nc-purge",
-                ReplicaRig.off(ReplicaNegativeControl.SUSPECT_PURGE_OFF));
-        if (ncPurge.standby < 0) {
-            System.out.println("NC follows SUSPECT_PURGE_OFF NOT EVALUATED: window A not reached in "
-                    + WINDOW_A_ATTEMPTS + " attempts");
-            notEvaluated.add("SUSPECT_PURGE_OFF");
-        } else {
-            RestoreDrillDryRun.nc("follows SUSPECT_PURGE_OFF", "kept after a history fence", () -> {
-                if (ncPurge.standbyKept) {
-                    throw new AssertionError("poisoned shadow at " + ncPurge.standby + " kept after a history fence");
-                }
-            });
-        }
-        Assume.assumeTrue("window A not reached in " + WINDOW_A_ATTEMPTS + " attempts by the control(s) "
-                + notEvaluated + ": not evaluated", notEvaluated.isEmpty());
-    }
+    static final int WINDOW_A_ATTEMPTS = 3;
 
     private static final int PORT_BASE_GENESIS_START = 51000;
     private static final int PORT_BASE_GENESIS_START_NC = 51600;
@@ -381,7 +306,7 @@ public class ReplicaReGenesisMatrixTest {
     }
 
     /** The window-A shape, tried until the STANDBY of the new history was written (or the attempts ran out). */
-    private static Running untilWindowA(final int portBase, final String cell, final Set<ReplicaNegativeControl> off) {
+    static Running untilWindowA(final int portBase, final String cell, final Set<ReplicaNegativeControl> off) {
         Running last = null;
         for (int attempt = 1; attempt <= WINDOW_A_ATTEMPTS; attempt++) {
             last = running(portBase, cell + (attempt == 1 ? "" : "-" + attempt), true, off);
@@ -415,7 +340,7 @@ public class ReplicaReGenesisMatrixTest {
     }
 
     /** The history fence texts (the kit's, package-private there). */
-    private static final class AlignmentTrustTexts {
+    static final class AlignmentTrustTexts {
         static String differs(final long position) {
             return "FATAL replica: state at " + position + " differs from member snapshot (history mismatch or"
                     + " divergence)";
@@ -423,7 +348,7 @@ public class ReplicaReGenesisMatrixTest {
     }
 
     /** What one running-replica re-genesis produced. */
-    private static final class Running {
+    static final class Running {
         long oldGenesis;
         long standby = -1;
         long firstSnapshot = -1;

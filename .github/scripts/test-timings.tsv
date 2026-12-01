@@ -151,7 +151,8 @@ com.openexchange.core.cluster.ReplicaLagUnderLoadTest	96.45
 com.openexchange.core.cluster.ReplicaOrphanAboveLTest	15.42
 com.openexchange.core.cluster.ReplicaPartialCopyTest	281.70
 com.openexchange.core.cluster.ReplicaReBootstrapTest	894.20
-com.openexchange.core.cluster.ReplicaReGenesisMatrixTest	1765.00
+com.openexchange.core.cluster.ReplicaReGenesisMatrixTest	935.00
+com.openexchange.core.cluster.ReplicaReGenesisStandbyWindowTest	872.00
 com.openexchange.core.cluster.ReplicaReadyDoesNotFlapTest	147.60
 com.openexchange.core.cluster.ReplicaSelfCheckTest	115.70
 com.openexchange.core.cluster.ReplicaWipePullBootstrapUnderLoadTest	110.80

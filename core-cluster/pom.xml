@@ -168,6 +168,7 @@
                             <excludes>
                                 <exclude>**/ReplicaAlignmentTrustTest.java</exclude>
                                 <exclude>**/ReplicaReGenesisMatrixTest.java</exclude>
+                                <exclude>**/ReplicaReGenesisStandbyWindowTest.java</exclude>
                                 <exclude>**/ReplicaBootstrapTest.java</exclude>
                                 <exclude>**/ReplicaPartialCopyTest.java</exclude>
                                 <exclude>**/ReplicaHousekeepingTest.java</exclude>
@@ -206,7 +207,8 @@
         </profile>
         <!-- CI diagnostics (the parent's profile writes each fork's GC and safepoint log to target/jvm-<pid>.log):
              here each fork also appends "<pid> TAB <test class>" to target/jvm-pids.tsv, so the workflow can pick the
-             logs of the classes that failed. -->
+             logs of the classes that failed, and shortly before the fork timeout prints the class still running and a
+             thread dump (target/fork-timeout-<pid>.txt and the job log). -->
         <profile>
             <id>ci-diagnostics</id>
             <build>
@@ -223,6 +225,7 @@
                             </properties>
                             <systemPropertyVariables>
                                 <core.diagnostics.pids>${project.build.directory}/jvm-pids.tsv</core.diagnostics.pids>
+                                <core.diagnostics.forkTimeoutSeconds>${surefire.fork.timeout.seconds}</core.diagnostics.forkTimeoutSeconds>
                             </systemPropertyVariables>
                         </configuration>
                     </plugin>

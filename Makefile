@@ -26,7 +26,7 @@ integration:
 # Nightly: the heavy harness behind flags (harness B9). The 100k cluster restore is the evidence
 # (restore + replay -> ready <= 30 s, corrupt CRC refused); the 1M sizing and the 30k-line strided splice are reports.
 nightly:
-	mvn -pl core-cluster -am test -Dtest='CoreChunkedRestore100kClusterTest,CoreSnapshotSizingTest,ProductionShapeEquivalenceTest,SweepSurvivesRestoreClusterTest,SweepSurvivesLeaderChangeClusterTest,ReplicaAlignmentTrustTest,ReplicaReGenesisMatrixTest,ReplicaBootstrapTest,ReplicaPartialCopyTest,ReplicaHousekeepingTest,ReplicaBackupWindowTest,ReplicaReadyDoesNotFlapTest,ReplicaSelfCheckTest,ShadowEquivalenceClusterTest,OracleMismatchTest' -Dsurefire.failIfNoSpecifiedTests=false -Dcore.restore.100k=true -Dcore.sizing.million=true -Dcore.scenario.large=true
+	mvn -pl core-cluster -am test -Dtest='CoreChunkedRestore100kClusterTest,CoreSnapshotSizingTest,ProductionShapeEquivalenceTest,SweepSurvivesRestoreClusterTest,SweepSurvivesLeaderChangeClusterTest,ReplicaAlignmentTrustTest,ReplicaReGenesisMatrixTest,ReplicaReGenesisStandbyWindowTest,ReplicaBootstrapTest,ReplicaPartialCopyTest,ReplicaHousekeepingTest,ReplicaBackupWindowTest,ReplicaReadyDoesNotFlapTest,ReplicaSelfCheckTest,ShadowEquivalenceClusterTest,OracleMismatchTest' -Dsurefire.failIfNoSpecifiedTests=false -Dcore.restore.100k=true -Dcore.sizing.million=true -Dcore.scenario.large=true
 	mvn -pl core-cluster -am test -Dtest='ShadowEquivalenceClusterTest' -Dsurefire.failIfNoSpecifiedTests=false -Dcore.equivalence.100k=true
 
 # The shadow rows (puller, leader gate, re-bootstrap, interop, the follower producer). The log channel's socket buffers
