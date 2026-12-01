@@ -45,7 +45,7 @@ public class RetiredSettingsProcessTest {
             "core-bridge/src/main/java/com/openexchange/core/bridge/CoreSetMoneyJournal.java",
             "core-bridge.jar set-money-journal",
             "core-projector/src/main/java/com/openexchange/core/projector/ProjectorMain.java", "core-projector.jar",
-            "core-loadgen/src/main/java/com/openexchange/core/loadgen/MoneyLoadGenerator.java", "core-loadgen.jar");
+            "core-loadgen/src/main/java/com/openexchange/core/loadgen/CoreOrderLoadGenerator.java", "core-loadgen.jar");
 
     @Test
     public void aRetiredEnvironmentVariableRefusesTheMemberWithOneLine() throws Exception {

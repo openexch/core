@@ -74,6 +74,42 @@ public class CoreEngineTest {
                 sink.render());
     }
 
+    /**
+     * A deposit that would take an account's total (available + locked) past Long.MAX_VALUE is refused BALANCE_OVERFLOW
+     * before anything moves, and a held amount counts toward that total (the old corpus scenario deposit_overflow_rejected,
+     * past the genesis with the ledger's own hold external).
+     */
+    @Test
+    public void aDepositPastTheAccountsHeadroomIsRefusedBalanceOverflow() {
+        newEngine();
+        final long big = FixedPoint.fromDouble(92233720368.0);
+        deposit(0L, 1, USD, big);
+        deposit(0L, 1, USD, big);
+        final com.openexchange.core.domain.commands.HoldCommand h = new com.openexchange.core.domain.commands.HoldCommand();
+        h.reset();
+        h.setOrderId(-1);
+        h.setUserId(1);
+        h.setAssetId(USD);
+        h.setAmount(FixedPoint.fromDouble(1000.0));
+        engine.applyCommand(CoreEngine.CMD_HOLD, h, TS);
+        deposit(0L, 1, USD, FixedPoint.fromDouble(1.0)); // the held amount still counts: over by the headroom
+        final com.openexchange.core.domain.commands.ReleaseCommand r = new com.openexchange.core.domain.commands.ReleaseCommand();
+        r.reset();
+        r.setOrderId(-1);
+        r.setUserId(1);
+        r.setAmount(-1);
+        engine.applyCommand(CoreEngine.CMD_RELEASE, r, TS);
+        assertEquals(""
+                + "DEPOSITACK corr=0 u=1 asset=0 amt=9223372036800000000 newAvail=9223372036800000000\n"
+                + "BALANCE u=1 asset=0 avail=9223372036800000000 locked=0\n"
+                + "DEPOSITREJECT corr=0 u=1 asset=0 amt=9223372036800000000 reason=BALANCE_OVERFLOW\n"
+                + "HOLDACK corr=0 order=-1 u=1 asset=0 amt=100000000000\n"
+                + "BALANCE u=1 asset=0 avail=9223371936800000000 locked=100000000000\n"
+                + "DEPOSITREJECT corr=0 u=1 asset=0 amt=100000000 reason=BALANCE_OVERFLOW\n"
+                + "BALANCE u=1 asset=0 avail=9223372036800000000 locked=0\n", sink.render());
+        assertEquals("nothing moved past the first deposit", big, engine.account(1).available(USD));
+    }
+
     // ---- InitTradeHighWater cutover primer ----
 
     @Test

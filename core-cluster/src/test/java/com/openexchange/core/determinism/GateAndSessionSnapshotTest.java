@@ -106,7 +106,15 @@ public class GateAndSessionSnapshotTest {
     @Test
     public void theSpliceRunnerStillHoldsWithGateAndSessionSections() {
         // No DSL verbs touch gates or sessions yet; the sections must simply ride every cut unchanged.
-        com.openexchange.cluster.testkit.SnapshotSpliceRunner.run(CoreReplica::new, List.of(
-                "CLOCK 1000", "DEPOSIT u=1 asset=0 amt=10.0", "HOLD order=1 u=1 asset=0 amt=4.0", "RELEASE order=1 u=1"));
+        // Past the behaviour-4 genesis (before it the money lines are refused and both streams are empty); the ledger's own
+        // hold is external (negative orderId)
+        final List<String> lines = List.of("CLOCK 1000", "V3GENESIS", "DEPOSIT u=1 asset=0 amt=10.0",
+                "HOLD order=-1 u=1 asset=0 amt=4.0", "RELEASE order=-1 u=1");
+        final String out = CoreScenarioRunner.runLines(lines);
+        for (final String must : new String[] {"DEPOSITACK corr=0 u=1 asset=0", "HOLDACK corr=0 order=-1 u=1 asset=0",
+                "BALANCE u=1 asset=0 avail=1000000000 locked=0"}) {
+            assertTrue("the lines must apply ('" + must + "'); the rendered output was:\n" + out, out.contains(must));
+        }
+        com.openexchange.cluster.testkit.SnapshotSpliceRunner.run(CoreReplica::new, lines);
     }
 }

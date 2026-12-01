@@ -115,13 +115,14 @@ public class OrderSnapshotSectionsTest {
 
     @Test
     public void theSpliceRunnerHoldsWithOrderVerbs() {
-        SnapshotSpliceRunner.run(CoreReplica::new, List.of(
+        final List<String> lines = List.of(
                 "CLOCK 1700000000000",
+                "V3GENESIS", // behaviour 4, feed bound: before it every line below is refused and both streams are empty
                 "GATE market=0 open=1",
                 "RISKCFG market=1 ver=1 maxOpen=3 perSec=100 perMin=1000 collarBps=2000 slipBps=500",
                 "DEPOSIT u=1 asset=0 amt=10000.0",
                 "DEPOSIT u=2 asset=1 amt=5.0",
-                "MARKETTICK market=1 bid=99.0 ask=101.0 ver=7",
+                "MARKETTICK market=1 bid=99.0 ask=101.0 ver=7 epoch=24301",
                 "CREATE u=1 market=1 side=0 type=0 px=100.0 qty=1.0 cid=11 rid=1",
                 "CREATE u=1 market=1 side=0 type=1 qty=0.5 rid=2",
                 "CREATE u=2 market=1 side=1 type=0 px=100.0 qty=1.0 tif=3 exp=1700000060000 rid=3",
@@ -133,6 +134,12 @@ public class OrderSnapshotSectionsTest {
                 "CANCEL u=1 order=1",
                 "TICK 60000",
                 "SWEEP",
-                "CREATE u=1 market=1 side=0 type=0 px=100.0 qty=1.0 rid=6"));
+                "CREATE u=1 market=1 side=0 type=0 px=100.0 qty=1.0 rid=6");
+        final String out = com.openexchange.core.determinism.CoreScenarioRunner.runLines(lines);
+        for (final String must : new String[] {"DEPOSITACK corr=0 u=1 asset=0", "DEPOSITACK corr=0 u=2 asset=1",
+                "kind=ACCEPTED", "MEDISPATCH"}) {
+            assertTrue("the verbs must apply ('" + must + "'); the rendered output was:\n" + out, out.contains(must));
+        }
+        SnapshotSpliceRunner.run(CoreReplica::new, lines);
     }
 }

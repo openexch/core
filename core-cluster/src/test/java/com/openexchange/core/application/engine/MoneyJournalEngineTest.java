@@ -250,6 +250,90 @@ public class MoneyJournalEngineTest {
         journal.assertDense();
     }
 
+    /**
+     * Arming is a log command and the setting and journalSeq ride the snapshot: the ledger is funded dark, armed (the
+     * opening epoch precedes the first journaled movement), disarmed (movements continue, the sequence stops) and re-armed
+     * (resumes at the high-water: no reuse, no gap, no second epoch; arming twice changes nothing). A restore spliced at
+     * every position reproduces the uninterrupted journal record for record (the old corpus scenario
+     * money_journal_armed_through_the_log, past the genesis with the ledger's own hold external).
+     */
+    @Test
+    public void armingRidesTheLogAndEverySnapshotSplice() {
+        final List<java.util.function.Consumer<CoreEngine>> story = List.of(
+                e -> on(e, () -> deposit(100, BTC, FixedPoint.fromDouble(1.0))),
+                e -> on(e, () -> deposit(200, USD, FixedPoint.fromDouble(60_000.0))),
+                e -> on(e, () -> deposit(100, USD, FixedPoint.fromDouble(5.0))),
+                e -> on(e, () -> setJournal(true)),
+                e -> on(e, () -> externalHold(100, -1, BTC, FixedPoint.fromDouble(1.0))), // a hold journals nothing
+                e -> on(e, () -> deposit(300, USD, FixedPoint.fromDouble(100.0))),        // the epoch precedes it
+                e -> on(e, () -> withdraw(200, USD, FixedPoint.fromDouble(400.0))),
+                e -> on(e, () -> setJournal(false)),
+                e -> on(e, () -> deposit(400, USD, FixedPoint.fromDouble(250.0))),
+                e -> on(e, () -> withdraw(400, USD, FixedPoint.fromDouble(50.0))),
+                e -> on(e, () -> setJournal(true)),
+                e -> on(e, () -> deposit(500, USD, FixedPoint.fromDouble(10.0))),
+                e -> on(e, () -> setJournal(true)));
+
+        newEngine();
+        final CoreEngine whole = engine;
+        final RecordingJournal reference = journal;
+        story.forEach(step -> step.accept(whole));
+        reference.assertDense();
+        assertEquals("three opening rows (u=100 BTC, u=100 USD, u=200 USD), then the deposit and the withdraw, then u=500",
+                List.of("OPENING", "OPENING", "OPENING", "DEPOSIT", "WITHDRAW", "DEPOSIT"),
+                reference.lines.stream().map(l -> l.substring(0, l.indexOf(' '))).toList());
+        assertTrue(reference.lines.get(3), reference.lines.get(3).startsWith("DEPOSIT seq=4 u=300"));
+        assertTrue("disarmed movements are not journaled: " + reference.lines,
+                reference.lines.stream().noneMatch(l -> l.contains(" u=400 ")));
+        assertTrue(reference.lines.get(5), reference.lines.get(5).startsWith("DEPOSIT seq=6 u=500"));
+        assertEquals(6L, whole.getJournalSeq());
+        assertTrue(whole.isMoneyJournalEnabled());
+
+        for (int cut = 0; cut <= story.size(); cut++) {
+            newEngine();
+            final CoreEngine before = engine;
+            final RecordingJournal first = journal;
+            story.subList(0, cut).forEach(step -> step.accept(before));
+            final org.agrona.ExpandableArrayBuffer image = new org.agrona.ExpandableArrayBuffer();
+            final int length = com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec.serialize(before, image, 0);
+            final CoreEngine after = new CoreEngine();
+            after.setEventSink(new RecordingCoreSink());
+            final RecordingJournal second = new RecordingJournal();
+            after.setMoneyJournalSink(second);
+            com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec.deserialize(image, 0, length, after);
+            after.verifyRestoredInvariants();
+            assertEquals("cut " + cut + ": the arm flag rides the image", before.isMoneyJournalEnabled(),
+                    after.isMoneyJournalEnabled());
+            story.subList(cut, story.size()).forEach(step -> step.accept(after));
+            final List<String> spliced = new ArrayList<>(first.lines);
+            spliced.addAll(second.lines);
+            assertEquals("cut " + cut + ": the journal across the restore", reference.lines, spliced);
+            assertEquals("cut " + cut, whole.getJournalSeq(), after.getJournalSeq());
+            assertEquals("cut " + cut, whole.isMoneyJournalEnabled(), after.isMoneyJournalEnabled());
+        }
+    }
+
+    /** Run {@code r} with {@link #engine} pointing at {@code e}. */
+    private void on(final CoreEngine e, final Runnable r) {
+        final CoreEngine saved = engine;
+        engine = e;
+        try {
+            r.run();
+        } finally {
+            engine = saved;
+        }
+    }
+
+    private void externalHold(final long userId, final long orderId, final int assetId, final long amount) {
+        final com.openexchange.core.domain.commands.HoldCommand c = new com.openexchange.core.domain.commands.HoldCommand();
+        c.reset();
+        c.setUserId(userId);
+        c.setOrderId(orderId);
+        c.setAssetId(assetId);
+        c.setAmount(amount);
+        engine.applyCommand(CoreEngine.CMD_HOLD, c, TS);
+    }
+
     @Test
     public void darkByDefaultAdvancesNothing() {
         newEngine();

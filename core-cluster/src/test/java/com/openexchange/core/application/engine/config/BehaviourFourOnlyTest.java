@@ -86,7 +86,16 @@ public class BehaviourFourOnlyTest {
             assertEquals("behaviour " + behaviour + " at genesis", CoreRejectReason.INVALID.code(), ack.reason());
             assertNull("behaviour " + behaviour + ": nothing recorded", e.coreConfig().recorded());
             assertFalse(e.configured());
+            // the log names why (an old ct-genesis adopting behaviour 1 meets this line)
+            final String why = e.coreConfig().adoptRefusedReason(V3Genesis.config(1L, behaviour));
+            assertTrue(why, why != null && why.startsWith("ADOPT at behaviour " + behaviour + ": this build adopts only behaviour 4"));
         }
+        assertNull("a genesis at 4 is not refused", engine(new RecordingCoreSink()).coreConfig()
+                .adoptRefusedReason(V3Genesis.config(1L, 4L)));
+        final var noGenesisId = V3Genesis.config(1L, 4L);
+        noGenesisId.genesisId = 0;
+        final String why = engine(new RecordingCoreSink()).coreConfig().adoptRefusedReason(noGenesisId);
+        assertTrue(why, why != null && why.startsWith("ADOPT with genesisId 0"));
     }
 
     @Test
@@ -200,6 +209,194 @@ public class BehaviourFourOnlyTest {
         assertEquals(10 * ONE, r.total(5, 0));
     }
 
+    /**
+     * The engine-side belt: every engine entry point that mutates replicated state is refused (counted, no reply) before
+     * the genesis, the admin ones included, so the rule holds for every caller of the engine, not only the demuxer. The
+     * same calls after the genesis do act (the control).
+     */
+    @Test
+    public void everyEngineMutatorRefusesBeforeTheGenesisAndActsAfterIt() {
+        for (final boolean genesis : new boolean[] {false, true}) {
+            final RecordingCoreSink sink = new RecordingCoreSink();
+            final CoreEngine e = engine(sink);
+            if (genesis) {
+                V3Genesis.boot(e, NOW);
+                e.applyOrderEntryGate(89L, com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL,
+                        com.openexchange.core.domain.GateState.OPEN, com.openexchange.core.domain.GateReason.ADMIN, NOW);
+                e.applyCommand(CoreEngine.CMD_DEPOSIT, depositCommand(9, 0, 1_000 * ONE), NOW);
+                e.applyCommand(CoreEngine.CMD_DEPOSIT, depositCommand(10, 1, 10 * ONE), NOW);
+                e.orders().applyCreate(createCommand(9, 0, 3), NOW);
+                e.orders().applyCreate(createCommand(10, 1, 4), NOW);
+            }
+            final int from = sink.events().size();
+            final long refusedBefore = e.unconfiguredRefusedCount();
+            final int globalBits = e.gate().reasons(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL);
+            e.applyCoreLimitsSet(91L, 1L, 60_000L, 64, 1_024, NOW);
+            e.orders().applyRiskConfigSet(riskConfig(), NOW);
+            e.orders().applyCircuitBreaker(92L, 2, true, NOW);
+            e.orders().applyQuarantine(93L, 1L, NOW);
+            e.suspendGateInternally(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL,
+                    com.openexchange.core.domain.GateReason.ME_CAPACITY);
+            e.suspendGateInternally(1, com.openexchange.core.domain.GateReason.ME_LEG_LIVE);
+            final boolean settled = e.settle(settleCommand(), NOW);
+            final String when = genesis ? "after the genesis" : "before the genesis";
+            if (!genesis) {
+                assertEquals(when + ": no output at all", 0, sink.events().size() - from);
+                assertEquals(when + ": seven refusals counted", refusedBefore + 7, e.unconfiguredRefusedCount());
+                assertFalse(when, settled);
+                assertNull(when + ": nothing moved", e.virginBreach());
+                assertEquals(when, globalBits, e.gate().reasons(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL));
+                continue;
+            }
+            assertEquals(when + ": none refused", refusedBefore, e.unconfiguredRefusedCount());
+            assertEquals(when + ": the limits record taken", 1L, e.limits().version());
+            assertEquals(when + ": the risk record taken", 1L, e.orders().market(1).configVersion);
+            assertTrue(when + ": the breaker tripped", e.orders().market(2).breakerTripped);
+            assertTrue(when + ": order 1 quarantined",
+                    e.orders().orders().get(1L).has(com.openexchange.core.application.engine.order.CoreOrder.F_QUARANTINED));
+            assertTrue(when + ": the internal gate bits set", (e.gate().reasons(1)
+                    & (1 << com.openexchange.core.domain.GateReason.ME_LEG_LIVE.code())) != 0);
+            assertTrue(when + ": the settle applied", settled);
+            assertEquals(when, 1L, e.getLastAppliedTradeId());
+        }
+    }
+
+    /**
+     * A MarketTick (the FORWARDER's feed frame) before the genesis is counted and dropped like the ME's feed frames: no
+     * reply per tick (the next tick supersedes it), nothing recorded.
+     */
+    @Test
+    public void aMarketTickBeforeTheGenesisIsCountedAndDroppedWithNoReply() {
+        final V3Rig r = V3Rig.preGenesis();
+        final long forwarder = r.openSession(33, SessionClass.FORWARDER);
+        r.dispatch(forwarder, register(r, SessionClass.FORWARDER));
+        for (final long session : new long[] {forwarder, -1L}) {
+            r.mark();
+            final int len = tick(r);
+            if (session < 0) {
+                r.dispatchTrusted(len);
+            } else {
+                r.dispatch(session, len);
+            }
+            assertEquals("session " + session + ": no reply", 0, r.events().size());
+        }
+        assertEquals("both counted", 2L, r.demuxer.unconfiguredRefusedCount());
+        assertEquals("no tick recorded", 0L, r.engine.orders().market(1).bookVersion);
+        assertNull(r.engine.virginBreach());
+    }
+
+    // ---------------------------------------------------------------- the genesis needs a virgin ledger
+
+    @Test
+    public void aVirginLedgerIsWhatThePreGenesisLogLeavesBehind() {
+        final V3Rig r = V3Rig.preGenesis();
+        final long gateway = r.openSession(31, SessionClass.GATEWAY);
+        r.dispatch(gateway, register(r, SessionClass.GATEWAY));
+        r.dispatch(gateway, deposit(r, 70L));
+        r.dispatch(gateway, create(r, 71L));
+        r.dispatchTrusted(setMoneyJournal(r));
+        r.dispatchTrusted(queryFeed(r));
+        assertNull("sessions, the journal arm flag and the log time are allowed before the genesis", r.engine.virginBreach());
+        final ExpandableArrayBuffer img = new ExpandableArrayBuffer();
+        final int length = BalanceSnapshotCodec.serialize(r.engine, img, 0);
+        final CoreEngine restored = engine(new RecordingCoreSink());
+        BalanceSnapshotCodec.deserialize(img, 0, length, restored);
+        restored.verifyRestoredInvariants();
+        final RecordingCoreSink sink = new RecordingCoreSink();
+        restored.setEventSink(sink);
+        restored.applyCoreConfig(V3Genesis.config(1L, 4L), NOW);
+        assertEquals("the restored virgin ledger adopts", AdminResult.ADOPTED, configAck(sink, 0).result());
+    }
+
+    /** Each thing only a money or order command leaves behind, set on an engine with no CoreConfig. */
+    private static final java.util.Map<String, java.util.function.Consumer<CoreEngine>> DIRT = dirt();
+
+    private static java.util.Map<String, java.util.function.Consumer<CoreEngine>> dirt() {
+        final java.util.Map<String, java.util.function.Consumer<CoreEngine>> m = new java.util.LinkedHashMap<>();
+        m.put("account", e -> e.getOrCreateAccount(9).deposit(0, ONE));
+        m.put("lastAppliedTradeId", e -> e.setLastAppliedTradeId(1));
+        m.put("consumePosition", e -> e.setConsumePosition(1));
+        m.put("journalSeq", e -> e.setJournalSeq(1));
+        m.put("nextOrderId", e -> e.setNextOrderId(1));
+        m.put("eventSeq", e -> e.setEventSeq(1));
+        m.put("dispatchSeq", e -> e.setDispatchSeq(1));
+        m.put("gate", e -> e.gate().addReason(2, com.openexchange.core.domain.GateReason.ADMIN));
+        m.put("limits record", e -> e.restoreLimits(1, 60_000L, 64, com.openexchange.core.application.engine.config.CoreLimits
+                .DEFAULT_ORDER_EVENT_RING_CAPACITY));
+        m.put("request", e -> e.orders().requests().setNextRequestSeq(2));
+        m.put("user risk", e -> e.orders().userOrCreate(9));
+        m.put("market risk", e -> e.orders().market(1).configVersion = 1);
+        m.put("breaker", e -> e.orders().market(2).breakerTripped = true);
+        m.put("tick", e -> e.orders().market(3).bookVersion = 5);
+        return m;
+    }
+
+    @Test
+    public void adoptOnANonVirginLedgerIsRefusedAndNamesWhatItFound() {
+        for (final var d : DIRT.entrySet()) {
+            final RecordingCoreSink sink = new RecordingCoreSink();
+            final CoreEngine e = engine(sink);
+            d.getValue().accept(e);
+            final String why = e.virginBreach();
+            assertTrue(d.getKey() + ": " + why, why != null);
+            e.applyCoreConfig(V3Genesis.config(1L, 4L), NOW);
+            final CoreEngineEvent.AdminAck ack = configAck(sink, 0);
+            assertEquals(d.getKey(), AdminResult.REJECTED, ack.result());
+            assertEquals(d.getKey(), CoreRejectReason.INVALID.code(), ack.reason());
+            assertFalse(d.getKey() + ": nothing recorded", e.configured());
+            assertEquals(d.getKey(), 1L, e.adoptOnNonVirginRefusedCount());
+            assertEquals(d.getKey() + ": the ADOPT is a refusal, not a recorded config", 1L, e.coreConfig().rejectCount());
+            assertThrows(d.getKey() + ": a restore with this state is refused too", IllegalStateException.class,
+                    e::verifyRestoredInvariants);
+        }
+    }
+
+    /**
+     * The verifier's probe: a live image (genesis, a deposit) with its CoreConfig and feed sections (8, 10, 11, 12)
+     * stripped decodes as an image with no CoreConfig; it must be refused at restore (the applier fails), and an ADOPT
+     * on top of the decoded ledger must be refused, so the money never rides into a new genesis.
+     */
+    @Test
+    public void aStrippedImageThatHoldsMoneyIsRefusedAtRestoreAndCannotBeAdopted() {
+        final CoreEngine live = engine(new RecordingCoreSink());
+        V3Genesis.boot(live, NOW);
+        live.applyCommand(CoreEngine.CMD_DEPOSIT, depositCommand(5, 0, 10 * ONE), NOW);
+        assertEquals("precondition: the deposit applied", 10 * ONE, live.account(5).available(0));
+        final ExpandableArrayBuffer img = new ExpandableArrayBuffer();
+        final int fullLength = BalanceSnapshotCodec.serialize(live, img, 0);
+        final byte[] full = Arrays.copyOf(img.byteArray(), fullLength);
+        final byte[] stripped = strip(full, BalanceSnapshotCodec.SECTION_CORE_CONFIG, BalanceSnapshotCodec.SECTION_FEED_STATE,
+                BalanceSnapshotCodec.SECTION_ME_LINK, BalanceSnapshotCodec.SECTION_FEED_HALTS);
+
+        // the codec alone decodes it (a well-formed image of an unconfigured core) ...
+        final RecordingCoreSink sink = new RecordingCoreSink();
+        final CoreEngine decoded = engine(sink);
+        BalanceSnapshotCodec.deserialize(new UnsafeBuffer(stripped), 0, stripped.length, decoded);
+        assertFalse(decoded.configured());
+        assertEquals("the money is in it", 10 * ONE, decoded.account(5).available(0));
+        // ... the restore invariants refuse it
+        final IllegalStateException x = assertThrows(IllegalStateException.class, decoded::verifyRestoredInvariants);
+        assertTrue(x.getMessage(), x.getMessage().contains("records no CoreConfig but is not virgin: 1 account(s), first user 5"));
+        // ... and a genesis on top of it is refused
+        decoded.applyCoreConfig(V3Genesis.config(1L, 4L), NOW);
+        assertEquals(AdminResult.REJECTED, configAck(sink, 0).result());
+        assertFalse("not adopted", decoded.configured());
+
+        // through the applier (the restore path a member and a shadow take): refused and the instance failed
+        final com.openexchange.core.infrastructure.persistence.CoreLogApplier applier = applier();
+        final IllegalStateException y = assertThrows(IllegalStateException.class, () -> restore(applier, stripped));
+        assertTrue(y.getMessage(), y.getMessage().contains("not virgin"));
+        assertTrue("a refused restore fails the instance", applier.failed());
+        assertThrows("a failed instance refuses every later entry", IllegalStateException.class,
+                () -> applier.serialize(new ExpandableArrayBuffer()));
+
+        // control: the full image restores through the applier
+        final com.openexchange.core.infrastructure.persistence.CoreLogApplier ok = applier();
+        restore(ok, full);
+        assertFalse(ok.failed());
+        assertEquals(10 * ONE, ok.engine().account(5).available(0));
+    }
+
     // ---------------------------------------------------------------- restore
 
     @Test
@@ -221,8 +418,71 @@ public class BehaviourFourOnlyTest {
             final IllegalStateException x = assertThrows(IllegalStateException.class,
                     () -> BalanceSnapshotCodec.deserialize(new UnsafeBuffer(patched), 0, length, b));
             assertTrue(x.getMessage(), x.getMessage().contains("records behaviour " + behaviour));
-            assertNull("behaviour " + behaviour + ": nothing installed", b.coreConfig().recorded());
+            assertNull("behaviour " + behaviour + ": no config installed", b.coreConfig().recorded());
+            // Sections 1 to 7 were decoded into the engine before section 8 threw: what keeps that partial state from
+            // serving is that the restore path fails the instance (CoreLogApplier.restore), asserted here
+            final com.openexchange.core.infrastructure.persistence.CoreLogApplier applier = applier();
+            final IllegalStateException y = assertThrows(IllegalStateException.class, () -> restore(applier, patched));
+            assertTrue(y.getMessage(), y.getMessage().contains("records behaviour " + behaviour));
+            assertTrue("behaviour " + behaviour + ": the applier is failed", applier.failed());
+            assertThrows("behaviour " + behaviour + ": a failed applier refuses every later entry", IllegalStateException.class,
+                    () -> applier.serialize(new ExpandableArrayBuffer()));
         }
+    }
+
+    private static com.openexchange.core.infrastructure.persistence.CoreLogApplier applier() {
+        final com.openexchange.core.infrastructure.persistence.CoreLogApplier a =
+                new com.openexchange.core.infrastructure.persistence.CoreLogApplier(() -> {
+                    throw new AssertionError("no cross-check stop expected");
+                });
+        a.setEventSink(new RecordingCoreSink());
+        return a;
+    }
+
+    /** {@code payload} sealed in the kit envelope, as a snapshot image is offered to a restore (exactly the image's bytes). */
+    private static UnsafeBuffer seal(final byte[] payload) {
+        final ExpandableArrayBuffer b = new ExpandableArrayBuffer(payload.length + 1024);
+        b.putBytes(com.openexchange.cluster.SnapshotEnvelope.payloadOffset(), payload);
+        final int length = new com.openexchange.cluster.SnapshotEnvelope().seal(b, payload.length);
+        return new UnsafeBuffer(Arrays.copyOf(b.byteArray(), length));
+    }
+
+    private static void restore(final com.openexchange.core.infrastructure.persistence.CoreLogApplier applier, final byte[] payload) {
+        final UnsafeBuffer image = seal(payload);
+        applier.restore(image, image.capacity());
+    }
+
+    /** A v8 image with sections {@code ids} removed (the section count lowered, everything else byte for byte). */
+    private static byte[] strip(final byte[] image, final short... ids) {
+        final UnsafeBuffer b = new UnsafeBuffer(image);
+        final int head = 8 + 7 * 8 + 1;
+        final int count = b.getInt(head);
+        final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        out.write(image, 0, head);
+        final java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+        int kept = 0;
+        int pos = head + 4;
+        for (int i = 0; i < count; i++) {
+            final short sid = b.getShort(pos);
+            final int len = b.getInt(pos + 2);
+            boolean drop = false;
+            for (final short id : ids) {
+                drop |= id == sid;
+            }
+            if (!drop) {
+                body.write(image, pos, 6 + len);
+                kept++;
+            }
+            pos += 6 + len;
+        }
+        final UnsafeBuffer c = new UnsafeBuffer(new byte[4]);
+        c.putInt(0, kept);
+        out.write(c.byteArray(), 0, 4);
+        out.write(body.toByteArray(), 0, body.size());
+        if (kept != count - ids.length) {
+            throw new AssertionError("not every section to strip was present");
+        }
+        return out.toByteArray();
     }
 
     /** The payload offset of section {@code id} in a v8 image. */
@@ -240,6 +500,74 @@ public class BehaviourFourOnlyTest {
             pos += 6 + len;
         }
         throw new AssertionError("no section " + id);
+    }
+
+    // ---------------------------------------------------------------- commands and frames
+
+    private static DepositCommand depositCommand(final long user, final int asset, final long amount) {
+        final DepositCommand d = new DepositCommand();
+        d.reset();
+        d.setUserId(user);
+        d.setAssetId(asset);
+        d.setAmount(amount);
+        return d;
+    }
+
+    private static com.openexchange.core.domain.commands.CreateOrderCommand createCommand(final long user, final int side,
+                                                                                          final long request) {
+        final com.openexchange.core.domain.commands.CreateOrderCommand c = new com.openexchange.core.domain.commands.CreateOrderCommand();
+        c.reset();
+        c.userId = user;
+        c.marketId = 1;
+        c.side = side;
+        c.price = 100 * ONE;
+        c.quantity = ONE;
+        c.requestIdHigh = 1;
+        c.requestIdLow = request;
+        return c;
+    }
+
+    private static com.openexchange.core.domain.commands.RiskConfigSetCommand riskConfig() {
+        final com.openexchange.core.domain.commands.RiskConfigSetCommand c = new com.openexchange.core.domain.commands.RiskConfigSetCommand();
+        c.reset();
+        c.correlationId = 90L;
+        c.configVersion = 1L;
+        c.marketId = 1;
+        c.minQuantity = 1L;
+        c.maxQuantity = Long.MAX_VALUE;
+        c.minNotional = 0L;
+        c.maxNotional = Long.MAX_VALUE;
+        c.priceCollarBps = 2_000;
+        c.maxOrdersPerSec = 100;
+        c.maxOrdersPerMin = 1_000;
+        c.maxOpenOrders = 400;
+        c.maxPositionPerMarket = Long.MAX_VALUE;
+        c.marketBuySlippageBps = 500;
+        return c;
+    }
+
+    /** Trade 1 between the two orders {@link #createCommand} makes (user 10 sells into user 9's bid). */
+    private static com.openexchange.core.domain.commands.SettleCommand settleCommand() {
+        final com.openexchange.core.domain.commands.SettleCommand c = new com.openexchange.core.domain.commands.SettleCommand();
+        c.reset();
+        c.setTradeId(1);
+        c.setMarketId(1);
+        c.setTakerOrderId(2);
+        c.setTakerUserId(10);
+        c.setMakerOrderId(1);
+        c.setMakerUserId(9);
+        c.setPrice(100 * ONE);
+        c.setQuantity(ONE / 2);
+        c.setTakerIsBuy(false);
+        return c;
+    }
+
+    private static int tick(final V3Rig r) {
+        final com.openexchange.core.infrastructure.generated.MarketTickEncoder e =
+                new com.openexchange.core.infrastructure.generated.MarketTickEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
+                        .marketId(1).bookVersion(7).bestBid(99 * ONE).bestAsk(101 * ONE).lastTradePrice(0).lastTradeId(0)
+                        .meEpoch(V3Genesis.GENESIS_ID);
+        return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 
     // ---------------------------------------------------------------- frames

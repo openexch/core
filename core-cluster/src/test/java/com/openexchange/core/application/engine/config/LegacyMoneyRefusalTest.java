@@ -102,6 +102,39 @@ public class LegacyMoneyRefusalTest {
         assertEquals("the hold stands", locked, r.locked(9, V3Rig.USD));
     }
 
+    /**
+     * Before the genesis the legacy settle templates are refused the same way, for every authority: the 7.2 row 3 step
+     * runs before the no-config step (5b), so the refusal is UNAUTHORIZED_CLASS and counted as legacy, and nothing moves.
+     */
+    @Test
+    public void v5MoneyTemplatesRefusedForEveryClassBeforeTheGenesis() {
+        final V3Rig r = V3Rig.preGenesis();
+        final long bridge = r.openSession(21, SessionClass.BRIDGE);
+        r.dispatch(bridge, register(r, SessionClass.BRIDGE));
+        final long tool = r.openSession(22, SessionClass.TOOL);
+        long refused = 0;
+        for (final String who : new String[] {"BRIDGE", "TOOL", "TRUSTED"}) {
+            for (final int t : new int[] {5, 33, 6}) {
+                final int len = t == 5 ? settle(r) : t == 33 ? settleBatch(r) : terminalRelease(r);
+                r.mark();
+                switch (who) {
+                    case "BRIDGE": r.dispatch(bridge, len); break;
+                    case "TOOL": r.dispatch(tool, len); break;
+                    default: r.dispatchTrusted(len); break;
+                }
+                final String what = "before the genesis, " + who + " template " + t;
+                final CoreEngineEvent.OrderReject rej = r.first(CoreEngineEvent.OrderReject.class);
+                assertEquals(what + ": UNAUTHORIZED_CLASS", CoreRejectReason.UNAUTHORIZED_CLASS, rej.reason());
+                assertEquals(what + ": names the template", t, rej.refTemplateId());
+                assertEquals(what + ": one reply only", 1, r.events().size());
+                assertEquals(what + ": counted as legacy", ++refused, r.engine.v5MoneyRefusedCount());
+            }
+        }
+        assertEquals("refused before the no-config step", 0L, r.demuxer.unconfiguredRefusedCount());
+        assertEquals("nothing moved", null, r.engine.virginBreach());
+        assertEquals(false, r.engine.configured());
+    }
+
     @Test
     public void initTradeHighWaterRefused() {
         final V3Rig r = V3Rig.unbound();

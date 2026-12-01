@@ -125,14 +125,13 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
     }
 
     /**
-     * (ReleaseSpliceTest): a new rig whose engine is restored from this rig's snapshot image (supported set widened,
+     * (ReleaseSpliceTest): a new rig whose engine is restored from this rig's snapshot image (the jar's supported set,
      * the restore invariants run), carrying the feed and request counters, so the same next operations apply to both.
      */
     public V3Rig fork() {
         final org.agrona.ExpandableArrayBuffer buf = new org.agrona.ExpandableArrayBuffer();
         final int len = com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec.serialize(engine, buf, 0);
         final V3Rig f = new V3Rig();
-        f.engine.coreConfig().setSupportedBehaviorVersions(1, 2, 3, 4);
         com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec.deserialize(buf, 0, len, f.engine);
         f.engine.verifyRestoredInvariants();
         f.now = now;

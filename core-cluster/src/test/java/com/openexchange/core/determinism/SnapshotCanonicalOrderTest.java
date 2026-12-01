@@ -11,6 +11,7 @@ import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 
 /**
  * A snapshot must be a pure function of the engine's <em>state</em>, never of the <em>history</em>
@@ -29,24 +30,32 @@ public class SnapshotCanonicalOrderTest {
 
     @Test
     public void snapshotBytesAreAFunctionOfStateNotHistory() {
-        // A: reaches the state the long way — 40 holds placed, 36 released. Removals leave the hold
-        // map compacted and grown, exactly as a long-lived account looks in production.
+        // A: reaches the state the long way: 40 holds placed, 36 released. Removals leave the hold
+        // map compacted and grown, exactly as a long-lived account looks in production. The ledger's own
+        // holds are external (negative orderId: the core owns every orderId >= 1).
         final CoreEngine a = freshEngine();
         deposit(a, 100L, 0, 10_000_000L);
         for (long order = 1; order <= 40; order++) {
-            hold(a, 100L, order, 0, 1_000L);
+            hold(a, 100L, -order, 0, 1_000L);
         }
         for (long order = 1; order <= 40; order++) {
             if (order % 10 != 0) {
-                release(a, 100L, order);
+                release(a, 100L, -order);
             }
         }
+        // the history really happened: 4 holds stand, 36 were released (an empty engine would pass the byte check)
+        assertEquals(4, a.account(100L).holdCount());
+        assertEquals(4_000L, a.account(100L).locked(0));
+        assertEquals(10_000_000L - 4_000L, a.account(100L).available(0));
 
         // B: the same state, reached by restoring A's snapshot into a fresh engine — the shape a node
         // recovering from a bundle is in.
         final byte[] fromA = snapshot(a);
-        final CoreEngine b = freshEngine();
+        final CoreEngine b = new CoreEngine();
+        b.setEventSink(new RecordingCoreSink());
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(fromA), 0, fromA.length, b);
+        b.verifyRestoredInvariants();
+        assertEquals(4, b.account(100L).holdCount());
 
         assertArrayEquals("snapshot bytes must depend on state alone, not on how the state was reached",
                 fromA, snapshot(b));
@@ -67,15 +76,19 @@ public class SnapshotCanonicalOrderTest {
             deposit(reverse, users[i], 0, 1_000L);
         }
 
+        assertEquals("every deposit applied", users.length, forward.accountCount());
+        assertEquals(users.length, reverse.accountCount());
         assertArrayEquals("account order must not depend on which user was seen first",
                 snapshot(forward), snapshot(reverse));
     }
 
     // ---- helpers ----
 
+    /** A booted engine (the behaviour-4 genesis and the ME bind): before the genesis nothing moves. */
     private static CoreEngine freshEngine() {
         final CoreEngine engine = new CoreEngine();
         engine.setEventSink(new RecordingCoreSink());
+        V3Genesis.boot(engine, 1_000L);
         return engine;
     }
 
