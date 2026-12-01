@@ -103,6 +103,8 @@ final class ArchiveRestartRig implements AutoCloseable {
     void orders(final int n) throws Exception {
         if (gateway == null) {
             gateway = clients.openOrders();
+        } else {
+            gateway = clients.renewIfExpired(gateway, com.openexchange.core.infrastructure.generated.SessionClass.GATEWAY);
         }
         final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
         final int before = gateway.in.acks;
@@ -165,6 +167,8 @@ final class ArchiveRestartRig implements AutoCloseable {
                 return;
             }
             final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+            clients.admin = clients.renewIfExpired(clients.admin,
+                    com.openexchange.core.infrastructure.generated.SessionClass.ADMIN);
             CoreRestoreRig.offer(clients.admin, enc.buf, enc.gateOpen(0x7100L + i), clients.all);
             load(60);
             awaitVictimCaughtUp();
