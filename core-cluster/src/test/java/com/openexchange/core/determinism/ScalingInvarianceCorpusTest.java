@@ -10,6 +10,8 @@ import com.openexchange.core.application.engine.order.MarketRisk;
 import com.openexchange.core.application.engine.order.OrderEngine;
 import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.application.engine.order.UserRisk;
+import com.openexchange.core.application.engine.feed.FeedState;
+import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -209,35 +211,68 @@ public class ScalingInvarianceCorpusTest {
     }
 
     /**
-     * The sealed payloads: equal length, and every byte that differs lies in an 8-byte little-endian long whose value
-     * on microseconds is its value on milliseconds times 1000 (the int64 time fields). Anything else is named by its
-     * payload offset.
+     * The sealed payloads (the envelope's CRC header and trailer left out): equal length, and every byte that differs
+     * lies in an 8-byte little-endian long whose value on microseconds is its value on milliseconds times 1000 (the
+     * int64 time fields). Anything else is named by its payload offset. The one exception is the FEED_STATE digests
+     * ({@code freshDigest} and the window): they hash each applied ME journal record, ME timestamp included, so they
+     * differ by construction; their count is in the compared head.
      */
     static void assertSnapshot(final String name, final byte[] ms, final byte[] us) {
         assertEquals(name + " snapshot length", ms.length, us.length);
-        final int from = SnapshotEnvelope.payloadOffset(); // the envelope header carries the CRC of the payload
+        final int from = SnapshotEnvelope.payloadOffset();
+        final int to = ms.length - SnapshotEnvelope.TRAILER_LENGTH;
         final UnsafeBuffer a = new UnsafeBuffer(ms);
         final UnsafeBuffer b = new UnsafeBuffer(us);
+        final boolean[] digest = feedDigestBytes(name, a, from, to);
         int i = from;
-        while (i < ms.length) {
-            if (ms[i] == us[i]) {
+        while (i < to) {
+            if (ms[i] == us[i] || digest[i]) {
                 i++;
                 continue;
             }
             int explained = -1;
-            for (int o = Math.max(from, i - 7); o <= i && o + 8 <= ms.length; o++) {
+            for (int o = Math.max(from, i - 7); o <= i && o + 8 <= to; o++) {
                 final long x = a.getLong(o, ByteOrder.LITTLE_ENDIAN);
                 final long y = b.getLong(o, ByteOrder.LITTLE_ENDIAN);
-                if (x != y && MICROS.fromEpochMillis(x) == y) {
+                if (x != y && MICROS.fromEpochMillis(x) == y && !digest[o] && !digest[o + 7]) {
                     explained = o;
                     break;
                 }
             }
             if (explained < 0) {
-                fail(name + " snapshot payload differs at offset " + (i - from) + " (ms byte " + ms[i] + ", us byte "
-                        + us[i] + "): not a time field times 1000");
+                fail(name + " snapshot payload differs at offset " + (i - from) + ": not a time field times 1000"
+                        + "\n  ms " + hex(ms, i - 8, i + 16) + "\n  us " + hex(us, i - 8, i + 16));
             }
             i = explained + 8;
         }
+    }
+
+    /** The FEED_STATE digest bytes of a layout v8 payload (the header, then {@code [id u16][length u32][body]}). */
+    private static boolean[] feedDigestBytes(final String name, final UnsafeBuffer p, final int from, final int to) {
+        final boolean[] mask = new boolean[to + 8];
+        assertEquals(name + " snapshot layout", BalanceSnapshotCodec.LAYOUT_V8_TAG, p.getLong(from));
+        int pos = from + 8 * 8 + 1; // the tag, seven scalars, the journal flag
+        final int sections = p.getInt(pos);
+        pos += 4;
+        for (int s = 0; s < sections; s++) {
+            final short id = p.getShort(pos);
+            final int length = p.getInt(pos + 2);
+            final int body = pos + 6;
+            if (id == BalanceSnapshotCodec.SECTION_FEED_STATE) {
+                Arrays.fill(mask, body + 92, body + 100, true); // freshDigest
+                Arrays.fill(mask, body + FeedState.DIGEST_HEAD_BYTES, body + length, true); // the digest window
+            }
+            pos = body + length;
+        }
+        assertEquals(name + " snapshot sections end at the payload end", to, pos);
+        return mask;
+    }
+
+    private static String hex(final byte[] b, final int from, final int to) {
+        final StringBuilder sb = new StringBuilder();
+        for (int i = Math.max(0, from); i < Math.min(b.length, to); i++) {
+            sb.append(String.format("%02x", b[i] & 0xff)).append(i == from + 7 ? " | " : " ");
+        }
+        return sb.toString().strip();
     }
 }

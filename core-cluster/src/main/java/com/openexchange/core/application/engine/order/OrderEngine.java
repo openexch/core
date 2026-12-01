@@ -302,8 +302,11 @@ public final class OrderEngine {
             reject(sink, c, CoreRejectReason.UNSUPPORTED_FLAGS, c.flags, now, false);
             return;
         }
+        // a client's GTD instant is epoch ms; it is compared and indexed in cluster units (saturating: an instant too
+        // far for the clock is "never")
+        final long expiresAt = time().fromEpochMillis(c.expiresAtMs);
         if (c.timeInForce == TIF_GTD) {
-            if (c.expiresAtMs <= now) {
+            if (expiresAt <= now) {
                 reject(sink, c, CoreRejectReason.EXPIRED, c.expiresAtMs, now, false);
                 return;
             }
@@ -343,7 +346,7 @@ public final class OrderEngine {
         final UserRisk u = userOrCreate(c.userId);
 
         // 1. rate: fixed windows on log time; the one deliberate mutation on a reject
-        u.roll(now);
+        u.roll(time(), oneSecond, oneMinute, now);
         if (u.secCount >= m.maxOrdersPerSec || u.minCount >= m.maxOrdersPerMin) {
             reject(sink, c, CoreRejectReason.RATE_LIMIT, u.secCount >= m.maxOrdersPerSec ? m.maxOrdersPerSec : m.maxOrdersPerMin, now, true);
             return;
@@ -496,7 +499,7 @@ public final class OrderEngine {
         o.stopPrice = c.stopPrice;
         o.trailingDelta = c.trailingDelta;
         o.displayQty = c.displayQty;
-        o.expiresAtMs = c.timeInForce == TIF_GTD ? c.expiresAtMs : 0L;
+        o.expiresAtMs = c.timeInForce == TIF_GTD ? time().fromEpochMillis(c.expiresAtMs) : 0L;
         final boolean armed = isTriggered(c.orderType);
         o.status = (byte) (armed ? OrderStatus.PENDING_TRIGGER.code() : OrderStatus.PENDING_NEW.code());
         o.remainingQty = c.quantity;
@@ -929,9 +932,10 @@ public final class OrderEngine {
 
     private void remember(final long userId, final long high, final long low, final long fingerprint, final long now,
                           final int kind, final long orderId, final int reason) {
-        // the TTL is the limits record's at this log position; a TTL too long for the clock means "never", not "at once"
-        final long ttl = ledger.limits().requestTtlMs();
-        final long expiresAt = now > Long.MAX_VALUE - ttl ? Long.MAX_VALUE : now + ttl;
+        // the TTL is the limits record's at this log position (named in ms, converted into cluster units); a TTL too
+        // long for the clock means "never", not "at once" (ClusterTime saturates)
+        final ClusterTime t = time();
+        final long expiresAt = t.plus(now, t.millis(ledger.limits().requestTtlMs()));
         final RequestTable.Entry e = requests.put(userId, high, low, fingerprint, expiresAt, kind, orderId, reason);
         ledger.deadlines().add(e.expiresAtMs, e.requestSeq, DeadlineIndex.KIND_REQUEST_TTL);
     }
@@ -1243,7 +1247,7 @@ public final class OrderEngine {
                     // observability only (B5, D6): the durable outcome resolves the window. Re-armed while the window
                     // stays open, so a stuck replace keeps ticking (one entry per open window, derivable from the record).
                     replaceSlowCount++;
-                    o.replaceDeadlineMs = deadlineMs + REPLACE_DEADLINE_MS;
+                    o.replaceDeadlineMs = time().plus(deadlineMs, replaceWindow);
                     ledger.deadlines().add(o.replaceDeadlineMs, o.orderId, DeadlineIndex.KIND_REPLACE);
                 }
                 break;
@@ -2550,7 +2554,7 @@ public final class OrderEngine {
         }
         final MarketRisk m = markets[o.marketId];
         final UserRisk u = userOrCreate(c.userId);
-        u.roll(now);
+        u.roll(time(), oneSecond, oneMinute, now);
         if (u.secCount >= m.maxOrdersPerSec || u.minCount >= m.maxOrdersPerMin) {
             rejectAmend(sink, c, CoreRejectReason.RATE_LIMIT, u.secCount >= m.maxOrdersPerSec ? m.maxOrdersPerSec : m.maxOrdersPerMin, now, true);
             return;
@@ -2636,7 +2640,7 @@ public final class OrderEngine {
         o.attempt++;
         o.pendingKind = (byte) CoreOrder.PK_AMEND;
         o.updatedAtMs = now;
-        o.replaceDeadlineMs = now + REPLACE_DEADLINE_MS;
+        o.replaceDeadlineMs = time().plus(now, replaceWindow);
         ledger.deadlines().add(o.replaceDeadlineMs, o.orderId, DeadlineIndex.KIND_REPLACE);
         dispatch(sink, o, DispatchKind.AMEND, o.currentLegId, newPrice, legQty, 0L);
         remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_AMEND, o.orderId, 0);
