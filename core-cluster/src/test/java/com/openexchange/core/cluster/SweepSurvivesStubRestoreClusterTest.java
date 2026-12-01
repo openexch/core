@@ -166,7 +166,9 @@ public class SweepSurvivesStubRestoreClusterTest {
         }
         final String cancel = cancels.get(0);
         final long at = Long.parseLong(cancel.substring(cancel.indexOf(" at=") + 4).trim());
-        assertTrue("no CANCEL before the deadline: " + cancel + " deadline " + st.expiresAtUs(), at >= st.expiresAtUs());
+        // at= is the frame's arrival on the test's wall clock (ms)
+        assertTrue("no CANCEL before the deadline: " + cancel + " deadline " + st.expiresAtUs() + " us",
+                at >= st.expiresAtUs() / 1_000L);
         rig.await(() -> !gwEvents.dispatched.isEmpty(), 10_000, () -> "the DISPATCHED event: " + gwEvents.frames);
         final long x = gwEvents.dispatched.get(0)[1];
         final RecordedLog log = s.log();
