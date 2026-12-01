@@ -16,6 +16,7 @@ import static org.junit.Assume.assumeTrue;
  * Migration V005 (cluster time in microseconds) on a real PostgreSQL:
  * <ul>
  *   <li>a history that holds a millisecond time is refused and nothing changes (a plain {@code psql -f} included);</li>
+ *   <li>a history pruned down to opening balances is refused too: its retention mark holds a millisecond cutoff;</li>
  *   <li>on V001 to V005 the projector writes {@code cluster_time_us}, the movements view shows it as {@code at_us},
  *       and {@code money_history_prune_v2} cuts by a microsecond cutoff. Control: a millisecond cutoff read as
  *       microseconds lies in 1970 and deletes nothing;</li>
@@ -72,6 +73,28 @@ public class MoneyRetentionUsPgTest {
                         + "(SELECT count(*) FROM pg_views WHERE viewname = 'gateway_balance_movements_v2') || '|' || "
                         + "(SELECT count(*) FROM pg_proc WHERE proname = 'money_history_prune_v2')"));
         assertEquals("the history is untouched", "1700000000000", procs.query("SELECT cluster_time_ms FROM money_journal"));
+    }
+
+    @Test
+    public void aHistoryPrunedDownToOpeningsIsRefusedAndNothingChanges() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres(List.of(V001, V002, V003, V004));
+        procs.query("INSERT INTO money_journal (journal_seq, log_position, movement_type, user_id, asset_id, amount, "
+                + "balance_after) VALUES (1, 64, 1, 7, 0, 5, 5)");
+        // what V003's delete leaves after removing the timed movements 2..5 under a millisecond cutoff
+        procs.query("UPDATE money_journal_pruned SET through_seq = 5, max_before_ms = 1700000000000, "
+                + "updated_at = now() WHERE singleton");
+        final ProjectorProcesses.PsqlResult r = procs.migratePlain(V005);
+        assertTrue("refused by name: " + r.out(), r.out().contains("cluster time migration refused: the retention mark"
+                + " is not empty (through_seq 5, max_before_ms 1700000000000)"));
+        assertEquals("the mark keeps its name and its cutoff", "max_before_ms|1700000000000", procs.query(
+                "SELECT (SELECT column_name FROM information_schema.columns WHERE table_name = 'money_journal_pruned' "
+                        + "AND column_name LIKE 'max_before%') || '|' || (SELECT max_before_ms FROM money_journal_pruned)"));
+        assertEquals("the column keeps its name", "cluster_time_ms", procs.query("SELECT column_name FROM "
+                + "information_schema.columns WHERE table_name = 'money_journal' AND column_name LIKE 'cluster_time%'"));
+        assertEquals("nothing v2 exists", "0|0", procs.query(
+                "SELECT (SELECT count(*) FROM pg_views WHERE viewname = 'gateway_balance_movements_v2') || '|' || "
+                        + "(SELECT count(*) FROM pg_proc WHERE proname = 'money_history_prune_v2')"));
     }
 
     @Test

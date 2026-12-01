@@ -19,8 +19,13 @@
 -- The refusal: a database that holds a movement with a cluster time holds milliseconds (a journal of the previous
 -- unit, which the clean genesis does not carry over). Renaming it would turn every such time into a microsecond time
 -- 1000 times too early, so this migration refuses it and changes nothing; project the new journal into an empty
--- history instead. A database holding only opening balances (they carry no time) is migrated.
+-- history instead. A database whose retention mark is not empty (money_journal_pruned.through_seq or max_before_ms
+-- not zero) is refused the same way: its cutoff is in milliseconds and the movements it deleted were timed ones, even
+-- when what is left is opening balances only. A database holding only opening balances (they carry no time) and an
+-- empty mark is migrated.
 -- One transaction: on a refusal nothing is changed, whether the file runs alone (psql -f) or inside psql -1.
+-- Not idempotent, like V004: a second run fails on the renamed column and changes nothing. It is meant to run once,
+-- in order, as every migration here is (applied by hand today, under a version table later).
 BEGIN;
 
 -- Bounds of this migration's own transaction (as V003).
@@ -30,11 +35,18 @@ SET LOCAL statement_timeout = '30s';
 DO $$
 DECLARE
     timed BIGINT;
+    mark_seq BIGINT;
+    mark_ms BIGINT;
 BEGIN
     SELECT count(*) INTO timed FROM money_journal WHERE cluster_time_ms IS NOT NULL;
     IF timed > 0 THEN
         RAISE EXCEPTION 'cluster time migration refused: % movements carry a cluster time in milliseconds (a journal of the previous unit); project the new journal into an empty history',
             timed;
+    END IF;
+    SELECT p.through_seq, p.max_before_ms INTO mark_seq, mark_ms FROM money_journal_pruned p WHERE p.singleton;
+    IF mark_seq <> 0 OR mark_ms <> 0 THEN
+        RAISE EXCEPTION 'cluster time migration refused: the retention mark is not empty (through_seq %, max_before_ms %): timed movements of the previous unit were deleted under a cutoff in milliseconds; project the new journal into an empty history',
+            mark_seq, mark_ms;
     END IF;
 END
 $$;
