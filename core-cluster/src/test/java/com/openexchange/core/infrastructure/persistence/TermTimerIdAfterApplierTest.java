@@ -68,6 +68,7 @@ public class TermTimerIdAfterApplierTest {
 
     private static CoreClusteredService leader(final StubCluster cluster) throws Exception {
         final CoreClusteredService service = new CoreClusteredService();
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "stub cluster"); // a member binds before its first entry
         inject(service, "cluster", cluster);
         inject(service, "isLeader", true);
         inject(service, "idleStrategy", cluster.idleStrategy());
