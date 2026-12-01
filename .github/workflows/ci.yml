@@ -21,14 +21,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  # ---- the test gate ----
+  # compile -> unit + cluster (1..N, in parallel, each on its own runner) -> build.
+  #
+  # .github/scripts/shards.py discovers the test classes from src/test/java with surefire's rules and the profile's
+  # excludes (-Pfast on a pull request, a branch push and the schedule; everything on a tag, which also runs the long
+  # replica process tests), and splits them: `unit` takes every module's tests except core-cluster's cluster tests
+  # (*ClusterTest, *ProcessTest, the cluster packages), which go to the N `cluster` shards, balanced by the per-class
+  # seconds in .github/scripts/test-timings.tsv. Each job runs surefire on an explicit -Dtest list of fully qualified
+  # class names, so the jobs are disjoint and together run exactly the set one `mvn verify` ran; the build job checks
+  # that again from the reports the jobs wrote.
+  #
+  # A failed shard: "Re-run failed jobs" on the run page re-runs only the jobs that failed (that shard) and the build
+  # gate after it; the shards that passed keep their result and their reports. A re-run is diagnosis, not a fix: no
+  # test here is ever retried automatically, because a retry turns a flake into a green build and hides it.
+  #
+  # The test jobs build their own reactor slice (-am) rather than downloading the compile job's output. Compiling all
+  # modules takes under a minute, a fresh checkout makes the compiler recompile anyway (the sources are newer than any
+  # restored classes), and installing these fixed, non-SNAPSHOT versions into a cached ~/.m2 is how a stale jar gets
+  # picked up by a later run. The compile job is the one place a compile error is reported, and it makes the plan.
+  compile:
     runs-on: ubuntu-latest
-    # A hung test must fail the job, not hold the runner for six hours. The -Pfast gate takes about 45 minutes;
-    # a tag build also runs the long replica process tests.
-    timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/') && 150 || 75 }}
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: read
+    outputs:
+      profile: ${{ steps.plan.outputs.profile }}
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
 
@@ -43,19 +64,28 @@ jobs:
       # GitHub Packages at the version pinned in pom.xml: no more checking out match
       # at floating main and installing a mutable "1.0" into ~/.m2.
 
-      # A member refuses to boot when the kernel grants its log channel less socket buffer than configured
-      # (TRANSPORT_LOG_SO_RCVBUF / TRANSPORT_LOG_SO_SNDBUF, 16m by default; the process tests boot members).
-      - name: Kernel socket buffer limits for the log channel
+      # SHARDS is the number of cluster shards; this is the only place it is set.
+      - name: Plan the test jobs
+        id: plan
+        env:
+          SHARDS: 5
+          PROFILE: ${{ startsWith(github.ref, 'refs/tags/') && 'full' || 'fast' }}
         run: |
-          sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
-          sysctl net.core.rmem_max net.core.wmem_max
+          set -euo pipefail
+          {
+            echo "profile=${PROFILE}"
+            echo "shards=${SHARDS}"
+            echo "matrix=$(python3 .github/scripts/shards.py matrix --shards "${SHARDS}")"
+          } >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/shards.py plan --profile "${PROFILE}" --shards "${SHARDS}" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Fails here, once, if a job would get no classes.
+          python3 .github/scripts/shards.py tests --profile "${PROFILE}" --shards "${SHARDS}" --group unit > /dev/null
+          for k in $(seq 1 "${SHARDS}"); do
+            python3 .github/scripts/shards.py tests --profile "${PROFILE}" --shards "${SHARDS}" --group cluster --shard "$k" > /dev/null
+          done
 
-      # verify runs the gate: unit tests, the determinism corpus, and
-      # ClusterBootSmokeTest (boots a real in-process single-node core cluster).
-      # Pull requests and main pushes use -Pfast, which leaves out the long replica
-      # process tests (about 45 minutes); the nightly job and a release tag run them.
-      - name: Build and test
-        run: mvn -B -s .mvn-settings.xml clean verify -Pci-diagnostics ${{ startsWith(github.ref, 'refs/tags/') && ' ' || '-Pfast' }}
+      - name: Compile and package
+        run: mvn -B -s .mvn-settings.xml clean package -DskipTests
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -68,6 +98,68 @@ jobs:
           path: core-cluster/target/core-cluster.jar
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
+
+  # Every module's tests except core-cluster's cluster tests. Maven runs with --fail-at-end and
+  # -Dmaven.test.failure.ignore so a failing core-cluster class does not skip core-bridge (which depends on
+  # core-cluster) and every module reports; the check step after it is where the job goes red.
+  unit:
+    needs: [compile]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      JOB_LABEL: unit
+      PROFILE: ${{ needs.compile.outputs.profile }}
+      SHARDS: ${{ needs.compile.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+
+      # A member refuses to boot when the kernel grants its log channel less socket buffer than configured
+      # (TRANSPORT_LOG_SO_RCVBUF / TRANSPORT_LOG_SO_SNDBUF, 16m by default; process tests boot members).
+      - name: Kernel socket buffer limits for the log channel
+        run: |
+          sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
+          sysctl net.core.rmem_max net.core.wmem_max
+
+      # The test JVM flags (--add-opens, heap, fork timeout) and environment (CLUSTER_TIME_UNIT, ARCHIVE_*) are in the
+      # surefire configuration of the parent pom, so every job gets them the same way.
+      - name: Unit tests
+        run: |
+          set -euo pipefail
+          TESTS=$(python3 .github/scripts/shards.py tests --profile "${PROFILE}" --shards "${SHARDS}" --group unit)
+          MVN_PROFILES=(-Pci-diagnostics); [ "${PROFILE}" = fast ] && MVN_PROFILES+=(-Pfast)
+          mvn -B -s .mvn-settings.xml clean test "${MVN_PROFILES[@]}" \
+            --fail-at-end -Dmaven.test.failure.ignore=true \
+            -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check this job's test reports
+        if: success() || failure()
+        run: >-
+          python3 .github/scripts/shards.py check --profile "${PROFILE}" --shards "${SHARDS}"
+          --job "${JOB_LABEL}" --out "test-summary-${JOB_LABEL}.tsv"
+
+      # The build job sums these and checks that no class ran twice or nowhere. Overwritten by a re-run of this job.
+      - name: Keep this job's test summary
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-summary-${{ env.JOB_LABEL }}
+          path: test-summary-${{ env.JOB_LABEL }}.tsv
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
 
       # On a failure only the failing classes' JVM logs (the ci-diagnostics profile), surefire reports and outputs
       # are kept; the script says what it copies.
@@ -79,10 +171,126 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: jvm-diagnostics-${{ github.job }}-${{ github.run_attempt }}
+          name: jvm-diagnostics-${{ env.JOB_LABEL }}-${{ github.run_attempt }}
           path: jvm-diagnostics/
           if-no-files-found: ignore
           retention-days: 14
+
+  # core-cluster's cluster and process tests, one shard per runner. A tag build also runs the long replica process
+  # tests here (about 30 minutes for the longest shard), hence the longer timeout.
+  cluster:
+    needs: [compile]
+    strategy:
+      # One shard failing must not cancel the others: every shard reports.
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.compile.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    # A hung test must fail the job, not hold the runner for six hours.
+    timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/') && 75 || 30 }}
+    permissions:
+      contents: read
+      packages: read
+    env:
+      JOB_LABEL: cluster-${{ matrix.shard }}
+      PROFILE: ${{ needs.compile.outputs.profile }}
+      SHARDS: ${{ needs.compile.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+
+      - name: Kernel socket buffer limits for the log channel
+        run: |
+          sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
+          sysctl net.core.rmem_max net.core.wmem_max
+
+      - name: Cluster tests, shard ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          TESTS=$(python3 .github/scripts/shards.py tests --profile "${PROFILE}" --shards "${SHARDS}" \
+            --group cluster --shard "${{ matrix.shard }}")
+          echo "${TESTS}" | tr ',' '\n'
+          MVN_PROFILES=(-Pci-diagnostics); [ "${PROFILE}" = fast ] && MVN_PROFILES+=(-Pfast)
+          mvn -B -s .mvn-settings.xml clean test -pl core-cluster -am "${MVN_PROFILES[@]}" \
+            --fail-at-end -Dmaven.test.failure.ignore=true \
+            -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check this job's test reports
+        if: success() || failure()
+        run: >-
+          python3 .github/scripts/shards.py check --profile "${PROFILE}" --shards "${SHARDS}"
+          --job "${JOB_LABEL}" --out "test-summary-${JOB_LABEL}.tsv"
+
+      - name: Keep this job's test summary
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-summary-${{ env.JOB_LABEL }}
+          path: test-summary-${{ env.JOB_LABEL }}.tsv
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+      - name: Collect the failing test classes' JVM logs
+        if: failure()
+        run: bash .github/scripts/collect-jvm-diagnostics.sh
+
+      - name: Upload the failing test classes' JVM logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jvm-diagnostics-${{ env.JOB_LABEL }}-${{ github.run_attempt }}
+          path: jvm-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The one gate: green only if compile, unit and every cluster shard passed, and their reports together ran every
+  # planned class exactly once. publish depends on it; it keeps the name `build` that the single job before the split
+  # had. Runs even when a test job failed, so the gate is red rather than skipped.
+  build:
+    needs: [compile, unit, cluster]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Every test job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "${RESULTS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "${RESULTS}" | jq -e 'all(.[]; .result == "success")' > /dev/null || {
+            echo "::error::a test job did not pass; its own log and jvm-diagnostics artifact say why"
+            exit 1
+          }
+
+      - uses: actions/checkout@v7
+
+      - name: Fetch the test jobs' summaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-summary-*
+          path: test-summaries
+          merge-multiple: true
+
+      - name: Every planned class ran exactly once
+        env:
+          PROFILE: ${{ needs.compile.outputs.profile }}
+          SHARDS: ${{ needs.compile.outputs.shards }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/shards.py verify --profile "${PROFILE}" --shards "${SHARDS}" --dir test-summaries \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Nightly harness: flagged tests that are too slow for the PR gate. Only on the schedule.
   nightly-harness:
@@ -528,9 +736,10 @@ jobs:
 
   # ---- container image ----
   # The engine image (deploy/oci/Dockerfile) wraps the jar: nothing is compiled in the image build. A pull request
-  # builds it for both platforms from the jar its build job made and pushes nothing; the token here can only read.
+  # builds it for both platforms from the jar its compile job made and pushes nothing; the token here can only read.
+  # It runs beside the tests rather than after them: it publishes nothing, so it gates nothing.
   image-check:
-    needs: [build]
+    needs: [compile]
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -539,7 +748,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Fetch the jar the build job made
+      - name: Fetch the jar the compile job made
         uses: actions/download-artifact@v4
         with:
           name: image-jar

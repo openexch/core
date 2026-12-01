@@ -389,7 +389,12 @@ public class CoreChunkedRestore100kClusterTest {
     /** The snapshot recording on the archive: its term must be the 4m one; returns the recorded byte count. */
     private static long recordedSnapshotBytes(final Loaded l) {
         final long[] termAndBytes = new long[2];
-        try (AeronArchive archive = AeronArchive.connect(l.node.cfg.consensusModuleContext().archiveContext().clone())) {
+        // the test thread's own Aeron client: the consensus module's client runs its conductor on an agent invoker
+        // without a lock, so an archive client on it must not be driven from another thread
+        final io.aeron.cluster.ConsensusModule.Context cm = l.node.cfg.consensusModuleContext();
+        try (io.aeron.Aeron aeron = io.aeron.Aeron.connect(
+                new io.aeron.Aeron.Context().aeronDirectoryName(cm.aeronDirectoryName()));
+             AeronArchive archive = AeronArchive.connect(cm.archiveContext().clone().aeron(aeron).ownsAeronClient(false))) {
             final long found = archive.listRecording(l.snapshotRecordingId,
                     (controlSessionId, correlationId, recordingId, startTimestamp, stopTimestamp, startPosition, stopPosition,
                      initialTermId, segmentFileLength, termBufferLength, mtuLength, sessionId, streamId, strippedChannel,

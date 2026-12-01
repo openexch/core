@@ -177,15 +177,30 @@ final class CoreRestoreRig {
         final AeronCluster client;
         final Listener in;
         private long lastKeepAliveMs = System.currentTimeMillis();
+        private long lastPollMs = System.currentTimeMillis();
 
         Session(final AeronCluster client, final Listener in) {
             this.client = client;
             this.in = in;
         }
 
+        /**
+         * Milliseconds since the last {@link #poll}, i.e. since the last keep-alive this session may have sent. The
+         * cluster closes a session that sent nothing for its session timeout, and drops what is offered after that.
+         */
+        long idleMs() {
+            return System.currentTimeMillis() - lastPollMs;
+        }
+
+        /** The cluster closed this session (a CLOSED session event was polled, or the client closed itself). */
+        boolean closed() {
+            return client.isClosed() || in.closedBy != null;
+        }
+
         int poll() {
             final int n = client.pollEgress();
             final long now = System.currentTimeMillis();
+            lastPollMs = now;
             if (now - lastKeepAliveMs >= 1_000) {
                 client.sendKeepAlive();
                 lastKeepAliveMs = now;
@@ -508,6 +523,19 @@ final class CoreRestoreRig {
         private final AdminAckDecoder adminAck = new AdminAckDecoder();
         private final DepositAckDecoder depositAck = new DepositAckDecoder();
         private final OrderSnapshotEndDecoder snapshotEnd = new OrderSnapshotEndDecoder();
+
+        /** The detail of the CLOSED session event the cluster sent this session (null: none). */
+        String closedBy;
+
+        @Override
+        public void onSessionEvent(final long correlationId, final long clusterSessionId, final long leadershipTermId,
+                                   final int leaderMemberId, final io.aeron.cluster.codecs.EventCode code,
+                                   final String detail) {
+            if (code == io.aeron.cluster.codecs.EventCode.CLOSED) {
+                closedBy = detail;
+                System.out.println("[rig] the cluster closed session " + clusterSessionId + ": " + detail);
+            }
+        }
 
         public void onMessage(final long sessionId, final long timestamp, final DirectBuffer buffer, final int offset, final int length,
                               final io.aeron.logbuffer.Header h) {
