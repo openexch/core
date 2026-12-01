@@ -268,7 +268,7 @@ public final class CoreClusteredService implements ClusteredService {
     private Counter egressPendingBytes;
     private Counter egressBackPressured;
     private Counter egressPeakPendingBytes;
-    private long lastEgressReportMs;
+    private long lastEgressReport;
 
     /**
      * Wire this node's money-journal sink onto the engine. Must be called before the container launches
@@ -545,9 +545,11 @@ public final class CoreClusteredService implements ClusteredService {
     private volatile com.openexchange.cluster.time.ClusterTimeUnitSetting clusterTimeUnit;
     // The readiness reason of a named halt (cluster-time-unit) that the callback latch must not overwrite.
     private volatile String namedHaltReason;
-    // SWEEP_PERIOD_MS and EGRESS_DRAIN_BACKSTOP_MS in cluster units, converted once at the bind.
+    // SWEEP_PERIOD_MS, EGRESS_DRAIN_BACKSTOP_MS and EGRESS_REPORT_INTERVAL_MS in cluster units, converted once at the
+    // bind.
     private long sweepPeriod;
     private long drainBackstop;
+    private long egressReportInterval;
 
     /** Set by {@code ClusterConfig.create} before launch: the configured cluster time unit, cross-checked at the bind. */
     void clusterTimeUnit(final com.openexchange.cluster.time.ClusterTimeUnitSetting setting) {
@@ -590,6 +592,7 @@ public final class CoreClusteredService implements ClusteredService {
             final com.openexchange.cluster.time.ClusterTime bound = applier.clusterTime();
             sweepPeriod = bound.millis(SWEEP_PERIOD_MS);
             drainBackstop = bound.millis(EGRESS_DRAIN_BACKSTOP_MS);
+            egressReportInterval = bound.millis(EGRESS_REPORT_INTERVAL_MS);
             System.out.println("[CLUSTER-TIME] bound " + reported + " from the " + source);
         }
     }
@@ -1454,11 +1457,12 @@ public final class CoreClusteredService implements ClusteredService {
      * Name the consumer that is falling behind. Aggregate counters say egress is the limiter; they do
      * not say <em>whose</em> egress, and the answer decides where the next fix goes (batching versus
      * per-session filtering). The response channel carries the consumer's endpoint, which is the only
-     * identifier that means anything from outside. Off the money path, at most one line per second, and
-     * silent while every queue is empty.
+     * identifier that means anything from outside. Off the money path, at most one line per second of
+     * cluster time (the timer's timestamp against the interval in the bound unit), and silent while
+     * every queue is empty.
      */
-    private void reportEgressPressure(long nowMs) {
-        if (nowMs - lastEgressReportMs < EGRESS_REPORT_INTERVAL_MS) {
+    private void reportEgressPressure(final long timestamp) {
+        if (timestamp - lastEgressReport < egressReportInterval) {
             return;
         }
         boolean anyPending = false;
@@ -1471,7 +1475,7 @@ public final class CoreClusteredService implements ClusteredService {
         if (!anyPending) {
             return;
         }
-        lastEgressReportMs = nowMs;
+        lastEgressReport = timestamp;
         final StringBuilder sb = new StringBuilder(96).append("EGRESS PRESSURE:");
         for (int i = 0; i < egressQueues.length; i++) {
             final SessionEgressQueue queue = egressQueues[i];
