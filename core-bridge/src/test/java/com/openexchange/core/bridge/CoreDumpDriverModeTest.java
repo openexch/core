@@ -3,6 +3,10 @@ package com.openexchange.core.bridge;
 
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
+import com.openexchange.core.domain.Market;
+import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
+import com.openexchange.core.infrastructure.generated.AdminResult;
+import com.openexchange.core.infrastructure.generated.CoreConfigEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
@@ -62,10 +66,13 @@ public class CoreDumpDriverModeTest {
     static final String EMBEDDED_IN_EXTERNAL = "CoreDump started an embedded driver in external mode";
 
     private static final String TOOL_SECRET = "44".repeat(32);
+    /** The ADMIN key that sends the genesis CoreConfig: under behaviour 4 no deposit applies before it. */
+    private static final String ADMIN_SECRET = "55".repeat(32);
     private static final int CORE_PORT_BASE = 24600;
     private static final long USER_A = 700001L;
     private static final long USER_B = 700002L;
-    private static final long ORDER = 31L;
+    /** An external hold: negative, since the core owns orderIds >= 1 and refuses a Hold naming one. */
+    private static final long ORDER = -31L;
 
     /** The driver choice as the tool takes it; the ignored-switch build replaces it with embedded. */
     private static final UnaryOperator<CoreDumpDriver> REAL_BUILD = d -> d;
@@ -86,7 +93,7 @@ public class CoreDumpDriverModeTest {
         tmp = new File(System.getProperty("java.io.tmpdir"), "coredump-driver-" + CORE_PORT_BASE);
         IoUtil.delete(tmp, true);
         System.setProperty(com.openexchange.core.auth.CoreAuth.POLICY.keysProperty(),
-                "2:TOOL:" + TOOL_SECRET + "::users=*");
+                "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*");
 
         final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), CORE_PORT_BASE,
                 new CoreClusteredService());
@@ -110,7 +117,11 @@ public class CoreDumpDriverModeTest {
                 cfg.consensusModuleContext());
         coreContainer = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
 
-        try (FundingClient funding = new FundingClient(clusterDriverDir)) {
+        try (FundingClient admin = new FundingClient(clusterDriverDir, SessionClass.ADMIN, 1, ADMIN_SECRET)) {
+            admin.genesis();
+            admin.awaitAtLeast(admin.adopted, 1, "the genesis CoreConfig ADOPTED");
+        }
+        try (FundingClient funding = new FundingClient(clusterDriverDir, SessionClass.TOOL, 2, TOOL_SECRET)) {
             funding.deposit(USER_A, Asset.BTC.id(), FixedPoint.fromDouble(1.5));
             funding.deposit(USER_B, Asset.USD.id(), FixedPoint.fromDouble(50000.0));
             funding.awaitAtLeast(funding.balanceUpdates, 2, "deposit balance updates");
@@ -175,10 +186,15 @@ public class CoreDumpDriverModeTest {
         assertEquals(EMBEDDED_IN_EXTERNAL, e.getMessage());
     }
 
-    /** Funds the ledger through the cluster's own driver with the TOOL key, as the bridge end-to-end test does. */
+    /**
+     * Funds the ledger through the cluster's own driver with the TOOL key, as the bridge end-to-end test does; with the
+     * ADMIN key it sends the genesis CoreConfig first.
+     */
     private static final class FundingClient implements AutoCloseable {
         final AtomicInteger balanceUpdates = new AtomicInteger();
         final AtomicInteger holdAcks = new AtomicInteger();
+        final AtomicInteger adopted = new AtomicInteger();
+        private final AdminAckDecoder adminAck = new AdminAckDecoder();
         private final AeronCluster cluster;
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
         private final BalanceUpdateBatchDecoder balanceBatch = new BalanceUpdateBatchDecoder();
@@ -186,12 +202,12 @@ public class CoreDumpDriverModeTest {
         private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
         private final DepositEncoder depositEnc = new DepositEncoder();
         private final HoldEncoder holdEnc = new HoldEncoder();
-        private final UnsafeBuffer buf = new UnsafeBuffer(new byte[128]);
+        private final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
 
-        FundingClient(final String aeronDir) {
+        FundingClient(final String aeronDir, final SessionClass cls, final int keyId, final String secret) {
             cluster = AeronCluster.connect(new AeronCluster.Context()
-                    .credentialsSupplier(new com.openexchange.core.auth.CoreCredentials(SessionClass.TOOL, 2,
-                            HexFormat.of().parseHex(TOOL_SECRET)).supplier())
+                    .credentialsSupplier(new com.openexchange.core.auth.CoreCredentials(cls, keyId,
+                            HexFormat.of().parseHex(secret)).supplier())
                     .aeronDirectoryName(aeronDir)
                     .ingressChannel("aeron:udp?term-length=4m|mtu=8192")
                     .ingressEndpoints("0=localhost:" + (CORE_PORT_BASE + 2))
@@ -217,9 +233,32 @@ public class CoreDumpDriverModeTest {
                     holdAckBatch.wrapAndApplyHeader(buffer, offset, header);
                     holdAcks.addAndGet(holdAckBatch.acks().count());
                     break;
+                case AdminAckDecoder.TEMPLATE_ID:
+                    adminAck.wrapAndApplyHeader(buffer, offset, header);
+                    if (adminAck.refTemplateId() == CoreConfigEncoder.TEMPLATE_ID && adminAck.result() == AdminResult.ADOPTED) {
+                        adopted.incrementAndGet();
+                    }
+                    break;
                 default:
                     break;
             }
+        }
+
+        /** The genesis CoreConfig: the compiled market and asset tables, configVersion 1 at behaviour 4. */
+        void genesis() {
+            final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
+                    .correlationId(0x70).configVersion(1).behaviorVersion(4).genesisId(0x5EEDL)
+                    .maxWireVersion(MessageHeaderEncoder.SCHEMA_VERSION);
+            final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
+            for (final Market d : Market.ALL) {
+                m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
+                        .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(Long.MAX_VALUE / 4).lotSize(1);
+            }
+            final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
+            for (final Asset d : Asset.values()) {
+                a.next().assetId(d.id()).code(d.name()).scale((short) 8);
+            }
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 
         void deposit(final long userId, final int assetId, final long amount) {

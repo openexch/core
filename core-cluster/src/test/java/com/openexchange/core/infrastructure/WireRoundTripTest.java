@@ -2,6 +2,8 @@
 package com.openexchange.core.infrastructure;
 
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.gate.OrderEntryGate;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndDecoder;
@@ -14,16 +16,19 @@ import com.openexchange.core.infrastructure.generated.HoldEncoder;
 import com.openexchange.core.infrastructure.generated.HoldRejectDecoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryDecoder;
-import com.openexchange.core.infrastructure.generated.InitTradeHighWaterEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.FeedPositionReportDecoder;
 import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
-import com.openexchange.core.infrastructure.generated.SettleBatchEncoder;
-import com.openexchange.core.infrastructure.generated.SettleEncoder;
-import com.openexchange.core.infrastructure.generated.TerminalReleaseEncoder;
+import com.openexchange.core.infrastructure.generated.CreateOrderEncoder;
+import com.openexchange.core.infrastructure.generated.MeJournalTerminalEncoder;
+import com.openexchange.core.infrastructure.generated.MeJournalTradeEncoder;
+import com.openexchange.core.infrastructure.generated.OrderStatus;
+import com.openexchange.core.infrastructure.generated.OrderType;
+import com.openexchange.core.infrastructure.generated.Side;
+import com.openexchange.core.infrastructure.generated.TimeInForce;
 import com.openexchange.core.infrastructure.generated.SettlementAppliedDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawAckDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
@@ -134,8 +139,9 @@ public class WireRoundTripTest {
                     break;
                 case FeedPositionReportDecoder.TEMPLATE_ID:
                     feedPos.wrapAndApplyHeader(buffer, offset, header);
-                    lines.add(String.format("FEEDPOS corr=%d consumePos=%d lastTradeId=%d",
-                            feedPos.correlationId(), feedPos.consumePosition(), feedPos.lastAppliedTradeId()));
+                    lines.add(String.format("FEEDPOS corr=%d consumePos=%d lastTradeId=%d epoch=%d jseq=%d halted=%s",
+                            feedPos.correlationId(), feedPos.consumePosition(), feedPos.lastAppliedTradeId(),
+                            feedPos.meEpoch(), feedPos.lastAppliedJournalSeq(), feedPos.feedHalted().name()));
                     break;
                 default:
                     lines.add("UNKNOWN template " + header.templateId());
@@ -148,28 +154,83 @@ public class WireRoundTripTest {
     private final DepositEncoder depositEncoder = new DepositEncoder();
     private final WithdrawEncoder withdrawEncoder = new WithdrawEncoder();
     private final HoldEncoder holdEncoder = new HoldEncoder();
-    private final SettleEncoder settleEncoder = new SettleEncoder();
-    private final InitTradeHighWaterEncoder initEncoder = new InitTradeHighWaterEncoder();
+    private final CreateOrderEncoder createEncoder = new CreateOrderEncoder();
+    private final MeJournalTradeEncoder tradeEncoder = new MeJournalTradeEncoder();
+    private final MeJournalTerminalEncoder terminalEncoder = new MeJournalTerminalEncoder();
     private final RequestBalanceSnapshotEncoder balSnapReqEncoder = new RequestBalanceSnapshotEncoder();
     private final RequestHoldSnapshotEncoder holdSnapReqEncoder = new RequestHoldSnapshotEncoder();
-    private final TerminalReleaseEncoder terminalReleaseEncoder = new TerminalReleaseEncoder();
     private final QueryFeedPositionEncoder queryFeedPosEncoder = new QueryFeedPositionEncoder();
 
+    private static final long TS = 1_000L;
+    private static final int MKT = 1;
+    /** The ME legs the CREATE outcomes name: the resting SELL (order 1) and the taking BUY (order 2). */
+    private static final long LEG_SELL = 101L;
+    private static final long LEG_BUY = 202L;
+
+    /**
+     * An engine past the behaviour-4 genesis (ADOPT at 4, then the ME's FRESH EngineConfig binding the feed at journalSeq 1)
+     * with GLOBAL open: under behaviour 4 nothing moves money before the genesis, so every live money template of this
+     * suite starts here. The genesis egress is dropped; the tests assert only their own frames.
+     */
+    private static CoreEngine genesisEngine(final CoreEventPublisher.Egress egress) {
+        final CoreEngine engine = new CoreEngine();
+        engine.setEventSink(new CoreEventPublisher(egress, () -> false));
+        V3Genesis.boot(engine, TS);
+        engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        if (egress instanceof CapturingEgress c) {
+            c.lines.clear();
+            c.channels.clear();
+            c.routings.clear();
+        } else if (egress instanceof RawEgress r) {
+            r.frames.clear();
+        }
+        return engine;
+    }
+
+    /** The money lines (the templates {@link CapturingEgress} decodes); the order lifecycle frames are not this suite's. */
+    private static List<String> moneyLines(final CapturingEgress egress) {
+        final List<String> out = new ArrayList<>();
+        for (final String l : egress.lines) {
+            if (!l.startsWith("UNKNOWN")) {
+                out.add(l);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Deposit, order hold and trade settlement through the wire. Under behaviour 4 a settlement is two core orders (their
+     * holds taken at the create) and the ME's MeJournalTrade (61) between their legs; the legacy Settle 5 is refused
+     * (LegacyMoneyRefusalTest). Same money and the same balance/settlement egress as the behaviour-1 Settle produced.
+     */
     @Test
     public void depositHoldSettleRoundTripThroughTheWire() {
-        CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
-        engine.setEventSink(new CoreEventPublisher(egress, () -> false));
+        CoreEngine engine = genesisEngine(egress);
         CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         // seller (100) deposits 1 BTC, buyer (200) deposits 60000 USD (correlationIds echoed on the acks)
         deposit(demuxer, 11, 100, Asset.BTC.id(), FixedPoint.fromDouble(1.0));
         deposit(demuxer, 12, 200, Asset.USD.id(), FixedPoint.fromDouble(60000.0));
-        // both place holds
-        hold(demuxer, 21, 1, 100, Asset.BTC.id(), FixedPoint.fromDouble(1.0));
-        hold(demuxer, 22, 2, 200, Asset.USD.id(), FixedPoint.fromDouble(60000.0));
-        // a full 1 BTC @ 60000 settlement (taker=buyer)
-        settle(demuxer, 1, 1, 2, 200, 1, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
+        assertEquals(List.of(
+                "DEPOSITACK corr=11 u=100 asset=1 amt=100000000 newAvail=100000000",
+                "BALANCE u=100 asset=1 avail=100000000 locked=0",
+                "DEPOSITACK corr=12 u=200 asset=0 amt=6000000000000 newAvail=6000000000000",
+                "BALANCE u=200 asset=0 avail=6000000000000 locked=0"), egress.lines);
+        egress.lines.clear();
+
+        // both place orders: the creates take the holds (order 1 = the resting sell, order 2 = the buy)
+        limit(demuxer, 21, 100, Side.SELL, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), 1);
+        limit(demuxer, 22, 200, Side.BUY, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), 2);
+        assertEquals(List.of(
+                "BALANCE u=100 asset=1 avail=0 locked=100000000",
+                "BALANCE u=200 asset=0 avail=0 locked=6000000000000"), moneyLines(egress));
+        ack(engine, 1, 100, LEG_SELL);
+        ack(engine, 2, 200, LEG_BUY);
+        egress.lines.clear();
+
+        // a full 1 BTC @ 60000 trade (taker = buyer), journal entry 2 of the bound epoch
+        trade(demuxer, 1_001L, 2L, 1, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0));
 
         // Engine ended where the money should be:
         assertEquals(FixedPoint.fromDouble(1.0), engine.account(200).available(Asset.BTC.id()));
@@ -177,126 +238,67 @@ public class WireRoundTripTest {
         assertEquals(0L, engine.account(200).locked(Asset.USD.id()));
         assertEquals(0L, engine.account(100).locked(Asset.BTC.id()));
 
-        // And the egress, decoded back off the wire, matches the settlement bookkeeping (acks echo corr).
+        // And the egress, decoded back off the wire, matches the settlement bookkeeping.
         List<String> expected = List.of(
-                "DEPOSITACK corr=11 u=100 asset=1 amt=100000000 newAvail=100000000",
-                "BALANCE u=100 asset=1 avail=100000000 locked=0",
-                "DEPOSITACK corr=12 u=200 asset=0 amt=6000000000000 newAvail=6000000000000",
-                "BALANCE u=200 asset=0 avail=6000000000000 locked=0",
-                "HOLDACK corr=21 order=1 u=100 asset=1 amt=100000000",
-                "BALANCE u=100 asset=1 avail=0 locked=100000000",
-                "HOLDACK corr=22 order=2 u=200 asset=0 amt=6000000000000",
-                "BALANCE u=200 asset=0 avail=0 locked=6000000000000",
                 "BALANCE u=200 asset=0 avail=0 locked=0",
                 "BALANCE u=200 asset=1 avail=100000000 locked=0",
                 "BALANCE u=100 asset=1 avail=0 locked=0",
                 "BALANCE u=100 asset=0 avail=6000000000000 locked=0",
                 "SETTLED tradeId=1 buyer=200 seller=100");
-        assertEquals(expected, egress.lines);
+        assertEquals(expected, moneyLines(egress));
     }
 
+    /**
+     * The feed path under behaviour 4: each applied journal entry (MeJournalTrade 61, MeJournalTerminal 63) advances the
+     * journal cursor and the consume position (its egressSeq) with the money; a redelivered entry moves neither; the
+     * QueryFeedPosition answer carries cursor, settlement high-water and the bound epoch. The legacy Settle 5 /
+     * TerminalRelease 6 feed is refused (LegacyMoneyRefusalTest).
+     */
     @Test
     public void feedPathAdvancesConsumePositionAndAnswersFeedQuery() {
-        CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
-        engine.setEventSink(new CoreEventPublisher(egress, () -> false));
+        CoreEngine engine = genesisEngine(egress);
         CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         deposit(demuxer, 1, 100, Asset.BTC.id(), FixedPoint.fromDouble(2.0));
         deposit(demuxer, 2, 200, Asset.USD.id(), FixedPoint.fromDouble(120000.0));
-        hold(demuxer, 3, 1, 100, Asset.BTC.id(), FixedPoint.fromDouble(2.0));      // sell 2 BTC
-        hold(demuxer, 4, 2, 200, Asset.USD.id(), FixedPoint.fromDouble(120000.0)); // buy budget
+        limit(demuxer, 3, 100, Side.SELL, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(2.0), 1); // sell 2 BTC
+        limit(demuxer, 4, 200, Side.BUY, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(2.0), 2);  // buy budget
+        ack(engine, 1, 100, LEG_SELL);
+        ack(engine, 2, 200, LEG_BUY);
 
-        // A feed-forward settle stamped with the ME journal position advances the cursor with the money.
-        settleAt(demuxer, 7_777L, 1, 1, 2, 200, 1, 100,
-                FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
+        // A journal trade stamped with the ME egress position advances the cursor with the money.
+        trade(demuxer, 7_777L, 2L, 1, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0));
         assertEquals(7_777L, engine.getConsumePosition());
         assertEquals(1L, engine.getLastAppliedTradeId());
 
         // Terminal for the half-consumed sell releases its residual (1 BTC) and advances further.
-        terminalRelease(demuxer, 7_900L, 1, 100);
+        terminal(demuxer, 7_900L, 3L, LEG_SELL, 100, 1, OrderStatus.CANCELLED);
         assertEquals(7_900L, engine.getConsumePosition());
         assertEquals(FixedPoint.fromDouble(1.0), engine.account(100).available(Asset.BTC.id()));
         assertEquals(0L, engine.account(100).locked(Asset.BTC.id()));
 
         // Terminal for an unknown order is a money no-op but still advances the cursor.
-        terminalRelease(demuxer, 8_000L, 999, 100);
+        terminal(demuxer, 8_000L, 4L, 999L, 100, 999L, OrderStatus.CANCELLED);
         assertEquals(8_000L, engine.getConsumePosition());
+        assertEquals(FixedPoint.fromDouble(1.0), engine.account(100).available(Asset.BTC.id()));
 
-        // An over-replayed (stale) position never regresses the cursor.
-        terminalRelease(demuxer, 7_500L, 998, 100);
+        // An over-replayed entry (the jseq-3 terminal again, byte-identical) never regresses the cursor.
+        terminal(demuxer, 7_900L, 3L, LEG_SELL, 100, 1, OrderStatus.CANCELLED);
         assertEquals(8_000L, engine.getConsumePosition());
+        assertEquals(FixedPoint.fromDouble(1.0), engine.account(100).available(Asset.BTC.id()));
 
-        // The feed query answers cursor + settlement high-water, decoded back off the wire.
+        // The feed query answers cursor + settlement high-water + the bound feed, decoded back off the wire.
         egress.lines.clear();
         queryFeedPosition(demuxer, 42);
-        assertEquals(List.of("FEEDPOS corr=42 consumePos=8000 lastTradeId=1"), egress.lines);
-    }
-
-    /**
-     * The v5 SettleBatch ingress: entries apply strictly in group order with per-entry semantics
-     * identical to single Settle — including the tradeId idempotency high-water and the
-     * journalPosition -> consumePosition advance. A batch straddling the high-water must skip the
-     * already-applied entry and apply the rest, exactly as three single Settles would.
-     */
-    @Test
-    public void settleBatchAppliesEntriesInOrderWithSingleSettleSemantics() {
-        CoreEngine engine = new CoreEngine();
-        CapturingEgress egress = new CapturingEgress();
-        engine.setEventSink(new CoreEventPublisher(egress, () -> false));
-        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
-
-        // Seller has 2 BTC held, buyer has 120k USD held: room for exactly two 1-BTC settles.
-        deposit(demuxer, 1, 100, Asset.BTC.id(), FixedPoint.fromDouble(2.0));
-        deposit(demuxer, 2, 200, Asset.USD.id(), FixedPoint.fromDouble(120000.0));
-        hold(demuxer, 3, 1, 100, Asset.BTC.id(), FixedPoint.fromDouble(2.0));
-        hold(demuxer, 4, 2, 200, Asset.USD.id(), FixedPoint.fromDouble(120000.0));
-
-        // Trade 1 lands as a single Settle: the high-water is now 1.
-        settleAt(demuxer, 5_000L, 1, 1, 2, 200, 1, 100,
-                FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
-        egress.lines.clear();
-
-        // Batch of [trade 1 (already applied), trade 2 (new)]: entry 1 must be an idempotent no-op,
-        // entry 2 must settle, and the cursor must land on the LAST entry's journalPosition.
-        SettleBatchEncoder batchEncoder = new SettleBatchEncoder();
-        SettleBatchEncoder.SettlesEncoder g = batchEncoder
-                .wrapAndApplyHeader(ingress, 0, header)
-                .settlesCount(2);
-        g.next()
-                .tradeId(1).marketId(1)
-                .takerOrderId(2).takerUserId(200).makerOrderId(1).makerUserId(100)
-                .price(FixedPoint.fromDouble(60000.0)).quantity(FixedPoint.fromDouble(1.0))
-                .takerIsBuy(BoolFlag.TRUE).journalPosition(5_000L);
-        g.next()
-                .tradeId(2).marketId(1)
-                .takerOrderId(2).takerUserId(200).makerOrderId(1).makerUserId(100)
-                .price(FixedPoint.fromDouble(60000.0)).quantity(FixedPoint.fromDouble(1.0))
-                .takerIsBuy(BoolFlag.TRUE).journalPosition(6_000L);
-        demuxer.dispatchTrusted(ingress, 0,
-                MessageHeaderEncoder.ENCODED_LENGTH + batchEncoder.encodedLength(), 1000L);
-
-        // Only trade 2 applied: exactly one settle's egress (4 balance lines + 1 SETTLED).
-        assertEquals(List.of(
-                "BALANCE u=200 asset=0 avail=0 locked=0",
-                "BALANCE u=200 asset=1 avail=200000000 locked=0",
-                "BALANCE u=100 asset=1 avail=0 locked=0",
-                "BALANCE u=100 asset=0 avail=12000000000000 locked=0",
-                "SETTLED tradeId=2 buyer=200 seller=100"), egress.lines);
-
-        // Money ended where two settles put it, not three.
-        assertEquals(FixedPoint.fromDouble(2.0), engine.account(200).available(Asset.BTC.id()));
-        assertEquals(FixedPoint.fromDouble(120000.0), engine.account(100).available(Asset.USD.id()));
-        assertEquals(2L, engine.getLastAppliedTradeId());
-        assertEquals("cursor advances to the batch's last journalPosition",
-                6_000L, engine.getConsumePosition());
+        assertEquals(List.of("FEEDPOS corr=42 consumePos=8000 lastTradeId=1 epoch=" + V3Genesis.GENESIS_ID
+                + " jseq=4 halted=FALSE"), egress.lines);
     }
 
     @Test
     public void withdrawAckAndRejectRoundTrip() {
-        CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
-        engine.setEventSink(new CoreEventPublisher(egress, () -> false));
+        CoreEngine engine = genesisEngine(egress);
         CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         deposit(demuxer, 1, 300, Asset.USD.id(), FixedPoint.fromDouble(1000.0));
@@ -312,17 +314,23 @@ public class WireRoundTripTest {
         assertEquals(expected, egress.lines);
     }
 
+    /** External holds (negative orderIds: the core owns orderIds >= 1) answer the hold snapshot like any hold. */
     @Test
     public void snapshotQueriesRoundTrip() {
-        CoreEngine engine = new CoreEngine();
         CapturingEgress egress = new CapturingEgress();
-        engine.setEventSink(new CoreEventPublisher(egress, () -> false));
+        CoreEngine engine = genesisEngine(egress);
         CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
 
         deposit(demuxer, 0, 100, Asset.USD.id(), FixedPoint.fromDouble(1000.0));
         deposit(demuxer, 0, 200, Asset.BTC.id(), FixedPoint.fromDouble(2.0));
-        hold(demuxer, 0, 1, 100, Asset.USD.id(), FixedPoint.fromDouble(600.0));
-        hold(demuxer, 0, 2, 200, Asset.BTC.id(), FixedPoint.fromDouble(0.5));
+        egress.lines.clear();
+        hold(demuxer, 21, -1, 100, Asset.USD.id(), FixedPoint.fromDouble(600.0));
+        hold(demuxer, 22, -2, 200, Asset.BTC.id(), FixedPoint.fromDouble(0.5));
+        assertEquals(List.of(
+                "HOLDACK corr=21 order=-1 u=100 asset=0 amt=60000000000",
+                "BALANCE u=100 asset=0 avail=40000000000 locked=60000000000",
+                "HOLDACK corr=22 order=-2 u=200 asset=1 amt=50000000",
+                "BALANCE u=200 asset=1 avail=150000000 locked=50000000"), egress.lines);
         egress.lines.clear(); // drop the setup egress; assert only the query answers
 
         requestBalanceSnapshot(demuxer, 777);
@@ -334,30 +342,10 @@ public class WireRoundTripTest {
                 "BALANCE u=200 asset=1 avail=150000000 locked=50000000",
                 "BALSNAPEND corr=777 count=2",
                 // holds streamed userId-ascending then orderId-ascending
-                "HOLDSNAPENTRY order=1 u=100 asset=0 remaining=60000000000",
-                "HOLDSNAPENTRY order=2 u=200 asset=1 remaining=50000000",
+                "HOLDSNAPENTRY order=-1 u=100 asset=0 remaining=60000000000",
+                "HOLDSNAPENTRY order=-2 u=200 asset=1 remaining=50000000",
                 "HOLDSNAPEND corr=888 count=2");
         assertEquals(expected, egress.lines);
-    }
-
-    @Test
-    public void initTradeHighWaterPrimesOnlyVirginLedger() {
-        CoreEngine engine = new CoreEngine();
-        CapturingEgress egress = new CapturingEgress();
-        engine.setEventSink(new CoreEventPublisher(egress, () -> false));
-        CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
-
-        // Virgin ledger: the primer is accepted and seeds the scalars, emitting no egress.
-        initTradeHighWater(demuxer, 500L, 12345L);
-        assertEquals(500L, engine.getLastAppliedTradeId());
-        assertEquals(12345L, engine.getConsumePosition());
-        assertEquals(0, egress.lines.size());
-
-        // After activity the ledger is no longer virgin: a second primer is a strict no-op.
-        deposit(demuxer, 0, 100, Asset.USD.id(), FixedPoint.fromDouble(1.0));
-        initTradeHighWater(demuxer, 999L, 99999L);
-        assertEquals("high-water unchanged by refused primer", 500L, engine.getLastAppliedTradeId());
-        assertEquals("consumePosition unchanged by refused primer", 12345L, engine.getConsumePosition());
     }
 
     // ---- ingress SBE encoding ----
@@ -380,38 +368,44 @@ public class WireRoundTripTest {
         demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + holdEncoder.encodedLength(), 1000L);
     }
 
-    private void settle(CoreSbeDemuxer demuxer, long tradeId, int marketId, long takerOrder, long takerUser,
-                        long makerOrder, long makerUser, long price, long qty, boolean takerIsBuy) {
-        settleAt(demuxer, 0L, tradeId, marketId, takerOrder, takerUser, makerOrder, makerUser, price, qty, takerIsBuy);
+    /** A GTC LIMIT CreateOrder (12) on market 1; the core takes its hold in the create apply. */
+    private void limit(CoreSbeDemuxer demuxer, long corr, long userId, Side side, long price, long qty, long requestLow) {
+        ingress.setMemory(0, ingress.capacity(), (byte) 0);
+        createEncoder.wrapAndApplyHeader(ingress, 0, header)
+                .correlationId(corr).userId(userId).clientOrderIdHigh(0).clientOrderIdLow(corr)
+                .requestIdHigh(0xABCDL).requestIdLow(requestLow).marketId(MKT)
+                .side(side).orderType(OrderType.LIMIT).timeInForce(TimeInForce.GTC)
+                .price(price).quantity(qty).budget(0).stopPrice(0).trailingDelta(0).displayQty(0).expiresAtMs(0);
+        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + createEncoder.encodedLength(), TS);
     }
 
-    private void settleAt(CoreSbeDemuxer demuxer, long journalPosition, long tradeId, int marketId,
-                          long takerOrder, long takerUser, long makerOrder, long makerUser,
-                          long price, long qty, boolean takerIsBuy) {
-        settleEncoder.wrapAndApplyHeader(ingress, 0, header)
-                .tradeId(tradeId).marketId(marketId)
-                .takerOrderId(takerOrder).takerUserId(takerUser)
-                .makerOrderId(makerOrder).makerUserId(makerUser)
-                .price(price).quantity(qty)
-                .takerIsBuy(takerIsBuy ? BoolFlag.TRUE : BoolFlag.FALSE)
-                .journalPosition(journalPosition);
-        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + settleEncoder.encodedLength(), 1000L);
+    /** The CREATE APPLIED outcome for attempt 0 (contract 3.3): the core learns the order's ME leg. */
+    private static void ack(CoreEngine engine, long orderId, long userId, long legId) {
+        engine.orders().applyOutcome(0L, orderId, 0L, userId, orderId, 0L, 0L, 0L, 0L, MKT, 0, 0, legId, 0, TS, 0L, TS);
     }
 
-    private void terminalRelease(CoreSbeDemuxer demuxer, long journalPosition, long orderId, long userId) {
-        terminalReleaseEncoder.wrapAndApplyHeader(ingress, 0, header)
-                .journalPosition(journalPosition).orderId(orderId).userId(userId).timestamp(1000L);
-        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + terminalReleaseEncoder.encodedLength(), 1000L);
+    /** MeJournalTrade (61): the BUY (order 2, leg 202, user 200) takes the resting SELL (order 1, leg 101, user 100). */
+    private void trade(CoreSbeDemuxer demuxer, long egressSeq, long journalSeq, long tradeId, long price, long qty) {
+        tradeEncoder.wrapAndApplyHeader(ingress, 0, header)
+                .egressSeq(egressSeq).tradeId(tradeId).marketId(MKT)
+                .takerOrderId(LEG_BUY).takerUserId(200).makerOrderId(LEG_SELL).makerUserId(100)
+                .price(price).quantity(qty).takerIsBuy(BoolFlag.TRUE).meTimestamp(TS)
+                .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(journalSeq);
+        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + tradeEncoder.encodedLength(), TS);
+    }
+
+    /** MeJournalTerminal (63) for ME leg {@code leg} of core order {@code omsOrderId}. */
+    private void terminal(CoreSbeDemuxer demuxer, long egressSeq, long journalSeq, long leg, long userId, long omsOrderId,
+                          OrderStatus status) {
+        terminalEncoder.wrapAndApplyHeader(ingress, 0, header)
+                .egressSeq(egressSeq).orderId(leg).userId(userId).marketId(MKT).status(status).meTimestamp(TS)
+                .omsOrderId(omsOrderId).meEpoch(V3Genesis.GENESIS_ID).journalSeq(journalSeq);
+        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + terminalEncoder.encodedLength(), TS);
     }
 
     private void queryFeedPosition(CoreSbeDemuxer demuxer, long corr) {
         queryFeedPosEncoder.wrapAndApplyHeader(ingress, 0, header).correlationId(corr);
         demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + queryFeedPosEncoder.encodedLength(), 1000L);
-    }
-
-    private void initTradeHighWater(CoreSbeDemuxer demuxer, long tradeId, long consumePosition) {
-        initEncoder.wrapAndApplyHeader(ingress, 0, header).tradeId(tradeId).consumePosition(consumePosition);
-        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + initEncoder.encodedLength(), 1000L);
     }
 
     private void requestBalanceSnapshot(CoreSbeDemuxer demuxer, long corr) {
@@ -710,9 +704,8 @@ public class WireRoundTripTest {
      */
     @Test
     public void withdrawRejectDuplicateIsFalseForFreshAndRetriedRejectsThroughTheEngine() {
-        final CoreEngine engine = new CoreEngine();
         final RawEgress egress = new RawEgress();
-        engine.setEventSink(new CoreEventPublisher(egress, () -> false));
+        final CoreEngine engine = genesisEngine(egress);
         final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final int usd = Asset.USD.id();
         final long u = 300L;
@@ -1054,10 +1047,10 @@ public class WireRoundTripTest {
         org.junit.Assert.assertArrayEquals("the refused re-genesis leaves no trace in the image", a, c);
     }
 
-    /** The compiled market and asset tables as a behaviour-1 CoreConfig (what the cross-check accepts). */
+    /** The compiled market and asset tables as the genesis CoreConfig at behaviour 4 (what the cross-check accepts). */
     private static int coreConfig(final UnsafeBuffer b, final MessageHeaderEncoder he, final long genesisId) {
         final var e = new com.openexchange.core.infrastructure.generated.CoreConfigEncoder().wrapAndApplyHeader(b, 0, he)
-                .correlationId(1).configVersion(1).behaviorVersion(1).genesisId(genesisId).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
+                .correlationId(1).configVersion(1).behaviorVersion(4).genesisId(genesisId).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
         final var m = e.marketsCount(com.openexchange.core.domain.Market.ALL.length);
         for (final com.openexchange.core.domain.Market d : com.openexchange.core.domain.Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id()).quoteAssetId(d.quoteAsset().id())

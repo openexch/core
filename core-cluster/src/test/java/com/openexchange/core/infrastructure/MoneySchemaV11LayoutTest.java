@@ -430,11 +430,15 @@ public class MoneySchemaV11LayoutTest {
         assertEquals(Long.MIN_VALUE, a.newClientOrderIdLow());
     }
 
-    /** A v6 to v9 producer's frames are dropped by the jar range (floor 10), counted, never decoded. */
+    /**
+     * A v6 to v9 producer's frames are dropped by the jar range (floor 10), counted, never decoded. The engine is past the
+     * behaviour-4 genesis, so the control deposit under v10 applies and "nothing applied" is the version check's doing.
+     */
     @Test
     public void v6ShapedFramesAreSchemaRejects() {
         final CoreEngine engine = new CoreEngine();
         engine.setEventSink(new com.openexchange.core.determinism.RecordingCoreSink());
+        com.openexchange.core.determinism.V3Genesis.boot(engine, 1L);
         final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[512]);
         // {templateId, v6 root block}
@@ -459,12 +463,16 @@ public class MoneySchemaV11LayoutTest {
         demuxer.dispatchTrusted(buf, 0, len, 1L);
         buf.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        assertEquals(9, demuxer.schemaRejectCount());
+        // v6..v9 are below the jar floor (8 schema drops); v12 meets the genesis' recorded ceiling 11 first, which decides
+        // before the jar range (an above-ceiling drop)
+        assertEquals(8, demuxer.schemaRejectCount());
+        assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals("nothing of a refused frame was applied", 0, engine.accountCount());
         // and under its own version it is applied
         buf.putShort(6, (short) 10, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        assertEquals(9, demuxer.schemaRejectCount());
+        assertEquals(8, demuxer.schemaRejectCount());
+        assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals(1, engine.accountCount());
         engine.account(1).available(0);
         assertEquals(0, demuxer.decodeRejectCount());
