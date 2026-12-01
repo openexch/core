@@ -103,6 +103,12 @@ public final class ProjectorDriver {
                 }
             } catch (final DriverTimeoutException e) {
                 // cnc.dat created but not yet initialised: the driver is still starting, keep waiting.
+            } catch (final Exception e) {
+                // Aeron 1.54 maps cnc.dat after its existence check and rethrows the file error unchecked: a driver
+                // restarting on this directory deletes the old cnc.dat in between. Not there yet: keep waiting.
+                if (!(e instanceof java.nio.file.NoSuchFileException)) {
+                    throw e;
+                }
             }
             if (System.nanoTime() - deadlineNs > 0) {
                 final boolean cnc = new File(dir, CncFileDescriptor.CNC_FILE).exists();
