@@ -195,8 +195,11 @@ public class SnapshotChunkedRestoreClusterTest {
                 }
             }
             final long[] termAndStop = new long[2];
-            try (AeronArchive archive = AeronArchive.connect(
-                    node.cfg.consensusModuleContext().archiveContext().clone())) {
+            // the test thread's own Aeron client: the consensus module's client runs its conductor on an agent
+            // invoker without a lock, so an archive client on it must not be driven from another thread
+            try (io.aeron.Aeron aeron = io.aeron.Aeron.connect(new io.aeron.Aeron.Context().aeronDirectoryName(aeronDir));
+                 AeronArchive archive = AeronArchive.connect(node.cfg.consensusModuleContext().archiveContext().clone()
+                         .aeron(aeron).ownsAeronClient(false))) {
                 final long found = archive.listRecording(snapshotRecordingId,
                         (controlSessionId, correlationId, recordingId, startTimestamp, stopTimestamp,
                          startPosition, stopPosition, initialTermId, segmentFileLength, termBufferLength,
