@@ -29,7 +29,7 @@ public class MoneyJournalTailTest {
     private static final long TIMEOUT_NS = TimeUnit.SECONDS.toNanos(20);
     /** The largest journal message (a settle, 109 bytes): a 160-byte aligned frame. */
     private static final int SETTLE_LENGTH = MessageHeaderEncoder.ENCODED_LENGTH + JournalSettleEncoder.BLOCK_LENGTH;
-    /** A deposit (60 bytes): a 96-byte aligned frame. */
+    /** A deposit (76 bytes): a 128-byte aligned frame. */
     private static final int DEPOSIT_LENGTH = MessageHeaderEncoder.ENCODED_LENGTH + JournalDepositEncoder.BLOCK_LENGTH;
 
     /** A journal-shaped message: 8-byte SBE header, journalSeq at offset 8, then {@code length - 16} filler bytes. */
@@ -82,7 +82,7 @@ public class MoneyJournalTailTest {
             a.close();
             awaitStopped(fx.archive(), InfrastructureConstants.MONEY_JOURNAL_STREAM_ID, aSession);
 
-            // B: a newer, SHORTER recording (seq 1..9), ends with a deposit-sized message (60 B, a 96-byte frame)
+            // B: a newer, SHORTER recording (seq 1..9), ends with a deposit-sized message (76 B, a 128-byte frame)
             final ExclusivePublication b = fx.archive().addRecordedExclusivePublication(CHANNEL,
                     InfrastructureConstants.MONEY_JOURNAL_STREAM_ID);
             for (int s = 1; s <= 9; s++) {

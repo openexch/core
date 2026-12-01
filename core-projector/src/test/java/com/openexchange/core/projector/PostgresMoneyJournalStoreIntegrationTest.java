@@ -20,7 +20,7 @@ import static org.junit.Assume.assumeTrue;
  * Real-Postgres round-trip for {@link PostgresMoneyJournalStore}: header + leg insert and the
  * idempotent ON CONFLICT re-projection. GATED like the OMS marketdata_test integration tests: it
  * runs only when {@code PROJECTOR_PG_TEST_URL} is set (pointing at a database that already has the
- * V001 money_journal schema applied by hand), and is otherwise skipped, so the default
+ * V001 money_journal schema and V004 applied by hand), and is otherwise skipped, so the default
  * {@code mvn test} on a box without Postgres stays green.
  *
  * Uses a high, run-unique journalSeq base and deletes its rows in tearDown, so it leaves no residue
@@ -35,7 +35,7 @@ public class PostgresMoneyJournalStoreIntegrationTest {
     @Before
     public void setUp() {
         final String url = System.getenv("PROJECTOR_PG_TEST_URL");
-        assumeTrue("set PROJECTOR_PG_TEST_URL (db with V001 applied) to run the projector PG round-trip",
+        assumeTrue("set PROJECTOR_PG_TEST_URL (db with V001 and V004 applied) to run the projector PG round-trip",
                 url != null && !url.isBlank());
 
         final HikariConfig cfg = new HikariConfig();
@@ -67,7 +67,7 @@ public class PostgresMoneyJournalStoreIntegrationTest {
         final long depositSeq = seqBase + 1;
         final long settleSeq = seqBase + 2;
         final List<MoneyJournalRecord> batch = List.of(
-                MoneyJournalRecord.deposit(depositSeq, 1001L, 2, 500_000L, 1_500_000L, 42L, 640L),
+                MoneyJournalRecord.deposit(depositSeq, 1001L, 2, 500_000L, 1_500_000L, 42L, 640L, 0x5EEDL, depositSeq),
                 MoneyJournalRecord.settle(settleSeq, 55L, 5, 1_000_000L, 2_000_000L, 200L, 300L, true,
                         11L, 22L, 33L, 44L, 77L, 704L));
 

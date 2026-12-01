@@ -69,11 +69,13 @@ public class CoreJournalProfilesTest {
         check(1, 1_001, MessageHeaderEncoder.ENCODED_LENGTH + opening.encodedLength());
 
         final JournalDepositEncoder deposit = new JournalDepositEncoder().wrapAndApplyHeader(buffer, 0, header);
-        deposit.journalSeq(2).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeMs(6).logPosition(1_002);
+        deposit.journalSeq(2).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeMs(6).logPosition(1_002)
+                .requestIdHigh(7).requestIdLow(8);
         check(2, 1_002, MessageHeaderEncoder.ENCODED_LENGTH + deposit.encodedLength());
 
         final JournalWithdrawEncoder withdraw = new JournalWithdrawEncoder().wrapAndApplyHeader(buffer, 0, header);
-        withdraw.journalSeq(3).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeMs(6).logPosition(1_003);
+        withdraw.journalSeq(3).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeMs(6).logPosition(1_003)
+                .requestIdHigh(7).requestIdLow(8);
         check(3, 1_003, MessageHeaderEncoder.ENCODED_LENGTH + withdraw.encodedLength());
 
         final JournalSettleEncoder settle = new JournalSettleEncoder().wrapAndApplyHeader(buffer, 0, header);
@@ -105,7 +107,7 @@ public class CoreJournalProfilesTest {
         final JournalDepositEncoder deposit = new JournalDepositEncoder().wrapAndApplyHeader(buffer, 0,
                 new MessageHeaderEncoder());
         deposit.journalSeq(7).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeMs(6).logPosition(1_007);
-        final int v1Block = JournalDepositEncoder.BLOCK_LENGTH - Long.BYTES;
+        final int v1Block = JournalDepositEncoder.logPositionEncodingOffset();
         buffer.putShort(0, (short) v1Block, java.nio.ByteOrder.LITTLE_ENDIAN);
         buffer.putShort(6, (short) 1, java.nio.ByteOrder.LITTLE_ENDIAN);
         final JournalProfile.Key k = key(CoreJournalProfiles.MONEY, buffer, MessageHeaderEncoder.ENCODED_LENGTH + v1Block);

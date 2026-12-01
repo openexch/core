@@ -27,20 +27,24 @@ final class JournalRecords {
     }
 
     static byte[] deposit(final long seq, final long userId, final int assetId, final long amount,
-                          final long balanceAfter, final long clusterTimeMs, final long logPosition) {
+                          final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                          final long requestIdHigh, final long requestIdLow) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[128]);
         final JournalDepositEncoder e = new JournalDepositEncoder().wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
                 .journalSeq(seq).userId(userId).assetId(assetId).amount(amount).balanceAfter(balanceAfter)
-                .clusterTimeMs(clusterTimeMs).logPosition(logPosition);
+                .clusterTimeMs(clusterTimeMs).logPosition(logPosition).requestIdHigh(requestIdHigh)
+                .requestIdLow(requestIdLow);
         return Arrays.copyOf(b.byteArray(), H + e.encodedLength());
     }
 
     static byte[] withdraw(final long seq, final long userId, final int assetId, final long amount,
-                           final long balanceAfter, final long clusterTimeMs, final long logPosition) {
+                           final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                           final long requestIdHigh, final long requestIdLow) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[128]);
         final JournalWithdrawEncoder e = new JournalWithdrawEncoder().wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
                 .journalSeq(seq).userId(userId).assetId(assetId).amount(amount).balanceAfter(balanceAfter)
-                .clusterTimeMs(clusterTimeMs).logPosition(logPosition);
+                .clusterTimeMs(clusterTimeMs).logPosition(logPosition).requestIdHigh(requestIdHigh)
+                .requestIdLow(requestIdLow);
         return Arrays.copyOf(b.byteArray(), H + e.encodedLength());
     }
 
@@ -56,8 +60,8 @@ final class JournalRecords {
     }
 
     /**
-     * {@code record} as a version 1 writer wrote it: the header says version 1 and the version 1 block length, and the
-     * block ends before the log position (the last field of every message).
+     * {@code record}, an opening or a settle, as a version 1 writer wrote it: the header says version 1 and the version
+     * 1 block length, and the block ends before the log position (the last field of those messages).
      */
     static byte[] asVersion1(final byte[] record) {
         final byte[] v1 = Arrays.copyOf(record, record.length - Long.BYTES);
@@ -67,13 +71,25 @@ final class JournalRecords {
         return v1;
     }
 
+    /**
+     * {@code record}, a deposit or a withdrawal, as a version 2 writer wrote it before the journal carried the
+     * requestId: the header still says version 2, the block (and the header's block length) ends after the log position.
+     */
+    static byte[] withoutRequestId(final byte[] record) {
+        final byte[] old = Arrays.copyOf(record, record.length - 2 * Long.BYTES);
+        final UnsafeBuffer b = new UnsafeBuffer(old);
+        b.putShort(0, (short) (b.getShort(0, ByteOrder.LITTLE_ENDIAN) - 2 * Long.BYTES), ByteOrder.LITTLE_ENDIAN);
+        return old;
+    }
+
     /** A dense journal 1..n of every kind, each record a pure function of its journalSeq. */
     static byte[] record(final long seq) {
         final long position = 4_096 * seq;
         return switch ((int) (seq % 4)) {
             case 1 -> deposit(seq, 1_000 + seq, 1, 100_000_000L * seq, 200_000_000L * seq, 1_700_000_000_000L + seq,
-                    position);
-            case 2 -> withdraw(seq, 1_000 + seq, 1, 10_000_000L, 90_000_000L * seq, 1_700_000_000_000L + seq, position);
+                    position, 0x5EEDL, seq);
+            case 2 -> withdraw(seq, 1_000 + seq, 1, 10_000_000L, 90_000_000L * seq, 1_700_000_000_000L + seq, position,
+                    0x5EEDL, seq);
             case 3 -> settle(seq, 500 + seq, 1_000_000L, 2_000_000L * seq, 1_700_000_000_000L + seq, position);
             default -> opening(seq, 1_000 + seq, 2, 7_000_000L * seq, position);
         };

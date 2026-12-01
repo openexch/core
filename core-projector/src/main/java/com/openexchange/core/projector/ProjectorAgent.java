@@ -44,7 +44,8 @@ import java.util.Set;
  *    everything below the gap is committed and the next epoch reads the next source; only a gap that
  *    every configured source shows at the same high-water PARKS the projector (a lost money movement);
  *  - of a journal version other than {@link #JOURNAL_VERSION}: PARKS the projector (a version 1 record
- *    has no log position; a later version is unknown to this build).
+ *    has no log position; a later version is unknown to this build), or of a version 2 block length other
+ *    than this build's (a deposit or withdrawal written before the journal carried its requestId);
  * A retention mark the login may not read PARKS it too (RETENTION_MARK).
  * A parked projector keeps serving /health and /metrics; a human decides, then restarts it.
  *
@@ -70,6 +71,14 @@ public final class ProjectorAgent implements Runnable {
     private static final int SCHEMA_ID = JournalDepositDecoder.SCHEMA_ID;
     /** The one money journal version this build reads: version 2 carries the log position on every record. */
     static final int JOURNAL_VERSION = JournalDepositDecoder.SCHEMA_VERSION;
+    /**
+     * The block length of each template (index = templateId) this build reads. Version 2 grew in place before any
+     * release carried it (the deposit and withdrawal requestId), so a version 2 record of another block length is of a
+     * layout this build does not read: it parks the projector like a refused version, never decodes a field the record
+     * does not hold.
+     */
+    private static final int[] BLOCK_LENGTHS = {0, JournalOpeningBalanceDecoder.BLOCK_LENGTH,
+            JournalDepositDecoder.BLOCK_LENGTH, JournalWithdrawDecoder.BLOCK_LENGTH, JournalSettleDecoder.BLOCK_LENGTH};
     /** Byte offset of journalSeq in every money journal message, in every version (header 8, first field). */
     private static final int JOURNAL_SEQ_OFFSET = MessageHeaderDecoder.ENCODED_LENGTH;
 
@@ -378,6 +387,11 @@ public final class ProjectorAgent implements Runnable {
                     buffer.getLong(offset + JOURNAL_SEQ_OFFSET, ByteOrder.LITTLE_ENDIAN));
             return;
         }
+        if (journalHeader.blockLength() != BLOCK_LENGTHS[templateId]) {
+            refuseBlockLength(journalHeader.blockLength(), templateId,
+                    buffer.getLong(offset + JOURNAL_SEQ_OFFSET, ByteOrder.LITTLE_ENDIAN));
+            return;
+        }
         final MoneyJournalRecord r;
         final String kind;
         switch (templateId) {
@@ -392,14 +406,16 @@ public final class ProjectorAgent implements Runnable {
                 kind = "deposit";
                 r = MoneyJournalRecord.deposit(depositDecoder.journalSeq(), depositDecoder.userId(),
                         depositDecoder.assetId(), depositDecoder.amount(), depositDecoder.balanceAfter(),
-                        depositDecoder.clusterTimeMs(), depositDecoder.logPosition());
+                        depositDecoder.clusterTimeMs(), depositDecoder.logPosition(), depositDecoder.requestIdHigh(),
+                        depositDecoder.requestIdLow());
             }
             case JournalWithdrawDecoder.TEMPLATE_ID -> {
                 withdrawDecoder.wrapAndApplyHeader(buffer, offset, journalHeader);
                 kind = "withdraw";
                 r = MoneyJournalRecord.withdraw(withdrawDecoder.journalSeq(), withdrawDecoder.userId(),
                         withdrawDecoder.assetId(), withdrawDecoder.amount(), withdrawDecoder.balanceAfter(),
-                        withdrawDecoder.clusterTimeMs(), withdrawDecoder.logPosition());
+                        withdrawDecoder.clusterTimeMs(), withdrawDecoder.logPosition(), withdrawDecoder.requestIdHigh(),
+                        withdrawDecoder.requestIdLow());
             }
             default -> {
                 settleDecoder.wrapAndApplyHeader(buffer, offset, journalHeader);
@@ -532,6 +548,19 @@ public final class ProjectorAgent implements Runnable {
                 + templateId + ", journalSeq " + seq + ") from source " + currentSource + "; this projector reads "
                 + "version " + JOURNAL_VERSION + " only: a version 1 record carries no log position, a later version "
                 + "is unknown to this build. Nothing past it is projected.");
+    }
+
+    private void refuseBlockLength(final int blockLength, final int templateId, final long seq) {
+        flush();
+        if (state.halted) {
+            return;
+        }
+        state.versionRefusals++;
+        park("VERSION", "*** HALTED - MONEY JOURNAL LAYOUT REFUSED *** record block length " + blockLength
+                + " (template " + templateId + ", journalSeq " + seq + ") from source " + currentSource
+                + "; this projector reads version " + JOURNAL_VERSION + " with block length "
+                + BLOCK_LENGTHS[templateId] + " only: a deposit or withdrawal written before the journal carried the "
+                + "requestId is shorter. Nothing past it is projected.");
     }
 
     /**

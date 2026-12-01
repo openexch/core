@@ -30,7 +30,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * The money journal (version 2) on every member of a real three-member core, with the production ring and writer
  * agent on each: every record carries the log position of the entry that produced it (a frame end of the committed
- * log), and the members' journals are byte equal per journalSeq.
+ * log) and the requestId its deposit carried on the wire, and the members' journals are byte equal per journalSeq.
  *
  * <p>Control: {@code -Dmoney.journal.control=member-local} wires one member's sink to write a member-local value in
  * the log position (the position plus the member id); the test then fails with
@@ -67,7 +67,8 @@ public class MoneyJournalReplicationClusterTest {
                 final ShadowClusterRig.Client admin = rig.connect(SessionClass.ADMIN, f);
                 rig.adopt(admin);
                 rig.armMoneyJournal(admin);
-                rig.connect(SessionClass.TOOL, f).deposits(DEPOSITS);
+                final ShadowClusterRig.Client tool = rig.connect(SessionClass.TOOL, f).withIdentity();
+                tool.deposits(DEPOSITS);
                 rig.await(() -> rig.members.stream().allMatch(m -> journal(rig, m).size() == DEPOSITS), 60_000,
                         () -> "every member journals " + DEPOSITS + " records");
 
@@ -87,6 +88,9 @@ public class MoneyJournalReplicationClusterTest {
                         }
                     }
                 }
+                final Map<Long, long[]> sent = new HashMap<>(); // requestIdLow (the correlation id) -> {corr, user}
+                tool.depositLog.forEach(d -> sent.put(d[0], d));
+                final Set<Long> journaledRequests = new HashSet<>();
                 long previous = 0;
                 final List<Long> positions = new ArrayList<>();
                 for (final byte[] r : journals.get(first.id).values()) {
@@ -94,13 +98,19 @@ public class MoneyJournalReplicationClusterTest {
                     final MessageHeaderDecoder h = new MessageHeaderDecoder().wrap(b, 0);
                     assertEquals("version 2 on every record", 2, h.version());
                     assertEquals(JournalDepositDecoder.TEMPLATE_ID, h.templateId());
-                    final long position = new JournalDepositDecoder().wrapAndApplyHeader(b, 0, h).logPosition();
+                    final JournalDepositDecoder d = new JournalDepositDecoder().wrapAndApplyHeader(b, 0, h);
+                    final long position = d.logPosition();
+                    assertEquals("the requestId the deposit carried on the wire", tool.requestHigh, d.requestIdHigh());
+                    assertTrue("a requestId this client sent: " + d.requestIdLow(), sent.containsKey(d.requestIdLow()));
+                    assertEquals("the requestId's own user", sent.get(d.requestIdLow())[1], d.userId());
+                    assertTrue("one record per request", journaledRequests.add(d.requestIdLow()));
                     assertTrue("journalSeq order is log order: " + position + " after " + previous, position > previous);
                     assertTrue("the log position " + position + " is a frame end of the committed log",
                             committed.contains(position));
                     positions.add(position);
                     previous = position;
                 }
+                assertEquals("every request journaled once", sent.keySet(), journaledRequests);
                 System.out.println("money journal v2: " + DEPOSITS + " records byte equal on " + rig.members.size()
                         + " members; log positions " + positions.get(0) + ".." + positions.get(positions.size() - 1));
             } finally {
@@ -144,14 +154,18 @@ public class MoneyJournalReplicationClusterTest {
 
             @Override
             public void onDeposit(final long seq, final long userId, final int assetId, final long amount,
-                                  final long balanceAfter, final long clusterTimeMs, final long logPosition) {
-                d.onDeposit(seq, userId, assetId, amount, balanceAfter, clusterTimeMs, logPosition + memberId);
+                                  final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                                  final long requestIdHigh, final long requestIdLow) {
+                d.onDeposit(seq, userId, assetId, amount, balanceAfter, clusterTimeMs, logPosition + memberId,
+                        requestIdHigh, requestIdLow);
             }
 
             @Override
             public void onWithdraw(final long seq, final long userId, final int assetId, final long amount,
-                                   final long balanceAfter, final long clusterTimeMs, final long logPosition) {
-                d.onWithdraw(seq, userId, assetId, amount, balanceAfter, clusterTimeMs, logPosition + memberId);
+                                   final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                                   final long requestIdHigh, final long requestIdLow) {
+                d.onWithdraw(seq, userId, assetId, amount, balanceAfter, clusterTimeMs, logPosition + memberId,
+                        requestIdHigh, requestIdLow);
             }
 
             @Override

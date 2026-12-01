@@ -56,18 +56,21 @@ public class ProjectorPayloadCompareTest {
             }
             assertTrue("the dump carries the log position: " + a,
                     a.contains("-- money_journal journal_seq,log_position,") && a.contains("\n9\t36864\t"));
+            assertTrue("the dump carries a deposit's and a withdrawal's requestId (0x5EED, journalSeq): " + a,
+                    a.contains(",request_id_high,request_id_low\n") && a.contains("\t\\N\t24301\t9\n")
+                            && a.contains("\t\\N\t24301\t6\n"));
         }
     }
 
     @Test
     public void aChangedDuplicateHaltsWithPayloadConflict() throws Exception {
-        changedDuplicate(JournalRecords.withdraw(2, 1_002, 1, 10_000_001L, 180_000_000L, 1_700_000_000_002L, 4_096 * 2),
+        changedDuplicate(JournalRecords.withdraw(2, 1_002, 1, 10_000_001L, 180_000_000L, 1_700_000_000_002L, 4_096 * 2, 0x5EEDL, 2),
                 "an amount");
     }
 
     @Test
     public void aDuplicateWithAnotherLogPositionHaltsWithPayloadConflict() throws Exception {
-        changedDuplicate(JournalRecords.withdraw(2, 1_002, 1, 10_000_000L, 180_000_000L, 1_700_000_000_002L, 4_096 * 2 + 1),
+        changedDuplicate(JournalRecords.withdraw(2, 1_002, 1, 10_000_000L, 180_000_000L, 1_700_000_000_002L, 4_096 * 2 + 1, 0x5EEDL, 2),
                 "the log position");
     }
 
@@ -80,6 +83,36 @@ public class ProjectorPayloadCompareTest {
     public void aDuplicateWhoseHeaderRowIsMissingHaltsWithPayloadConflict() throws Exception {
         missingStoredRow("DELETE FROM money_journal_leg WHERE journal_seq = 2; "
                 + "DELETE FROM money_journal WHERE journal_seq = 2", "the header row");
+    }
+
+    @Test
+    public void aDuplicateWithAnotherRequestIdHaltsWithPayloadConflict() throws Exception {
+        changedDuplicate(JournalRecords.withdraw(2, 1_002, 1, 10_000_000L, 180_000_000L, 1_700_000_000_002L, 4_096 * 2,
+                0x5EEDL, 3), "the requestId");
+    }
+
+    /**
+     * A deposit written before the journal carried the requestId says version 2 with the shorter block: refused, never
+     * decoded with a requestId read past its block.
+     */
+    @Test
+    public void aDepositOfThePreRequestIdLayoutIsRefused() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres();
+        try (InProcessJournalSource source = new InProcessJournalSource(procs);
+             InProcessProjector p = projector("core", source).start()) {
+            source.newRecording().publish(JournalRecords.range(1, 4));
+            source.publish(JournalRecords.withoutRequestId(JournalRecords.record(5)), JournalRecords.record(6));
+            InProcessProjector.await(() -> p.state.halted || p.hasRows(6), 60_000,
+                    () -> "neither refused nor projected: " + p.state.render());
+            Thread.sleep(300);
+            if (!p.state.halted) {
+                throw new AssertionError("a deposit without the requestId projected: " + p.state.render());
+            }
+            assertEquals("VERSION", p.state.haltReason);
+            assertEquals(1, p.state.versionRefusals);
+            assertEquals("everything before the refused record is projected, nothing past it", 4, p.rows());
+        }
     }
 
     @Test

@@ -30,7 +30,7 @@ public final class ProjectorState {
     public volatile long prunedRecords;
     /** Epochs ended on a gap of one source so that the next source is read before parking. */
     public volatile long sourceSwitches;
-    /** Records of a journal version this projector does not read (each one parks the projector). */
+    /** Records of a journal version or version 2 layout this projector does not read (each one parks the projector). */
     public volatile long versionRefusals;
     public volatile long gapsDetected;
     /** True while a gap one source showed is neither filled by another source nor parked on. */

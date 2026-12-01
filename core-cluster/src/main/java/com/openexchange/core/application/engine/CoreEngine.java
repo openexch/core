@@ -295,7 +295,8 @@ public final class CoreEngine {
             if (journalEnabled) {
                 emitOpeningEpochIfPending();
                 journal.onDeposit(++journalSeq, c.getUserId(), c.getAssetId(), c.getAmount(),
-                        a.available(c.getAssetId()) + a.locked(c.getAssetId()), timestamp, logPosition);
+                        a.available(c.getAssetId()) + a.locked(c.getAssetId()), timestamp, logPosition,
+                        c.getRequestIdHigh(), c.getRequestIdLow());
             }
             if (c.hasRequestId()) {
                 orders.rememberMoney(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow(), fingerprint,
@@ -343,7 +344,8 @@ public final class CoreEngine {
             if (journalEnabled) {
                 emitOpeningEpochIfPending();
                 journal.onWithdraw(++journalSeq, c.getUserId(), c.getAssetId(), c.getAmount(),
-                        a.available(c.getAssetId()) + a.locked(c.getAssetId()), timestamp, logPosition);
+                        a.available(c.getAssetId()) + a.locked(c.getAssetId()), timestamp, logPosition,
+                        c.getRequestIdHigh(), c.getRequestIdLow());
             }
             if (c.hasRequestId()) {
                 orders.rememberMoney(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow(), fingerprint,

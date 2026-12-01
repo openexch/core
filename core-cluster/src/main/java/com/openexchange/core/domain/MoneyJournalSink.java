@@ -12,7 +12,8 @@ package com.openexchange.core.domain;
  * rows included). {@code balanceAfter} values are the post-event (available + locked) TOTAL for the
  * (user, asset): the journal carries no hold/release events, and holds do not change totals, so
  * totals are the only self-consistent balance representation. {@code clusterTimeMs} is the cluster's
- * deterministic log timestamp, never wall clock. {@code logPosition} is the frame-end position of the log entry
+ * deterministic log timestamp, never wall clock. A deposit or withdrawal carries the requestId of the command that
+ * applied it, so the journal answers "was this request applied" after the requestId table forgot it. {@code logPosition} is the frame-end position of the log entry
  * being applied (the engine's stamped position), the same on every member; epoch rows carry the position of the
  * movement that engaged journaling.</p>
  */
@@ -26,12 +27,14 @@ public interface MoneyJournalSink {
 
         @Override
         public void onDeposit(long journalSeq, long userId, int assetId, long amount,
-                              long balanceAfter, long clusterTimeMs, long logPosition) {
+                              long balanceAfter, long clusterTimeMs, long logPosition,
+                              long requestIdHigh, long requestIdLow) {
         }
 
         @Override
         public void onWithdraw(long journalSeq, long userId, int assetId, long amount,
-                               long balanceAfter, long clusterTimeMs, long logPosition) {
+                               long balanceAfter, long clusterTimeMs, long logPosition,
+                               long requestIdHigh, long requestIdLow) {
         }
 
         @Override
@@ -49,13 +52,16 @@ public interface MoneyJournalSink {
      */
     void onOpeningBalance(long journalSeq, long userId, int assetId, long amount, long logPosition);
 
-    /** An applied deposit. */
+    /**
+     * An applied deposit. {@code requestIdHigh}/{@code requestIdLow} are the applying command's requestId as it
+     * carried it: 0/0 only for a command that carried none (a trusted tool session), never in place of a real one.
+     */
     void onDeposit(long journalSeq, long userId, int assetId, long amount,
-                   long balanceAfter, long clusterTimeMs, long logPosition);
+                   long balanceAfter, long clusterTimeMs, long logPosition, long requestIdHigh, long requestIdLow);
 
-    /** An applied withdrawal. */
+    /** An applied withdrawal; the requestId as on {@link #onDeposit}. */
     void onWithdraw(long journalSeq, long userId, int assetId, long amount,
-                    long balanceAfter, long clusterTimeMs, long logPosition);
+                    long balanceAfter, long clusterTimeMs, long logPosition, long requestIdHigh, long requestIdLow);
 
     /**
      * An applied settle, one record per trade (the projector explodes it to per-leg rows). The four

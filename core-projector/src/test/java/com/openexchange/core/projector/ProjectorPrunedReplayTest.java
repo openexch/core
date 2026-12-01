@@ -152,8 +152,8 @@ public class ProjectorPrunedReplayTest {
             genesis.newRecording().publish(
                     JournalRecords.opening(1, 7_001, 0, 500_000_000L, 4_096),
                     JournalRecords.opening(2, 7_002, 1, 900_000_000L, 4_096),
-                    JournalRecords.deposit(3, 7_001, 0, 100_000_000L, 600_000_000L, T0 + 86_400_000L, 4_096),
-                    JournalRecords.deposit(4, 7_002, 0, 100_000_000L, 100_000_000L, T0 + 86_400_001L, 8_192));
+                    JournalRecords.deposit(3, 7_001, 0, 100_000_000L, 600_000_000L, T0 + 86_400_000L, 4_096, 0x5EEDL, 3),
+                    JournalRecords.deposit(4, 7_002, 0, 100_000_000L, 100_000_000L, T0 + 86_400_001L, 8_192, 0x5EEDL, 4));
             try (InProcessProjector p = projector(genesis).start()) {
                 InProcessProjector.await(() -> p.state.halted || p.state.duplicateRecords >= 4, 60_000,
                         () -> "the new genesis journal was neither read nor parked on: " + p.state.render());
@@ -220,10 +220,10 @@ public class ProjectorPrunedReplayTest {
         procs.startPostgres();
         try (InProcessJournalSource source = new InProcessJournalSource(procs)) {
             source.newRecording().publish(
-                    JournalRecords.deposit(1, 1_001, 1, 100L, 100L, T0 + 1, 4_096),
-                    JournalRecords.deposit(2, 1_001, 1, 100L, 200L, T0 + 5, 8_192),
-                    JournalRecords.deposit(3, 1_001, 1, 100L, 300L, T0 + 5, 12_288),
-                    JournalRecords.deposit(4, 1_001, 1, 100L, 400L, T0 + 9, 16_384));
+                    JournalRecords.deposit(1, 1_001, 1, 100L, 100L, T0 + 1, 4_096, 0x5EEDL, 1),
+                    JournalRecords.deposit(2, 1_001, 1, 100L, 200L, T0 + 5, 8_192, 0x5EEDL, 2),
+                    JournalRecords.deposit(3, 1_001, 1, 100L, 300L, T0 + 5, 12_288, 0x5EEDL, 3),
+                    JournalRecords.deposit(4, 1_001, 1, 100L, 400L, T0 + 9, 16_384, 0x5EEDL, 4));
             try (InProcessProjector p = projector(source).start()) {
                 InProcessProjector.await(() -> p.hasRows(4), 60_000, () -> "first projection: " + p.state.render());
             }

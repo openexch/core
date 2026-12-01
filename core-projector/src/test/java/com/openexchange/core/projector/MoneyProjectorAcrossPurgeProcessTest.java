@@ -30,14 +30,27 @@ import static org.junit.Assume.assumeTrue;
  * database is started against the purged source: it parks on the gap. That is the stated limit: after retention
  * the projection database is the only copy of history below the bound.
  *
- * <p>Control: a pusher that sends {@code applied + 1000}. The source purges records the projector has not applied,
- * the projector parks on the gap when it comes back, and the story's "no park" assertion fails
+ * <p>Control: a pusher that sends {@code applied} plus one segment of records. The source purges records the projector
+ * has not applied, the projector parks on the gap when it comes back, and the story's "no park" assertion fails
  * ({@code money projector parked}).
  */
 public class MoneyProjectorAcrossPurgeProcessTest {
 
     private static final long GENESIS = 17;
     private static final int SEGMENT = 1024 * 1024;
+    /** The source writes deposits only: one deposit message in its aligned frame (data header included). */
+    private static final int FRAME = org.agrona.BitUtil.align(
+            com.openexchange.core.infrastructure.journal.generated.MessageHeaderEncoder.ENCODED_LENGTH
+                    + com.openexchange.core.infrastructure.journal.generated.JournalDepositEncoder.BLOCK_LENGTH
+                    + io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH,
+            io.aeron.logbuffer.FrameDescriptor.FRAME_ALIGNMENT);
+    /** Whole frames per segment (a frame never straddles one). */
+    private static final int RECORDS_PER_SEGMENT = SEGMENT / FRAME;
+
+    /** The start position of the segment that holds journalSeq {@code seq} (the source records 1, 2, ...). */
+    private static long segmentStartOf(final long seq) {
+        return (seq - 1) / RECORDS_PER_SEGMENT * (long) SEGMENT;
+    }
     private static final String READER = "money-projector";
 
     private final ProjectorProcesses procs = new ProjectorProcesses();
@@ -116,10 +129,10 @@ public class MoneyProjectorAcrossPurgeProcessTest {
         assertEquals("SIGTERM: " + tail(first.out()), 143, ProjectorProcesses.sigterm(first));
         final long committed = cursor();
         assertEquals(21_000, committed);
-        source.publish(27_000); // 48000 records: the head is in the fifth 1 MiB segment
+        source.publish(27_000); // 48000 records: the head is several 1 MiB segments past the cursor
         set(clusterDir, committed + skew);
-        // 10912 records fill a segment: base 1 starts at 10913 (applied), base 2 at 21825 (not applied)
-        awaitStart(source, SEGMENT, "the purge behind the stopped projector");
+        // RECORDS_PER_SEGMENT records fill a segment: the one that holds 21001 (not applied) stays, those below go
+        awaitStart(source, segmentStartOf(21_001), "the purge behind the stopped projector");
         Thread.sleep(2_500); // two more passes: an honest cursor moves the start no further
         final long startBehindCursor = source.start();
         System.out.println("skew " + skew + ": cursor " + (committed + skew) + " delivered, source start "
@@ -129,7 +142,8 @@ public class MoneyProjectorAcrossPurgeProcessTest {
         final Projector second = procs.projector(procs.dir("projector-purge-2-"), source, Map.of());
         awaitRowsNotParked(second, 48_000, 180_000);
         dense(48_000);
-        assertEquals("an honest cursor purges one segment behind 21000", SEGMENT, startBehindCursor);
+        assertEquals("an honest cursor purges up to the segment of 21001, no further", segmentStartOf(21_001),
+                startBehindCursor);
 
         // live: the journal grows in steps, the pusher follows the committed cursor, the source purges under it
         long delivered = cursor();
@@ -143,8 +157,8 @@ public class MoneyProjectorAcrossPurgeProcessTest {
         awaitRowsNotParked(second, 70_000, 180_000);
         dense(70_000);
         set(clusterDir, cursor());
-        // 70000 records: the head is in the seventh segment, two whole segments stay below it
-        awaitStart(source, 4L * SEGMENT, "the purge under the live projector");
+        // 70000 records: at least the segments two below the head's are purged
+        awaitStart(source, segmentStartOf(70_000) - 2L * SEGMENT, "the purge under the live projector");
         assertNotParked(second);
         assertTrue("the projector is alive", second.process().isAlive());
         dense(70_000);
@@ -163,17 +177,21 @@ public class MoneyProjectorAcrossPurgeProcessTest {
         story(0);
     }
 
-    /** Control: the pusher sends a cursor 1000 above what the projector committed. */
+    /**
+     * Control: the pusher sends a cursor one segment of records above what the projector committed, so the segment
+     * that holds the projector's next record is purged whatever the record size.
+     */
     @Test
     public void controlACursorAboveTheProjectorsMakesItParkOnAGap() throws Exception {
         try {
-            story(1_000);
+            story(RECORDS_PER_SEGMENT);
         } catch (final AssertionError expected) {
             assertTrue(expected.getMessage(), expected.getMessage().startsWith("money projector parked: "));
             assertTrue(expected.getMessage(), expected.getMessage().contains("dense journalSeq gap"));
-            System.out.println("NC T11 cursor + 1000 -> " + expected.getMessage());
+            System.out.println("NC T11 cursor + " + RECORDS_PER_SEGMENT + " -> " + expected.getMessage());
             return;
         }
-        fail("negative control did not fail: the projector did not park although the pusher sent applied + 1000");
+        fail("negative control did not fail: the projector did not park although the pusher sent applied + "
+                + RECORDS_PER_SEGMENT);
     }
 }

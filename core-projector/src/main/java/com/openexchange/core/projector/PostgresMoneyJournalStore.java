@@ -28,6 +28,9 @@ import java.util.Map;
  * A record at or below the high-water is not inserted at all: the agent compares it with
  * {@link #load stored rows} and halts on a difference.
  *
+ * The requestId columns (migration V004) carry a deposit's or withdrawal's requestId as the journal does; a schema
+ * without them refuses the insert, so V004 is applied before this build projects.
+ *
  * Age-based retention (migration V003, {@code money_history_prune_v1}) deletes the oldest movements, never the newest:
  * the high-water stays. {@link #prunedMark} is what that delete recorded, the one fact that lets the agent tell a row
  * retention deleted from a row that is lost.
@@ -41,8 +44,9 @@ public final class PostgresMoneyJournalStore {
     private static final String INSERT_HEADER = """
             INSERT INTO money_journal
                 (journal_seq, log_position, movement_type, cluster_time_ms, user_id, asset_id, amount, balance_after,
-                 trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy,
+                 request_id_high, request_id_low)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (journal_seq) DO NOTHING
             """;
 
@@ -59,7 +63,7 @@ public final class PostgresMoneyJournalStore {
     public static final Map<String, List<String>> CANONICAL_DUMP = Map.of(
             "money_journal", List.of("journal_seq", "log_position", "movement_type", "cluster_time_ms", "user_id",
                     "asset_id", "amount", "balance_after", "trade_id", "market_id", "price", "quantity",
-                    "buyer_user_id", "seller_user_id", "taker_is_buy"),
+                    "buyer_user_id", "seller_user_id", "taker_is_buy", "request_id_high", "request_id_low"),
             "money_journal_leg", List.of("journal_seq", "leg_no", "user_id", "asset_id", "asset_role",
                     "balance_after", "delta"));
     /** Table -> its primary key, the dump's order. */
@@ -73,7 +77,8 @@ public final class PostgresMoneyJournalStore {
 
     private static final String LOAD_HEADERS = """
             SELECT journal_seq, log_position, movement_type, cluster_time_ms, user_id, asset_id, amount, balance_after,
-                   trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy
+                   trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy,
+                   request_id_high, request_id_low
             FROM money_journal WHERE journal_seq = ANY (?)
             """;
 
@@ -196,8 +201,8 @@ public final class PostgresMoneyJournalStore {
                         out.put(seq, MoneyJournalRecord.stored(seq, rs.getLong(2), rs.getShort(3), nullableLong(rs, 4),
                                 nullableLong(rs, 5), nullableInt(rs, 6), nullableLong(rs, 7), nullableLong(rs, 8),
                                 nullableLong(rs, 9), nullableInt(rs, 10), nullableLong(rs, 11), nullableLong(rs, 12),
-                                nullableLong(rs, 13), nullableLong(rs, 14), takerIsBuy,
-                                legs.getOrDefault(seq, List.of())));
+                                nullableLong(rs, 13), nullableLong(rs, 14), takerIsBuy, nullableLong(rs, 16),
+                                nullableLong(rs, 17), legs.getOrDefault(seq, List.of())));
                     }
                 }
             }
@@ -271,6 +276,8 @@ public final class PostgresMoneyJournalStore {
         } else {
             ps.setBoolean(15, r.takerIsBuy());
         }
+        setNullableLong(ps, 16, r.requestIdHigh());
+        setNullableLong(ps, 17, r.requestIdLow());
     }
 
     private static Long nullableLong(final ResultSet rs, final int i) throws SQLException {

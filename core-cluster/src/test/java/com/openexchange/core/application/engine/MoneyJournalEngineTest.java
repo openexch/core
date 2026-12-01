@@ -2,6 +2,7 @@
 package com.openexchange.core.application.engine;
 
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
+import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.determinism.RecordingCoreSink;
 import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Asset;
@@ -11,12 +12,17 @@ import com.openexchange.core.domain.commands.CreateOrderCommand;
 import com.openexchange.core.domain.commands.DepositCommand;
 import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
+import com.openexchange.core.infrastructure.journal.MoneyJournal;
+import com.openexchange.core.infrastructure.journal.generated.JournalDepositDecoder;
+import com.openexchange.core.infrastructure.journal.generated.JournalWithdrawDecoder;
+import com.openexchange.core.infrastructure.journal.generated.MessageHeaderDecoder;
 import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -36,6 +42,8 @@ public class MoneyJournalEngineTest {
         final List<String> lines = new ArrayList<>();
         final List<Long> seqs = new ArrayList<>();
         final List<Long> positions = new ArrayList<>();
+        /** The requestId of every deposit and withdrawal record, {@code "high:low"} in hex, in emission order. */
+        final List<String> requests = new ArrayList<>();
 
         @Override
         public void onOpeningBalance(long journalSeq, long userId, int assetId, long amount, long logPosition) {
@@ -46,8 +54,10 @@ public class MoneyJournalEngineTest {
 
         @Override
         public void onDeposit(long journalSeq, long userId, int assetId, long amount,
-                              long balanceAfter, long clusterTimeMs, long logPosition) {
+                              long balanceAfter, long clusterTimeMs, long logPosition,
+                              long requestIdHigh, long requestIdLow) {
             positions.add(logPosition);
+            requests.add(Long.toHexString(requestIdHigh) + ":" + Long.toHexString(requestIdLow));
             seqs.add(journalSeq);
             lines.add("DEPOSIT seq=" + journalSeq + " u=" + userId + " asset=" + assetId + " amt=" + amount
                     + " after=" + balanceAfter + " t=" + clusterTimeMs);
@@ -55,8 +65,10 @@ public class MoneyJournalEngineTest {
 
         @Override
         public void onWithdraw(long journalSeq, long userId, int assetId, long amount,
-                               long balanceAfter, long clusterTimeMs, long logPosition) {
+                               long balanceAfter, long clusterTimeMs, long logPosition,
+                               long requestIdHigh, long requestIdLow) {
             positions.add(logPosition);
+            requests.add(Long.toHexString(requestIdHigh) + ":" + Long.toHexString(requestIdLow));
             seqs.add(journalSeq);
             lines.add("WITHDRAW seq=" + journalSeq + " u=" + userId + " asset=" + assetId + " amt=" + amount
                     + " after=" + balanceAfter + " t=" + clusterTimeMs);
@@ -343,21 +355,256 @@ public class MoneyJournalEngineTest {
         assertTrue(journal.lines.isEmpty());
     }
 
+    // ---- the production writer's bytes for one fixed story ----
+
+    /**
+     * The fixed story of the byte pin, through the production writer ({@link MoneyJournal}): a ledger funded dark,
+     * armed, then deposits and withdrawals with requestIds (one deposit retried within the TTL), a settle, a deposit
+     * of a session that carries no requestId, and a withdrawal past the TTL. Returns every ring payload in order.
+     */
+    private List<byte[]> productionStoryPayloads() {
+        newEngine();
+        final MoneyJournal ring = new MoneyJournal(1 << 16);
+        engine.setMoneyJournalSink(ring);
+        deposit(100, BTC, FixedPoint.fromDouble(1.0), 0xA1L, 1L);
+        deposit(200, USD, FixedPoint.fromDouble(60000.0), 0xA1L, 2L);
+        armJournal();
+        engine.setLogPosition(4_160L);
+        deposit(300, USD, FixedPoint.fromDouble(100.0), 0xA1L, 3L);
+        engine.setLogPosition(8_384L);
+        final long sell = order(100, SELL, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), LEG_SELL);
+        final long buy = order(200, BUY, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), LEG_BUY);
+        engine.setLogPosition(12_608L);
+        trade(1L, buy, LEG_BUY, 200, sell, LEG_SELL, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(1.0), true);
+        engine.setLogPosition(16_832L);
+        withdraw(200, BTC, FixedPoint.fromDouble(0.4), 0xB2L, 4L);
+        engine.setLogPosition(21_056L);
+        deposit(300, USD, FixedPoint.fromDouble(100.0), 0xA1L, 3L); // the same request again: a replayed ack only
+        engine.setLogPosition(25_280L);
+        deposit(300, USD, FixedPoint.fromDouble(5.0), 0L, 0L);    // a session without a requestId
+        engine.setLogPosition(29_504L);
+        withdraw(300, USD, -1L, 0xB2L, 5L);                         // refused: journals nothing
+        withdraw(300, USD, FixedPoint.fromDouble(1.0), 0xB2L, 5L);
+        final List<byte[]> out = new ArrayList<>();
+        ring.ringBuffer().read((msgTypeId, buffer, index, length) -> {
+            final byte[] copy = new byte[length];
+            buffer.getBytes(index, copy);
+            out.add(copy);
+        });
+        return out;
+    }
+
+    private static String sha256(final List<byte[]> payloads) {
+        try {
+            final java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            for (final byte[] p : payloads) {
+                md.update(java.nio.ByteBuffer.allocate(4).putInt(p.length).array());
+                md.update(p);
+            }
+            return java.util.HexFormat.of().formatHex(md.digest());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * SHA-256 of {@link #productionStoryPayloads} as the production writer wrote them before the journal carried the
+     * requestId (version 2, deposit and withdrawal block length {@link #BLOCK_BEFORE_REQUEST_ID}), computed on the
+     * commit before the requestId fields with this same story and digest.
+     */
+    private static final String STORY_SHA256_BEFORE_REQUEST_ID =
+            "208f5b261cb90ad9b96da7e1a7cd1a305df2ce74a40e39b0950fc31c67e5b9e7";
+    /** The deposit and withdrawal block length before the requestId: it ended after the log position. */
+    private static final int BLOCK_BEFORE_REQUEST_ID = 52;
+
+    /**
+     * {@code payload} without the requestId fields: a deposit or withdrawal cut back to the block that ended after the
+     * log position, the header's block length set back with it; every other record unchanged.
+     */
+    private static byte[] withoutRequestId(final byte[] payload) {
+        final org.agrona.concurrent.UnsafeBuffer b = new org.agrona.concurrent.UnsafeBuffer(payload);
+        final MessageHeaderDecoder h = new MessageHeaderDecoder().wrap(b, 0);
+        if (h.templateId() != JournalDepositDecoder.TEMPLATE_ID && h.templateId() != JournalWithdrawDecoder.TEMPLATE_ID) {
+            return payload;
+        }
+        final byte[] old = java.util.Arrays.copyOf(payload, MessageHeaderDecoder.ENCODED_LENGTH + BLOCK_BEFORE_REQUEST_ID);
+        new org.agrona.concurrent.UnsafeBuffer(old).putShort(0, (short) BLOCK_BEFORE_REQUEST_ID,
+                java.nio.ByteOrder.LITTLE_ENDIAN);
+        return old;
+    }
+
+    /**
+     * Same input, same bytes, and the bytes changed only by the appended fields: the story's journal without the
+     * requestId fields is, record for record, what the writer wrote before them (same count, same SHA-256), and the
+     * cut fields are exactly the deposit's or withdrawal's requestId.
+     */
+    @Test
+    public void theJournalBytesGainOnlyTheRequestIdFields() {
+        final List<byte[]> now = productionStoryPayloads();
+        assertEquals("same input log, same journal bytes", sha256(now), sha256(productionStoryPayloads()));
+        final List<byte[]> cut = new ArrayList<>();
+        int widened = 0;
+        for (final byte[] p : now) {
+            final byte[] c = withoutRequestId(p);
+            if (c != p) {
+                widened++;
+                assertEquals("only the two requestId halves are appended", 2 * Long.BYTES, p.length - c.length);
+                assertEquals(JournalDepositDecoder.BLOCK_LENGTH, BLOCK_BEFORE_REQUEST_ID + 2 * Long.BYTES);
+                assertEquals(JournalWithdrawDecoder.BLOCK_LENGTH, BLOCK_BEFORE_REQUEST_ID + 2 * Long.BYTES);
+            }
+            cut.add(c);
+        }
+        assertEquals("records: two opening rows, two deposits, a settle, two withdrawals", 7, now.size());
+        assertEquals("the four deposits and withdrawals gained the fields", 4, widened);
+        assertEquals("without the requestId the journal is the one written before it", STORY_SHA256_BEFORE_REQUEST_ID,
+                sha256(cut));
+    }
+
+    /**
+     * The production writer journals each applied deposit and withdrawal with the requestId of the command that applied
+     * it, read back with the generated decoders; a refused command and a replayed request journal nothing, and a
+     * command without a requestId (a trusted tool session) journals 0/0.
+     */
+    @Test
+    public void aDepositAndAWithdrawalAreJournaledWithTheirRequestIds() {
+        final List<String> rows = new ArrayList<>();
+        for (final byte[] p : productionStoryPayloads()) {
+            final org.agrona.concurrent.UnsafeBuffer b = new org.agrona.concurrent.UnsafeBuffer(p);
+            final MessageHeaderDecoder h = new MessageHeaderDecoder().wrap(b, 0);
+            assertEquals(2, h.version());
+            if (h.templateId() == JournalDepositDecoder.TEMPLATE_ID) {
+                final JournalDepositDecoder d = new JournalDepositDecoder().wrapAndApplyHeader(b, 0, h);
+                assertEquals(JournalDepositDecoder.BLOCK_LENGTH, h.blockLength());
+                rows.add("DEPOSIT seq=" + d.journalSeq() + " u=" + d.userId() + " amt=" + d.amount() + " rid="
+                        + Long.toHexString(d.requestIdHigh()) + ":" + Long.toHexString(d.requestIdLow()));
+            } else if (h.templateId() == JournalWithdrawDecoder.TEMPLATE_ID) {
+                final JournalWithdrawDecoder w = new JournalWithdrawDecoder().wrapAndApplyHeader(b, 0, h);
+                assertEquals(JournalWithdrawDecoder.BLOCK_LENGTH, h.blockLength());
+                rows.add("WITHDRAW seq=" + w.journalSeq() + " u=" + w.userId() + " amt=" + w.amount() + " rid="
+                        + Long.toHexString(w.requestIdHigh()) + ":" + Long.toHexString(w.requestIdLow()));
+            }
+        }
+        assertEquals(List.of(
+                "DEPOSIT seq=3 u=300 amt=" + FixedPoint.fromDouble(100.0) + " rid=a1:3",
+                "WITHDRAW seq=5 u=200 amt=" + FixedPoint.fromDouble(0.4) + " rid=b2:4",
+                "DEPOSIT seq=6 u=300 amt=" + FixedPoint.fromDouble(5.0) + " rid=0:0",
+                "WITHDRAW seq=7 u=300 amt=" + FixedPoint.fromDouble(1.0) + " rid=b2:5"), rows);
+    }
+
+    /** A request sent again within the TTL is answered from the requestId table: it journals nothing. */
+    @Test
+    public void aRetryWithinTheTtlJournalsNothing() {
+        newEngine();
+        armJournal();
+        engine.observeLogTime(TS);
+        deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);
+        withdraw(7, USD, FixedPoint.fromDouble(20.0), 0xC1L, 2L);
+        assertEquals(List.of("c1:1", "c1:2"), journal.requests);
+        final long seq = engine.getJournalSeq();
+
+        engine.observeLogTime(TS + RequestTable.DEFAULT_TTL_MS - 1);
+        engine.sweep(TS + RequestTable.DEFAULT_TTL_MS - 1);
+        deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);
+        withdraw(7, USD, FixedPoint.fromDouble(20.0), 0xC1L, 2L);
+        assertEquals("a retry within the TTL journals nothing", List.of("c1:1", "c1:2"), journal.requests);
+        assertEquals(seq, engine.getJournalSeq());
+        assertEquals("credited and debited once", FixedPoint.fromDouble(30.0), engine.account(7).available(USD));
+        journal.assertDense();
+    }
+
+    /**
+     * Past the TTL the core has forgotten the requestId, and the journal still answers for it: a reader of the journal
+     * finds the deposit and the withdrawal it applied by the user and the requestId alone (no amount, no time).
+     */
+    @Test
+    public void pastTheTtlTheJournalStillFindsTheRecordByItsRequestId() {
+        newEngine();
+        final MoneyJournal ring = new MoneyJournal(1 << 16);
+        engine.setMoneyJournalSink(ring);
+        armJournal();
+        engine.observeLogTime(TS);
+        deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);
+        deposit(8, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L); // the same requestId, another user's request
+        withdraw(7, USD, FixedPoint.fromDouble(20.0), 0xC1L, 2L);
+        deposit(7, USD, FixedPoint.fromDouble(1.0), 0xC1L, 3L);
+        assertTrue("remembered within the TTL", engine.orders().requests().get(7, 0xC1L, 1L) != null);
+
+        engine.observeLogTime(TS + RequestTable.DEFAULT_TTL_MS + 1);
+        engine.sweep(TS + RequestTable.DEFAULT_TTL_MS + 1);
+        for (long low = 1; low <= 3; low++) {
+            assertNull("the core forgot request " + low, engine.orders().requests().get(7, 0xC1L, low));
+        }
+
+        final List<byte[]> journalBytes = new ArrayList<>();
+        ring.ringBuffer().read((msgTypeId, buffer, index, length) -> {
+            final byte[] copy = new byte[length];
+            buffer.getBytes(index, copy);
+            journalBytes.add(copy);
+        });
+        assertEquals("DEPOSIT seq=1 u=7 amt=" + FixedPoint.fromDouble(50.0),
+                findByRequestId(journalBytes, 7, 0xC1L, 1L));
+        assertEquals("DEPOSIT seq=2 u=8 amt=" + FixedPoint.fromDouble(50.0),
+                findByRequestId(journalBytes, 8, 0xC1L, 1L));
+        assertEquals("WITHDRAW seq=3 u=7 amt=" + FixedPoint.fromDouble(20.0),
+                findByRequestId(journalBytes, 7, 0xC1L, 2L));
+        assertEquals("DEPOSIT seq=4 u=7 amt=" + FixedPoint.fromDouble(1.0),
+                findByRequestId(journalBytes, 7, 0xC1L, 3L));
+        assertEquals("a request never applied is not in the journal", "none", findByRequestId(journalBytes, 7, 0xC1L, 4L));
+    }
+
+    /**
+     * The one deposit or withdrawal of {@code userId} with the requestId {@code high}/{@code low} in {@code journal}
+     * (generated decoders), rendered; "none" when there is none. Two matches fail.
+     */
+    private static String findByRequestId(final List<byte[]> journal, final long userId, final long high,
+                                          final long low) {
+        final List<String> found = new ArrayList<>();
+        for (final byte[] p : journal) {
+            final org.agrona.concurrent.UnsafeBuffer b = new org.agrona.concurrent.UnsafeBuffer(p);
+            final MessageHeaderDecoder h = new MessageHeaderDecoder().wrap(b, 0);
+            if (h.templateId() == JournalDepositDecoder.TEMPLATE_ID) {
+                final JournalDepositDecoder d = new JournalDepositDecoder().wrapAndApplyHeader(b, 0, h);
+                if (d.userId() == userId && d.requestIdHigh() == high && d.requestIdLow() == low) {
+                    found.add("DEPOSIT seq=" + d.journalSeq() + " u=" + d.userId() + " amt=" + d.amount());
+                }
+            } else if (h.templateId() == JournalWithdrawDecoder.TEMPLATE_ID) {
+                final JournalWithdrawDecoder w = new JournalWithdrawDecoder().wrapAndApplyHeader(b, 0, h);
+                if (w.userId() == userId && w.requestIdHigh() == high && w.requestIdLow() == low) {
+                    found.add("WITHDRAW seq=" + w.journalSeq() + " u=" + w.userId() + " amt=" + w.amount());
+                }
+            }
+        }
+        assertTrue("one record per (user, requestId): " + found, found.size() <= 1);
+        return found.isEmpty() ? "none" : found.get(0);
+    }
+
     // ---- command helpers ----
 
     private void deposit(long userId, int assetId, long amount) {
+        deposit(userId, assetId, amount, 0L, 0L);
+    }
+
+    private void deposit(long userId, int assetId, long amount, long requestIdHigh, long requestIdLow) {
         DepositCommand c = new DepositCommand();
         c.setUserId(userId);
         c.setAssetId(assetId);
         c.setAmount(amount);
+        c.setRequestIdHigh(requestIdHigh);
+        c.setRequestIdLow(requestIdLow);
         engine.applyCommand(CoreEngine.CMD_DEPOSIT, c, TS);
     }
 
     private void withdraw(long userId, int assetId, long amount) {
+        withdraw(userId, assetId, amount, 0L, 0L);
+    }
+
+    private void withdraw(long userId, int assetId, long amount, long requestIdHigh, long requestIdLow) {
         WithdrawCommand c = new WithdrawCommand();
         c.setUserId(userId);
         c.setAssetId(assetId);
         c.setAmount(amount);
+        c.setRequestIdHigh(requestIdHigh);
+        c.setRequestIdLow(requestIdLow);
         engine.applyCommand(CoreEngine.CMD_WITHDRAW, c, TS);
     }
 
