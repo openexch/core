@@ -47,7 +47,7 @@ public class SnapshotLayoutV8Test {
     }
 
     private static CoreEngine restore(final byte[] image) {
-        final CoreEngine fresh = new CoreEngine();
+        final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, fresh);
         fresh.verifyRestoredInvariants();
         return fresh;
@@ -157,7 +157,7 @@ public class SnapshotLayoutV8Test {
         final int rec = section(marked, BalanceSnapshotCodec.SECTION_ORDERS)[0] + 4;
         assertEquals(0x1111L, m.getLong(rec + 35 * 8));
         assertEquals(0x2222L, m.getLong(rec + 36 * 8));
-        final CoreEngine restored = new CoreEngine();
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(marked), 0, marked.length, restored);
         assertEquals(0x1111L, restored.orders().orders().get(1L).pendingClientOrderIdHigh);
         assertEquals(0x2222L, restored.orders().orders().get(1L).pendingClientOrderIdLow);
@@ -194,7 +194,7 @@ public class SnapshotLayoutV8Test {
         final byte[] raised = image(engine);
         assertEquals(12L, new UnsafeBuffer(raised).getLong(section(raised, BalanceSnapshotCodec.SECTION_CORE_CONFIG)[0]
                 + CEILING_IN_SECTION_8));
-        final CoreEngine onNextJar = new CoreEngine();
+        final CoreEngine onNextJar = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         onNextJar.coreConfig().setSupportedMaxWireVersion(12);
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(raised), 0, raised.length, onNextJar);
         assertEquals(12L, onNextJar.coreConfig().recordedMaxWireVersion());
@@ -206,7 +206,7 @@ public class SnapshotLayoutV8Test {
         final CoreEngine engine = story();
         raise(engine, 12);
         final byte[] raised = image(engine);
-        final CoreEngine onThisJar = new CoreEngine(); // supports money-schema 11 at most
+        final CoreEngine onThisJar = new CoreEngine(com.openexchange.core.TestClusterTime.MS); // supports money-schema 11 at most
         final List<String> stops = new java.util.ArrayList<>();
         onThisJar.setConfigFailFast(() -> stops.add(onThisJar.coreConfig().crossCheck()));
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(raised), 0, raised.length, onThisJar);
@@ -228,7 +228,7 @@ public class SnapshotLayoutV8Test {
         for (final long good : new long[] {10L, 65_534L}) {
             final byte[] copy = image.clone();
             new UnsafeBuffer(copy).putLong(at, good);
-            final CoreEngine restored = new CoreEngine();
+            final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
             restored.coreConfig().setSupportedMaxWireVersion(65_534);
             BalanceSnapshotCodec.deserialize(new UnsafeBuffer(copy), 0, copy.length, restored);
             assertEquals(good, restored.coreConfig().recordedMaxWireVersion());
@@ -292,7 +292,7 @@ public class SnapshotLayoutV8Test {
 
     @Test
     public void aGenesisImageCarriesTheDefaultRecordAndAnEmptyRing() {
-        final byte[] image = image(new CoreEngine());
+        final byte[] image = image(new CoreEngine(com.openexchange.core.TestClusterTime.MS));
         final UnsafeBuffer b = new UnsafeBuffer(image);
         final int[] limits = section(image, BalanceSnapshotCodec.SECTION_LIMITS);
         assertEquals(0L, b.getLong(limits[0]));

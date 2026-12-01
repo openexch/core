@@ -63,7 +63,7 @@ public class SnapshotEnvelopeAdoptionTest {
 
     @Test
     public void aBarePayloadIsRefusedAndStopsTheNode() {
-        final CoreEngine source = new CoreEngine();
+        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         source.setEventSink(new NoopSink());
         fund(source);
         final ExpandableArrayBuffer bare = new ExpandableArrayBuffer();
@@ -77,7 +77,7 @@ public class SnapshotEnvelopeAdoptionTest {
 
     @Test
     public void aFlippedBitIsRefusedAndStopsTheNode() {
-        final CoreEngine source = new CoreEngine();
+        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         source.setEventSink(new NoopSink());
         fund(source);
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
@@ -95,7 +95,7 @@ public class SnapshotEnvelopeAdoptionTest {
 
     @Test
     public void anImageThatBreaksTheLedgerInvariantIsRefusedAndStopsTheNode() {
-        final CoreEngine source = new CoreEngine();
+        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         source.setEventSink(new NoopSink());
         fund(source);
         final ExpandableArrayBuffer payload = new ExpandableArrayBuffer();

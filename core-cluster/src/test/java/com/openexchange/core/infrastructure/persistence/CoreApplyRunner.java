@@ -97,7 +97,7 @@ public final class CoreApplyRunner implements AutoCloseable {
         }
     }
 
-    private final CoreEngine engine = new CoreEngine();
+    private final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
     private final RecordingCoreSink sink = new RecordingCoreSink();
     private final CoreSbeDemuxer demuxer;
     private final CoreFrames enc = new CoreFrames();

@@ -191,7 +191,7 @@ public class MeLinkSnapshotTest {
         // spliced in where section 11 belongs: before the limits record (13), which with the event ring ends the image
         final byte[] longer = FeedStateSnapshotTest.appendSection(img, BalanceSnapshotCodec.SECTION_ME_LINK, new byte[16]);
         final IllegalStateException e = assertThrows(IllegalStateException.class, () -> {
-            final CoreEngine x = new CoreEngine();
+            final CoreEngine x = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
             x.setEventSink(new RecordingCoreSink());
             BalanceSnapshotCodec.deserialize(new UnsafeBuffer(longer), 0, longer.length, x);
         });

@@ -42,7 +42,7 @@ public class FeedStateSnapshotTest {
     }
 
     static CoreEngine restore(final byte[] image) {
-        final CoreEngine fresh = new CoreEngine();
+        final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         fresh.setEventSink(new RecordingCoreSink());
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, fresh);
         assertEquals("the whole payload is consumed", image.length, d.bytesConsumed);

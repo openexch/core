@@ -538,6 +538,86 @@ public final class CoreClusteredService implements ClusteredService {
     /** Bounded wait for the archive to ingest the published snapshot bytes. */
     private static final long SNAPSHOT_RECORD_DEADLINE_MS = 10_000;
 
+    // ==================== cluster time unit ====================
+
+    // The configured unit (CLUSTER_TIME_UNIT), set by ClusterConfig.create before launch. It picked the consensus
+    // module's clock and is only cross-checked here; null in tests that build the service without ClusterConfig.
+    private volatile com.openexchange.cluster.time.ClusterTimeUnitSetting clusterTimeUnit;
+    // The readiness reason of a named halt (cluster-time-unit) that the callback latch must not overwrite.
+    private volatile String namedHaltReason;
+    // SWEEP_PERIOD_MS and EGRESS_DRAIN_BACKSTOP_MS in cluster units, converted once at the bind.
+    private long sweepPeriod;
+    private long drainBackstop;
+
+    /** Set by {@code ClusterConfig.create} before launch: the configured cluster time unit, cross-checked at the bind. */
+    void clusterTimeUnit(final com.openexchange.cluster.time.ClusterTimeUnitSetting setting) {
+        this.clusterTimeUnit = setting;
+    }
+
+    /** The bound cluster time (null before the bind). */
+    public com.openexchange.cluster.time.ClusterTime clusterTime() {
+        return applier.clusterTime();
+    }
+
+    /** What bound the cluster time ({@code snapshot} or {@code term N event}); null before the bind. */
+    public String clusterTimeSource() {
+        return applier.clusterTimeSource();
+    }
+
+    /**
+     * Bind the unit the log reports ({@code cluster.timeUnit()} after a snapshot load, or a term event's unit), and
+     * re-check it at every later term event. A unit other than the configured one, or than the one already bound,
+     * halts this member FATAL (exit 1) with the {@code [CLUSTER-TIME]} text; nothing after it is applied.
+     */
+    void bindClusterTime(final TimeUnit reported, final String source) {
+        final com.openexchange.cluster.time.ClusterTimeUnitSetting configured = clusterTimeUnit;
+        if (configured != null) {
+            final String mismatch = configured.mismatch(reported);
+            if (mismatch != null) {
+                haltClusterTime(mismatch + " (" + source + ")");
+            }
+        }
+        final boolean first = applier.clusterTime() == null;
+        try {
+            applier.bindClusterTime(reported, source);
+        } catch (final IllegalStateException refused) {
+            haltClusterTime(refused.getMessage());
+        }
+        if (first) {
+            final com.openexchange.cluster.time.ClusterTime bound = applier.clusterTime();
+            sweepPeriod = bound.millis(SWEEP_PERIOD_MS);
+            drainBackstop = bound.millis(EGRESS_DRAIN_BACKSTOP_MS);
+            System.out.println("[CLUSTER-TIME] bound " + reported + " from the " + source);
+        }
+    }
+
+    /** A log entry before the bind: impossible on Aeron (the unit comes first), halted by name. */
+    private void requireClusterTime(final String entry) {
+        if (applier.clusterTime() == null) {
+            haltClusterTime("[CLUSTER-TIME] " + entry + " before the cluster time unit was bound (no snapshot and no"
+                    + " term event)");
+        }
+    }
+
+    /** Log the text, latch, mark the node not ready, run the FATAL seam (exit 1); throws so the caller stops. */
+    private void haltClusterTime(final String text) {
+        System.err.println("FATAL " + text);
+        namedHaltReason = "cluster-time-unit";
+        applicationCallbackFailed = true;
+        readiness.unavailable(namedHaltReason);
+        failFast.run();
+        throw new ClusterTimeHalt(text);
+    }
+
+    /** A {@code [CLUSTER-TIME]} halt: already logged, latched and ran the FATAL seam (callers only rethrow it). */
+    static final class ClusterTimeHalt extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        ClusterTimeHalt(final String text) {
+            super(text);
+        }
+    }
+
     /**
      * (R0 on the core, the pattern of {@link #restoreFromImage} and the ME's haltPrincipalLess): the
      * applier threw the kit's PrincipalLessSessionException (a principal-less SessionOpen, a frame from an id the
@@ -572,6 +652,8 @@ public final class CoreClusteredService implements ClusteredService {
             applyOnStart(cluster, snapshotImage);
         } catch (final com.openexchange.cluster.auth.PrincipalLessSessionException halted) {
             throw halted; // R0 already logged, fenced and ran failFast
+        } catch (final ClusterTimeHalt halted) {
+            throw halted; // already logged, latched and ran failFast
         } catch (RuntimeException | Error failure) {
             failApplicationCallback();
             throw failure;
@@ -592,6 +674,10 @@ public final class CoreClusteredService implements ClusteredService {
                         : CoreEventPublisher.LiveBalanceTap.NONE);
         applier.setEventSink(livePublisher);
         if (snapshotImage != null) {
+            // The container read the unit from the snapshot before onStart: bound (or the member halts) before the
+            // image or a shadow tail is applied. Without a snapshot the first term event, which precedes every
+            // session message and timer, binds it.
+            bindClusterTime(cluster.timeUnit(), "snapshot");
             loadSnapshot(snapshotImage);
             seedBalanceFeedFromSnapshot();
         }
@@ -1289,7 +1375,9 @@ public final class CoreClusteredService implements ClusteredService {
     public int doBackgroundWork(final long nowNs) {
         if (applicationCallbackDepth != 0 || applicationCallbackFailed) {
             readiness.tick();
-            if (applicationCallbackFailed) { readiness.unavailable("application-callback-failed"); }
+            if (applicationCallbackFailed) {
+                readiness.unavailable(namedHaltReason != null ? namedHaltReason : "application-callback-failed");
+            }
             return 0; // Never publish a partially applied event as completed.
         }
         if (consensusReadiness == null) {
@@ -1408,6 +1496,8 @@ public final class CoreClusteredService implements ClusteredService {
         } catch (final com.openexchange.cluster.auth.PrincipalLessSessionException principalLess) {
             haltPrincipalLess(principalLess);
             throw principalLess;
+        } catch (final ClusterTimeHalt halted) {
+            throw halted;
         } catch (RuntimeException | Error failure) {
             failApplicationCallback();
             throw failure;
@@ -1417,6 +1507,7 @@ public final class CoreClusteredService implements ClusteredService {
     }
 
     private void applyOnSessionOpen(ClientSession session, long timestamp) {
+        requireClusterTime("session open");
         final long frameEnd = cluster == null ? -1L : cluster.logPosition();
         if (session != null && !skipped(com.openexchange.cluster.log.FrameKind.SESSION_OPEN, frameEnd)) {
             // The principal the authenticator minted rides the SessionOpen log event: every member parses the
@@ -1437,6 +1528,8 @@ public final class CoreClusteredService implements ClusteredService {
         applicationCallbackDepth++;
         try {
             applyOnSessionClose(session, timestamp, closeReason);
+        } catch (final ClusterTimeHalt halted) {
+            throw halted;
         } catch (RuntimeException | Error failure) {
             failApplicationCallback();
             throw failure;
@@ -1446,6 +1539,7 @@ public final class CoreClusteredService implements ClusteredService {
     }
 
     private void applyOnSessionClose(ClientSession session, long timestamp, CloseReason closeReason) {
+        requireClusterTime("session close");
         final long frameEnd = cluster == null ? -1L : cluster.logPosition();
         if (!skipped(com.openexchange.cluster.log.FrameKind.SESSION_CLOSE, frameEnd)) {
             applier.onSessionClose(session.id(), rf3(frameEnd), timestamp, closeReason);
@@ -1466,6 +1560,8 @@ public final class CoreClusteredService implements ClusteredService {
         } catch (final com.openexchange.cluster.auth.PrincipalLessSessionException principalLess) {
             haltPrincipalLess(principalLess);
             throw principalLess;
+        } catch (final ClusterTimeHalt halted) {
+            throw halted; // already logged, latched and ran failFast
         } catch (RuntimeException | Error failure) {
             // The demuxer already classified this: decode poison never gets here (dropped + counted), so
             // anything that does is an APPLICATION FAULT after a possible mutation. Close readiness in
@@ -1546,7 +1642,8 @@ public final class CoreClusteredService implements ClusteredService {
     /** Latch AND close readiness now, not on the next background tick. */
     private void failApplicationCallback() {
         applicationCallbackFailed = true;
-        readiness.unavailable("application-callback-failed");
+        // A named halt keeps its own reason: the readiness keeps only the last one it was given.
+        readiness.unavailable(namedHaltReason != null ? namedHaltReason : "application-callback-failed");
     }
 
     private int peekTemplateId(DirectBuffer buffer, int offset, int length) {
@@ -1557,6 +1654,7 @@ public final class CoreClusteredService implements ClusteredService {
 
     private void applyOnSessionMessage(ClientSession session, long timestamp, DirectBuffer buffer,
                                  int offset, int length, Header header) {
+        requireClusterTime("session message");
         // Subscribe is a TRANSPORT concern, not money state: it changes who receives egress, never what
         // the ledger does. It is handled here and deliberately never reaches the engine, so the engine
         // stays a pure deterministic state machine and the subscription never enters a snapshot.
@@ -1629,6 +1727,8 @@ public final class CoreClusteredService implements ClusteredService {
         applicationCallbackDepth++;
         try {
             applyOnTimerEvent(correlationId, timestamp);
+        } catch (final ClusterTimeHalt halted) {
+            throw halted;
         } catch (RuntimeException | Error failure) {
             failApplicationCallback();
             throw failure;
@@ -1638,6 +1738,7 @@ public final class CoreClusteredService implements ClusteredService {
     }
 
     private void applyOnTimerEvent(long correlationId, long timestamp) {
+        requireClusterTime("timer event");
         final int kind = CoreLogApplier.timerKind(correlationId);
         final long logPosition = cluster == null ? -1L : cluster.logPosition();
         final boolean drop = skipped(com.openexchange.cluster.log.FrameKind.TIMER_EVENT, logPosition);
@@ -1872,7 +1973,10 @@ public final class CoreClusteredService implements ClusteredService {
         shadowProducer.onNewLeadershipTermEvent(leadershipTermId, leaderMemberId); // the cross-check of the wire id
         skipped(com.openexchange.cluster.log.FrameKind.NEW_LEADERSHIP_TERM, logPosition); // never dropped; closes a SKIP window past P_s
         // Never fenced at the base: a latched applier refuses every entry, so a term event on a stopped node stays silent.
-        if (!applier.failed()) {
+        if (!applier.failed() && namedHaltReason == null) {
+            // The log's unit: bound at the first term event without a snapshot, re-checked at every later one (a
+            // mismatch with the configured or the bound unit halts here, before the term's entries).
+            bindClusterTime(timeUnit, "term " + leadershipTermId + " event");
             applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit);
             // The log never goes idle while there is a leader. The new leader arms its
             // drain belt at its own term's first log entry instead of waiting for the next ingress message, so a
@@ -2437,7 +2541,7 @@ public final class CoreClusteredService implements ClusteredService {
         if (sweepArmed || !isLeader || cluster == null || engine.deadlines().isEmpty()) {
             return;
         }
-        final long deadline = cluster.time() + cluster.timeUnit().convert(SWEEP_PERIOD_MS, TimeUnit.MILLISECONDS);
+        final long deadline = applier.clusterTime().plus(cluster.time(), sweepPeriod);
         idleStrategy.reset();
         while (!cluster.scheduleTimer(termTimerId(SWEEP_TIMER_BASE), deadline)) {
             idleStrategy.idle();
@@ -2454,8 +2558,7 @@ public final class CoreClusteredService implements ClusteredService {
         if (drainTimerArmed || !isLeader || cluster == null) {
             return;
         }
-        final long deadline = cluster.time()
-                + cluster.timeUnit().convert(EGRESS_DRAIN_BACKSTOP_MS, TimeUnit.MILLISECONDS);
+        final long deadline = applier.clusterTime().plus(cluster.time(), drainBackstop);
         idleStrategy.reset();
         while (!cluster.scheduleTimer(termTimerId(EGRESS_DRAIN_TIMER_BASE), deadline)) {
             idleStrategy.idle();

@@ -30,7 +30,7 @@ final class FrameReplica {
     private final UnsafeBuffer frame = new UnsafeBuffer(new byte[0]);
 
     FrameReplica() {
-        this(new CoreEngine());
+        this(new CoreEngine(com.openexchange.core.TestClusterTime.MS));
     }
 
     private FrameReplica(final CoreEngine engine) {
@@ -44,7 +44,7 @@ final class FrameReplica {
     static FrameReplica restore(final byte[] image) {
         final UnsafeBuffer buffer = new UnsafeBuffer(image);
         final int payloadLength = new SnapshotEnvelope().open(buffer, image.length);
-        final CoreEngine fresh = new CoreEngine();
+        final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         final int[] failFast = new int[1];
         fresh.setConfigFailFast(() -> failFast[0]++);
         final BalanceSnapshotCodec.Decoded decoded =

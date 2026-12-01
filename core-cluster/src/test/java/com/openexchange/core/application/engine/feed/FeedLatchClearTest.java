@@ -196,7 +196,7 @@ public class FeedLatchClearTest {
         // the snapshot restores (every 2.1 invariant holds), and a 76 naming s is DUPLICATE
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int len = BalanceSnapshotCodec.serialize(r.engine, buf, 0);
-        final CoreEngine fresh = new CoreEngine();
+        final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         fresh.setEventSink(new RecordingCoreSink());
         BalanceSnapshotCodec.deserialize(buf, 0, len, fresh);
         fresh.verifyRestoredInvariants();

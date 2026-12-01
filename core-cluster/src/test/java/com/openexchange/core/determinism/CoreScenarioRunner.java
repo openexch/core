@@ -70,9 +70,27 @@ public final class CoreScenarioRunner {
     /** The snapshot layouts of the build this runner stands for; a test swaps in another build's set. */
     private com.openexchange.cluster.SnapshotLayouts<BalanceSnapshotCodec.Layout> layouts = BalanceSnapshotCodec.LAYOUTS;
 
+    /** The cluster time unit the engine runs at. */
+    private final com.openexchange.cluster.time.ClusterTime time;
+    /** Cluster units per scenario time unit: CLOCK and TICK values are scenario milliseconds times this. */
+    private final long clockScale;
+
     private CoreScenarioRunner() {
-        this.engine = new CoreEngine();
+        this(com.openexchange.core.TestClusterTime.MS, 1L);
+    }
+
+    /**
+     * A runner whose engine runs at {@code time}, with every {@code CLOCK} and {@code TICK} value (and the default
+     * start time) multiplied by {@code clockScale}; durations ({@code LIMITS ttlMs=}) and client instants
+     * ({@code CREATE exp=}, epoch ms) stay as written. The scaling-invariance test runs the corpus at
+     * MICROSECONDS with 1000.
+     */
+    private CoreScenarioRunner(final com.openexchange.cluster.time.ClusterTime time, final long clockScale) {
+        this.time = time;
+        this.clockScale = clockScale;
+        this.engine = new CoreEngine(time);
         engine.setEventSink(sink);
+        clock.set(clock.now() * clockScale);
     }
 
     /** Run a scenario file and return its canonical rendered output. */
@@ -90,6 +108,11 @@ public final class CoreScenarioRunner {
     /** Fresh runner — for tests that need to inspect engine state after running (conservation, codec). */
     static CoreScenarioRunner newRunner() {
         return new CoreScenarioRunner();
+    }
+
+    /** Fresh runner at {@code time} with scenario times multiplied by {@code clockScale} (scaling invariance). */
+    static CoreScenarioRunner newRunner(final com.openexchange.cluster.time.ClusterTime time, final long clockScale) {
+        return new CoreScenarioRunner(time, clockScale);
     }
 
     /** Run as another build: its snapshot layouts and the behaviour versions it supports. */
@@ -144,7 +167,7 @@ public final class CoreScenarioRunner {
     void restoreFrom(byte[] image) {
         final UnsafeBuffer buffer = new UnsafeBuffer(image);
         final int payloadLength = new SnapshotEnvelope().open(buffer, image.length);
-        final CoreEngine fresh = new CoreEngine();
+        final CoreEngine fresh = new CoreEngine(time);
         // the jar's supported behaviour set is node-local (the V3Genesis test seam); a restarted node keeps its own
         fresh.coreConfig().setSupportedBehaviorVersions(engine.coreConfig().supportedBehaviorVersions());
         final BalanceSnapshotCodec.Decoded decoded =
@@ -174,11 +197,11 @@ public final class CoreScenarioRunner {
 
         switch (verb) {
             case "CLOCK":
-                clock.set(Long.parseLong(tokens[1]));
+                clock.set(Math.multiplyExact(Long.parseLong(tokens[1]), clockScale));
                 break;
             case "TICK":
                 // Advance logical time; the deadline sweep fires as a log entry at the new time (K3-D).
-                clock.advance(Long.parseLong(tokens[1]));
+                clock.advance(Math.multiplyExact(Long.parseLong(tokens[1]), clockScale));
                 engine.sweep(clock.now());
                 break;
             case "SWEEP":

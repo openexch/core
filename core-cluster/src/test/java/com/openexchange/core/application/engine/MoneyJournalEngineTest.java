@@ -90,7 +90,7 @@ public class MoneyJournalEngineTest {
 
     /** An engine past its genesis (behaviour 4 recorded, feed bound, GLOBAL open), journal sink wired but dark. */
     private void newEngine() {
-        engine = new CoreEngine();
+        engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         engine.setEventSink(new RecordingCoreSink());
         V3Genesis.boot(engine, TS);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);
@@ -296,7 +296,7 @@ public class MoneyJournalEngineTest {
             story.subList(0, cut).forEach(step -> step.accept(before));
             final org.agrona.ExpandableArrayBuffer image = new org.agrona.ExpandableArrayBuffer();
             final int length = com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec.serialize(before, image, 0);
-            final CoreEngine after = new CoreEngine();
+            final CoreEngine after = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
             after.setEventSink(new RecordingCoreSink());
             final RecordingJournal second = new RecordingJournal();
             after.setMoneyJournalSink(second);

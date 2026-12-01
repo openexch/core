@@ -87,7 +87,7 @@ public class GenesisIdReplyTest {
     }
 
     private static CoreEngine publishingEngine(final Capture capture) {
-        final CoreEngine engine = new CoreEngine();
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         engine.setEventSink(new CoreEventPublisher(capture, () -> false));
         return engine;
     }
@@ -143,7 +143,7 @@ public class GenesisIdReplyTest {
         // restore: a new engine from the snapshot image, as a member restarting from its snapshot does
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
         final int length = BalanceSnapshotCodec.serialize(r.engine, image, 0);
-        final CoreEngine restored = new CoreEngine();
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.deserialize(image, 0, length, restored);
         restored.verifyRestoredInvariants();
         restored.setLogPosition(8_192L);

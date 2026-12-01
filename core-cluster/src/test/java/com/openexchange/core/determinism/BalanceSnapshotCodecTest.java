@@ -62,7 +62,7 @@ public class BalanceSnapshotCodecTest {
         int len = serialize(orig, buf);
         assertEquals("the v8 tag leads the payload", BalanceSnapshotCodec.LAYOUT_V8_TAG, buf.getLong(0));
 
-        CoreEngine restored = new CoreEngine();
+        CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(buf, 0, len, restored);
         assertEquals("bytesConsumed", len, d.bytesConsumed);
         assertEquals("accountCount", orig.accountCount(), restored.accountCount());
@@ -84,7 +84,7 @@ public class BalanceSnapshotCodecTest {
 
         ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         int len = serialize(orig, buf);
-        CoreEngine restored = new CoreEngine();
+        CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(buf, 0, len, restored);
 
         assertEquals(1L, restored.getLastAppliedTradeId());
@@ -106,7 +106,7 @@ public class BalanceSnapshotCodecTest {
             orig.setMoneyJournalEnabled(enabled);
             ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
             int len = serialize(orig, buf);
-            CoreEngine restored = new CoreEngine();
+            CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
             BalanceSnapshotCodec.deserialize(buf, 0, len, restored);
             assertEquals("journalEnabled=" + enabled, enabled, restored.isMoneyJournalEnabled());
         }
@@ -123,7 +123,7 @@ public class BalanceSnapshotCodecTest {
         for (int i = 0; i < len; i++) {
             assertEquals("byte " + i, at0.getByte(i), at64.getByte(64 + i));
         }
-        CoreEngine restored = new CoreEngine();
+        CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(at64, 64, len, restored);
         assertEquals(len, d.bytesConsumed);
         assertSameState(orig, restored);
@@ -144,7 +144,7 @@ public class BalanceSnapshotCodecTest {
             buf.putInt(p, 0); p += 4;              // numAccounts
             final int length = p;
             final IllegalStateException e = assertThrows("tag " + tag, IllegalStateException.class,
-                    () -> BalanceSnapshotCodec.deserialize(buf, 0, length, new CoreEngine()));
+                    () -> BalanceSnapshotCodec.deserialize(buf, 0, length, new CoreEngine(com.openexchange.core.TestClusterTime.MS)));
             assertTrue(e.getMessage(), e.getMessage().contains("layout"));
         }
     }
@@ -157,7 +157,7 @@ public class BalanceSnapshotCodecTest {
         buf.putLong(8, 123L);
         buf.putInt(16, 0);
         assertThrows(IllegalStateException.class,
-                () -> BalanceSnapshotCodec.deserialize(buf, 0, 20, new CoreEngine()));
+                () -> BalanceSnapshotCodec.deserialize(buf, 0, 20, new CoreEngine(com.openexchange.core.TestClusterTime.MS)));
     }
 
     @Test
@@ -173,7 +173,7 @@ public class BalanceSnapshotCodecTest {
         buf.putLong(len + 6, 0xDEADBEEFL);
         final int total = len + 6 + 8;
         final IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> BalanceSnapshotCodec.deserialize(buf, 0, total, new CoreEngine()));
+                () -> BalanceSnapshotCodec.deserialize(buf, 0, total, new CoreEngine(com.openexchange.core.TestClusterTime.MS)));
         assertTrue(e.getMessage(), e.getMessage().contains("section"));
     }
 
@@ -198,7 +198,7 @@ public class BalanceSnapshotCodecTest {
                 BalanceSnapshotCodec.SECTION_FEED_STATE, BalanceSnapshotCodec.SECTION_ME_LINK, BalanceSnapshotCodec.SECTION_FEED_HALTS)));
         for (final short reserved : new short[] {BalanceSnapshotCodec.SECTION_FEED_STATE, BalanceSnapshotCodec.SECTION_ME_LINK}) {
             ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
-            int len = serialize(new CoreEngine(), buf); // no CoreConfig recorded
+            int len = serialize(new CoreEngine(com.openexchange.core.TestClusterTime.MS), buf); // no CoreConfig recorded
             // the serializer writes neither: walk the section headers
             final int count = buf.getInt(sectionCountOffset());
             int pos = sectionCountOffset() + 4;
@@ -226,7 +226,7 @@ public class BalanceSnapshotCodecTest {
             buf.putBytes(limitsAt + 6 + body, rest);
             final int total = len + 6 + body;
             final IllegalStateException e = assertThrows(IllegalStateException.class,
-                    () -> BalanceSnapshotCodec.deserialize(buf, 0, total, new CoreEngine()));
+                    () -> BalanceSnapshotCodec.deserialize(buf, 0, total, new CoreEngine(com.openexchange.core.TestClusterTime.MS)));
             assertTrue(e.getMessage(), e.getMessage().contains("section id " + reserved)
                     || (reserved == BalanceSnapshotCodec.SECTION_FEED_STATE && e.getMessage().contains("FEED_STATE"))
                     || (reserved == BalanceSnapshotCodec.SECTION_ME_LINK && e.getMessage().contains("ME_LINK section (11)")));
@@ -240,7 +240,7 @@ public class BalanceSnapshotCodecTest {
         final int firstSectionLengthOffset = sectionCountOffset() + 4 + 2;
         buf.putInt(firstSectionLengthOffset, buf.getInt(firstSectionLengthOffset) + 1);
         assertThrows(IllegalStateException.class,
-                () -> BalanceSnapshotCodec.deserialize(buf, 0, len, new CoreEngine()));
+                () -> BalanceSnapshotCodec.deserialize(buf, 0, len, new CoreEngine(com.openexchange.core.TestClusterTime.MS)));
     }
 
     @Test
@@ -250,7 +250,7 @@ public class BalanceSnapshotCodecTest {
         final int flagsOffset = 8 + 7 * 8;
         buf.putByte(flagsOffset, (byte) (buf.getByte(flagsOffset) | 0x40));
         assertThrows(IllegalStateException.class,
-                () -> BalanceSnapshotCodec.deserialize(buf, 0, len, new CoreEngine()));
+                () -> BalanceSnapshotCodec.deserialize(buf, 0, len, new CoreEngine(com.openexchange.core.TestClusterTime.MS)));
     }
 
     /** Layout v8: the limits record and the event ring are mandatory, so an image with no sections is not an image. */
@@ -264,7 +264,7 @@ public class BalanceSnapshotCodecTest {
         buf.putInt(p, 0); p += 4;
         final int length = p;
         final IllegalStateException refused = assertThrows(IllegalStateException.class,
-                () -> BalanceSnapshotCodec.deserialize(buf, 0, length, new CoreEngine()));
+                () -> BalanceSnapshotCodec.deserialize(buf, 0, length, new CoreEngine(com.openexchange.core.TestClusterTime.MS)));
         assertTrue(refused.getMessage(), refused.getMessage().contains("no LIMITS section (13)"));
     }
 
@@ -272,8 +272,8 @@ public class BalanceSnapshotCodecTest {
     @Test
     public void aGenesisImageIsAnEmptyLedger() {
         ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
-        final int length = serialize(new CoreEngine(), buf);
-        CoreEngine restored = new CoreEngine();
+        final int length = serialize(new CoreEngine(com.openexchange.core.TestClusterTime.MS), buf);
+        CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(buf, 0, length, restored);
         assertEquals(0, restored.accountCount());
         assertEquals(length, d.bytesConsumed);

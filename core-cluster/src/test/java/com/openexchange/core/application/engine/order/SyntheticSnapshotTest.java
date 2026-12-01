@@ -51,7 +51,7 @@ public class SyntheticSnapshotTest {
     }
 
     private static CoreEngine restore(final byte[] image) {
-        final CoreEngine e = new CoreEngine();
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         e.setEventSink(new RecordingCoreSink());
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, e);
         assertEquals(image.length, d.bytesConsumed);

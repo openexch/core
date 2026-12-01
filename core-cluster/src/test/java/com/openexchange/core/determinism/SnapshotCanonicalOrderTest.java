@@ -51,7 +51,7 @@ public class SnapshotCanonicalOrderTest {
         // B: the same state, reached by restoring A's snapshot into a fresh engine — the shape a node
         // recovering from a bundle is in.
         final byte[] fromA = snapshot(a);
-        final CoreEngine b = new CoreEngine();
+        final CoreEngine b = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         b.setEventSink(new RecordingCoreSink());
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(fromA), 0, fromA.length, b);
         b.verifyRestoredInvariants();
@@ -86,7 +86,7 @@ public class SnapshotCanonicalOrderTest {
 
     /** A booted engine (the behaviour-4 genesis and the ME bind): before the genesis nothing moves. */
     private static CoreEngine freshEngine() {
-        final CoreEngine engine = new CoreEngine();
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         engine.setEventSink(new RecordingCoreSink());
         V3Genesis.boot(engine, 1_000L);
         return engine;

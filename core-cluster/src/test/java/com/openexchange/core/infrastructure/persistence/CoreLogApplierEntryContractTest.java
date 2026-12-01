@@ -162,7 +162,7 @@ public class CoreLogApplierEntryContractTest {
     @Test
     public void aRefusalAfterTheCrcLatchesTheInstance() {
         // A CRC-valid image that lies about the ledger (locked != sum of holds), as SnapshotEnvelopeAdoptionTest builds it.
-        final com.openexchange.core.application.engine.CoreEngine source = new com.openexchange.core.application.engine.CoreEngine();
+        final com.openexchange.core.application.engine.CoreEngine source = new com.openexchange.core.application.engine.CoreEngine(com.openexchange.core.TestClusterTime.MS);
         source.setEventSink(new SnapshotEnvelopeAdoptionTest.NoopSink());
         com.openexchange.core.determinism.V3Genesis.adopt(source, 9);
         final com.openexchange.core.domain.commands.DepositCommand d = new com.openexchange.core.domain.commands.DepositCommand();

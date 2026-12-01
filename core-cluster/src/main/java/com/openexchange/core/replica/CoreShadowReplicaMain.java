@@ -83,7 +83,8 @@ public final class CoreShadowReplicaMain {
         }
         // an incompatible log (another generation, or two levels away) stops the replica with exit 78 at the first
         // term event, through the same refusal the members use (S4 R-A3)
-        final Binding binding = new Binding(() -> lifecycle.fatal(EngineLifecycle.EXIT_FATAL, CORE_CONFIG_FAILED),
+        final Binding binding = new Binding(settings.config().clusterTime(),
+                () -> lifecycle.fatal(EngineLifecycle.EXIT_FATAL, CORE_CONFIG_FAILED),
                 CoreMemberCompat.MEMBER_COMPAT, MemberCompat.fatalOnRefusal(lifecycle, BuildInfo.of(Binding.class)));
         log.info("Core replica R%d starting: members=%s driverMode=%s source=%s",
                 settings.slot(), settings.memberHosts(), settings.driverMode(), settings.sourceType());
@@ -149,20 +150,28 @@ public final class CoreShadowReplicaMain {
          *                            applier's fail-fast THROWS, so the frame's apply fails and the follower fences
          *                            before any further shadow is produced
          */
-        Binding(final Runnable onCoreConfigFailure) {
-            this(onCoreConfigFailure, CoreMemberCompat.MEMBER_COMPAT, MemberCompat.testRefusal("Core replica"));
+        Binding(final com.openexchange.cluster.time.ClusterTime clusterTime, final Runnable onCoreConfigFailure) {
+            this(clusterTime, onCoreConfigFailure, CoreMemberCompat.MEMBER_COMPAT,
+                    MemberCompat.testRefusal("Core replica"));
         }
 
         /**
+         * @param clusterTime the followed log's cluster time unit (the replica config's)
          * @param own       the members' version ({@link CoreMemberCompat#MEMBER_COMPAT}; tests pass another level)
          * @param onRefusal what an incompatible log does ({@code MemberCompat.fatalOnRefusal}: exit 78)
          */
-        Binding(final Runnable onCoreConfigFailure, final MemberCompat own, final MemberCompat.Refusal onRefusal) {
+        Binding(final com.openexchange.cluster.time.ClusterTime clusterTime, final Runnable onCoreConfigFailure,
+                final MemberCompat own, final MemberCompat.Refusal onRefusal) {
             Objects.requireNonNull(onCoreConfigFailure, "onCoreConfigFailure");
             this.applier = new CoreLogApplier(() -> {
                 onCoreConfigFailure.run();
                 throw new IllegalStateException(CORE_CONFIG_FAILED);
             });
+            // The followed log's unit (CLUSTER_TIME_UNIT): the replica starts mid-log from a shadow image, where no
+            // term event precedes the first entry, so the applier binds the configured unit here. The replay container
+            // refuses (UNSUPPORTED_TIME_UNIT) and the applier halts on any term event of another unit.
+            this.applier.bindClusterTime(Objects.requireNonNull(clusterTime, "clusterTime").unit(),
+                    "replica configuration (CLUSTER_TIME_UNIT)");
             this.identity = new CoreShadowIdentity(applier.engine());
             // the members' pair (ClusterConfig.memberCompat): the engine's version and the kit validator
             this.appVersion = own.appVersion();

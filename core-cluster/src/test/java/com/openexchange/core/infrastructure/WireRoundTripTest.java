@@ -173,7 +173,7 @@ public class WireRoundTripTest {
      * suite starts here. The genesis egress is dropped; the tests assert only their own frames.
      */
     private static CoreEngine genesisEngine(final CoreEventPublisher.Egress egress) {
-        final CoreEngine engine = new CoreEngine();
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
         V3Genesis.boot(engine, TS);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);
@@ -1018,7 +1018,7 @@ public class WireRoundTripTest {
         final var cd = new com.openexchange.core.infrastructure.generated.CoreConfigDecoder().wrapAndApplyHeader(b, 0, hd);
         assertEquals("round trip", 0x1234_5678_9ABCL, cd.genesisId());
 
-        final CoreEngine engine = new CoreEngine();
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         final com.openexchange.core.determinism.RecordingCoreSink sink = new com.openexchange.core.determinism.RecordingCoreSink();
         engine.setEventSink(sink);
         engine.setConfigFailFast(() -> { throw new AssertionError("the compiled tables must pass the cross-check"); });

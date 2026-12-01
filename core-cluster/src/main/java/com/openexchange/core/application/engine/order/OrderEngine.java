@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.cluster.time.ClusterTime;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.application.engine.time.DeadlineIndex;
@@ -216,6 +217,32 @@ public final class OrderEngine {
         for (int m = 0; m < markets.length; m++) {
             markets[m] = new MarketRisk(m);
         }
+    }
+
+    // ---------------------------------------------------------------- cluster time
+
+    /** The bound unit of cluster time (null before {@link CoreEngine#bindClusterTime}); service thread only. */
+    private ClusterTime time;
+    /** {@link #REPLACE_DEADLINE_MS}, one second and one minute in cluster units, converted once at the bind. */
+    private long replaceWindow;
+    private long oneSecond;
+    private long oneMinute;
+
+    /** Called once by {@link CoreEngine#bindClusterTime}: every duration this engine adds to log time, converted. */
+    public void bindClusterTime(final ClusterTime bound) {
+        this.replaceWindow = bound.millis(REPLACE_DEADLINE_MS);
+        this.oneSecond = bound.seconds(1);
+        this.oneMinute = bound.minutes(1);
+        this.time = bound;
+    }
+
+    /** The bound cluster time; an entry before the bind is refused by name (the applier halts before this). */
+    private ClusterTime time() {
+        final ClusterTime t = time;
+        if (t == null) {
+            throw new IllegalStateException("[CLUSTER-TIME] an order entry before the cluster time unit was bound");
+        }
+        return t;
     }
 
     // ---------------------------------------------------------------- CreateOrder

@@ -48,7 +48,7 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
     public static final int KIND_CANCEL = 1;
     public static final int KIND_AMEND = 2;
 
-    public final CoreEngine engine = new CoreEngine();
+    public final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
     public final RecordingCoreSink sink = new RecordingCoreSink();
     public final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
     public final List<Long> rejectedSessions = new ArrayList<>();

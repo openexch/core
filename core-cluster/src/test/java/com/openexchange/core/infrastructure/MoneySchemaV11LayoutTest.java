@@ -436,7 +436,7 @@ public class MoneySchemaV11LayoutTest {
      */
     @Test
     public void v6ShapedFramesAreSchemaRejects() {
-        final CoreEngine engine = new CoreEngine();
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         engine.setEventSink(new com.openexchange.core.determinism.RecordingCoreSink());
         com.openexchange.core.determinism.V3Genesis.boot(engine, 1L);
         final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);

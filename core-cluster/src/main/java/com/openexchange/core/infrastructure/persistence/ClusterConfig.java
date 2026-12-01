@@ -107,6 +107,11 @@ public final class ClusterConfig {
                     "memberId=" + memberId + " is invalid, should be " + startingMemberId +
                             " <= memberId < " + startingMemberId + ingressHostnames.size());
         }
+        // The cluster time unit (CLUSTER_TIME_UNIT, no default): the one source of the consensus module's clock. A
+        // missing or misspelled value, us (this build has no microsecond clock) or -Daeron.cluster.clock refuses here
+        // (exit 78) before any Aeron component.
+        final com.openexchange.cluster.time.ClusterTimeUnitSetting timeUnit =
+                com.openexchange.cluster.time.ClusterTimeUnitSetting.fromEnv();
 
         final String clusterMembers = clusterMembers(startingMemberId, ingressHostnames, clusterHostnames, portBase);
 
@@ -194,7 +199,9 @@ public final class ClusterConfig {
                 .logFragmentLimit(64)
                 .wheelTickResolutionNs(1_000_000)
                 .ticksPerWheel(1024)
-                .maxConcurrentSessions(50);
+                .maxConcurrentSessions(50)
+                // The clock of the configured unit; the service binds the unit the log reports and cross-checks it.
+                .clusterClock(timeUnit.newClock());
         // Every session authenticates against the node-local key table (-Dcore.auth.keys /
         // CORE_AUTH_KEYS); the minted principal rides the SessionOpen log event to every member. An unset table
         // rejects every session, loudly, by design. The one kit copy of the authenticator with the core
@@ -218,6 +225,7 @@ public final class ClusterConfig {
             engineService.nodeEndpointPort(nodeEndpointPort(memberId, portBase));
             engineService.readinessConsensus(consensusModuleContext);
             engineService.sessionAuthorisation(authorisation);
+            engineService.clusterTimeUnit(timeUnit);
         }
 
         final List<ClusteredServiceContainer.Context> serviceContexts = new ArrayList<>();

@@ -82,7 +82,7 @@ public class FeedHostileDeliveryVerifierTest {
 
         void restore() {
             final byte[] img = image(engine);
-            final CoreEngine fresh = new CoreEngine();
+            final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
             fresh.setEventSink(rig.sink);
             final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(img), 0, img.length, fresh);
             assertEquals(img.length, d.bytesConsumed);
