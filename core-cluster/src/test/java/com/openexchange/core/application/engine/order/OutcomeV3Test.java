@@ -405,7 +405,7 @@ public class OutcomeV3Test {
         final MeCommandOutcomeEncoder e = new MeCommandOutcomeEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
                 .egressSeq(g).commandIdHigh(h).commandIdLow(low).userId(1).omsOrderId(h).oldOrderId(kind == 0 ? 0 : Math.max(1, old))
                 .price(PX).quantity(ONE).budget(0).marketId(1).commandKind((short) kind).orderType((short) 2).orderSide((short) 0)
-                .appliedPosition(g).meTimestampMs(r.now).orderId(0).status(-1).reason(0).oldCancelled((short) 0).result(8)
+                .appliedPosition(g).meTimestampUs(r.now).orderId(0).status(-1).reason(0).oldCancelled((short) 0).result(8)
                 .meEpoch(V3Rig.EPOCH).journalSeq(r.nextJseq()).timeInForce((short) 1).expectedOldRemaining(kind == 2 ? eor : 0)
                 .ledgerSize((int) r.engine.orders().meLedgerSize()).ledgerCapacity((int) com.openexchange.core.determinism.V3Genesis.ME_CAPACITY)
                 .behaviorVersion(com.openexchange.core.determinism.V3Genesis.ME_BEHAVIOR);

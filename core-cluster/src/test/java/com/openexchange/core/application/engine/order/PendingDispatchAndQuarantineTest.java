@@ -304,7 +304,7 @@ public class PendingDispatchAndQuarantineTest {
         r.deposit(1, USD, 1_000 * ONE);
         final CreateOrderCommand c = r.limit(1, 1, BUY, 100 * ONE, ONE);
         c.timeInForce = OrderEngine.TIF_GTD;
-        c.expiresAtMs = r.now + 1_000;
+        c.expiresAtUs = r.now + 1_000;
         r.create(c);
         ack(r, 1, LEG_A);
         assertEquals("precondition: the leg rests (3.3)", LEG_A, live(r, 1).currentLegId);

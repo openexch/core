@@ -96,7 +96,7 @@ public final class CoreFrames {
                 .clientOrderIdHigh(0).clientOrderIdLow(0).requestIdHigh(rh).requestIdLow(rl).marketId(market)
                 .side(Side.get((short) side)).orderType(OrderType.get((short) type)).timeInForce(TimeInForce.get((short) tif))
                 .price(price).quantity(qty).budget(budget).stopPrice(stop).trailingDelta(delta).displayQty(display)
-                .expiresAtMs(expiresAt);
+                .expiresAtUs(expiresAt);
         return out(e.encodedLength());
     }
 
@@ -186,7 +186,7 @@ public final class CoreFrames {
         zero();
         return out(new MeJournalTradeEncoder().wrapAndApplyHeader(buf, 0, header).egressSeq(egress).tradeId(tradeId)
                 .marketId(market).takerOrderId(takerLeg).takerUserId(takerUser).makerOrderId(makerLeg).makerUserId(makerUser)
-                .price(price).quantity(qty).takerIsBuy(takerIsBuy ? BoolFlag.TRUE : BoolFlag.FALSE).meTimestampMs(meTs)
+                .price(price).quantity(qty).takerIsBuy(takerIsBuy ? BoolFlag.TRUE : BoolFlag.FALSE).meTimestampUs(meTs)
                 .takerOmsOrderId(takerOms).makerOmsOrderId(makerOms).meEpoch(meEpoch).journalSeq(journalSeq).encodedLength());
     }
 
@@ -194,7 +194,7 @@ public final class CoreFrames {
                            long oms, int rejectReason) {
         zero();
         final MeJournalTerminalEncoder e = new MeJournalTerminalEncoder().wrapAndApplyHeader(buf, 0, header).egressSeq(egress)
-                .orderId(leg).userId(user).marketId(market).meTimestampMs(meTs).omsOrderId(oms).meEpoch(meEpoch)
+                .orderId(leg).userId(user).marketId(market).meTimestampUs(meTs).omsOrderId(oms).meEpoch(meEpoch)
                 .journalSeq(journalSeq).rejectReason((short) rejectReason);
         buf.putByte(HEADER + MeJournalTerminalEncoder.statusEncodingOffset(), (byte) status);
         return out(e.encodedLength());
@@ -209,7 +209,7 @@ public final class CoreFrames {
         return out(new MeCommandOutcomeEncoder().wrapAndApplyHeader(buf, 0, header).egressSeq(egress).commandIdHigh(cmdHigh)
                 .commandIdLow(cmdLow).userId(user).omsOrderId(oms).oldOrderId(old).price(price).quantity(qty).budget(budget)
                 .marketId(market).commandKind((short) kind).orderType((short) type).orderSide((short) side)
-                .appliedPosition(applied).meTimestampMs(meTs).orderId(leg).status(status).reason(reason)
+                .appliedPosition(applied).meTimestampUs(meTs).orderId(leg).status(status).reason(reason)
                 .oldCancelled((short) oldCancelled).result(result).meEpoch(meEpoch).journalSeq(journalSeq)
                 .timeInForce((short) tif).expectedOldRemaining(expectedOldRemaining).ledgerSize(ledgerSize)
                 .ledgerCapacity(ledgerCapacity).behaviorVersion(behavior).encodedLength());

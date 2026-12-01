@@ -54,7 +54,7 @@ public class CoreLimitsRecordTest {
         final CreateOrderCommand c = r.limit(1, 1, 0, ONE, ONE);
         r.markNow();
         r.create(c);
-        r.advance(50);
+        r.advanceMs(50);
         for (final CoreEngineEvent e : r.events()) {
             if (e instanceof CoreEngineEvent.OrderReject rej) {
                 return rej.reason();
@@ -74,7 +74,7 @@ public class CoreLimitsRecordTest {
         c.newPrice = 2 * ONE;
         r.markNow();
         r.orders.applyAmend(c, r.now);
-        r.advance(50);
+        r.advanceMs(50);
         for (final CoreEngineEvent e : r.events()) {
             if (e instanceof CoreEngineEvent.OrderReject rej) {
                 return rej.reason();
@@ -85,12 +85,12 @@ public class CoreLimitsRecordTest {
 
     @Test
     public void genesisIsTheDefaultRecordAtVersionZero() {
-        final CoreLimits l = new CoreEngine(com.openexchange.core.TestClusterTime.MS).limits();
+        final CoreLimits l = new CoreEngine(com.openexchange.core.TestClusterTime.US).limits();
         assertEquals(0L, l.version());
         assertEquals(900_000L, l.requestTtlMs());
         assertEquals(256, l.requestPerUserCap());
         assertEquals(65_536, l.orderEventRingCapacity());
-        assertEquals(65_536, new CoreEngine(com.openexchange.core.TestClusterTime.MS).orders().eventRing().capacity());
+        assertEquals(65_536, new CoreEngine(com.openexchange.core.TestClusterTime.US).orders().eventRing().capacity());
     }
 
     /** The cap row: with the record at cap 4 the fifth create and the fifth amend are refused. */
@@ -147,7 +147,7 @@ public class CoreLimitsRecordTest {
         assertEquals("a lower cap applies at once and evicts nothing", 6, r.orders.requests().countFor(1));
         assertEquals(CoreRejectReason.TOO_MANY_PENDING_REQUESTS, createOnce(r));
         // the stored decisions still answer under the lower cap (a replay is not an admission)
-        r.advance(TTL);
+        r.advanceMs(TTL);
         r.sweep();
         assertEquals("the TTL frees the user", 0, r.orders.requests().countFor(1));
         assertEquals(CoreRejectReason.NONE, createOnce(r));
@@ -158,15 +158,15 @@ public class CoreLimitsRecordTest {
         final OrderRig r = funded();
         final CreateOrderCommand before = r.limit(1, 1, 0, ONE, ONE);
         r.create(before);
-        final long beforeExpiry = r.orders.requests().get(1, before.requestIdHigh, before.requestIdLow).expiresAtMs;
-        assertEquals(r.now + TTL, beforeExpiry);
+        final long beforeExpiry = r.orders.requests().get(1, before.requestIdHigh, before.requestIdLow).expiresAtUs;
+        assertEquals(r.now + TTL * 1_000L, beforeExpiry);
         r.advance(100);
         assertEquals(AdminResult.ACCEPTED, set(r, 1, 1_000L, 256, 1_024).result());
         assertEquals("an entry recorded before the record keeps its deadline", beforeExpiry,
-                r.orders.requests().get(1, before.requestIdHigh, before.requestIdLow).expiresAtMs);
+                r.orders.requests().get(1, before.requestIdHigh, before.requestIdLow).expiresAtUs);
         final CreateOrderCommand after = r.limit(1, 1, 0, ONE, ONE);
         r.create(after);
-        assertEquals(r.now + 1_000L, r.orders.requests().get(1, after.requestIdHigh, after.requestIdLow).expiresAtMs);
+        assertEquals(r.now + 1_000_000L, r.orders.requests().get(1, after.requestIdHigh, after.requestIdLow).expiresAtUs);
         // a money command is remembered with the same TTL and no cap check
         final DepositCommand d = new DepositCommand();
         d.reset();
@@ -176,8 +176,8 @@ public class CoreLimitsRecordTest {
         d.setRequestIdHigh(9);
         d.setRequestIdLow(9);
         r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, d, r.now);
-        assertEquals(r.now + 1_000L, r.orders.requests().get(1, 9, 9).expiresAtMs);
-        r.advance(2_000);
+        assertEquals(r.now + 1_000_000L, r.orders.requests().get(1, 9, 9).expiresAtUs);
+        r.advanceMs(2_000);
         r.sweep();
         assertNull("the short TTL fired", r.orders.requests().get(1, after.requestIdHigh, after.requestIdLow));
         assertNull(r.orders.requests().get(1, 9, 9));
@@ -234,14 +234,14 @@ public class CoreLimitsRecordTest {
         final CreateOrderCommand c = r.limit(1, 1, 0, ONE, ONE);
         r.create(c);
         assertEquals("a TTL beyond the clock is never, not now", Long.MAX_VALUE,
-                r.orders.requests().get(1, c.requestIdHigh, c.requestIdLow).expiresAtMs);
-        r.advance(10L * 365 * 24 * 3_600_000);
+                r.orders.requests().get(1, c.requestIdHigh, c.requestIdLow).expiresAtUs);
+        r.advanceMs(10L * 365 * 24 * 3_600_000);
         r.sweep();
         assertNotNull("still remembered ten years on", r.orders.requests().get(1, c.requestIdHigh, c.requestIdLow));
         assertEquals(1, r.orders.eventRing().count());
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int length = BalanceSnapshotCodec.serialize(r.engine, buf, 0);
-        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         BalanceSnapshotCodec.deserialize(buf, 0, length, restored);
         assertEquals(CoreLimits.MAX_ORDER_EVENT_RING_CAPACITY, restored.orders().eventRing().capacity());
         assertEquals(1, restored.orders().eventRing().count());
@@ -256,7 +256,7 @@ public class CoreLimitsRecordTest {
         }
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int length = BalanceSnapshotCodec.serialize(r.engine, buf, 0);
-        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         BalanceSnapshotCodec.deserialize(buf, 0, length, restored);
         restored.verifyRestoredInvariants();
         assertEquals(3L, restored.limits().version());

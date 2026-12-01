@@ -200,7 +200,7 @@ public class G29V7PathTest {
 
     private static int terminalRelease(final V3Rig r, final long user, final long order) {
         final TerminalReleaseEncoder e = new TerminalReleaseEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
-                .journalPosition(10_000L + TRADES * 10L + 5L).orderId(order).userId(user).meTimestampMs(r.now);
+                .journalPosition(10_000L + TRADES * 10L + 5L).orderId(order).userId(user).meTimestampUs(r.now);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 

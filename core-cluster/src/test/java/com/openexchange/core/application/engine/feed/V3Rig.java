@@ -48,7 +48,7 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
     public static final int KIND_CANCEL = 1;
     public static final int KIND_AMEND = 2;
 
-    public final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+    public final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
     public final RecordingCoreSink sink = new RecordingCoreSink();
     public final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
     public final List<Long> rejectedSessions = new ArrayList<>();
@@ -545,7 +545,7 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
         for (final BatchEntry t : entries) {
             g.next().egressSeq(t.egressSeq()).tradeId(t.tradeId()).marketId(MKT).takerOrderId(202).takerUserId(2)
                     .makerOrderId(101).makerUserId(1).price(price).quantity(t.qty()).takerIsBuy(BoolFlag.FALSE)
-                    .meTimestampMs(now).takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(t.epoch()).journalSeq(t.jseq());
+                    .meTimestampUs(now).takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(t.epoch()).journalSeq(t.jseq());
         }
         final int length = MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
         // raw takerIsBuy bytes (poison rows) written after the fact, at the generated group-relative offset

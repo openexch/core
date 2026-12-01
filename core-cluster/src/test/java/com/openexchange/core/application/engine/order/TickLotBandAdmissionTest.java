@@ -225,7 +225,7 @@ public class TickLotBandAdmissionTest {
         final OrderRig r = funded();
         admit(r, r.limit(1, 1, 0, PX_ON_TICK, ONE), "on-tick");
         final byte[] image = bytes(r.engine);
-        final CoreEngine b = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine b = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         final RecordingCoreSink sink = new RecordingCoreSink();
         b.setEventSink(sink);
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, b);

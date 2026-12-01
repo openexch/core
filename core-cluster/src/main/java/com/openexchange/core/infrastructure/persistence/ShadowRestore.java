@@ -290,6 +290,24 @@ final class ShadowRestore {
     /** The restore-side order-journal rule (SKIP refusal, hole declaration on EQUAL and TAIL). */
     private OrderJournalRestoreRule orderJournalRule;
 
+    /**
+     * The cross-check of a tail term event's cluster time unit against the configured and the bound unit, before the
+     * event reaches the applier: the service's own bind, which halts the member by name ({@code cluster-time-unit}).
+     */
+    @FunctionalInterface
+    interface TermUnitCheck {
+        void check(TimeUnit reported, String source);
+    }
+
+    /** Set by the service; a tail that meets a term event without one halts (it would bind an unchecked unit). */
+    private TermUnitCheck termUnitCheck;
+
+    /** Wire the service's cluster time unit check for the term events of a tail. */
+    ShadowRestore clusterTimeUnit(final TermUnitCheck check) {
+        this.termUnitCheck = Objects.requireNonNull(check, "check");
+        return this;
+    }
+
     /** Wire the order-journal rule; without it the rule still runs and declares holes nowhere but the log. */
     ShadowRestore orderJournal(final OrderJournalRestoreRule rule) {
         this.orderJournalRule = rule;
@@ -789,6 +807,8 @@ final class ShadowRestore {
             }
         } catch (final com.openexchange.cluster.auth.PrincipalLessSessionException principalLess) {
             throw principalLess;
+        } catch (final ClusterTimeUnitRefused unit) {
+            throw unit; // a shadow of another cluster time unit: refused before any state, halted by name (the service)
         } catch (final RuntimeException refused) {
             if (faults.secondAttemptAllowed && !(refused instanceof Halt)) {
                 return restoreFrom(l, path, stub, logRecordingId, aeron, archive, startNs);
@@ -876,7 +896,85 @@ final class ShadowRestore {
         termSink.accept(termAtStart);
         final TailEgressSink sink = new TailEgressSink();
         final long[] frames = {0};
-        final ClusterLogListener adapter = new ClusterLogListener() {
+        final ClusterLogListener adapter = tailListener(term, frames);
+        applier.setEventSink(new CoreEventPublisher(sink, () -> false, CoreEventPublisher.LiveBalanceTap.NONE));
+        final long startNs = clock.nanoTime();
+        final long timeoutNs = TimeUnit.MILLISECONDS.toNanos(settings.tailReplayTimeoutMs());
+        final long deadlineNs = startNs + timeoutNs;
+        tailAt = from;
+        final Thread watchdog = startWatchdog(deadlineNs);
+        final long replaySessionId;
+        try {
+            replaySessionId = archive.startReplay(recordingId, from, to - from, ShadowAlias.REPLAY_CHANNEL,
+                    ShadowAlias.REPLAY_STREAM_ID);
+        } catch (final RuntimeException refused) {
+            watchdog.interrupt();
+            applier.setEventSink(liveSink);
+            throw new Halt("FATAL shadow restore: tail replay of recording " + recordingId + " [" + from + "," + to
+                    + "] refused by the archive: " + refused, refused);
+        }
+        Subscription subscription = null;
+        try {
+            final int sessionId = (int)replaySessionId;
+            subscription = aeron.addSubscription(ChannelUri.addSessionId(ShadowAlias.REPLAY_CHANNEL, sessionId),
+                    ShadowAlias.REPLAY_STREAM_ID);
+            final IdleStrategy idle = new BackoffIdleStrategy(10, 20, 1_000, 1_000_000);
+            Image image;
+            while ((image = subscription.imageBySessionId(sessionId)) == null) {
+                timedOut(deadlineNs);
+                idle.idle();
+            }
+            if (image.joinPosition() != from) {
+                throw new Halt("FATAL shadow restore: tail replay of recording " + recordingId + " joined at "
+                        + image.joinPosition() + ", expected " + from);
+            }
+            final ClusterLogReader reader = new ClusterLogReader(adapter, TAIL_FRAGMENT_LIMIT, from);
+            idle.reset();
+            while (reader.position() < to) {
+                final int n;
+                try {
+                    n = reader.poll(image, to);
+                } catch (final ClusterLogReaderStoppedException stopped) {
+                    throw tailStopped(stopped);
+                }
+                if (n == 0) {
+                    if (reader.position() < to && (image.isEndOfStream() || image.isClosed())) {
+                        throw new Halt("FATAL shadow restore: tail replay ended at " + reader.position() + " before P_cm=" + to
+                                + " (recording " + recordingId + ")");
+                    }
+                    timedOut(deadlineNs);
+                }
+                idle.idle(n);
+            }
+            if (reader.position() != to || reader.midMessage()) {
+                throw new Halt("FATAL shadow restore: tail ended at " + reader.position() + (reader.midMessage() ? " mid-message"
+                        : "") + ", expected P_cm=" + to);
+            }
+        } finally {
+            watchdog.interrupt();
+            try {
+                archive.stopReplay(replaySessionId);
+            } catch (final RuntimeException ignore) {
+                // the replay already ended (an unknown session is OK to the archive)
+            }
+            CloseHelper.quietClose(subscription);
+            applier.setEventSink(liveSink);
+            counters.add(SnapshotModeCounters.C.TAIL_FRAMES_TOTAL, frames[0]);
+            counters.add(SnapshotModeCounters.C.TAIL_EVENTS_DISCARDED_TOTAL, sink.discarded());
+            counters.set(SnapshotModeCounters.C.TAIL_MS, TimeUnit.NANOSECONDS.toMillis(clock.nanoTime() - startNs));
+        }
+        System.out.println("[shadow restore] tail (" + from + "," + to + "] of recording " + recordingId + ": " + frames[0]
+                + " frame(s), " + sink.discarded() + " event(s) discarded (" + sink.bytes() + " B), term " + termAtStart
+                + " -> " + term[0]);
+        if (term[0] != stub.leadershipTermId()) {
+            throw new Halt("FATAL shadow restore: tail ended at term " + term[0] + ", stub says " + stub.leadershipTermId());
+        }
+        return term[0];
+    }
+
+    /** The listener a tail replays through: every entry to the applier, every term event checked first (6.4, G28). */
+    ClusterLogListener tailListener(final long[] term, final long[] frames) {
+        return new ClusterLogListener() {
             @Override
             public void onSessionMessage(final long logPosition, final long clusterSessionId, final long timestamp,
                                          final DirectBuffer buffer, final int offset, final int length) {
@@ -922,6 +1020,13 @@ final class ShadowRestore {
                     term[0] = leadershipTermId;
                     termSink.accept(leadershipTermId);
                 }
+                if (termUnitCheck == null) {
+                    throw new Halt("FATAL shadow restore: a tail term event (term " + leadershipTermId + ") with no"
+                            + " cluster time unit check wired");
+                }
+                // the configured and the bound unit first: another unit halts the member by name (cluster-time-unit),
+                // never as a failed apply of the tail
+                termUnitCheck.check(timeUnit, "shadow tail term " + leadershipTermId + " event");
                 if (!applier.failed()) {
                     applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit);
                 }
@@ -935,84 +1040,21 @@ final class ShadowRestore {
                 faults.onTailFrame(frames[0]);
             }
         };
+    }
 
-        applier.setEventSink(new CoreEventPublisher(sink, () -> false, CoreEventPublisher.LiveBalanceTap.NONE));
-        final long startNs = clock.nanoTime();
-        final long timeoutNs = TimeUnit.MILLISECONDS.toNanos(settings.tailReplayTimeoutMs());
-        final long deadlineNs = startNs + timeoutNs;
-        tailAt = from;
-        final Thread watchdog = startWatchdog(deadlineNs);
-        final long replaySessionId;
-        try {
-            replaySessionId = archive.startReplay(recordingId, from, to - from, ShadowAlias.REPLAY_CHANNEL,
-                    ShadowAlias.REPLAY_STREAM_ID);
-        } catch (final RuntimeException refused) {
-            watchdog.interrupt();
-            applier.setEventSink(liveSink);
-            throw new Halt("FATAL shadow restore: tail replay of recording " + recordingId + " [" + from + "," + to
-                    + "] refused by the archive: " + refused, refused);
+    /**
+     * What a stopped tail reader throws: a principal-less session and a {@code [CLUSTER-TIME]} halt as they are (each
+     * already named its own halt), anything else as a restore {@link Halt}.
+     */
+    static RuntimeException tailStopped(final ClusterLogReaderStoppedException stopped) {
+        final Throwable cause = stopped.stop().cause();
+        if (cause instanceof com.openexchange.cluster.auth.PrincipalLessSessionException principalLess) {
+            return principalLess;
         }
-        Subscription subscription = null;
-        try {
-            final int sessionId = (int)replaySessionId;
-            subscription = aeron.addSubscription(ChannelUri.addSessionId(ShadowAlias.REPLAY_CHANNEL, sessionId),
-                    ShadowAlias.REPLAY_STREAM_ID);
-            final IdleStrategy idle = new BackoffIdleStrategy(10, 20, 1_000, 1_000_000);
-            Image image;
-            while ((image = subscription.imageBySessionId(sessionId)) == null) {
-                timedOut(deadlineNs);
-                idle.idle();
-            }
-            if (image.joinPosition() != from) {
-                throw new Halt("FATAL shadow restore: tail replay of recording " + recordingId + " joined at "
-                        + image.joinPosition() + ", expected " + from);
-            }
-            final ClusterLogReader reader = new ClusterLogReader(adapter, TAIL_FRAGMENT_LIMIT, from);
-            idle.reset();
-            while (reader.position() < to) {
-                final int n;
-                try {
-                    n = reader.poll(image, to);
-                } catch (final ClusterLogReaderStoppedException stopped) {
-                    final Throwable cause = stopped.stop().cause();
-                    if (cause instanceof com.openexchange.cluster.auth.PrincipalLessSessionException principalLess) {
-                        throw principalLess;
-                    }
-                    throw new Halt("FATAL shadow restore: tail reader stopped: " + stopped.stop(), stopped);
-                }
-                if (n == 0) {
-                    if (reader.position() < to && (image.isEndOfStream() || image.isClosed())) {
-                        throw new Halt("FATAL shadow restore: tail replay ended at " + reader.position() + " before P_cm=" + to
-                                + " (recording " + recordingId + ")");
-                    }
-                    timedOut(deadlineNs);
-                }
-                idle.idle(n);
-            }
-            if (reader.position() != to || reader.midMessage()) {
-                throw new Halt("FATAL shadow restore: tail ended at " + reader.position() + (reader.midMessage() ? " mid-message"
-                        : "") + ", expected P_cm=" + to);
-            }
-        } finally {
-            watchdog.interrupt();
-            try {
-                archive.stopReplay(replaySessionId);
-            } catch (final RuntimeException ignore) {
-                // the replay already ended (an unknown session is OK to the archive)
-            }
-            CloseHelper.quietClose(subscription);
-            applier.setEventSink(liveSink);
-            counters.add(SnapshotModeCounters.C.TAIL_FRAMES_TOTAL, frames[0]);
-            counters.add(SnapshotModeCounters.C.TAIL_EVENTS_DISCARDED_TOTAL, sink.discarded());
-            counters.set(SnapshotModeCounters.C.TAIL_MS, TimeUnit.NANOSECONDS.toMillis(clock.nanoTime() - startNs));
+        if (cause instanceof ClusterTimeHalt halted) {
+            return halted;
         }
-        System.out.println("[shadow restore] tail (" + from + "," + to + "] of recording " + recordingId + ": " + frames[0]
-                + " frame(s), " + sink.discarded() + " event(s) discarded (" + sink.bytes() + " B), term " + termAtStart
-                + " -> " + term[0]);
-        if (term[0] != stub.leadershipTermId()) {
-            throw new Halt("FATAL shadow restore: tail ended at term " + term[0] + ", stub says " + stub.leadershipTermId());
-        }
-        return term[0];
+        return new Halt("FATAL shadow restore: tail reader stopped: " + stopped.stop(), stopped);
     }
 
     private void timedOut(final long deadlineNs) {

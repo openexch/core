@@ -264,7 +264,7 @@ final class ReplicaRig implements AutoCloseable {
         CoreRestoreRig.offer(tool.session, enc.buf, enc.deposit(99, 1, CoreRestoreRig.usd(), ShadowClusterRig.ONE), all);
         rig.await(() -> tool.in.lastDepositAckCorr == 99, 120_000, "the funding deposits must be applied");
         tool.corr = 100;
-        expiresAt = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1);
+        expiresAt = (System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1)) * 1_000L; // epoch us
         orders(users, 2 * users);
     }
 
@@ -274,10 +274,10 @@ final class ReplicaRig implements AutoCloseable {
     }
 
     /**
-     * {@code n} GATEWAY GTD limit orders over users {@code 1..users} expiring at {@code expiresAtMs} (a near expiry
+     * {@code n} GATEWAY GTD limit orders over users {@code 1..users} expiring at {@code expiresAtUs} (a near expiry
      * makes the deadline sweep fire: TimerEvent frames in the log), every one answered.
      */
-    void orders(final int users, final int n, final long expiresAtMs) {
+    void orders(final int users, final int n, final long expiresAtUs) {
         final List<Session> all = rig.sessions();
         final int target = gw.in.acks + gw.in.rejects + n;
         for (int i = 0; i < n; i++) {
@@ -286,7 +286,7 @@ final class ReplicaRig implements AutoCloseable {
             final int market = CoreRestoreRig.marketOf(user);
             CoreRestoreRig.offer(gw.session, enc.buf, enc.limit(nextOrder, user, nextOrder, market, buy,
                     CoreRestoreRig.priceOf(market, buy, (int)(nextOrder % 7)), ShadowClusterRig.ONE / 10,
-                    TimeInForce.GTD, expiresAtMs), all);
+                    TimeInForce.GTD, expiresAtUs), all);
             nextOrder++;
         }
         rig.await(() -> gw.in.acks + gw.in.rejects >= target, 120_000, "every GTD create must be answered");
@@ -421,7 +421,7 @@ final class ReplicaRig implements AutoCloseable {
                 .archiveSegmentLength(Math.max(rig.segmentLength, 4 * 1024 * 1024))
                 // the profile's archive durability settings (the surefire environment carries every profile's values)
                 .archiveDurability(com.openexchange.cluster.ArchiveDurability.fromEnv())
-                .clusterTime(com.openexchange.core.TestClusterTime.MS)
+                .clusterTime(com.openexchange.core.TestClusterTime.US)
                 .testHooks(faults, EnumSet.noneOf(ReplicaNegativeControl.class));
     }
 

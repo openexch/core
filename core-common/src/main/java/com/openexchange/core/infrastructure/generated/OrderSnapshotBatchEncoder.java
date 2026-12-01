@@ -852,27 +852,27 @@ public final class OrderSnapshotBatchEncoder
         }
 
 
-        public static int expiresAtMsId()
+        public static int expiresAtUsId()
         {
             return 14;
         }
 
-        public static int expiresAtMsSinceVersion()
+        public static int expiresAtUsSinceVersion()
         {
             return 0;
         }
 
-        public static int expiresAtMsEncodingOffset()
+        public static int expiresAtUsEncodingOffset()
         {
             return 72;
         }
 
-        public static int expiresAtMsEncodingLength()
+        public static int expiresAtUsEncodingLength()
         {
             return 8;
         }
 
-        public static String expiresAtMsMetaAttribute(final MetaAttribute metaAttribute)
+        public static String expiresAtUsMetaAttribute(final MetaAttribute metaAttribute)
         {
             if (MetaAttribute.PRESENCE == metaAttribute)
             {
@@ -882,22 +882,22 @@ public final class OrderSnapshotBatchEncoder
             return "";
         }
 
-        public static long expiresAtMsNullValue()
+        public static long expiresAtUsNullValue()
         {
             return -9223372036854775808L;
         }
 
-        public static long expiresAtMsMinValue()
+        public static long expiresAtUsMinValue()
         {
             return -9223372036854775807L;
         }
 
-        public static long expiresAtMsMaxValue()
+        public static long expiresAtUsMaxValue()
         {
             return 9223372036854775807L;
         }
 
-        public OrdersEncoder expiresAtMs(final long value)
+        public OrdersEncoder expiresAtUs(final long value)
         {
             buffer.putLong(offset + 72, value, BYTE_ORDER);
             return this;
@@ -1372,27 +1372,27 @@ public final class OrderSnapshotBatchEncoder
         }
 
 
-        public static int createdAtMsId()
+        public static int createdAtUsId()
         {
             return 24;
         }
 
-        public static int createdAtMsSinceVersion()
+        public static int createdAtUsSinceVersion()
         {
             return 0;
         }
 
-        public static int createdAtMsEncodingOffset()
+        public static int createdAtUsEncodingOffset()
         {
             return 144;
         }
 
-        public static int createdAtMsEncodingLength()
+        public static int createdAtUsEncodingLength()
         {
             return 8;
         }
 
-        public static String createdAtMsMetaAttribute(final MetaAttribute metaAttribute)
+        public static String createdAtUsMetaAttribute(final MetaAttribute metaAttribute)
         {
             if (MetaAttribute.PRESENCE == metaAttribute)
             {
@@ -1402,49 +1402,49 @@ public final class OrderSnapshotBatchEncoder
             return "";
         }
 
-        public static long createdAtMsNullValue()
+        public static long createdAtUsNullValue()
         {
             return -9223372036854775808L;
         }
 
-        public static long createdAtMsMinValue()
+        public static long createdAtUsMinValue()
         {
             return -9223372036854775807L;
         }
 
-        public static long createdAtMsMaxValue()
+        public static long createdAtUsMaxValue()
         {
             return 9223372036854775807L;
         }
 
-        public OrdersEncoder createdAtMs(final long value)
+        public OrdersEncoder createdAtUs(final long value)
         {
             buffer.putLong(offset + 144, value, BYTE_ORDER);
             return this;
         }
 
 
-        public static int updatedAtMsId()
+        public static int updatedAtUsId()
         {
             return 25;
         }
 
-        public static int updatedAtMsSinceVersion()
+        public static int updatedAtUsSinceVersion()
         {
             return 0;
         }
 
-        public static int updatedAtMsEncodingOffset()
+        public static int updatedAtUsEncodingOffset()
         {
             return 152;
         }
 
-        public static int updatedAtMsEncodingLength()
+        public static int updatedAtUsEncodingLength()
         {
             return 8;
         }
 
-        public static String updatedAtMsMetaAttribute(final MetaAttribute metaAttribute)
+        public static String updatedAtUsMetaAttribute(final MetaAttribute metaAttribute)
         {
             if (MetaAttribute.PRESENCE == metaAttribute)
             {
@@ -1454,22 +1454,22 @@ public final class OrderSnapshotBatchEncoder
             return "";
         }
 
-        public static long updatedAtMsNullValue()
+        public static long updatedAtUsNullValue()
         {
             return -9223372036854775808L;
         }
 
-        public static long updatedAtMsMinValue()
+        public static long updatedAtUsMinValue()
         {
             return -9223372036854775807L;
         }
 
-        public static long updatedAtMsMaxValue()
+        public static long updatedAtUsMaxValue()
         {
             return 9223372036854775807L;
         }
 
-        public OrdersEncoder updatedAtMs(final long value)
+        public OrdersEncoder updatedAtUs(final long value)
         {
             buffer.putLong(offset + 152, value, BYTE_ORDER);
             return this;

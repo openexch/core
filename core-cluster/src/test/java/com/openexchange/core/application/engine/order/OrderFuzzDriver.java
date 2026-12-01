@@ -105,7 +105,7 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         final long holdAmount = side == OrderEngine.SIDE_BUY ? FixedPoint.multiply(price, qty) : qty;
         final CreateOrderCommand c = r.limit(u, MARKET, side, price, qty);
         c.timeInForce = tif;
-        c.expiresAtMs = exp;
+        c.expiresAtUs = exp;
         opText = "CREATE u=" + u + " " + (side == 0 ? "BUY" : "SELL") + " px=" + price + " qty=" + qty + " tif=" + tif
                 + (exp > 0 ? " exp=" + exp : "");
         final CoreRejectReason expectedReject = r.orders.requests().countFor(u) >= RequestTable.DEFAULT_PER_USER_CAP
@@ -126,7 +126,7 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         o.holdAsset = holdAsset;
         o.holdAmount = holdAmount;
         o.residual = holdAmount;
-        o.expiresAtMs = exp;
+        o.expiresAtUs = exp;
         o.pendingKind = CoreOrder.PK_CREATE;
         o.dispatchPending = true;
         o.pendingDispatchSeq = ++dispatchSeq;
@@ -500,8 +500,8 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         opText = "ADVANCE " + ms + " + SWEEP at " + r.now;
         r.sweep();
         justSwept = true;
-        final List<MOrder> due = select(o -> o.expiresAtMs > 0 && o.expiresAtMs <= r.now && !o.expiryRequested);
-        due.sort((a, b) -> a.expiresAtMs != b.expiresAtMs ? Long.compare(a.expiresAtMs, b.expiresAtMs) : Long.compare(a.id, b.id));
+        final List<MOrder> due = select(o -> o.expiresAtUs > 0 && o.expiresAtUs <= r.now && !o.expiryRequested);
+        due.sort((a, b) -> a.expiresAtUs != b.expiresAtUs ? Long.compare(a.expiresAtUs, b.expiresAtUs) : Long.compare(a.id, b.id));
         for (final MOrder o : due) {
             o.expiryRequested = true;
             o.cancelPending = true;

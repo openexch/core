@@ -143,12 +143,13 @@ final class ProjectorProcesses implements AutoCloseable {
     }
 
     /**
-     * The migrations every throwaway database gets: the tables (V001) and the requestId columns the projector writes
-     * (V004). V004 adds two columns, a check and an index to money_journal and reads nothing V002 or V003 create, so a
-     * test applies V002 and V003 after it (a deployment applies V001 to V004 in order).
+     * The migrations every throwaway database gets, in deploy order: the tables (V001), the movements view (V002),
+     * retention (V003), the requestId columns (V004) and the microsecond cluster time (V005, which renames what V001 to
+     * V003 created and refuses a history that holds a time, so it runs on the empty database).
      */
     static final List<String> PROJECTOR_MIGRATIONS = List.of("V001__money_journal.sql",
-            "V004__money_journal_request_id.sql");
+            "V002__balance_movements_view.sql", "V003__money_history_retention.sql",
+            "V004__money_journal_request_id.sql", "V005__cluster_time_us.sql");
 
     /** A further database {@code name} on the running throwaway cluster, with {@link #PROJECTOR_MIGRATIONS} applied. */
     void createDatabase(final String name) throws Exception {

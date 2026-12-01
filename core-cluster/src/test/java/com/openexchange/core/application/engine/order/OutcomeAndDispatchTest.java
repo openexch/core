@@ -71,7 +71,7 @@ public class OutcomeAndDispatchTest {
         r.deposit(1, USD, 1_000 * ONE);
         final CreateOrderCommand c = r.limit(1, 1, BUY, 100 * ONE, 2 * ONE);
         c.timeInForce = OrderEngine.TIF_GTD;
-        c.expiresAtMs = r.now + ttlMs;
+        c.expiresAtUs = r.now + ttlMs;
         r.create(c);
         ack(r, 1, LEG_A);
         assertEquals("precondition: the CREATE outcome learned the leg (3.3)", LEG_A, live(r, 1).currentLegId);
@@ -312,7 +312,7 @@ public class OutcomeAndDispatchTest {
         r.deposit(1, USD, 1_000 * ONE);
         final CreateOrderCommand c = r.limit(1, 1, BUY, 100 * ONE, 2 * ONE);
         c.timeInForce = OrderEngine.TIF_GTD;
-        c.expiresAtMs = r.now + 1_000;
+        c.expiresAtUs = r.now + 1_000;
         r.create(c);
         r.advance(1_000);
         r.sweep();

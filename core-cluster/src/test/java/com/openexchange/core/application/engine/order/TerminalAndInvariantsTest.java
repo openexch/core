@@ -153,7 +153,7 @@ public class TerminalAndInvariantsTest {
         r.deposit(1, USD, 1_000 * ONE);
         final CreateOrderCommand gtd = r.limit(1, MKT, 0, 100 * ONE, 10 * ONE);
         gtd.timeInForce = OrderEngine.TIF_GTD;
-        gtd.expiresAtMs = r.now + 5_000;
+        gtd.expiresAtUs = r.now + 5_000;
         r.create(gtd);
         f.ack(1, 1, LEG1);
         r.advance(5_000);

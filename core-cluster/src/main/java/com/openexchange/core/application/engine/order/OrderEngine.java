@@ -275,7 +275,7 @@ public final class OrderEngine {
             return;
         }
         if (c.quantity <= 0 || c.price < 0 || c.budget < 0 || c.stopPrice < 0 || c.trailingDelta < 0 || c.displayQty < 0
-                || c.expiresAtMs < 0 || (c.side != SIDE_BUY && c.side != SIDE_SELL) || c.orderType < 0 || c.orderType > 6
+                || c.expiresAtUs < 0 || (c.side != SIDE_BUY && c.side != SIDE_SELL) || c.orderType < 0 || c.orderType > 6
                 || c.timeInForce < 0 || c.timeInForce > 3 || c.userId <= 0) {
             reject(sink, c, CoreRejectReason.INVALID, c.quantity <= 0 ? c.quantity : c.side, now, false);
             return;
@@ -302,16 +302,15 @@ public final class OrderEngine {
             reject(sink, c, CoreRejectReason.UNSUPPORTED_FLAGS, c.flags, now, false);
             return;
         }
-        // a client's GTD instant is epoch ms; it is compared and indexed in cluster units (saturating: an instant too
-        // far for the clock is "never")
-        final long expiresAt = time().fromEpochMillis(c.expiresAtMs);
+        // a client's GTD instant is epoch microseconds of cluster time, the unit it is compared and indexed in: it is
+        // stored, indexed, published and named in an EXPIRED reject exactly as the client sent it, never converted
         if (c.timeInForce == TIF_GTD) {
-            if (expiresAt <= now) {
-                reject(sink, c, CoreRejectReason.EXPIRED, c.expiresAtMs, now, false);
+            if (c.expiresAtUs <= now) {
+                reject(sink, c, CoreRejectReason.EXPIRED, c.expiresAtUs, now, false);
                 return;
             }
-        } else if (c.expiresAtMs != 0) {
-            reject(sink, c, CoreRejectReason.INVALID, c.expiresAtMs, now, false);
+        } else if (c.expiresAtUs != 0) {
+            reject(sink, c, CoreRejectReason.INVALID, c.expiresAtUs, now, false);
             return;
         }
         if (c.requestIdHigh == 0 && c.requestIdLow == 0) {
@@ -499,14 +498,14 @@ public final class OrderEngine {
         o.stopPrice = c.stopPrice;
         o.trailingDelta = c.trailingDelta;
         o.displayQty = c.displayQty;
-        o.expiresAtMs = c.timeInForce == TIF_GTD ? time().fromEpochMillis(c.expiresAtMs) : 0L;
+        o.expiresAtUs = c.timeInForce == TIF_GTD ? c.expiresAtUs : 0L;
         final boolean armed = isTriggered(c.orderType);
         o.status = (byte) (armed ? OrderStatus.PENDING_TRIGGER.code() : OrderStatus.PENDING_NEW.code());
         o.remainingQty = c.quantity;
         o.holdAssetId = holdAsset;
         o.holdAmount = holdAmount;
-        o.createdAtMs = now;
-        o.updatedAtMs = now;
+        o.createdAtUs = now;
+        o.updatedAtUs = now;
         o.attempt = 0;
         if (c.orderType == TYPE_TRAILING_STOP) {
             final long quote = c.side == SIDE_SELL ? m.bestBid : m.bestAsk;
@@ -533,8 +532,8 @@ public final class OrderEngine {
         if (armed) {
             triggers.add(o);
         }
-        if (o.expiresAtMs > 0) {
-            ledger.deadlines().add(o.expiresAtMs, orderId, DeadlineIndex.KIND_GTD);
+        if (o.expiresAtUs > 0) {
+            ledger.deadlines().add(o.expiresAtUs, orderId, DeadlineIndex.KIND_GTD);
         }
         remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_CREATE, orderId, 0);
         acceptedCount++;
@@ -697,7 +696,7 @@ public final class OrderEngine {
     private void mintCancel(final CoreOrder o, final long now) {
         o.attempt++;
         o.pendingKind = (byte) CoreOrder.PK_CANCEL;
-        o.updatedAtMs = now;
+        o.updatedAtUs = now;
         dispatch(ledger.eventSink(), o, DispatchKind.CANCEL, o.currentLegId, 0L, 0L, 0L);
         emitEvent(o, EventKind.DISPATCHED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
@@ -772,7 +771,7 @@ public final class OrderEngine {
                 liquidity);
         ledger.orderJournal().onOrderEvent(eventSeq, ledger.recordedGenesisId(), position, o, kind, reason, lastPrice, lastQty,
                 tradeId, holdRemaining, now, meReason, liquidity,
-                c.meEpoch(), c.meJournalSeq(), c.meLogPosition(), c.meTimestampMs());
+                c.meEpoch(), c.meJournalSeq(), c.meLogPosition(), c.meTimestampUs());
         ledger.eventSink().onOrderEvent(eventSeq, position, o, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, now,
                 meReason, liquidity);
     }
@@ -836,18 +835,18 @@ public final class OrderEngine {
         if (o.status == ST_PENDING_TRIGGER) {
             triggers.remove(o); // an armed order ends without ever reaching the ME
         }
-        if (o.expiresAtMs > 0 && !o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
-            ledger.deadlines().remove(o.expiresAtMs, o.orderId, DeadlineIndex.KIND_GTD);
+        if (o.expiresAtUs > 0 && !o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
+            ledger.deadlines().remove(o.expiresAtUs, o.orderId, DeadlineIndex.KIND_GTD);
         }
-        if (o.replaceDeadlineMs > 0) {
-            ledger.deadlines().remove(o.replaceDeadlineMs, o.orderId, DeadlineIndex.KIND_REPLACE);
-            o.replaceDeadlineMs = 0L;
+        if (o.replaceDeadlineUs > 0) {
+            ledger.deadlines().remove(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
+            o.replaceDeadlineUs = 0L;
         }
         clearPending(o);
         o.unset(CoreOrder.F_REPLACE_PENDING);
         o.status = (byte) statusCode;
         o.rejectReason = (byte) reason.code();
-        o.updatedAtMs = now;
+        o.updatedAtUs = now;
         ledger.releaseOrderHold(o.userId, o.orderId, -1L);
         emitEvent(o, kind, reason, lastPrice, lastQty, tradeId, now, takeMeReason());
         if (statusCode == ST_CANCELLED || statusCode == ST_EXPIRED) {
@@ -904,9 +903,9 @@ public final class OrderEngine {
     }
 
     private void closeReplaceWindow(final CoreOrder o, final long now) {
-        if (o.replaceDeadlineMs > 0) {
-            ledger.deadlines().remove(o.replaceDeadlineMs, o.orderId, DeadlineIndex.KIND_REPLACE);
-            o.replaceDeadlineMs = 0L;
+        if (o.replaceDeadlineUs > 0) {
+            ledger.deadlines().remove(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
+            o.replaceDeadlineUs = 0L;
         }
         o.pendingPrice = 0L;
         o.pendingQuantity = 0L;
@@ -917,7 +916,7 @@ public final class OrderEngine {
         o.pendingExpectedOldRemaining = 0L;
         o.unset(CoreOrder.F_REPLACE_PENDING);
         o.status = (byte) (o.filledQty > 0 ? ST_PARTIALLY_FILLED : ST_NEW);
-        o.updatedAtMs = now;
+        o.updatedAtUs = now;
     }
 
     private void reject(final CoreEventSink sink, final CreateOrderCommand c, final CoreRejectReason reason, final long detail,
@@ -937,7 +936,7 @@ public final class OrderEngine {
         final ClusterTime t = time();
         final long expiresAt = t.plus(now, t.millis(ledger.limits().requestTtlMs()));
         final RequestTable.Entry e = requests.put(userId, high, low, fingerprint, expiresAt, kind, orderId, reason);
-        ledger.deadlines().add(e.expiresAtMs, e.requestSeq, DeadlineIndex.KIND_REQUEST_TTL);
+        ledger.deadlines().add(e.expiresAtUs, e.requestSeq, DeadlineIndex.KIND_REQUEST_TTL);
     }
 
     private static CoreRejectReason reasonOf(final int code) {
@@ -1021,7 +1020,7 @@ public final class OrderEngine {
         }
         final boolean armed = o.status == ST_PENDING_TRIGGER;
         o.set(CoreOrder.F_CANCEL_PENDING);
-        o.updatedAtMs = now;
+        o.updatedAtUs = now;
         final boolean mint = !armed && !o.has(CoreOrder.F_DISPATCH_PENDING) && o.currentLegId != 0;
         if (hasRequest) {
             remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_CANCEL, orderId, 0);
@@ -1164,10 +1163,10 @@ public final class OrderEngine {
             }
             if (o.trailingArmPrice == 0) {
                 o.trailingArmPrice = quote; // first valid quote arms it; no trigger on the arming tick
-                o.updatedAtMs = now;
+                o.updatedAtUs = now;
             } else if (o.side == SIDE_SELL ? quote > o.trailingArmPrice : quote < o.trailingArmPrice) {
                 o.trailingArmPrice = quote; // a new extreme: the advance consumes the tick
-                o.updatedAtMs = now;
+                o.updatedAtUs = now;
             } else if ((o.side == SIDE_SELL ? o.trailingArmPrice - quote : quote - o.trailingArmPrice) >= o.trailingDelta) {
                 fired.addLong(o.orderId);
             }
@@ -1194,7 +1193,7 @@ public final class OrderEngine {
         o.status = (byte) ST_PENDING_NEW;
         o.attempt++;
         o.pendingKind = (byte) CoreOrder.PK_CREATE;
-        o.updatedAtMs = now;
+        o.updatedAtUs = now;
         final boolean marketChild = meOrderType(o) == TYPE_MARKET;
         o.budget = marketChild && o.side == SIDE_BUY ? holdRemaining(o) : 0L; // K11 #1: the BUY child spends the hold
         triggeredCount++;
@@ -1215,16 +1214,16 @@ public final class OrderEngine {
     // ---------------------------------------------------------------- the sweep
 
     /** A deadline popped by the single sweep (one-shot): GTD expiry of an order, or a requestId TTL. */
-    public void onDeadline(final long deadlineMs, final long id, final int kind, final long now) {
-        deadlineBody(deadlineMs, id, kind, now);
+    public void onDeadline(final long deadlineUs, final long id, final int kind, final long now) {
+        deadlineBody(deadlineUs, id, kind, now);
         endApply();
     }
 
-    private void deadlineBody(final long deadlineMs, final long id, final int kind, final long now) {
+    private void deadlineBody(final long deadlineUs, final long id, final int kind, final long now) {
         switch (kind) {
             case DeadlineIndex.KIND_GTD: {
                 final CoreOrder o = orders.get(id);
-                if (o == null || o.isTerminal() || o.expiresAtMs != deadlineMs || o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
+                if (o == null || o.isTerminal() || o.expiresAtUs != deadlineUs || o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
                     return;
                 }
                 if (o.status == ST_PENDING_TRIGGER && !o.has(CoreOrder.F_QUARANTINED)) {
@@ -1234,7 +1233,7 @@ public final class OrderEngine {
                 }
                 o.set(CoreOrder.F_EXPIRY_REQUESTED);
                 o.set(CoreOrder.F_CANCEL_PENDING);
-                o.updatedAtMs = now;
+                o.updatedAtUs = now;
                 if (!o.has(CoreOrder.F_DISPATCH_PENDING) && o.currentLegId != 0 && !o.has(CoreOrder.F_QUARANTINED)) {
                     mintCancel(o, now);
                 }
@@ -1243,12 +1242,12 @@ public final class OrderEngine {
             }
             case DeadlineIndex.KIND_REPLACE: {
                 final CoreOrder o = orders.get(id);
-                if (o != null && o.has(CoreOrder.F_REPLACE_PENDING) && o.replaceDeadlineMs == deadlineMs) {
+                if (o != null && o.has(CoreOrder.F_REPLACE_PENDING) && o.replaceDeadlineUs == deadlineUs) {
                     // observability only (B5, D6): the durable outcome resolves the window. Re-armed while the window
                     // stays open, so a stuck replace keeps ticking (one entry per open window, derivable from the record).
                     replaceSlowCount++;
-                    o.replaceDeadlineMs = time().plus(deadlineMs, replaceWindow);
-                    ledger.deadlines().add(o.replaceDeadlineMs, o.orderId, DeadlineIndex.KIND_REPLACE);
+                    o.replaceDeadlineUs = time().plus(deadlineUs, replaceWindow);
+                    ledger.deadlines().add(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
                 }
                 break;
             }
@@ -1349,7 +1348,7 @@ public final class OrderEngine {
             o.currentLegId = legId;
             clearPending(o);
             o.status = (byte) ST_NEW;
-            o.updatedAtMs = now;
+            o.updatedAtUs = now;
             implicitAckCount++;
             implicitAck = true;
             emitEvent(o, EventKind.ACK_NEW, CoreRejectReason.NONE, 0L, 0L, 0L, now);
@@ -1399,7 +1398,7 @@ public final class OrderEngine {
         addCumQuote(o, FixedPoint.multiply(price, fillQty), tradeId);
         o.lastPrice = price;
         o.lastQty = fillQty;
-        o.updatedAtMs = now;
+        o.updatedAtUs = now;
         final UserRisk u = userOrCreate(o.userId);
         final long pos = u.position[o.marketId];
         final long projected = o.side == SIDE_BUY ? pos + fillQty : pos - fillQty;
@@ -1453,7 +1452,7 @@ public final class OrderEngine {
         o.currentLegId = 0L;
         o.attempt++;
         o.pendingKind = (byte) CoreOrder.PK_CREATE;
-        o.updatedAtMs = now;
+        o.updatedAtUs = now;
         sliceCount++;
         dispatch(ledger.eventSink(), o, DispatchKind.CREATE, 0L, o.price, next, 0L);
         emitEvent(o, EventKind.SLICE_SUBMITTED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
@@ -1848,7 +1847,7 @@ public final class OrderEngine {
         }
         o.set(CoreOrder.F_QUARANTINED);
         o.rejectReason = (byte) CoreRejectReason.ME_CONFLICT.code();
-        o.updatedAtMs = now;
+        o.updatedAtUs = now;
         conflictCount++;
         emitEvent(o, EventKind.QUARANTINED, CoreRejectReason.ME_CONFLICT, 0L, 0L, 0L, now);
     }
@@ -1912,7 +1911,7 @@ public final class OrderEngine {
                 if (o.status == ST_PENDING_NEW) {
                     o.status = (byte) ST_NEW;
                 }
-                o.updatedAtMs = now;
+                o.updatedAtUs = now;
                 emitEvent(o, EventKind.ACK_NEW, CoreRejectReason.NONE, 0L, 0L, 0L, now);
                 afterAck(o, now);
                 break;
@@ -2639,9 +2638,9 @@ public final class OrderEngine {
         o.status = (byte) ST_PENDING_REPLACE;
         o.attempt++;
         o.pendingKind = (byte) CoreOrder.PK_AMEND;
-        o.updatedAtMs = now;
-        o.replaceDeadlineMs = time().plus(now, replaceWindow);
-        ledger.deadlines().add(o.replaceDeadlineMs, o.orderId, DeadlineIndex.KIND_REPLACE);
+        o.updatedAtUs = now;
+        o.replaceDeadlineUs = time().plus(now, replaceWindow);
+        ledger.deadlines().add(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
         dispatch(sink, o, DispatchKind.AMEND, o.currentLegId, newPrice, legQty, 0L);
         remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_AMEND, o.orderId, 0);
         sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, o.orderId, c.userId, o.marketId,
@@ -2678,7 +2677,7 @@ public final class OrderEngine {
         }
         quarantinedLive++;
         o.set(CoreOrder.F_QUARANTINED);
-        o.updatedAtMs = now;
+        o.updatedAtUs = now;
         if (o.status == ST_PENDING_TRIGGER) {
             triggers.remove(o); // a quarantined armed order never fires
         }
@@ -2873,11 +2872,11 @@ public final class OrderEngine {
     /** Restore one record (section 2) and rebuild its indexes and GTD deadline. */
     public void restoreOrder(final CoreOrder o) {
         orders.add(o);
-        if (o.expiresAtMs > 0 && !o.isTerminal() && !o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
-            ledger.deadlines().add(o.expiresAtMs, o.orderId, DeadlineIndex.KIND_GTD);
+        if (o.expiresAtUs > 0 && !o.isTerminal() && !o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
+            ledger.deadlines().add(o.expiresAtUs, o.orderId, DeadlineIndex.KIND_GTD);
         }
-        if (o.replaceDeadlineMs > 0 && o.has(CoreOrder.F_REPLACE_PENDING)) {
-            ledger.deadlines().add(o.replaceDeadlineMs, o.orderId, DeadlineIndex.KIND_REPLACE);
+        if (o.replaceDeadlineUs > 0 && o.has(CoreOrder.F_REPLACE_PENDING)) {
+            ledger.deadlines().add(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
         }
         if (o.status == ST_PENDING_TRIGGER && !o.has(CoreOrder.F_QUARANTINED)) {
             triggers.add(o); // derived from the record
@@ -2887,7 +2886,7 @@ public final class OrderEngine {
     /** Restore one request row (section 6) and its TTL deadline. */
     public void restoreRequest(final RequestTable.Entry e) {
         requests.restore(e);
-        ledger.deadlines().add(e.expiresAtMs, e.requestSeq, DeadlineIndex.KIND_REQUEST_TTL);
+        ledger.deadlines().add(e.expiresAtUs, e.requestSeq, DeadlineIndex.KIND_REQUEST_TTL);
     }
 
     // ---------------------------------------------------------------- reads

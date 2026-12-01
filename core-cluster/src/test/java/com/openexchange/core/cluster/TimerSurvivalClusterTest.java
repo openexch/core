@@ -46,9 +46,9 @@ import static org.junit.Assert.fail;
  * fires, and require the 4 s timer to fire exactly once on BOTH survivors (the new leader fires it
  * and appends the TimerEvent to the log; the follower sees it by replay).</p>
  *
- * <p>Also asserted: {@code cluster.timeUnit()} is milliseconds under the engine's ClusterConfig and
- * the {@code timestamp} handed to the service callbacks is epoch milliseconds, so a deadline such as
- * a GTD {@code expiresAt} can be compared to it directly.</p>
+ * <p>Also asserted: {@code cluster.timeUnit()} is microseconds under the engine's ClusterConfig and
+ * the {@code timestamp} handed to the service callbacks is epoch microseconds, so a deadline such as
+ * a GTD {@code expiresAtUs} can be compared to it directly.</p>
  */
 public class TimerSurvivalClusterTest {
 
@@ -181,13 +181,13 @@ public class TimerSurvivalClusterTest {
             final long[] control = awaitFired(oldLeader.service, CONTROL_TIMER, sentMs + 10_000, client);
             final long nowMs = System.currentTimeMillis();
             assertEquals("cluster.timeUnit() inside a callback, under the engine's ClusterConfig",
-                    TimeUnit.MILLISECONDS, oldLeader.service.timeUnit);
+                    TimeUnit.MICROSECONDS, oldLeader.service.timeUnit);
             System.out.println("[TEST] cluster.timeUnit() in onStart = " + oldLeader.service.timeUnitAtStart
                     + ", in onSessionMessage = " + oldLeader.service.timeUnit);
-            assertTrue("timer timestamp " + control[1] + " should be epoch millis (now " + nowMs + ")",
-                    Math.abs(control[1] - nowMs) < 10_000);
-            assertTrue("control fired " + (control[1] - sentMs) + " ms after send, expected >= " + CONTROL_DELAY_MS,
-                    control[1] - sentMs >= CONTROL_DELAY_MS - 5);
+            assertTrue("timer timestamp " + control[1] + " should be epoch micros (now " + nowMs + " ms)",
+                    Math.abs(control[1] / 1_000L - nowMs) < 10_000);
+            assertTrue("control fired " + (control[1] / 1_000L - sentMs) + " ms after send, expected >= "
+                    + CONTROL_DELAY_MS, control[1] / 1_000L - sentMs >= CONTROL_DELAY_MS - 5);
             assertEquals("control fired with the leader role", Cluster.Role.LEADER.code(), control[2]);
             final long survivorDeadline = deadlineOf(oldLeader.service, SURVIVOR_TIMER);
 
@@ -219,9 +219,9 @@ public class TimerSurvivalClusterTest {
             }
             assertEquals("the dead leader never fired it", 0, countFired(oldLeader.service, SURVIVOR_TIMER));
             System.out.println("[TEST] timer " + SURVIVOR_TIMER + " scheduled on member " + oldLeader.id
-                    + " fired on member " + newLeader.id + " at +" + (survivor[1] - sentMs)
-                    + " ms (deadline +" + (survivorDeadline - sentMs) + " ms); seen once by every survivor; "
-                    + "timeUnit=" + oldLeader.service.timeUnit + ", timestamps are epoch ms");
+                    + " fired on member " + newLeader.id + " at +" + (survivor[1] / 1_000L - sentMs)
+                    + " ms (deadline +" + (survivorDeadline / 1_000L - sentMs) + " ms); seen once by every survivor; "
+                    + "timeUnit=" + oldLeader.service.timeUnit + ", timestamps are epoch us");
         } finally {
             CloseHelper.quietClose(client);
             for (final Member m : members) {

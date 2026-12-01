@@ -99,14 +99,14 @@ public final class OrderEventRing implements OrderEventRecords {
     /** Append the event the engine is emitting, with exactly the bytes the broadcast frame carries. */
     public void append(final long eventSeq, final long logPosition, final CoreOrderView o, final EventKind kind,
                        final CoreRejectReason reason, final long lastPrice, final long lastQty, final long tradeId,
-                       final long holdRemaining, final long updatedAtMs, final int meReason, final int liquidity) {
+                       final long holdRemaining, final long updatedAtUs, final int meReason, final int liquidity) {
         if (!admit(eventSeq)) {
             return;
         }
         final int slot = slotOf(eventSeq);
         encoder.wrap(chunkFor(slot), offsetIn(slot));
         OrderEventRecordCodec.encode(encoder, eventSeq, logPosition, o, kind, reason, lastPrice, lastQty, tradeId, holdRemaining,
-                updatedAtMs, meReason, liquidity);
+                updatedAtUs, meReason, liquidity);
     }
 
     /** Restore one record (ascending, dense). */

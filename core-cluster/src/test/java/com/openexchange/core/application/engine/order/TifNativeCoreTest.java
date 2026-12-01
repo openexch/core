@@ -37,7 +37,7 @@ public class TifNativeCoreTest {
             default: break;
         }
         if (tif == OrderEngine.TIF_GTD) {
-            c.expiresAtMs = r.now + 60_000;
+            c.expiresAtUs = r.now + 60_000;
         }
         return c;
     }

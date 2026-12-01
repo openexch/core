@@ -102,7 +102,7 @@ public class SyntheticRiskAndTriggerGapTest {
         final CreateOrderCommand c = t.stopLoss(2, SELL, 99 * ONE, qty);
         if (gtd) {
             c.timeInForce = OrderEngine.TIF_GTD;
-            c.expiresAtMs = t.r.now + 5_000L;
+            c.expiresAtUs = t.r.now + 5_000L;
         }
         assertEquals("fixture: the SELL stop is order 1", 1L, t.admit(c));
         return t;
@@ -296,7 +296,7 @@ public class SyntheticRiskAndTriggerGapTest {
         final TriggerRig t = TriggerRig.quoted(PX, 101 * ONE);
         final CreateOrderCommand c = t.trailing(2, SELL, 2 * ONE, ONE, 0L);
         c.timeInForce = OrderEngine.TIF_GTD;
-        c.expiresAtMs = t.r.now + 5_000L;
+        c.expiresAtUs = t.r.now + 5_000L;
         final long id = t.admit(c);
         assertEquals("precondition: in the trailing book", 1, t.r.orders.armedTrailingCount(MKT));
 
@@ -322,7 +322,7 @@ public class SyntheticRiskAndTriggerGapTest {
         final TriggerRig t = TriggerRig.quoted(PX, 101 * ONE);
         final CreateOrderCommand c = t.trailing(1, BUY, 2 * ONE, ONE, 0L);
         c.timeInForce = OrderEngine.TIF_GTD;
-        c.expiresAtMs = t.r.now + 5_000L;
+        c.expiresAtUs = t.r.now + 5_000L;
         final long id = t.admit(c);
         assertTrue("precondition: an estimate hold", t.holdRemaining(1, id) > 0);
         t.r.advance(5_000L);

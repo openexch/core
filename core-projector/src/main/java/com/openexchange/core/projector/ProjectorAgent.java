@@ -414,7 +414,7 @@ public final class ProjectorAgent implements Runnable {
                 kind = "deposit";
                 r = MoneyJournalRecord.deposit(depositDecoder.journalSeq(), depositDecoder.userId(),
                         depositDecoder.assetId(), depositDecoder.amount(), depositDecoder.balanceAfter(),
-                        depositDecoder.clusterTimeMs(), depositDecoder.logPosition(), depositDecoder.requestIdHigh(),
+                        depositDecoder.clusterTimeUs(), depositDecoder.logPosition(), depositDecoder.requestIdHigh(),
                         depositDecoder.requestIdLow());
             }
             case JournalWithdrawDecoder.TEMPLATE_ID -> {
@@ -422,7 +422,7 @@ public final class ProjectorAgent implements Runnable {
                 kind = "withdraw";
                 r = MoneyJournalRecord.withdraw(withdrawDecoder.journalSeq(), withdrawDecoder.userId(),
                         withdrawDecoder.assetId(), withdrawDecoder.amount(), withdrawDecoder.balanceAfter(),
-                        withdrawDecoder.clusterTimeMs(), withdrawDecoder.logPosition(), withdrawDecoder.requestIdHigh(),
+                        withdrawDecoder.clusterTimeUs(), withdrawDecoder.logPosition(), withdrawDecoder.requestIdHigh(),
                         withdrawDecoder.requestIdLow());
             }
             default -> {
@@ -434,7 +434,7 @@ public final class ProjectorAgent implements Runnable {
                         settleDecoder.takerIsBuy() == BoolFlag.TRUE,
                         settleDecoder.buyerBaseAfter(), settleDecoder.buyerQuoteAfter(),
                         settleDecoder.sellerBaseAfter(), settleDecoder.sellerQuoteAfter(),
-                        settleDecoder.clusterTimeMs(), settleDecoder.logPosition());
+                        settleDecoder.clusterTimeUs(), settleDecoder.logPosition());
             }
         }
         switch (filter.onRecord(r.journalSeq())) {

@@ -8,12 +8,14 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The two cluster time units the unit-time rows run on: milliseconds as written, and microseconds with every scenario
- * clock value times 1000 (durations and client epoch-ms instants as written). A row passes on both or names its unit.
+ * The two cluster time units the unit-time rows run on: milliseconds with every scenario time as written, and
+ * microseconds (the production unit) with every scenario time times 1000: clock values and a client's GTD instant,
+ * which a client sends in cluster units. Durations ({@code LIMITS ttlMs=}) stay as written. A row passes on both or
+ * names its unit.
  */
 enum UnitRows {
-    MILLISECONDS(TestClusterTime.MS, 1L),
-    MICROSECONDS(ClusterTime.of(TimeUnit.MICROSECONDS), 1_000L);
+    MILLISECONDS(ClusterTime.of(TimeUnit.MILLISECONDS), 1L),
+    MICROSECONDS(TestClusterTime.US, 1_000L);
 
     final ClusterTime time;
     /** Cluster units per scenario millisecond. */

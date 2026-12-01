@@ -78,7 +78,7 @@ public class CoreLogApplierEntryContractTest {
                 () -> applier.onSessionClose(77, 64, 1, CloseReason.CLIENT_ACTION),
                 () -> applier.onSessionMessage(77, 64, 1, frame, 0, 64),
                 () -> applier.onTimerEvent(CoreLogApplier.SWEEP_TIMER_BASE, 64, 1),
-                () -> applier.onNewLeadershipTermEvent(1, 64, 1, java.util.concurrent.TimeUnit.MILLISECONDS),
+                () -> applier.onNewLeadershipTermEvent(1, 64, 1, java.util.concurrent.TimeUnit.MICROSECONDS),
                 () -> applier.restore(frame, 64),
                 applier::genesis,
                 () -> applier.serialize(new ExpandableArrayBuffer())}) {
@@ -162,7 +162,7 @@ public class CoreLogApplierEntryContractTest {
     @Test
     public void aRefusalAfterTheCrcLatchesTheInstance() {
         // A CRC-valid image that lies about the ledger (locked != sum of holds), as SnapshotEnvelopeAdoptionTest builds it.
-        final com.openexchange.core.application.engine.CoreEngine source = new com.openexchange.core.application.engine.CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final com.openexchange.core.application.engine.CoreEngine source = new com.openexchange.core.application.engine.CoreEngine(com.openexchange.core.TestClusterTime.US);
         source.setEventSink(new SnapshotEnvelopeAdoptionTest.NoopSink());
         com.openexchange.core.determinism.V3Genesis.adopt(source, 9);
         final com.openexchange.core.domain.commands.DepositCommand d = new com.openexchange.core.domain.commands.DepositCommand();
@@ -180,7 +180,7 @@ public class CoreLogApplierEntryContractTest {
         source.applyCommand(com.openexchange.core.application.engine.CoreEngine.CMD_HOLD, h, 11);
         final ExpandableArrayBuffer payload = new ExpandableArrayBuffer();
         final int payloadLength = BalanceSnapshotCodec.serialize(source, payload, SnapshotEnvelope.payloadOffset());
-        final int lockedOffset = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 4 + 2 + 4 + 4 + 8 + 4 + 8;
+        final int lockedOffset = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4 + 8 + 4 + 8;
         payload.putLong(lockedOffset, payload.getLong(lockedOffset) + 1);
         final int length = new SnapshotEnvelope().seal(payload, payloadLength);
 
@@ -235,14 +235,14 @@ public class CoreLogApplierEntryContractTest {
     public void theFirstTermEventBindsItsUnitAndAnotherUnitLaterIsRefusedByName() {
         final CoreLogApplier applier = new CoreLogApplier(() -> { });
         assertNull(applier.clusterTime());
-        applier.onNewLeadershipTermEvent(0, 64, 1, java.util.concurrent.TimeUnit.MILLISECONDS);
-        assertEquals(java.util.concurrent.TimeUnit.MILLISECONDS, applier.clusterTime().unit());
+        applier.onNewLeadershipTermEvent(0, 64, 1, java.util.concurrent.TimeUnit.MICROSECONDS);
+        assertEquals(java.util.concurrent.TimeUnit.MICROSECONDS, applier.clusterTime().unit());
         assertEquals("term 0 event", applier.clusterTimeSource());
-        applier.onNewLeadershipTermEvent(1, 128, 2, java.util.concurrent.TimeUnit.MILLISECONDS); // re-checked: the same
-        assertEquals("[CLUSTER-TIME] log unit MICROSECONDS != bound MILLISECONDS (term 2 event)",
+        applier.onNewLeadershipTermEvent(1, 128, 2, java.util.concurrent.TimeUnit.MICROSECONDS); // re-checked: the same
+        assertEquals("[CLUSTER-TIME] log unit MILLISECONDS != bound MICROSECONDS (term 2 event)",
                 assertThrows(IllegalStateException.class, () -> applier.onNewLeadershipTermEvent(2, 192, 3,
-                        java.util.concurrent.TimeUnit.MICROSECONDS)).getMessage());
-        assertEquals("the bound unit stays", java.util.concurrent.TimeUnit.MILLISECONDS, applier.clusterTime().unit());
+                        java.util.concurrent.TimeUnit.MILLISECONDS)).getMessage());
+        assertEquals("the bound unit stays", java.util.concurrent.TimeUnit.MICROSECONDS, applier.clusterTime().unit());
         assertLatched(applier);
 
         final CoreLogApplier nanos = new CoreLogApplier(() -> { });

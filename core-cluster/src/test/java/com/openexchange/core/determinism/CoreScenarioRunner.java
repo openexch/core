@@ -32,6 +32,8 @@ import java.util.Map;
  * production's egress publisher persists while engine state is rebuilt.</p>
  *
  * <h3>DSL</h3>
+ * Scenario times ({@code CLOCK}, {@code TICK}, {@code exp=}) are written in milliseconds; the runner runs the engine
+ * at microseconds and multiplies each by 1000 (see {@link #newRunner(com.openexchange.cluster.time.ClusterTime, long)}).
  * <pre>
  *   # comment                              (also: trailing  # ... is stripped)
  *   CLOCK 1000                             set absolute logical timestamp
@@ -65,6 +67,19 @@ public final class CoreScenarioRunner {
     private CoreEngine engine;
     private long feedPosition = 0L;
     private final RecordingCoreSink sink = new RecordingCoreSink();
+    /** Request fingerprints of creates with a GTD instant, mapped to the fingerprint with the instant as written. */
+    private final java.util.Map<Long, Long> writtenFingerprints = new java.util.HashMap<>();
+
+    /**
+     * {@code fingerprint} as the scenario wrote the command: a create with a GTD instant hashes that instant, which
+     * the runner scaled into cluster units; every other fingerprint is returned as it is.
+     */
+    long writtenFingerprint(final long fingerprint) {
+        return writtenFingerprints.getOrDefault(fingerprint, fingerprint);
+    }
+
+    /** The production encodings of the run, when {@link #captureWire()} was called; null otherwise. */
+    private WireCapture wire;
     private final LogicalClock clock = new LogicalClock();
     private final SetMoneyJournalCommand setMoneyJournalCommand = new SetMoneyJournalCommand();
     /** The snapshot layouts of the build this runner stands for; a test swaps in another build's set. */
@@ -72,18 +87,20 @@ public final class CoreScenarioRunner {
 
     /** The cluster time unit the engine runs at. */
     private final com.openexchange.cluster.time.ClusterTime time;
-    /** Cluster units per scenario time unit: CLOCK and TICK values are scenario milliseconds times this. */
+    /** Cluster units per scenario millisecond: CLOCK, TICK and exp= values are scenario milliseconds times this. */
     private final long clockScale;
 
+    /** Scenario times are written in milliseconds; the engine runs at microseconds, the production unit. */
     private CoreScenarioRunner() {
-        this(com.openexchange.core.TestClusterTime.MS, 1L);
+        this(com.openexchange.core.TestClusterTime.US, 1_000L);
     }
 
     /**
-     * A runner whose engine runs at {@code time}, with every {@code CLOCK} and {@code TICK} value (and the default
-     * start time) multiplied by {@code clockScale}; durations ({@code LIMITS ttlMs=}) and client instants
-     * ({@code CREATE exp=}, epoch ms) stay as written. The scaling-invariance test runs the corpus at
-     * MICROSECONDS with 1000.
+     * A runner whose engine runs at {@code time}, with every scenario time multiplied by {@code clockScale}: the
+     * {@code CLOCK} and {@code TICK} values, the default start time and a client's GTD instant ({@code CREATE exp=},
+     * sent in the cluster time unit). Durations ({@code LIMITS ttlMs=}) are named in ms on the wire and stay as
+     * written. The corpus runs at MICROSECONDS with 1000; the scaling-invariance test runs it again at MILLISECONDS
+     * with 1.
      */
     private CoreScenarioRunner(final com.openexchange.cluster.time.ClusterTime time, final long clockScale) {
         this.time = time;
@@ -145,6 +162,19 @@ public final class CoreScenarioRunner {
         exec(line);
     }
 
+    /**
+     * From here on, also encode every event, money journal record and order journal record the way production does
+     * (the egress publisher, the money journal, the order journal), alongside the rendered events; the snapshot
+     * restart keeps the capture.
+     */
+    WireCapture captureWire() {
+        if (wire == null) {
+            wire = new WireCapture();
+            wire.attach(engine, sink);
+        }
+        return wire;
+    }
+
     /** Rendered events so far, one per element, in emission order. */
     List<String> renderedEvents() {
         return sink.events().stream().map(CoreEngineEvent::render).toList();
@@ -178,6 +208,9 @@ public final class CoreScenarioRunner {
         }
         fresh.verifyRestoredInvariants();
         fresh.setEventSink(sink);
+        if (wire != null) {
+            wire.attach(fresh, sink);
+        }
         engine = fresh;
     }
 
@@ -450,13 +483,22 @@ public final class CoreScenarioRunner {
                 c.price = kv.containsKey("px") ? reqAmount(kv, "px") : 0L;
                 c.quantity = reqAmount(kv, "qty");
                 c.budget = kv.containsKey("budget") ? reqAmount(kv, "budget") : 0L;
-                c.expiresAtMs = kv.containsKey("exp") ? reqLong(kv, "exp") : 0L;
+                c.expiresAtUs = kv.containsKey("exp") ? Math.multiplyExact(reqLong(kv, "exp"), clockScale) : 0L;
                 c.stopPrice = kv.containsKey("stop") ? reqAmount(kv, "stop") : 0L;
                 c.trailingDelta = kv.containsKey("delta") ? reqAmount(kv, "delta") : 0L;
                 c.displayQty = kv.containsKey("display") ? reqAmount(kv, "display") : 0L;
                 c.clientOrderIdLow = kv.containsKey("cid") ? reqLong(kv, "cid") : 0L;
                 c.requestIdLow = kv.containsKey("rid") ? reqLong(kv, "rid") : 0L;
                 c.flags = kv.containsKey("flags") ? reqInt(kv, "flags") : 0;
+                if (c.expiresAtUs != 0) {
+                    // the request fingerprint hashes the client's GTD instant, which is in cluster units: keep the one
+                    // the same command has with the instant as written, so runs at two units can be compared
+                    final long fingerprint = c.fingerprint();
+                    final long sent = c.expiresAtUs;
+                    c.expiresAtUs = reqLong(kv, "exp");
+                    writtenFingerprints.put(fingerprint, c.fingerprint());
+                    c.expiresAtUs = sent;
+                }
                 engine.orders().applyCreate(c, clock.now());
                 break;
             }

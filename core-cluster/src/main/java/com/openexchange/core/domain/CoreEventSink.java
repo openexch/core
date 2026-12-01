@@ -89,24 +89,24 @@ public interface CoreEventSink {
     /** ORIGIN reject of an ingress command (wire OrderReject). refTemplateId names the refused template. */
     void onOrderReject(long correlationId, long requestIdHigh, long requestIdLow, long userId, long orderId,
                        int marketId, int refTemplateId, CoreRejectReason reason, int meReason, long detail,
-                       long rejectedAtMs);
+                       long rejectedAtUs);
 
     /** ORIGIN reply to an admin command or RegisterSession (wire AdminAck). */
     void onAdminAck(long correlationId, int refTemplateId, AdminResult result, int reason, long configVersion);
 
     /** Gate state for one market (0 = global); BROADCAST on control, or ORIGIN when answering RegisterSession. */
     void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                          long atMs, long logPosition, boolean toOrigin);
+                          long atUs, long logPosition, boolean toOrigin);
 
     // ---- order admission, dispatch, money requestId outcomes, config ----
 
     /** ORIGIN reply to CreateOrder/CancelOrder/AmendOrder (wire OrderAck). */
     void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId, int marketId,
-                    OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtMs, long eventSeq);
+                    OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtUs, long eventSeq);
 
     /** BROADCAST orders channel (wire OrderEvent): one per transition, dense eventSeq. */
     void onOrderEvent(long eventSeq, long logPosition, CoreOrderView order, EventKind kind, CoreRejectReason reason,
-                      long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs);
+                      long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtUs);
 
     /** BROADCAST dispatch channel (wire MeDispatch): one durable ME command the forwarder relays verbatim. */
     void onMeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
@@ -151,14 +151,14 @@ public interface CoreEventSink {
 
     /** {@link #onAdmissionState} with the D4 bitmask (6.2); equal to derived value under v1/v2. */
     default void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                  long atMs, long logPosition, boolean toOrigin, int gateReasons) {
-        onAdmissionState(marketId, gateState, gateReason, circuitBreaker, atMs, logPosition, toOrigin);
+                                  long atUs, long logPosition, boolean toOrigin, int gateReasons) {
+        onAdmissionState(marketId, gateState, gateReason, circuitBreaker, atUs, logPosition, toOrigin);
     }
 
     /** {@link #onOrderEvent} with the ME reason code (D9b); 255 = not ME-sourced, always 255 under v1/v2. */
     default void onOrderEvent(long eventSeq, long logPosition, CoreOrderView order, EventKind kind, CoreRejectReason reason,
-                              long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs, int meReason) {
-        onOrderEvent(eventSeq, logPosition, order, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtMs);
+                              long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtUs, int meReason) {
+        onOrderEvent(eventSeq, logPosition, order, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtUs);
     }
 
     /**
@@ -167,9 +167,9 @@ public interface CoreEventSink {
      * publisher overrides it and writes the v11 fields.
      */
     default void onOrderEvent(long eventSeq, long logPosition, CoreOrderView order, EventKind kind, CoreRejectReason reason,
-                              long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs, int meReason,
+                              long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtUs, int meReason,
                               int liquidity) {
-        onOrderEvent(eventSeq, logPosition, order, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtMs,
+        onOrderEvent(eventSeq, logPosition, order, kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtUs,
                 meReason);
     }
 
@@ -179,10 +179,10 @@ public interface CoreEventSink {
      * this one; the publisher overrides it and writes the v11 fields.
      */
     default void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId, int marketId,
-                            OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtMs,
+                            OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtUs,
                             long eventSeq, long filledQty, long remainingQty, long cumQuoteQty) {
         onOrderAck(correlationId, requestIdHigh, requestIdLow, orderId, userId, marketId, status, duplicate, holdAssetId,
-                holdAmount, acceptedAtMs, eventSeq);
+                holdAmount, acceptedAtUs, eventSeq);
     }
 
     /**

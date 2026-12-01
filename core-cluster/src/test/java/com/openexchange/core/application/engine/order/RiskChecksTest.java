@@ -58,13 +58,13 @@ public class RiskChecksTest {
     public void c5_fixedWindowBoundaryBurst() {
         final OrderRig r = funded(1_000_000 * ONE);
         limitPerSec(r, 1, 1, 5);
-        r.now = 1_700_000_000_999L;
+        r.now = 1_700_000_000_999_000L; // cluster time in microseconds
         for (int i = 0; i < 5; i++) {
             r.markNow();
             r.create(r.limit(1, 1, 0, 100 * ONE, ONE));
             assertEquals(1, r.count(CoreEngineEvent.OrderAck.class));
         }
-        r.now = 1_700_000_001_000L;
+        r.now = 1_700_000_001_000_000L;
         for (int i = 0; i < 5; i++) {
             r.markNow();
             r.create(r.limit(1, 1, 0, 100 * ONE, ONE));
@@ -81,16 +81,16 @@ public class RiskChecksTest {
         final long base = r.now; // the genesis time (a whole second): the ledger's log time starts in the bucket before
         r.deposit(1, USD, 1_000_000 * ONE);
         limitPerSec(r, 1, 1, 2);
-        r.now = base + 1_000;
+        r.now = base + 1_000_000;
         r.create(r.limit(1, 1, 0, 100 * ONE, ONE));
-        r.now = base + 1_005;
+        r.now = base + 1_005_000;
         r.create(r.limit(1, 1, 0, 100 * ONE, ONE));
-        r.now = base + 990; // a step backwards: log time stays base + 1005
+        r.now = base + 990_000; // a step backwards: log time stays base + 1005 ms
         r.markNow();
         r.create(r.limit(1, 1, 0, 100 * ONE, ONE));
         assertEquals(CoreRejectReason.RATE_LIMIT, r.reject().reason());
         assertEquals(2, r.orders.user(1).secCount);
-        assertEquals(base + 1_005, r.engine.getLastLogTime());
+        assertEquals(base + 1_005_000, r.engine.getLastLogTime());
     }
 
     @Test

@@ -19,10 +19,10 @@ import static org.junit.Assert.assertTrue;
 /**
  * The cluster time unit read by the production member process ({@code com.openexchange.core.Main}), on an embedded
  * and on an external driver. {@code CLUSTER_TIME_UNIT} has no default: absent, empty, any spelling but exactly
- * {@code ms} or {@code us}, {@code us} itself (no microsecond clock in this build), or Aeron's own
+ * {@code us}, {@code ms} itself (cluster time is microseconds in this build), or Aeron's own
  * {@code -Daeron.cluster.clock} stops the member with exit 78 and one {@code [CLUSTER-TIME] REFUSED} line naming the
  * variable and the value, before any Aeron component and before any archive file is written. The same member
- * directory then boots with {@code ms}, and the member binds the unit its log reports (the first term event).
+ * directory then boots with {@code us}, and the member binds the unit its log reports (the first term event).
  */
 public class ClusterTimeUnitBootExternalDriverProcessTest {
 
@@ -63,16 +63,16 @@ public class ClusterTimeUnitBootExternalDriverProcessTest {
                 .resolve(ClusterConfig.ARCHIVE_SUB_DIR).resolve("oe-archive-format")));
     }
 
-    /** The refused member's directory boots with {@code ms}: ready, and bound from the log's first term event. */
-    private static void assertBootsWithMs(final Node n) throws Exception {
+    /** The refused member's directory boots with {@code us}: ready, and bound from the log's first term event. */
+    private static void assertBootsWithUs(final Node n) throws Exception {
         if (!n.embedded && n.driver == null) {
             n.startDriver();
         }
-        n.startEngine(env("ms"), List.of());
+        n.startEngine(env("us"), List.of());
         n.awaitReady(120_000);
         final String log = n.log();
         assertTrue("bound from the log, not from the setting: " + log,
-                log.contains("[CLUSTER-TIME] bound MILLISECONDS from the term "));
+                log.contains("[CLUSTER-TIME] bound MICROSECONDS from the term "));
         assertFalse("no halt: " + log, log.contains("FATAL [CLUSTER-TIME]"));
         n.engine.destroyForcibly();
         n.engine.waitFor(20, TimeUnit.SECONDS);
@@ -81,25 +81,31 @@ public class ClusterTimeUnitBootExternalDriverProcessTest {
     @Test(timeout = 900_000)
     public void everyMissingOrMisspelledUnitRefusesTheStartAndTheSameDirectoryThenBootsEmbedded() throws Exception {
         final Node n = node("cluster-time-unit", true);
-        assertRefused(n, null, List.of(), UNIT + " is not set");
-        for (final String bad : new String[]{"", "MS", " ms", "ms ", "micros", "ns", "1000"}) {
-            assertRefused(n, bad, List.of(), UNIT + "='" + bad + "' is not a cluster time unit");
+        assertRefused(n, null, List.of(), UNIT + " is not set (nor -Dcluster.time.unit): set it to us; it has no"
+                + " default");
+        for (final String bad : new String[]{"", "US", " us", "us ", "micros", "ns", "1000"}) {
+            assertRefused(n, bad, List.of(), UNIT + "='" + bad
+                    + "' is not a cluster time unit: expected exactly us (lowercase, no whitespace)");
         }
-        assertRefused(n, "us", List.of(), UNIT + "=us is not supported by this build");
+        assertRefused(n, "ms", List.of(), UNIT + "=ms is not supported by this build: cluster time is microseconds;"
+                + " set " + UNIT + "=us");
         // Aeron's own clock property would make the configured unit a lie: refused even with a valid unit
-        assertRefused(n, "ms", List.of("-Daeron.cluster.clock=io.aeron.cluster.MillisecondClusterClock"),
+        assertRefused(n, "us", List.of("-Daeron.cluster.clock=io.aeron.cluster.MillisecondClusterClock"),
                 "-Daeron.cluster.clock='io.aeron.cluster.MillisecondClusterClock' is set");
-        assertBootsWithMs(n);
+        assertBootsWithUs(n);
     }
 
     @Test(timeout = 900_000)
     public void theExternalDriverModeRefusesAtTheSamePointAndTheSameDirectoryThenBoots() throws Exception {
         final Node n = node("cluster-time-unit", false);
-        assertRefused(n, null, List.of(), UNIT + " is not set");
-        assertRefused(n, "MS", List.of(), UNIT + "='MS' is not a cluster time unit");
-        assertRefused(n, "us", List.of(), UNIT + "=us is not supported by this build");
-        assertRefused(n, "ms", List.of("-Daeron.cluster.clock=io.aeron.cluster.NanosecondClusterClock"),
+        assertRefused(n, null, List.of(), UNIT + " is not set (nor -Dcluster.time.unit): set it to us; it has no"
+                + " default");
+        assertRefused(n, "US", List.of(), UNIT + "='US' is not a cluster time unit: expected exactly us (lowercase, no"
+                + " whitespace)");
+        assertRefused(n, "ms", List.of(), UNIT + "=ms is not supported by this build: cluster time is microseconds;"
+                + " set " + UNIT + "=us");
+        assertRefused(n, "us", List.of("-Daeron.cluster.clock=io.aeron.cluster.NanosecondClusterClock"),
                 "-Daeron.cluster.clock='io.aeron.cluster.NanosecondClusterClock' is set");
-        assertBootsWithMs(n);
+        assertBootsWithUs(n);
     }
 }

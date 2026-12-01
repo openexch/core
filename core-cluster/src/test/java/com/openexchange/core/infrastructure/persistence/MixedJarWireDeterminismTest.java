@@ -34,7 +34,7 @@ public class MixedJarWireDeterminismTest {
     private static final long ONE = 100_000_000L;
 
     private static final class Member {
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         final CoreSbeDemuxer demuxer;
         final List<String> stops = new ArrayList<>();
 

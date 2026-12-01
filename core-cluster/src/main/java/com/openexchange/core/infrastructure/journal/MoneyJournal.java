@@ -83,7 +83,7 @@ public final class MoneyJournal implements MoneyJournalSink {
 
     @Override
     public void onDeposit(final long journalSeq, final long userId, final int assetId, final long amount,
-                          final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                          final long balanceAfter, final long clusterTimeUs, final long logPosition,
                           final long requestIdHigh, final long requestIdLow) {
         depositEncoder.wrapAndApplyHeader(scratch, 0, headerEncoder)
                 .journalSeq(journalSeq)
@@ -91,7 +91,7 @@ public final class MoneyJournal implements MoneyJournalSink {
                 .assetId(assetId)
                 .amount(amount)
                 .balanceAfter(balanceAfter)
-                .clusterTimeMs(clusterTimeMs)
+                .clusterTimeUs(clusterTimeUs)
                 .logPosition(logPosition)
                 .requestIdHigh(requestIdHigh)
                 .requestIdLow(requestIdLow);
@@ -101,7 +101,7 @@ public final class MoneyJournal implements MoneyJournalSink {
 
     @Override
     public void onWithdraw(final long journalSeq, final long userId, final int assetId, final long amount,
-                           final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                           final long balanceAfter, final long clusterTimeUs, final long logPosition,
                            final long requestIdHigh, final long requestIdLow) {
         withdrawEncoder.wrapAndApplyHeader(scratch, 0, headerEncoder)
                 .journalSeq(journalSeq)
@@ -109,7 +109,7 @@ public final class MoneyJournal implements MoneyJournalSink {
                 .assetId(assetId)
                 .amount(amount)
                 .balanceAfter(balanceAfter)
-                .clusterTimeMs(clusterTimeMs)
+                .clusterTimeUs(clusterTimeUs)
                 .logPosition(logPosition)
                 .requestIdHigh(requestIdHigh)
                 .requestIdLow(requestIdLow);
@@ -122,7 +122,7 @@ public final class MoneyJournal implements MoneyJournalSink {
                          final long price, final long quantity,
                          final long buyerUserId, final long sellerUserId, final boolean takerIsBuy,
                          final long buyerBaseAfter, final long buyerQuoteAfter,
-                         final long sellerBaseAfter, final long sellerQuoteAfter, final long clusterTimeMs,
+                         final long sellerBaseAfter, final long sellerQuoteAfter, final long clusterTimeUs,
                          final long logPosition) {
         settleEncoder.wrapAndApplyHeader(scratch, 0, headerEncoder)
                 .journalSeq(journalSeq)
@@ -137,7 +137,7 @@ public final class MoneyJournal implements MoneyJournalSink {
                 .buyerQuoteAfter(buyerQuoteAfter)
                 .sellerBaseAfter(sellerBaseAfter)
                 .sellerQuoteAfter(sellerQuoteAfter)
-                .clusterTimeMs(clusterTimeMs)
+                .clusterTimeUs(clusterTimeUs)
                 .logPosition(logPosition);
         blockingWrite(MSG_TYPE_SETTLE,
                 MessageHeaderEncoder.ENCODED_LENGTH + settleEncoder.encodedLength(), journalSeq);

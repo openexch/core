@@ -230,7 +230,7 @@ public final class CoreEngine {
 
     /**
      * Apply one command deterministically. {@code timestamp} is the cluster's deterministic log
-     * timestamp (ms): journaled movements carry it as {@code clusterTimeMs}; Phase 0 balance egress
+     * timestamp (cluster units, microseconds): journaled movements carry it as {@code clusterTimeUs}; Phase 0 balance egress
      * stays logical (does not carry it), so egress output is trivially wall-clock independent.
      */
     public void applyCommand(int type, Object command, long timestamp) {
@@ -772,8 +772,8 @@ public final class CoreEngine {
         return deadlines.popDue(lastLogTime, this::onDeadline);
     }
 
-    private void onDeadline(long deadlineMs, long id, int kind) {
-        orders.onDeadline(deadlineMs, id, kind, lastLogTime);
+    private void onDeadline(long deadlineUs, long id, int kind) {
+        orders.onDeadline(deadlineUs, id, kind, lastLogTime);
     }
 
     public long getLastLogTime() {

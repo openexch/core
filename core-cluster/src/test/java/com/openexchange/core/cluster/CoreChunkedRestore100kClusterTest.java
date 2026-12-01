@@ -80,7 +80,7 @@ public class CoreChunkedRestore100kClusterTest {
         Node node;
         final List<Session> sessions = new ArrayList<>();
         long gtdOrderId;
-        long gtdExpiresAtMs;
+        long gtdExpiresAtUs;
         long snapshotRecordingId;
         String takenLine;
         String buildLine;
@@ -175,7 +175,7 @@ public class CoreChunkedRestore100kClusterTest {
             assertEquals("chunk count = ceil(bytes / maxMessageLength)", (bytes + maxMessage - 1) / maxMessage, chunks);
             final long recorded = recordedSnapshotBytes(l);
             final long gtdOrderId = l.gtdOrderId;
-            final long expiresAt = l.gtdExpiresAtMs;
+            final long expiresAt = l.gtdExpiresAtUs / 1_000L; // the deadline on the test's wall clock (ms)
             closeAll(l);
             l.node.close();
             l.node = null;
@@ -328,10 +328,10 @@ public class CoreChunkedRestore100kClusterTest {
         System.out.println("[BUILD] " + l.buildLine);
 
         // ---- one GTD order due after the restart, its leg learned from a BRIDGE outcome
-        l.gtdExpiresAtMs = g.lastAckAtMs + GTD_WINDOW_MS;
+        l.gtdExpiresAtUs = g.lastAckAtUs + GTD_WINDOW_MS * 1_000L;
         final int m1 = CoreRestoreRig.marketOf(1);
         CoreRestoreRig.offer(gw, enc.buf, enc.limit(orders + 1, 1, orders + 1, m1, true, CoreRestoreRig.priceOf(m1, true, 9), ONE / 10,
-                TimeInForce.GTD, l.gtdExpiresAtMs), l.sessions);
+                TimeInForce.GTD, l.gtdExpiresAtUs), l.sessions);
         CoreRestoreRig.await(l.sessions, () -> g.acks == orders + 1, System.currentTimeMillis() + OP_TIMEOUT_MS, "the GTD create is acked");
         l.gtdOrderId = g.lastAckOrderId;
         assertEquals("the GTD order id", orders + 1, l.gtdOrderId);

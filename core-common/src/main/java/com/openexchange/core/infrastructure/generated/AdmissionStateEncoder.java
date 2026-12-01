@@ -257,27 +257,27 @@ public final class AdmissionStateEncoder
         return this;
     }
 
-    public static int atMsId()
+    public static int atUsId()
     {
         return 5;
     }
 
-    public static int atMsSinceVersion()
+    public static int atUsSinceVersion()
     {
         return 0;
     }
 
-    public static int atMsEncodingOffset()
+    public static int atUsEncodingOffset()
     {
         return 7;
     }
 
-    public static int atMsEncodingLength()
+    public static int atUsEncodingLength()
     {
         return 8;
     }
 
-    public static String atMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String atUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -287,22 +287,22 @@ public final class AdmissionStateEncoder
         return "";
     }
 
-    public static long atMsNullValue()
+    public static long atUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long atMsMinValue()
+    public static long atUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long atMsMaxValue()
+    public static long atUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public AdmissionStateEncoder atMs(final long value)
+    public AdmissionStateEncoder atUs(final long value)
     {
         buffer.putLong(offset + 7, value, BYTE_ORDER);
         return this;

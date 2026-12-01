@@ -20,7 +20,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 /**
- * gateway_balance_movements_v1 (V002) over a throwaway Postgres with V001 and V002 applied, rows written by the
+ * gateway_balance_movements_v2 (V002, renamed by V005) over a throwaway Postgres with V001 to V005 applied, rows written by the
  * projector's own store: one row per leg of the user, the kind of each movement, the settle legs' assets resolved
  * through money_market_asset, the delta of a settle or opening leg derived from the same user's previous leg of the
  * same asset, and the reader role able to read that view and nothing else.
@@ -40,7 +40,6 @@ public class BalanceMovementsViewTest {
         procs = new ProjectorProcesses();
         assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
         procs.startPostgres();
-        procs.migrate("V002__balance_movements_view.sql");
         final HikariConfig cfg = new HikariConfig();
         cfg.setJdbcUrl(procs.jdbcUrl("core"));
         cfg.setUsername("core");
@@ -101,7 +100,7 @@ public class BalanceMovementsViewTest {
             }
             boolean refused = false;
             try {
-                reader.createStatement().execute("DELETE FROM gateway_balance_movements_v1");
+                reader.createStatement().execute("DELETE FROM gateway_balance_movements_v2");
             } catch (final SQLException e) {
                 refused = true; // no privilege, and the view is not updatable either
             }
@@ -115,7 +114,7 @@ public class BalanceMovementsViewTest {
             while (rs.next()) {
                 grants.add(rs.getString(1) + ":" + rs.getString(2));
             }
-            assertEquals(List.of("gateway_balance_movements_v1:SELECT"), grants);
+            assertEquals(List.of("gateway_balance_movements_v2:SELECT"), grants);
         }
     }
 
@@ -125,7 +124,7 @@ public class BalanceMovementsViewTest {
                 MoneyJournalRecord.settle(6, 78L, 99, 100L, 1L, A, B, true, 8L, 700L, 2L, 300L, 1_400L, 600L)));
         try (Connection reader = DriverManager.getConnection(procs.jdbcUrl("core"), "gw_money_login", "");
              PreparedStatement ps = reader.prepareStatement(
-                     "SELECT count(*) FROM gateway_balance_movements_v1 WHERE journal_seq = 6 "
+                     "SELECT count(*) FROM gateway_balance_movements_v2 WHERE journal_seq = 6 "
                              + "AND asset_id IS NULL AND delta IS NULL")) {
             try (ResultSet rs = ps.executeQuery()) {
                 assertTrue(rs.next());
@@ -137,8 +136,8 @@ public class BalanceMovementsViewTest {
     private static List<String> movements(final Connection c, final long userId) throws SQLException {
         final List<String> out = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(
-                "SELECT journal_seq, leg_no, kind, asset_id, delta, balance_after, at_ms, log_position, trade_id, "
-                        + "market_id FROM gateway_balance_movements_v1 WHERE user_id = ? "
+                "SELECT journal_seq, leg_no, kind, asset_id, delta, balance_after, at_us, log_position, trade_id, "
+                        + "market_id FROM gateway_balance_movements_v2 WHERE user_id = ? "
                         + "ORDER BY journal_seq DESC, leg_no DESC")) {
             ps.setLong(1, userId);
             try (ResultSet rs = ps.executeQuery()) {

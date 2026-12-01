@@ -622,27 +622,27 @@ public final class OrderAckDecoder
     }
 
 
-    public static int acceptedAtMsId()
+    public static int acceptedAtUsId()
     {
         return 11;
     }
 
-    public static int acceptedAtMsSinceVersion()
+    public static int acceptedAtUsSinceVersion()
     {
         return 0;
     }
 
-    public static int acceptedAtMsEncodingOffset()
+    public static int acceptedAtUsEncodingOffset()
     {
         return 58;
     }
 
-    public static int acceptedAtMsEncodingLength()
+    public static int acceptedAtUsEncodingLength()
     {
         return 8;
     }
 
-    public static String acceptedAtMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String acceptedAtUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -652,22 +652,22 @@ public final class OrderAckDecoder
         return "";
     }
 
-    public static long acceptedAtMsNullValue()
+    public static long acceptedAtUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long acceptedAtMsMinValue()
+    public static long acceptedAtUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long acceptedAtMsMaxValue()
+    public static long acceptedAtUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public long acceptedAtMs()
+    public long acceptedAtUs()
     {
         return buffer.getLong(offset + 58, BYTE_ORDER);
     }
@@ -963,8 +963,8 @@ public final class OrderAckDecoder
         builder.append("holdAmount=");
         builder.append(this.holdAmount());
         builder.append('|');
-        builder.append("acceptedAtMs=");
-        builder.append(this.acceptedAtMs());
+        builder.append("acceptedAtUs=");
+        builder.append(this.acceptedAtUs());
         builder.append('|');
         builder.append("eventSeq=");
         builder.append(this.eventSeq());

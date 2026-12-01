@@ -24,7 +24,7 @@ public class MoneyJournalRecordTest {
                 0xABCDL, 0x1234L);
         assertEquals(7L, r.journalSeq());
         assertEquals(MoneyJournalRecord.TYPE_DEPOSIT, r.movementType());
-        assertEquals(Long.valueOf(42L), r.clusterTimeMs());
+        assertEquals(Long.valueOf(42L), r.clusterTimeUs());
         assertEquals(Long.valueOf(1001L), r.userId());
         assertEquals(Integer.valueOf(2), r.assetId());
         assertEquals(Long.valueOf(500_000L), r.amount());
@@ -64,7 +64,7 @@ public class MoneyJournalRecordTest {
     public void openingMapsToOneLegNoClusterTimeNoDelta() {
         MoneyJournalRecord r = MoneyJournalRecord.opening(1L, 1001L, 3, 9_000_000L, 8_800L);
         assertEquals(MoneyJournalRecord.TYPE_OPENING, r.movementType());
-        assertNull("opening epoch has no cluster timestamp", r.clusterTimeMs());
+        assertNull("opening epoch has no cluster timestamp", r.clusterTimeUs());
         assertNull("an opening has no requestId", r.requestIdHigh());
         assertNull(r.requestIdLow());
         assertEquals(Long.valueOf(9_000_000L), r.amount());
@@ -86,7 +86,7 @@ public class MoneyJournalRecordTest {
                 /*buyerQuoteAfter*/ 22L,
                 /*sellerBaseAfter*/ 33L,
                 /*sellerQuoteAfter*/44L,
-                /*clusterTimeMs*/   77L,
+                /*clusterTimeUs*/   77L,
                 /*logPosition*/     12_345L);
 
         assertEquals(MoneyJournalRecord.TYPE_SETTLE, r.movementType());

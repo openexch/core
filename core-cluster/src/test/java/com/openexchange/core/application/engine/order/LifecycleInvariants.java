@@ -265,8 +265,8 @@ final class LifecycleInvariants {
         final List<String> expectedGtd = new ArrayList<>();
         final List<Long> expectedReplace = new ArrayList<>();
         for (final CoreOrder o : live) {
-            if (o.expiresAtMs > 0 && !o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
-                expectedGtd.add(o.expiresAtMs + ":" + o.orderId);
+            if (o.expiresAtUs > 0 && !o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
+                expectedGtd.add(o.expiresAtUs + ":" + o.orderId);
             }
             if (o.has(CoreOrder.F_REPLACE_PENDING)) {
                 expectedReplace.add(o.orderId);
@@ -274,7 +274,7 @@ final class LifecycleInvariants {
         }
         final List<String> expectedTtl = new ArrayList<>();
         for (final RequestTable.Entry e : r.orders.requests().all()) {
-            expectedTtl.add(e.expiresAtMs + ":" + e.requestSeq);
+            expectedTtl.add(e.expiresAtUs + ":" + e.requestSeq);
         }
         Collections.sort(gtd);
         Collections.sort(expectedGtd);
@@ -292,8 +292,8 @@ final class LifecycleInvariants {
             fail(x, "I11", "REQUEST_TTL entries (deadline:requestSeq) in the index " + ttl + " but the request table holds " + expectedTtl);
         }
         for (final CoreOrder o : live) {
-            if (x.justSwept && o.expiresAtMs > 0 && o.expiresAtMs <= now && !o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
-                fail(x, "I13", "after the sweep at " + now + " GTD order " + o.orderId + " expiring at " + o.expiresAtMs
+            if (x.justSwept && o.expiresAtUs > 0 && o.expiresAtUs <= now && !o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
+                fail(x, "I13", "after the sweep at " + now + " GTD order " + o.orderId + " expiring at " + o.expiresAtUs
                         + " is live without EXPIRY_REQUESTED");
             }
         }

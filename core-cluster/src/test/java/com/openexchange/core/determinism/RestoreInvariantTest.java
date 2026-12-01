@@ -39,7 +39,7 @@ public class RestoreInvariantTest {
     public void aConsistentImagePassesVerification() {
         final int[] len = new int[1];
         final ExpandableArrayBuffer buf = image(len);
-        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         BalanceSnapshotCodec.deserialize(buf, 0, len[0], restored);
         restored.verifyRestoredInvariants();
     }
@@ -50,10 +50,10 @@ public class RestoreInvariantTest {
         final ExpandableArrayBuffer buf = image(len);
         // Account 100 lies right after [tag][7 scalars][flags][sectionCount][id][len][numAccounts]:
         // userId(8), numAssets(4), then (available, locked) for asset 0.
-        final int accountOffset = 8 + 7 * 8 + 1 + 4 + 2 + 4 + 4;
+        final int accountOffset = 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4;
         final int lockedOffset = accountOffset + 8 + 4 + 8;
         buf.putLong(lockedOffset, buf.getLong(lockedOffset) + 1);
-        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         BalanceSnapshotCodec.deserialize(buf, 0, len[0], restored);
         final IllegalStateException e = assertThrows(IllegalStateException.class, restored::verifyRestoredInvariants);
         assertTrue(e.getMessage(), e.getMessage().contains("locked"));
@@ -63,10 +63,10 @@ public class RestoreInvariantTest {
     public void aNegativeBalanceIsRefused() {
         final int[] len = new int[1];
         final ExpandableArrayBuffer buf = image(len);
-        final int accountOffset = 8 + 7 * 8 + 1 + 4 + 2 + 4 + 4;
+        final int accountOffset = 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4;
         final int availableOffset = accountOffset + 8 + 4;
         buf.putLong(availableOffset, -5L);
-        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         BalanceSnapshotCodec.deserialize(buf, 0, len[0], restored);
         assertThrows(IllegalStateException.class, restored::verifyRestoredInvariants);
     }

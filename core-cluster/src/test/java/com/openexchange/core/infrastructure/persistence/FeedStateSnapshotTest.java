@@ -31,7 +31,7 @@ import static org.junit.Assert.fail;
 public class FeedStateSnapshotTest {
 
     /** Payload header: tag, 7 scalars, flags, sectionCount. */
-    private static final int HEADER = 8 + 7 * 8 + 1 + 4;
+    private static final int HEADER = 8 + 7 * 8 + 1 + 1 + 4;
 
     static byte[] image(final CoreEngine engine) {
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
@@ -42,7 +42,7 @@ public class FeedStateSnapshotTest {
     }
 
     static CoreEngine restore(final byte[] image) {
-        final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         fresh.setEventSink(new RecordingCoreSink());
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, fresh);
         assertEquals("the whole payload is consumed", image.length, d.bytesConsumed);

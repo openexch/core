@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * One order event. liquidity: 0 NONE, 1 TAKER, 2 MAKER (set on a FILL with tradeId above 0; TAKER when orderId is the trade's takerOmsOrderId, MAKER when it is the makerOmsOrderId). meEpoch, meJournalSeq, meLogPosition (the ME record's egressSeq) and meTimestampMs name the ME record whose apply emitted the event and are 0 when the event is not ME-caused. v2: cumQuoteQty and replaceClientOrderId are the money-schema OrderEvent fields of the same names; they are written explicitly after the body copy, which stays bytes 16..166.
+ * One order event. liquidity: 0 NONE, 1 TAKER, 2 MAKER (set on a FILL with tradeId above 0; TAKER when orderId is the trade's takerOmsOrderId, MAKER when it is the makerOmsOrderId). meEpoch, meJournalSeq, meLogPosition (the ME record's egressSeq) and meTimestampUs name the ME record whose apply emitted the event and are 0 when the event is not ME-caused. v2: cumQuoteQty and replaceClientOrderId are the money-schema OrderEvent fields of the same names; they are written explicitly after the body copy, which stays bytes 16..166.
  */
 @SuppressWarnings("all")
 public final class OrderJournalEventEncoder
@@ -1449,27 +1449,27 @@ public final class OrderJournalEventEncoder
     }
 
 
-    public static int createdAtMsId()
+    public static int createdAtUsId()
     {
         return 27;
     }
 
-    public static int createdAtMsSinceVersion()
+    public static int createdAtUsSinceVersion()
     {
         return 0;
     }
 
-    public static int createdAtMsEncodingOffset()
+    public static int createdAtUsEncodingOffset()
     {
         return 158;
     }
 
-    public static int createdAtMsEncodingLength()
+    public static int createdAtUsEncodingLength()
     {
         return 8;
     }
 
-    public static String createdAtMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String createdAtUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -1479,49 +1479,49 @@ public final class OrderJournalEventEncoder
         return "";
     }
 
-    public static long createdAtMsNullValue()
+    public static long createdAtUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long createdAtMsMinValue()
+    public static long createdAtUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long createdAtMsMaxValue()
+    public static long createdAtUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public OrderJournalEventEncoder createdAtMs(final long value)
+    public OrderJournalEventEncoder createdAtUs(final long value)
     {
         buffer.putLong(offset + 158, value, BYTE_ORDER);
         return this;
     }
 
 
-    public static int updatedAtMsId()
+    public static int updatedAtUsId()
     {
         return 28;
     }
 
-    public static int updatedAtMsSinceVersion()
+    public static int updatedAtUsSinceVersion()
     {
         return 0;
     }
 
-    public static int updatedAtMsEncodingOffset()
+    public static int updatedAtUsEncodingOffset()
     {
         return 166;
     }
 
-    public static int updatedAtMsEncodingLength()
+    public static int updatedAtUsEncodingLength()
     {
         return 8;
     }
 
-    public static String updatedAtMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String updatedAtUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -1531,22 +1531,22 @@ public final class OrderJournalEventEncoder
         return "";
     }
 
-    public static long updatedAtMsNullValue()
+    public static long updatedAtUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long updatedAtMsMinValue()
+    public static long updatedAtUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long updatedAtMsMaxValue()
+    public static long updatedAtUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public OrderJournalEventEncoder updatedAtMs(final long value)
+    public OrderJournalEventEncoder updatedAtUs(final long value)
     {
         buffer.putLong(offset + 166, value, BYTE_ORDER);
         return this;
@@ -1813,27 +1813,27 @@ public final class OrderJournalEventEncoder
     }
 
 
-    public static int meTimestampMsId()
+    public static int meTimestampUsId()
     {
         return 34;
     }
 
-    public static int meTimestampMsSinceVersion()
+    public static int meTimestampUsSinceVersion()
     {
         return 0;
     }
 
-    public static int meTimestampMsEncodingOffset()
+    public static int meTimestampUsEncodingOffset()
     {
         return 200;
     }
 
-    public static int meTimestampMsEncodingLength()
+    public static int meTimestampUsEncodingLength()
     {
         return 8;
     }
 
-    public static String meTimestampMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String meTimestampUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -1843,22 +1843,22 @@ public final class OrderJournalEventEncoder
         return "";
     }
 
-    public static long meTimestampMsNullValue()
+    public static long meTimestampUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long meTimestampMsMinValue()
+    public static long meTimestampUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long meTimestampMsMaxValue()
+    public static long meTimestampUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public OrderJournalEventEncoder meTimestampMs(final long value)
+    public OrderJournalEventEncoder meTimestampUs(final long value)
     {
         buffer.putLong(offset + 200, value, BYTE_ORDER);
         return this;

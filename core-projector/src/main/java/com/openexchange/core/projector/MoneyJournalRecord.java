@@ -10,7 +10,7 @@ import java.util.Objects;
  * the header mapping and the settle four-leg explosion are unit-testable without a driver.
  *
  * Nullable columns are boxed. A movement stamps only the columns its type carries; the rest stay
- * null (opening has no clusterTimeMs; settle has no single user/asset/amount, only per-leg totals).
+ * null (opening has no clusterTimeUs; settle has no single user/asset/amount, only per-leg totals).
  * {@code logPosition} (journal version 2) is on every record: the core log position of the entry that produced it.
  * {@code requestIdHigh}/{@code requestIdLow} are on a deposit and a withdrawal only: the requestId of the command that
  * applied it, as the journal carries it (0/0 for a command that carried none); null on an opening and a settle.
@@ -50,7 +50,7 @@ public final class MoneyJournalRecord {
     private final long journalSeq;
     private final long logPosition;
     private final short movementType;
-    private final Long clusterTimeMs;
+    private final Long clusterTimeUs;
     private final Long userId;
     private final Integer assetId;
     private final Long amount;
@@ -67,7 +67,7 @@ public final class MoneyJournalRecord {
     private final List<Leg> legs;
 
     private MoneyJournalRecord(final long journalSeq, final long logPosition, final short movementType,
-                              final Long clusterTimeMs,
+                              final Long clusterTimeUs,
                               final Long userId, final Integer assetId, final Long amount,
                               final Long balanceAfter, final Long tradeId, final Integer marketId,
                               final Long price, final Long quantity, final Long buyerUserId,
@@ -76,7 +76,7 @@ public final class MoneyJournalRecord {
         this.journalSeq = journalSeq;
         this.logPosition = logPosition;
         this.movementType = movementType;
-        this.clusterTimeMs = clusterTimeMs;
+        this.clusterTimeUs = clusterTimeUs;
         this.userId = userId;
         this.assetId = assetId;
         this.amount = amount;
@@ -103,19 +103,19 @@ public final class MoneyJournalRecord {
 
     public static MoneyJournalRecord deposit(final long journalSeq, final long userId, final int assetId,
                                              final long amount, final long balanceAfter,
-                                             final long clusterTimeMs, final long logPosition,
+                                             final long clusterTimeUs, final long logPosition,
                                              final long requestIdHigh, final long requestIdLow) {
         final Leg leg = new Leg((short) 0, userId, assetId, null, balanceAfter, amount);
-        return new MoneyJournalRecord(journalSeq, logPosition, TYPE_DEPOSIT, clusterTimeMs, userId, assetId, amount,
+        return new MoneyJournalRecord(journalSeq, logPosition, TYPE_DEPOSIT, clusterTimeUs, userId, assetId, amount,
                 balanceAfter, null, null, null, null, null, null, null, requestIdHigh, requestIdLow, List.of(leg));
     }
 
     public static MoneyJournalRecord withdraw(final long journalSeq, final long userId, final int assetId,
                                               final long amount, final long balanceAfter,
-                                              final long clusterTimeMs, final long logPosition,
+                                              final long clusterTimeUs, final long logPosition,
                                               final long requestIdHigh, final long requestIdLow) {
         final Leg leg = new Leg((short) 0, userId, assetId, null, balanceAfter, -amount);
-        return new MoneyJournalRecord(journalSeq, logPosition, TYPE_WITHDRAW, clusterTimeMs, userId, assetId, amount,
+        return new MoneyJournalRecord(journalSeq, logPosition, TYPE_WITHDRAW, clusterTimeUs, userId, assetId, amount,
                 balanceAfter, null, null, null, null, null, null, null, requestIdHigh, requestIdLow, List.of(leg));
     }
 
@@ -128,13 +128,13 @@ public final class MoneyJournalRecord {
                                             final long sellerUserId, final boolean takerIsBuy,
                                             final long buyerBaseAfter, final long buyerQuoteAfter,
                                             final long sellerBaseAfter, final long sellerQuoteAfter,
-                                            final long clusterTimeMs, final long logPosition) {
+                                            final long clusterTimeUs, final long logPosition) {
         final List<Leg> legs = List.of(
                 new Leg((short) 0, buyerUserId, null, ROLE_BASE, buyerBaseAfter, null),
                 new Leg((short) 1, buyerUserId, null, ROLE_QUOTE, buyerQuoteAfter, null),
                 new Leg((short) 2, sellerUserId, null, ROLE_BASE, sellerBaseAfter, null),
                 new Leg((short) 3, sellerUserId, null, ROLE_QUOTE, sellerQuoteAfter, null));
-        return new MoneyJournalRecord(journalSeq, logPosition, TYPE_SETTLE, clusterTimeMs, null, null, null, null,
+        return new MoneyJournalRecord(journalSeq, logPosition, TYPE_SETTLE, clusterTimeUs, null, null, null, null,
                 tradeId, marketId, price, quantity, buyerUserId, sellerUserId, takerIsBuy, null, null, legs);
     }
 
@@ -143,12 +143,12 @@ public final class MoneyJournalRecord {
      * order), for the comparison of a duplicate with what was stored.
      */
     static MoneyJournalRecord stored(final long journalSeq, final long logPosition, final short movementType,
-                                     final Long clusterTimeMs, final Long userId, final Integer assetId,
+                                     final Long clusterTimeUs, final Long userId, final Integer assetId,
                                      final Long amount, final Long balanceAfter, final Long tradeId,
                                      final Integer marketId, final Long price, final Long quantity,
                                      final Long buyerUserId, final Long sellerUserId, final Boolean takerIsBuy,
                                      final Long requestIdHigh, final Long requestIdLow, final List<Leg> legs) {
-        return new MoneyJournalRecord(journalSeq, logPosition, movementType, clusterTimeMs, userId, assetId, amount,
+        return new MoneyJournalRecord(journalSeq, logPosition, movementType, clusterTimeUs, userId, assetId, amount,
                 balanceAfter, tradeId, marketId, price, quantity, buyerUserId, sellerUserId, takerIsBuy,
                 requestIdHigh, requestIdLow, List.copyOf(legs));
     }
@@ -165,8 +165,8 @@ public final class MoneyJournalRecord {
         return movementType;
     }
 
-    public Long clusterTimeMs() {
-        return clusterTimeMs;
+    public Long clusterTimeUs() {
+        return clusterTimeUs;
     }
 
     public Long userId() {
@@ -234,7 +234,7 @@ public final class MoneyJournalRecord {
             return false;
         }
         return journalSeq == r.journalSeq && logPosition == r.logPosition && movementType == r.movementType
-                && Objects.equals(clusterTimeMs, r.clusterTimeMs) && Objects.equals(userId, r.userId)
+                && Objects.equals(clusterTimeUs, r.clusterTimeUs) && Objects.equals(userId, r.userId)
                 && Objects.equals(assetId, r.assetId) && Objects.equals(amount, r.amount)
                 && Objects.equals(balanceAfter, r.balanceAfter) && Objects.equals(tradeId, r.tradeId)
                 && Objects.equals(marketId, r.marketId) && Objects.equals(price, r.price)
@@ -252,7 +252,7 @@ public final class MoneyJournalRecord {
     @Override
     public String toString() {
         return "{journalSeq=" + journalSeq + " logPosition=" + logPosition + " type=" + movementType
-                + " clusterTimeMs=" + clusterTimeMs + " userId=" + userId + " assetId=" + assetId
+                + " clusterTimeUs=" + clusterTimeUs + " userId=" + userId + " assetId=" + assetId
                 + " amount=" + amount + " balanceAfter=" + balanceAfter + " tradeId=" + tradeId
                 + " marketId=" + marketId + " price=" + price + " quantity=" + quantity
                 + " buyer=" + buyerUserId + " seller=" + sellerUserId + " takerIsBuy=" + takerIsBuy

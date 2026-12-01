@@ -541,7 +541,7 @@ public final class CoreClusteredService implements ClusteredService {
     // ==================== cluster time unit ====================
 
     // The configured unit (CLUSTER_TIME_UNIT), set by ClusterConfig.create before launch. It picked the consensus
-    // module's clock and is only cross-checked here; null in tests that build the service without ClusterConfig.
+    // module's clock and is cross-checked here; a bind without it halts (a service nobody configured binds nothing).
     private volatile com.openexchange.cluster.time.ClusterTimeUnitSetting clusterTimeUnit;
     // The readiness reason of a named halt (cluster-time-unit) that the callback latch must not overwrite.
     private volatile String namedHaltReason;
@@ -551,7 +551,7 @@ public final class CoreClusteredService implements ClusteredService {
 
     /** Set by {@code ClusterConfig.create} before launch: the configured cluster time unit, cross-checked at the bind. */
     void clusterTimeUnit(final com.openexchange.cluster.time.ClusterTimeUnitSetting setting) {
-        this.clusterTimeUnit = setting;
+        this.clusterTimeUnit = java.util.Objects.requireNonNull(setting, "setting");
     }
 
     /** The bound cluster time (null before the bind). */
@@ -571,11 +571,14 @@ public final class CoreClusteredService implements ClusteredService {
      */
     void bindClusterTime(final TimeUnit reported, final String source) {
         final com.openexchange.cluster.time.ClusterTimeUnitSetting configured = clusterTimeUnit;
-        if (configured != null) {
-            final String mismatch = configured.mismatch(reported);
-            if (mismatch != null) {
-                haltClusterTime(mismatch + " (" + source + ")");
-            }
+        if (configured == null) {
+            haltClusterTime("[CLUSTER-TIME] log unit " + reported + " reported with no configured unit ("
+                    + com.openexchange.cluster.time.ClusterTimeUnitSetting.ENV + " was never applied to this service)"
+                    + " (" + source + ")");
+        }
+        final String mismatch = configured.mismatch(reported);
+        if (mismatch != null) {
+            haltClusterTime(mismatch + " (" + source + ")");
         }
         final boolean first = applier.clusterTime() == null;
         try {
@@ -607,15 +610,6 @@ public final class CoreClusteredService implements ClusteredService {
         readiness.unavailable(namedHaltReason);
         failFast.run();
         throw new ClusterTimeHalt(text);
-    }
-
-    /** A {@code [CLUSTER-TIME]} halt: already logged, latched and ran the FATAL seam (callers only rethrow it). */
-    static final class ClusterTimeHalt extends IllegalStateException {
-        private static final long serialVersionUID = 1L;
-
-        ClusterTimeHalt(final String text) {
-            super(text);
-        }
     }
 
     /**
@@ -875,8 +869,11 @@ public final class CoreClusteredService implements ClusteredService {
                         "Deadline sweep timer fires applied on this node (one log entry each; K3-D)", () -> sweepTimerFires)
                 .gauge("core_deadline_index_size", "Entries in the derived deadline index (GTD, replace, requestId TTL)",
                         () -> engine.deadlines().size())
-                .gauge("core_last_log_time_ms", "Monotone log time last applied by this ledger (cluster epoch ms)",
-                        engine::getLastLogTime)
+                .gauge("core_last_log_time_ms", "Monotone log time last applied by this ledger (cluster time in epoch"
+                        + " ms, floored from the bound unit; 0 before the bind)", () -> {
+                            final com.openexchange.cluster.time.ClusterTime time = applier.clusterTime();
+                            return time == null ? 0L : time.toMillis(engine.getLastLogTime());
+                        })
                 .include(com.openexchange.core.infrastructure.metrics.OrderEngineMetrics.of(engine.metricsView(), this::egressDiscardCloses))
                 .include(this::snapshotModeMetrics)
                 .text(this::archiveBootMetrics);
@@ -2193,20 +2190,38 @@ public final class CoreClusteredService implements ClusteredService {
                     + " consumePosition=" + decoded.consumePosition + " journalSeq=" + decoded.journalSeq
                     + " lastLogTime=" + decoded.lastLogTime + " sections=" + decoded.sectionCount
                     + " deadlines=" + engine.deadlines().size() + " enveloped=true verified=true path=FULL");
-        } catch (final com.openexchange.cluster.auth.PrincipalLessSessionException principalLess) {
-            throw principalLess;
-        } catch (final ShadowRestore.Halt halt) {
-            failApplicationCallback();
-            System.err.println(halt.getMessage());
-            failFast.run();
-            throw halt;
-        } catch (final RuntimeException refused) {
-            failApplicationCallback();
-            System.err.println("FATAL snapshot refused: " + refused.getMessage()
-                    + " (imageLength=" + imageLength + "); this node will not serve an unverified ledger");
-            failFast.run();
-            throw refused;
+        } catch (final RuntimeException failure) {
+            throw restoreFailed(failure, imageLength);
         }
+    }
+
+    /**
+     * What a failed restore does, once: a principal-less session and a {@code [CLUSTER-TIME]} halt (a shadow tail's
+     * term event of another unit) already named their halt and ran the FATAL seam, and are only rethrown; an image of
+     * another cluster time unit halts by name ({@code cluster-time-unit}); a restore protocol halt and any other
+     * refusal latch the callback, print and stop the node.
+     */
+    RuntimeException restoreFailed(final RuntimeException failure, final int imageLength) {
+        if (failure instanceof com.openexchange.cluster.auth.PrincipalLessSessionException
+                || failure instanceof ClusterTimeHalt) {
+            return failure;
+        }
+        if (failure instanceof ClusterTimeUnitRefused unit) {
+            try {
+                haltClusterTime(unit.getMessage());
+            } catch (final ClusterTimeHalt halted) {
+                return halted;
+            }
+        }
+        failApplicationCallback();
+        if (failure instanceof ShadowRestore.Halt) {
+            System.err.println(failure.getMessage());
+        } else {
+            System.err.println("FATAL snapshot refused: " + failure.getMessage()
+                    + " (imageLength=" + imageLength + "); this node will not serve an unverified ledger");
+        }
+        failFast.run();
+        return failure;
     }
 
     /**
@@ -2251,7 +2266,8 @@ public final class CoreClusteredService implements ClusteredService {
                     System.err.println(text);
                     failFast.run();
                 },
-                startupPull()).orderJournal(orderJournalRule()).tailReadBudget(tailReadBudget);
+                startupPull()).orderJournal(orderJournalRule()).tailReadBudget(tailReadBudget)
+                .clusterTimeUnit(this::bindClusterTime);
         final ShadowRestore.Outcome outcome;
         try {
             outcome = restore.run(stub);

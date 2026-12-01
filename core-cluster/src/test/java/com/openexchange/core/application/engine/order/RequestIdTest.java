@@ -82,7 +82,7 @@ public class RequestIdTest {
             c.requestIdLow = 10_000 + i;
             c.clientOrderIdLow = 10_000 + i;
             r.create(c);
-            r.advance(1_000); // stay under the rate limit
+            r.advanceMs(1_000); // stay under the rate limit
         }
         assertEquals(RequestTable.DEFAULT_PER_USER_CAP, r.orders.requests().countFor(1));
         r.markNow();
@@ -93,7 +93,7 @@ public class RequestIdTest {
         assertEquals(RequestTable.DEFAULT_PER_USER_CAP, r.orders.requests().countFor(1));
         // every entry sits on the deadline index; the sweep at TTL drops them in order
         assertTrue(r.engine.deadlines().size() >= RequestTable.DEFAULT_PER_USER_CAP);
-        r.advance(RequestTable.DEFAULT_TTL_MS);
+        r.advanceMs(RequestTable.DEFAULT_TTL_MS);
         r.sweep();
         assertEquals(0, r.orders.requests().countFor(1));
         assertNull(r.orders.requests().get(1, 0xABCDL, 10_000));

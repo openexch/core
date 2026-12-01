@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * An APPLIED settle (deduped re-deliveries journal nothing): one record per trade; the projector explodes it into per-leg rows. The four *After fields are post-settle (available + locked) totals and are AUTHORITATIVE: on a faulted leg (SettleFault on the money egress) the moved amount can be less than price*quantity, and the totals reflect what actually moved. clusterTimeMs = deterministic cluster timestamp of the applying log entry.
+ * An APPLIED settle (deduped re-deliveries journal nothing): one record per trade; the projector explodes it into per-leg rows. The four *After fields are post-settle (available + locked) totals and are AUTHORITATIVE: on a faulted leg (SettleFault on the money egress) the moved amount can be less than price*quantity, and the totals reflect what actually moved. clusterTimeUs = deterministic cluster timestamp of the applying log entry, epoch microseconds.
  */
 @SuppressWarnings("all")
 public final class JournalSettleEncoder
@@ -705,27 +705,27 @@ public final class JournalSettleEncoder
     }
 
 
-    public static int clusterTimeMsId()
+    public static int clusterTimeUsId()
     {
         return 13;
     }
 
-    public static int clusterTimeMsSinceVersion()
+    public static int clusterTimeUsSinceVersion()
     {
         return 0;
     }
 
-    public static int clusterTimeMsEncodingOffset()
+    public static int clusterTimeUsEncodingOffset()
     {
         return 85;
     }
 
-    public static int clusterTimeMsEncodingLength()
+    public static int clusterTimeUsEncodingLength()
     {
         return 8;
     }
 
-    public static String clusterTimeMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String clusterTimeUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -735,22 +735,22 @@ public final class JournalSettleEncoder
         return "";
     }
 
-    public static long clusterTimeMsNullValue()
+    public static long clusterTimeUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long clusterTimeMsMinValue()
+    public static long clusterTimeUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long clusterTimeMsMaxValue()
+    public static long clusterTimeUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public JournalSettleEncoder clusterTimeMs(final long value)
+    public JournalSettleEncoder clusterTimeUs(final long value)
     {
         buffer.putLong(offset + 85, value, BYTE_ORDER);
         return this;

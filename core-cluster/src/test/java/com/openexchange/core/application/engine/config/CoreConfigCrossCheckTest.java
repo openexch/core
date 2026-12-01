@@ -51,7 +51,7 @@ public class CoreConfigCrossCheckTest {
 
     /** One node: engine, recording sink, recording failFast. */
     private static final class Node {
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         final RecordingCoreSink sink = new RecordingCoreSink();
         int failFastCalls;
         int mark;
@@ -388,7 +388,7 @@ public class CoreConfigCrossCheckTest {
     /** Section ids in the image: 8 longs of scalars, the flags byte, the section count, then id/length/payload. */
     private static List<Integer> sectionIds(final byte[] image) {
         final UnsafeBuffer b = new UnsafeBuffer(image);
-        int pos = 8 * 8 + 1;
+        int pos = 8 * 8 + 1 + 1; // tag, 7 scalars, flags, cluster time unit
         final int count = b.getInt(pos);
         pos += 4;
         final List<Integer> ids = new ArrayList<>();

@@ -231,7 +231,7 @@ public class GatewayQueryAuthorityTest {
 
     @Test
     public void aCoreWithNoRecordedConfigReportsVersionZeroAndNoRows() {
-        final com.openexchange.core.application.engine.CoreEngine engine = new com.openexchange.core.application.engine.CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final com.openexchange.core.application.engine.CoreEngine engine = new com.openexchange.core.application.engine.CoreEngine(com.openexchange.core.TestClusterTime.US);
         final com.openexchange.core.determinism.RecordingCoreSink sink = new com.openexchange.core.determinism.RecordingCoreSink();
         engine.setEventSink(sink);
         engine.requestCoreConfig(1L);

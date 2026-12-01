@@ -24,7 +24,7 @@ final class OrderRig {
     static final int USD = 0;
     static final int BTC = 1;
 
-    final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+    final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
     final RecordingCoreSink sink = new RecordingCoreSink();
     final OrderEngine orders;
     long now = 1_700_000_000_000L;
@@ -159,8 +159,14 @@ final class OrderRig {
         orders.applyMarketTick(market, version, bid, ask, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);
     }
 
-    void advance(final long ms) {
-        now += ms;
+    /** Advance log time by {@code units} of cluster time (microseconds). */
+    void advance(final long units) {
+        now += units;
+    }
+
+    /** Advance log time by {@code ms} milliseconds (a duration the engine names in ms: a window, a TTL). */
+    void advanceMs(final long ms) {
+        now += ms * 1_000L;
     }
 
     void sweep() {

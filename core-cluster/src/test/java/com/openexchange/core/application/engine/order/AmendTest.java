@@ -101,7 +101,7 @@ public class AmendTest {
         assertEquals(0L, d.budget());
         assertEquals(1, d.omsOrderId());
         assertEquals(1, d.userId());
-        assertEquals("replace deadline kind 2 at now + 10 s", t0 + REPLACE_WINDOW_MS, s.replaceDeadlineOf(1));
+        assertEquals("replace deadline kind 2 at now + 10 s", t0 + REPLACE_WINDOW_MS * 1_000L, s.replaceDeadlineOf(1));
         assertEquals(1, s.replaceDeadlines());
         final CoreEngineEvent.OrderAck ack = r.first(CoreEngineEvent.OrderAck.class);
         assertEquals(OrderStatus.PENDING_REPLACE, ack.status());
@@ -438,7 +438,7 @@ public class AmendTest {
         final OrderRig r = s.r;
         s.amend(1, 1, PRICE, 2 * ONE);
         assertEquals(1, s.replaceDeadlines());
-        r.advance(REPLACE_WINDOW_MS - 1);
+        r.advance(REPLACE_WINDOW_MS * 1_000L - 1);
         r.markNow();
         r.sweep();
         assertEquals("not due yet", 0, r.orders.replaceSlowCount());
@@ -461,7 +461,7 @@ public class AmendTest {
         r.markNow();
         r.sweep();
         assertEquals("a sweep before the next deadline does not fire", 1, r.orders.replaceSlowCount());
-        r.advance(REPLACE_WINDOW_MS);
+        r.advanceMs(REPLACE_WINDOW_MS);
         r.markNow();
         r.sweep();
         assertEquals("a stuck replace keeps ticking (contract 3.8 #14)", 2, r.orders.replaceSlowCount());

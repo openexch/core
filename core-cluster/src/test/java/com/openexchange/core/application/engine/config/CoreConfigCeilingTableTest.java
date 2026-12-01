@@ -29,7 +29,7 @@ public final class CoreConfigCeilingTableTest {
 
     @Before
     public void setUp() {
-        engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new RecordingCoreSink());
         sm = engine.coreConfig();
         sm.setSupportedBehaviorVersions(4, 5);

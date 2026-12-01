@@ -104,7 +104,7 @@ public class CmSnapshotSizeClusterTest {
             rig.await(() -> tool.in.lastDepositAckCorr == 99, 300_000, "the funding deposits must be applied");
 
             final Listener g = gw.in;
-            final long expiresAt = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1);
+            final long expiresAt = (System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1)) * 1_000L; // epoch us
             final long b0 = System.nanoTime();
             for (int i = 0; i < ORDERS; i++) {
                 final long user = 1 + i / ORDERS_PER_USER;

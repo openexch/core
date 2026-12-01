@@ -28,7 +28,7 @@ public final class OrderEventRecordCodec {
 
     public static void encode(final OrderEventEncoder e, final long eventSeq, final long logPosition, final CoreOrderView o,
                               final EventKind kind, final CoreRejectReason reason, final long lastPrice, final long lastQty,
-                              final long tradeId, final long holdRemaining, final long updatedAtMs, final int meReason,
+                              final long tradeId, final long holdRemaining, final long updatedAtUs, final int meReason,
                               final int liquidity) {
         e.eventSeq(eventSeq).logPosition(logPosition).orderId(o.orderId()).userId(o.userId()).marketId(o.marketId())
                 .eventKind(com.openexchange.core.infrastructure.generated.EventKind.get((short) kind.code()))
@@ -41,7 +41,7 @@ public final class OrderEventRecordCodec {
                 .remainingQty(o.remainingQty()).lastPrice(lastPrice).lastQty(lastQty).tradeId(tradeId)
                 .meOrderId(o.meOrderId()).holdAssetId(o.holdAssetId()).holdAmount(o.holdAmount()).holdRemaining(holdRemaining)
                 .clientOrderIdHigh(o.clientOrderIdHigh()).clientOrderIdLow(o.clientOrderIdLow())
-                .createdAtMs(o.createdAtMs()).updatedAtMs(updatedAtMs)
+                .createdAtUs(o.createdAtUs()).updatedAtUs(updatedAtUs)
                 .meReason((short) meReason) // the engine's code on engine-caused events, else 255
                 .liquidity(liquidityOf(liquidity))
                 .cumQuoteQty(o.cumQuoteQty())

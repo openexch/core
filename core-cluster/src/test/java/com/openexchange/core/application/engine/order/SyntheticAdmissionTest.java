@@ -250,13 +250,13 @@ public class SyntheticAdmissionTest {
         final long expiry = r.now + 60_000L;
         CreateOrderCommand c = stopLoss(r, SELL, 90 * ONE, ONE);
         c.timeInForce = GTD;
-        c.expiresAtMs = expiry;
+        c.expiresAtUs = expiry;
         final long stopId = admit(r, c, "GTD STOP_LOSS SELL").orderId();
-        assertEquals("GTD stop keeps its expiry", expiry, r.orders.orders().get(stopId).expiresAtMs);
+        assertEquals("GTD stop keeps its expiry", expiry, r.orders.orders().get(stopId).expiresAtUs);
         assertEquals("GTD stop is in the deadline index", 1, gtdEntries(r, stopId));
         c = iceberg(r, SELL, 100 * ONE, 10 * ONE, 3 * ONE);
         c.timeInForce = GTD;
-        c.expiresAtMs = expiry;
+        c.expiresAtUs = expiry;
         final long iceId = admit(r, c, "GTD ICEBERG SELL").orderId();
         assertEquals("GTD iceberg is in the deadline index", 1, gtdEntries(r, iceId));
     }
@@ -535,6 +535,6 @@ public class SyntheticAdmissionTest {
         assertEquals("rig default TIF is GTC", GTC, c.timeInForce);
         final long id = admit(r, c, "GTC STOP_LOSS").orderId();
         assertEquals("GTC stop has no deadline", 0, gtdEntries(r, id));
-        assertEquals(0L, r.orders.orders().get(id).expiresAtMs);
+        assertEquals(0L, r.orders.orders().get(id).expiresAtUs);
     }
 }

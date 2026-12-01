@@ -35,12 +35,12 @@ public final class OrderWire {
     public int limit(final MutableDirectBuffer buf, final long corr, final long user, final long clientOrderIdHigh,
                      final long clientOrderIdLow, final long requestIdHigh, final long requestIdLow, final int market,
                      final boolean buy, final long price, final long qty, final TimeInForce tif,
-                     final long expiresAtMs) {
+                     final long expiresAtUs) {
         create.wrapAndApplyHeader(buf, 0, header).correlationId(corr).userId(user).clientOrderIdHigh(clientOrderIdHigh)
                 .clientOrderIdLow(clientOrderIdLow).requestIdHigh(requestIdHigh).requestIdLow(requestIdLow)
                 .marketId(market).side(buy ? Side.BUY : Side.SELL).orderType(OrderType.LIMIT).timeInForce(tif)
                 .price(price).quantity(qty).budget(0).stopPrice(0).trailingDelta(0).displayQty(0)
-                .expiresAtMs(expiresAtMs);
+                .expiresAtUs(expiresAtUs);
         create.flags().clear();
         return MessageHeaderEncoder.ENCODED_LENGTH + create.encodedLength();
     }

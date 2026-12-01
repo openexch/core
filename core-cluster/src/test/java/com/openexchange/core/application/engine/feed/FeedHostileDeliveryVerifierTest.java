@@ -82,7 +82,7 @@ public class FeedHostileDeliveryVerifierTest {
 
         void restore() {
             final byte[] img = image(engine);
-            final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+            final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.US);
             fresh.setEventSink(rig.sink);
             final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(img), 0, img.length, fresh);
             assertEquals(img.length, d.bytesConsumed);
@@ -154,7 +154,7 @@ public class FeedHostileDeliveryVerifierTest {
     static int single61(final V3Rig r, final Entry e, final int takerIsBuyRaw) {
         final MeJournalTradeEncoder enc = new MeJournalTradeEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header());
         enc.egressSeq(e.egress).tradeId(e.tradeId).marketId(MKT).takerOrderId(202).takerUserId(2).makerOrderId(101).makerUserId(1)
-                .price(PX).quantity(Q).takerIsBuy(BoolFlag.FALSE).meTimestampMs(r.now).takerOmsOrderId(2).makerOmsOrderId(1)
+                .price(PX).quantity(Q).takerIsBuy(BoolFlag.FALSE).meTimestampUs(r.now).takerOmsOrderId(2).makerOmsOrderId(1)
                 .meEpoch(EPOCH).journalSeq(e.jseq);
         r.buffer().putByte(MessageHeaderEncoder.ENCODED_LENGTH + MeJournalTradeEncoder.takerIsBuyEncodingOffset(), (byte) takerIsBuyRaw);
         return MessageHeaderEncoder.ENCODED_LENGTH + enc.encodedLength();

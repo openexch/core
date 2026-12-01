@@ -54,7 +54,7 @@ public class EgressLeaderGateTest {
         public void forEachClientSession(final Consumer<? super ClientSession> action) { }
         public boolean closeClientSession(final long id) { throw new UnsupportedOperationException(); }
         public long time() { return 1_000_000L; }
-        public TimeUnit timeUnit() { return TimeUnit.MILLISECONDS; }
+        public TimeUnit timeUnit() { return TimeUnit.MICROSECONDS; }
         public boolean scheduleTimer(final long correlationId, final long deadline) { return true; }
         public boolean cancelTimer(final long correlationId) { throw new UnsupportedOperationException(); }
         public IdleStrategy idleStrategy() { return NoOpIdleStrategy.INSTANCE; }

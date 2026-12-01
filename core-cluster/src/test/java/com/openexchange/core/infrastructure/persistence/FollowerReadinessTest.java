@@ -26,7 +26,8 @@ public class FollowerReadinessTest {
     @Test
     public void bootTimeFollowerBecomesReadyWithoutOnRoleChange() throws Exception {
         final CoreClusteredService service = new CoreClusteredService();
-        service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "stub cluster"); // a member binds before its first entry
+        service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "stub cluster"); // a member binds before its first entry
         final StubCluster cluster = new StubCluster(Cluster.Role.FOLLOWER);
         inject(service, "cluster", cluster);
         final NodeReadiness readiness = readinessOf(service);
@@ -50,7 +51,8 @@ public class FollowerReadinessTest {
     @Test
     public void candidateObservationMustNotReportReady() throws Exception {
         final CoreClusteredService service = new CoreClusteredService();
-        service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "stub cluster"); // a member binds before its first entry
+        service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "stub cluster"); // a member binds before its first entry
         inject(service, "cluster", new StubCluster(Cluster.Role.CANDIDATE));
         final NodeReadiness readiness = readinessOf(service);
         readiness.started();
@@ -94,7 +96,8 @@ public class FollowerReadinessTest {
     @Test
     public void idleInsideUnfinishedCallbackCannotPublishAppliedPosition() throws Exception {
         final CoreClusteredService service = new CoreClusteredService();
-        service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "stub cluster"); // a member binds before its first entry
+        service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "stub cluster"); // a member binds before its first entry
         final StubCluster cluster = new StubCluster(Cluster.Role.LEADER);
         cluster.applied = 100; // Aeron sets logPosition before invoking the callback.
         inject(service, "cluster", cluster);
@@ -190,7 +193,7 @@ public class FollowerReadinessTest {
         }
 
         public TimeUnit timeUnit() {
-            return TimeUnit.MILLISECONDS;
+            return TimeUnit.MICROSECONDS;
         }
 
         public boolean scheduleTimer(final long correlationId, final long deadline) {

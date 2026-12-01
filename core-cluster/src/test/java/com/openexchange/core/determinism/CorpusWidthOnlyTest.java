@@ -53,10 +53,33 @@ public class CorpusWidthOnlyTest {
     private static final Pattern APPENDED = Pattern.compile(
             " (liquidity|cumQuoteQty|replaceClientOrderId|filledQty|remainingQty)=\\S+");
 
-    /** {@code golden} without the money schema 11 appended fields: what a money schema 10 build rendered. */
+    /**
+     * {@code golden} without the money schema 11 appended fields: what a money schema 10 build rendered. Cluster time is
+     * microseconds since money schema 11 and the corpus runs at microseconds (every scenario time times 1000): the one
+     * time a golden renders, the client's GTD instant in an EXPIRED reject's detail, is put back in milliseconds.
+     */
     static String withoutAppendedFields(final String golden) {
-        return APPENDED.matcher(golden).replaceAll("");
+        final java.util.regex.Matcher m = EXPIRED_DETAIL.matcher(APPENDED.matcher(golden).replaceAll(""));
+        final StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            final long us = Long.parseLong(m.group(2));
+            if (us % 1_000L != 0) {
+                throw new IllegalStateException("an EXPIRED detail that is not a whole millisecond: " + m.group());
+            }
+            m.appendReplacement(out, m.group(1) + (us / 1_000L));
+        }
+        m.appendTail(out);
+        return out.toString();
     }
+
+    /** The detail of an EXPIRED order reject: the client's GTD instant, in cluster time units. */
+    private static final Pattern EXPIRED_DETAIL = Pattern.compile("(reason=EXPIRED detail=)(\\d+)");
+
+    /**
+     * The goldens added with microsecond cluster time: no money schema 10 form (a replace window crossed while open, the
+     * armed money journal), pinned by {@code DeterminismCorpusTest} alone.
+     */
+    static final Set<String> ADDED_IN_MICROSECONDS = Set.of("money_journal_times", "order_amend_window_slow");
 
     /** The goldens added since money schema 10 (AmendOrder newClientOrderId has no money schema 10 form). */
     static final Set<String> ADDED_SINCE_V10 =
@@ -225,7 +248,7 @@ public class CorpusWidthOnlyTest {
                     }
                     reRecorded++;
                 }
-                if (ADDED_SINCE_V10.contains(name)) {
+                if (ADDED_SINCE_V10.contains(name) || ADDED_IN_MICROSECONDS.contains(name)) {
                     if (pins.containsKey(name)) {
                         failures.add(name + ": added since money schema 10 but pinned as money schema 10 content");
                     }
@@ -243,7 +266,8 @@ public class CorpusWidthOnlyTest {
         assertEquals(String.join("\n", failures), List.of(), failures);
         assertEquals("every pinned golden was read", pinned, checked);
         assertTrue("the corpus was read", checked > 0);
-        assertEquals("every scenario added since money schema 10 is in the corpus", ADDED_SINCE_V10.size(), added);
+        assertEquals("every scenario added since money schema 10 is in the corpus",
+                ADDED_SINCE_V10.size() + ADDED_IN_MICROSECONDS.size(), added);
         assertEquals("every re-recorded scenario is in the corpus", RE_RECORDED_UNDER_BEHAVIOUR_4.size(), reRecorded);
         assertEquals("the six behaviour-4 goldens that kept their stories keep a v10 pin", 6, checked);
     }

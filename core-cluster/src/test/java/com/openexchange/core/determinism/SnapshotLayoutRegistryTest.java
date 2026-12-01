@@ -251,7 +251,7 @@ public class SnapshotLayoutRegistryTest {
             assertEquals(BalanceSnapshotCodec.LAYOUT_V8_TAG, BalanceSnapshotCodec.LAYOUTS.writtenBy(behavior).tag());
         }
         // an engine with no recorded config runs no behaviour; its image is written in the genesis behaviour's layout
-        final CoreEngine none = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine none = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         assertEquals(0L, none.coreConfig().behaviorVersion());
         assertEquals(CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, BalanceSnapshotCodec.layoutBehavior(none));
         assertTrue(BalanceSnapshotCodec.LAYOUTS.writes(BalanceSnapshotCodec.layoutBehavior(none)));
@@ -344,7 +344,7 @@ public class SnapshotLayoutRegistryTest {
     private static String refusal(final SnapshotLayouts<BalanceSnapshotCodec.Layout> build, final byte[] image) {
         final UnsafeBuffer buffer = new UnsafeBuffer(image);
         final int payloadLength = new SnapshotEnvelope().open(buffer, image.length); // the envelope is intact
-        final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         fresh.coreConfig().setSupportedBehaviorVersions(NEXT_BEHAVIORS);
         return assertThrows(IllegalStateException.class, () -> BalanceSnapshotCodec.deserialize(build, buffer,
                 SnapshotEnvelope.payloadOffset(), payloadLength, fresh)).getMessage();

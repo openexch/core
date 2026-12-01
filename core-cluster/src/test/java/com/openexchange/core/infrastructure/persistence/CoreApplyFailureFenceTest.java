@@ -78,7 +78,8 @@ public class CoreApplyFailureFenceTest {
 
     private static CoreClusteredService failingService(final Throwable failure) {
         final CoreClusteredService service = new CoreClusteredService();
-        service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "test"); // as a member's first term event
+        service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "test"); // as a member's first term event
         // past the behaviour-4 genesis: before it the deposit is refused and never reaches the money path
         com.openexchange.core.determinism.V3Genesis.adopt(service.engine(), 1L);
         service.engine().setEventSink(failingSink(failure));

@@ -58,7 +58,7 @@ final class OrderLoad {
     }
 
     /** {@code orders} creates (ids {@code first..first+orders-1}), ten per user; waits for every answer. */
-    void orders(final ShadowClusterRig rig, final int first, final int orders, final TimeInForce tif, final long expiresAtMs) {
+    void orders(final ShadowClusterRig rig, final int first, final int orders, final TimeInForce tif, final long expiresAtUs) {
         final Encoders enc = new Encoders();
         final Listener g = gw.in;
         final int answeredBefore = g.acks + g.rejects;
@@ -74,7 +74,7 @@ final class OrderLoad {
                 }
             }
             CoreRestoreRig.offer(gw.session, enc.buf, enc.limit(i + 1, user, i + 1, market, buy,
-                    CoreRestoreRig.priceOf(market, buy, k / 2), ShadowClusterRig.ONE / 10, tif, expiresAtMs), rig.sessions());
+                    CoreRestoreRig.priceOf(market, buy, k / 2), ShadowClusterRig.ONE / 10, tif, expiresAtUs), rig.sessions());
         }
         rig.await(() -> g.acks + g.rejects - answeredBefore >= orders, 600_000, "every create must be answered");
         assertNull("no create refused: " + g.firstReject, g.firstReject);

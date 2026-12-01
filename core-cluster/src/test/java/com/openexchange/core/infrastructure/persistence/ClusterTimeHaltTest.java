@@ -22,21 +22,22 @@ import static org.junit.Assert.assertTrue;
 /**
  * R1.6 on the core service: the member halts FATAL (the exit-1 seam, once), names the reason and applies nothing more
  * when the cluster time unit is missing or wrong: any entry kind before the bind (session open, close, message,
- * timer), a later term event of another unit than the configured or the bound one, a term event of a unit that is not
- * a cluster time unit, and a snapshot of another unit than the configured one (through {@code onStart}). Every halt
- * leaves the {@code cluster-time-unit} readiness reason, also after the callback latch; the unit that was bound stays
- * bound.
+ * timer), a bind with no configured unit, a later term event of another unit than the configured one, a term event
+ * of a unit that is not a cluster time unit, a snapshot of another unit than the configured one (through
+ * {@code onStart}), a shadow tail's term event of another unit, and a snapshot image whose unit byte is not the bound
+ * unit. Every halt leaves the {@code cluster-time-unit} readiness reason, also after the callback latch; the unit that
+ * was bound stays bound.
  */
 public class ClusterTimeHaltTest {
 
     private static final String BEFORE_BIND = " before the cluster time unit was bound (no snapshot and no term event)";
 
-    /** {@code CLUSTER_TIME_UNIT=ms}, as ClusterConfig parses it. */
-    private static ClusterTimeUnitSetting configuredMs() {
-        return ClusterTimeUnitSetting.from(k -> ClusterTimeUnitSetting.ENV.equals(k) ? "ms" : null, k -> null);
+    /** {@code CLUSTER_TIME_UNIT=us}, as ClusterConfig parses it. */
+    private static ClusterTimeUnitSetting configured() {
+        return com.openexchange.core.TestClusterTime.configured();
     }
 
-    /** An unbound service on the stub cluster; {@code configured} null = no ClusterConfig cross-check. */
+    /** An unbound service on the stub cluster; {@code configured} null = built without ClusterConfig. */
     private static final class Node {
         final ServiceEgressRig rig = new ServiceEgressRig(false);
         final AtomicInteger failFast = new AtomicInteger();
@@ -91,7 +92,7 @@ public class ClusterTimeHaltTest {
 
     @Test
     public void aSessionOpenBeforeTheBindHalts() {
-        final Node n = new Node(configuredMs());
+        final Node n = new Node(configured());
         final IllegalStateException e = n.halt(() -> n.rig.open(5, SessionClass.ADMIN));
         assertEquals("[CLUSTER-TIME] session open" + BEFORE_BIND, e.getMessage());
         assertNull("nothing bound", n.rig.service.clusterTime());
@@ -100,7 +101,7 @@ public class ClusterTimeHaltTest {
 
     @Test
     public void aSessionMessageBeforeTheBindHalts() {
-        final Node n = new Node(configuredMs());
+        final Node n = new Node(configured());
         final ServiceEgressRig.RecSession s = new ServiceEgressRig.RecSession(5, new byte[0]);
         final IllegalStateException e = n.halt(() -> n.rig.send(s, n.rig.enc.register(1, SessionClass.ADMIN)));
         assertEquals("[CLUSTER-TIME] session message" + BEFORE_BIND, e.getMessage());
@@ -109,7 +110,7 @@ public class ClusterTimeHaltTest {
 
     @Test
     public void aSessionCloseBeforeTheBindHalts() {
-        final Node n = new Node(configuredMs());
+        final Node n = new Node(configured());
         final ServiceEgressRig.RecSession s = new ServiceEgressRig.RecSession(5, new byte[0]);
         final IllegalStateException e = n.halt(() -> n.rig.service.onSessionClose(s, n.rig.now, CloseReason.CLIENT_ACTION));
         assertEquals("[CLUSTER-TIME] session close" + BEFORE_BIND, e.getMessage());
@@ -118,7 +119,7 @@ public class ClusterTimeHaltTest {
 
     @Test
     public void aTimerBeforeTheBindHalts() {
-        final Node n = new Node(configuredMs());
+        final Node n = new Node(configured());
         final IllegalStateException e = n.halt(() -> n.rig.service.onTimerEvent(CoreLogApplier.SWEEP_TIMER_BASE, n.rig.now));
         assertEquals("[CLUSTER-TIME] timer event" + BEFORE_BIND, e.getMessage());
         n.assertHalted("timer before the bind", e);
@@ -126,46 +127,48 @@ public class ClusterTimeHaltTest {
 
     @Test
     public void theFirstTermEventBindsAndALaterOneOfAnotherUnitHaltsAgainstTheConfiguredUnit() {
-        final Node n = new Node(configuredMs());
-        n.term(1, TimeUnit.MILLISECONDS);
+        final Node n = new Node(configured());
+        n.term(1, TimeUnit.MICROSECONDS);
         assertEquals("term 1 event", n.rig.service.clusterTimeSource());
-        assertEquals(TimeUnit.MILLISECONDS, n.rig.service.clusterTime().unit());
+        assertEquals(TimeUnit.MICROSECONDS, n.rig.service.clusterTime().unit());
         n.rig.open(5, SessionClass.ADMIN); // applied after the bind
         assertEquals(0, n.failFast.get());
-        final IllegalStateException e = n.halt(() -> n.term(2, TimeUnit.MICROSECONDS));
-        assertEquals("[CLUSTER-TIME] log unit MICROSECONDS != configured MILLISECONDS (CLUSTER_TIME_UNIT=ms) (term 2"
+        final IllegalStateException e = n.halt(() -> n.term(2, TimeUnit.MILLISECONDS));
+        assertEquals("[CLUSTER-TIME] log unit MILLISECONDS != configured MICROSECONDS (CLUSTER_TIME_UNIT=us) (term 2"
                 + " event)", e.getMessage());
-        assertEquals("the bound unit is kept", TimeUnit.MILLISECONDS, n.rig.service.clusterTime().unit());
+        assertEquals("the bound unit is kept", TimeUnit.MICROSECONDS, n.rig.service.clusterTime().unit());
         n.assertHalted("term event of another unit than the configured one", e);
     }
 
+    /** A service nobody configured (no ClusterConfig) binds nothing: even the one unit this build runs halts. */
     @Test
-    public void aLaterTermEventOfAnotherUnitHaltsAgainstTheBoundUnit() {
-        final Node n = new Node(null); // no configured unit: the bound one is the reference
-        n.term(1, TimeUnit.MILLISECONDS);
-        final IllegalStateException e = n.halt(() -> n.term(2, TimeUnit.MICROSECONDS));
-        assertEquals("[CLUSTER-TIME] log unit MICROSECONDS != bound MILLISECONDS (term 2 event)", e.getMessage());
-        n.assertHalted("term event against the bound unit", e);
+    public void aBindWithNoConfiguredUnitHalts() {
+        final Node n = new Node(null);
+        final IllegalStateException e = n.halt(() -> n.term(1, TimeUnit.MICROSECONDS));
+        assertEquals("[CLUSTER-TIME] log unit MICROSECONDS reported with no configured unit (CLUSTER_TIME_UNIT was"
+                + " never applied to this service) (term 1 event)", e.getMessage());
+        assertNull("nothing bound", n.rig.service.clusterTime());
+        n.assertHalted("a bind with no configured unit", e);
     }
 
     @Test
     public void aTermEventOfAUnitThatIsNotAClusterTimeUnitHalts() {
-        final Node n = new Node(null);
+        final Node n = new Node(configured());
         final IllegalStateException e = n.halt(() -> n.term(1, TimeUnit.NANOSECONDS));
-        assertEquals("[CLUSTER-TIME] cluster time unit NANOSECONDS is not supported: only MILLISECONDS or"
-                + " MICROSECONDS (term 1 event)", e.getMessage());
+        assertEquals("[CLUSTER-TIME] log unit NANOSECONDS != configured MICROSECONDS (CLUSTER_TIME_UNIT=us) (term 1"
+                + " event)", e.getMessage());
         assertNull("nothing bound", n.rig.service.clusterTime());
         n.assertHalted("a nanosecond term event", e);
     }
 
     @Test
     public void aSnapshotOfAnotherUnitThanTheConfiguredOneHaltsInOnStartBeforeTheImageIsRead() throws Exception {
-        final Node n = new Node(configuredMs());
-        n.rig.cluster.unit = TimeUnit.MICROSECONDS; // the container read MICROSECONDS from the snapshot
+        final Node n = new Node(configured());
+        n.rig.cluster.unit = TimeUnit.MILLISECONDS; // the container read MILLISECONDS from the snapshot
         // a non-null image that is never read: the bind comes before the image is polled
         final io.aeron.Image image = (io.aeron.Image) unsafe().allocateInstance(io.aeron.Image.class);
         final IllegalStateException e = n.halt(() -> n.rig.service.onStart(n.rig.cluster, image));
-        assertEquals("[CLUSTER-TIME] log unit MICROSECONDS != configured MILLISECONDS (CLUSTER_TIME_UNIT=ms)"
+        assertEquals("[CLUSTER-TIME] log unit MILLISECONDS != configured MICROSECONDS (CLUSTER_TIME_UNIT=us)"
                 + " (snapshot)", e.getMessage());
         assertNull("nothing bound", n.rig.service.clusterTime());
         assertEquals(1, n.failFast.get());
@@ -175,12 +178,96 @@ public class ClusterTimeHaltTest {
     /** Control of the row above: the same onStart with the configured unit binds from the snapshot and reads it. */
     @Test
     public void aSnapshotOfTheConfiguredUnitBindsFromTheSnapshot() throws Exception {
-        final Node n = new Node(configuredMs());
+        final Node n = new Node(configured());
         final io.aeron.Image image = (io.aeron.Image) unsafe().allocateInstance(io.aeron.Image.class);
         // past the bind the uninitialised image is polled and throws: the bind itself succeeded
         assertThrows(RuntimeException.class, () -> n.rig.service.onStart(n.rig.cluster, image));
         assertEquals("snapshot", n.rig.service.clusterTimeSource());
-        assertEquals(TimeUnit.MILLISECONDS, n.rig.service.clusterTime().unit());
+        assertEquals(TimeUnit.MICROSECONDS, n.rig.service.clusterTime().unit());
+    }
+
+    /**
+     * A member restored from a stub replays the log tail from its shadow through {@code ShadowRestore}'s listener. A
+     * term event in that tail whose unit is not the configured one halts the member by name ({@code cluster-time-unit},
+     * the FATAL seam once), through the reader's stop and the restore's failure path, and is never counted as a failed
+     * apply ({@code application-callback-failed}). The term event of the configured unit passes (the control).
+     */
+    @Test
+    public void aShadowTailTermEventOfAnotherUnitHaltsByNameNotAsAFailedCallback() {
+        final Node n = new Node(configured());
+        n.term(1, TimeUnit.MICROSECONDS); // what the snapshot bind does before a stub restore replays its tail
+        final CoreLogApplier applier = (CoreLogApplier) ApplierParityRig.read(n.rig.service, CoreClusteredService.class,
+                "applier");
+        final ShadowRestore restore = new ShadowRestore(
+                new ShadowRestore.Inputs(new java.io.File("."), new io.aeron.archive.client.AeronArchive.Context(), 0, 0),
+                applier, SnapshotModeSettings.defaults(), new SnapshotModeCounters(),
+                new com.openexchange.cluster.shadow.ShadowCounters(), new com.openexchange.cluster.shadow.ShadowVerdicts(),
+                ShadowRestore.Faults.testing(), term -> { }, NoopCoreEventSink.INSTANCE, text -> { },
+                ShadowRestore.StartupPull.disabled())
+                .clusterTimeUnit(n.rig.service::bindClusterTime);
+        final long[] term = {1};
+        final com.openexchange.cluster.log.ClusterLogListener tail = restore.tailListener(term, new long[]{0});
+        tail.onNewLeadershipTermEvent(2, n.rig.position, n.rig.now, 0, 0, 7, TimeUnit.MICROSECONDS, 0);
+        assertEquals("the configured unit passes", 2, term[0]);
+        assertEquals(0, n.failFast.get());
+
+        final IllegalStateException e = n.halt(() -> {
+            final RuntimeException thrown;
+            try {
+                tail.onNewLeadershipTermEvent(3, n.rig.position, n.rig.now, 0, 0, 7, TimeUnit.MILLISECONDS, 0);
+                throw new AssertionError("the term event of another unit passed");
+            } catch (final RuntimeException failure) {
+                thrown = failure;
+            }
+            // as the kit reader stops on a listener failure, and the tail and the service's restore handle the stop
+            final RuntimeException stopped = ShadowRestore.tailStopped(new com.openexchange.cluster.log
+                    .ClusterLogReaderStoppedException(new com.openexchange.cluster.log.ReaderStop(
+                    com.openexchange.cluster.log.ReaderStop.Reason.LISTENER_FAILED, n.rig.position, -1, thrown)));
+            throw n.rig.service.restoreFailed(stopped, 4_096);
+        });
+        assertTrue("a cluster time halt, not a restore halt: " + e, e instanceof ClusterTimeHalt);
+        assertEquals("[CLUSTER-TIME] log unit MILLISECONDS != configured MICROSECONDS (CLUSTER_TIME_UNIT=us) (shadow"
+                + " tail term 3 event)", e.getMessage());
+        assertEquals("the bound unit is kept", TimeUnit.MICROSECONDS, n.rig.service.clusterTime().unit());
+        n.assertHalted("a shadow tail term event of another unit", e);
+    }
+
+    /**
+     * A snapshot image whose unit byte is not the bound unit (a shadow image or a full image of another unit, which
+     * Aeron's own snapshot marker does not cover) is refused before any state is applied and halts the member by name.
+     * Control: the same image restores into an engine bound to its unit.
+     */
+    @Test
+    public void anImageOfAnotherUnitIsRefusedByNameBeforeAnyStateIsApplied() {
+        final com.openexchange.core.application.engine.CoreEngine ms = new com.openexchange.core.application.engine
+                .CoreEngine(com.openexchange.cluster.time.ClusterTime.of(TimeUnit.MILLISECONDS));
+        ms.setEventSink(NoopCoreEventSink.INSTANCE);
+        com.openexchange.core.determinism.V3Genesis.boot(ms, 1_000L);
+        ms.applyCommand(com.openexchange.core.application.engine.CoreEngine.CMD_DEPOSIT, deposit(), 2_000L);
+        final org.agrona.ExpandableArrayBuffer image = new org.agrona.ExpandableArrayBuffer(4_096);
+        final int length = CoreLogApplier.encode(ms, image, new com.openexchange.cluster.SnapshotEnvelope());
+
+        final CoreLogApplier same = new CoreLogApplier(() -> { });
+        same.bindClusterTime(TimeUnit.MILLISECONDS, "test");
+        same.restore(image, length);
+        assertEquals("control: the image restores into an engine of its unit", 1, same.engine().accountCount());
+
+        final Node n = new Node(configured());
+        n.rig.service.bindClusterTime(TimeUnit.MICROSECONDS, "snapshot"); // what onStart does before the image is read
+        final IllegalStateException e = n.halt(() -> n.rig.service.restoreFromImage(image, length));
+        assertEquals("[CLUSTER-TIME] snapshot image unit MILLISECONDS != bound MICROSECONDS", e.getMessage());
+        assertEquals("nothing restored", 0, n.rig.engine().accountCount());
+        assertTrue("no CoreConfig restored", !n.rig.engine().configured());
+        n.assertHalted("an image of another unit", e);
+    }
+
+    private static com.openexchange.core.domain.commands.DepositCommand deposit() {
+        final com.openexchange.core.domain.commands.DepositCommand d = new com.openexchange.core.domain.commands
+                .DepositCommand();
+        d.setUserId(7);
+        d.setAssetId(0);
+        d.setAmount(100);
+        return d;
     }
 
     private static sun.misc.Unsafe unsafe() throws ReflectiveOperationException {

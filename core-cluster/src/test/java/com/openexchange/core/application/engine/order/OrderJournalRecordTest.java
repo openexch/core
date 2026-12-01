@@ -82,7 +82,7 @@ public class OrderJournalRecordTest {
      * record, and meEpoch equal to the record's epoch.
      */
     static void assertTradeCause(final List<byte[]> fills, final long takerOrder, final long makerOrder, final long meEpoch,
-                                 final long meJournalSeq, final long meLogPosition, final long meTimestampMs) {
+                                 final long meJournalSeq, final long meLogPosition, final long meTimestampUs) {
         assertEquals("two FILL records for one trade", 2, fills.size());
         for (final byte[] f : fills) {
             final OrderJournalEventDecoder d = OrderJournalCapture.decode(f);
@@ -95,7 +95,7 @@ public class OrderJournalRecordTest {
                         + d.liquidity() + " (taker " + takerOrder + ", maker " + makerOrder + ")");
             }
             if (d.meEpoch() != meEpoch || d.meJournalSeq() != meJournalSeq || d.meLogPosition() != meLogPosition
-                    || d.meTimestampMs() != meTimestampMs) {
+                    || d.meTimestampUs() != meTimestampUs) {
                 throw new AssertionError("fills of one batch share one ME cause or a cause differs from its entry: order "
                         + d.orderId() + " meJournalSeq " + d.meJournalSeq() + " (expected " + meJournalSeq + ")");
             }
@@ -107,7 +107,7 @@ public class OrderJournalRecordTest {
     static void assertNoCause(final byte[] record) {
         final OrderJournalEventDecoder d = OrderJournalCapture.decode(record);
         if (d.liquidity() != 0 || d.meEpoch() != 0 || d.meJournalSeq() != 0 || d.meLogPosition() != 0
-                || d.meTimestampMs() != 0) {
+                || d.meTimestampUs() != 0) {
             throw new AssertionError("ME cause on a record with no ME cause: journalSeq " + d.journalSeq() + " kind "
                     + d.eventKind() + " meJournalSeq " + d.meJournalSeq() + " liquidity " + d.liquidity());
         }
@@ -236,7 +236,7 @@ public class OrderJournalRecordTest {
         o.clear();
         o.orderId = 101; o.userId = 102; o.marketId = 3; o.side = 1; o.orderType = 0; o.timeInForce = 1; o.status = 1;
         o.price = 104; o.stopPrice = 105; o.quantity = 106; o.filledQty = 107; o.remainingQty = 108; o.currentLegId = 109;
-        o.holdAssetId = 2; o.holdAmount = 110; o.clientOrderIdHigh = 111; o.clientOrderIdLow = 112; o.createdAtMs = 113;
+        o.holdAssetId = 2; o.holdAmount = 110; o.clientOrderIdHigh = 111; o.clientOrderIdLow = 112; o.createdAtUs = 113;
         o.cumQuoteQty = 114; o.pendingClientOrderIdHigh = 115; o.pendingClientOrderIdLow = 116;
         final OrderJournalCapture capture = new OrderJournalCapture();
         OrderJournalCapture.dirtyScratch(capture.journal);
@@ -510,8 +510,8 @@ public class OrderJournalRecordTest {
         HoldWatch(final CoreEngine engine) {
             this.engine = engine;
             engine.setOrderJournalSink((journalSeq, epoch, logPosition, o, kind, reason, lastPrice, lastQty, tradeId,
-                                        holdRemaining, updatedAtMs, meReason, liquidity, meEpoch, meJournalSeq, meLogPosition,
-                                        meTimestampMs) -> {
+                                        holdRemaining, updatedAtUs, meReason, liquidity, meEpoch, meJournalSeq, meLogPosition,
+                                        meTimestampUs) -> {
                 if (kind == suppress) {
                     return;
                 }

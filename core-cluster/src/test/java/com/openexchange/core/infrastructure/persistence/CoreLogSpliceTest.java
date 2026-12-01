@@ -54,7 +54,7 @@ public class CoreLogSpliceTest {
         final RecordedLogFixture.Recording rec = fixture.record(CoreReplayParityTest.TERM_LENGTH,
                 CoreReplayParityTest.MTU, 0);
         final ClusterLogWriter w = rec.writer();
-        w.newLeadershipTerm(0, steps.get(0).timestamp(), 0, 0, rec.publication().sessionId(), TimeUnit.MILLISECONDS,
+        w.newLeadershipTerm(0, steps.get(0).timestamp(), 0, 0, rec.publication().sessionId(), TimeUnit.MICROSECONDS,
                 CoreReplayParityTest.APP_VERSION);
         int firstOpen = -1;
         for (int i = 0; i < steps.size() && firstOpen < 0; i++) {
@@ -96,7 +96,7 @@ public class CoreLogSpliceTest {
     @Test(timeout = 600_000)
     public void everyActionCutReproducesEveryLaterActionImage() {
         final CoreShadowRestoreEquivalenceTest.Engines engines = new CoreShadowRestoreEquivalenceTest.Engines();
-        final LogSpliceRunner.Report r = LogSpliceRunner.run(engines, log, com.openexchange.core.TestClusterTime.MS, LogSpliceRunner.Cuts.actionsAndStride(STRIDE),
+        final LogSpliceRunner.Report r = LogSpliceRunner.run(engines, log, com.openexchange.core.TestClusterTime.US, LogSpliceRunner.Cuts.actionsAndStride(STRIDE),
                 engines.probe());
         assertEquals("every interleaved action is a checkpoint", ACTIONS.length, r.actions());
         if (r.comparisons() < r.cuts()) {
@@ -117,7 +117,7 @@ public class CoreLogSpliceTest {
                 : new ReplicaTestBindings.SkipSessionOpenEngine(engines.get());
         final ShadowRestoreRunner.Probe<ShadowEngine> probe = e -> List.of();
         try {
-            LogSpliceRunner.run(skipping, log, com.openexchange.core.TestClusterTime.MS, LogSpliceRunner.Cuts.actionsAndStride(STRIDE), probe);
+            LogSpliceRunner.run(skipping, log, com.openexchange.core.TestClusterTime.US, LogSpliceRunner.Cuts.actionsAndStride(STRIDE), probe);
         } catch (final AssertionError e) {
             final String msg = String.valueOf(e.getMessage());
             if (!msg.startsWith("splice at ") || !msg.contains(": image at action ")

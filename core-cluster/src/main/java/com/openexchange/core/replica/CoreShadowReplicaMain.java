@@ -229,6 +229,8 @@ public final class CoreShadowReplicaMain {
             final CoreLogApplier scratch = new CoreLogApplier(() -> {
                 throw new IllegalStateException("CoreConfig cross-check failed on the genesis-check scratch applier");
             });
+            // the replica's unit: an image of another unit is refused by name, before it is read
+            scratch.bindClusterTime(applier.clusterTime().unit(), "replica configuration (CLUSTER_TIME_UNIT)");
             scratch.restore(image, length);
             return new CoreShadowIdentity(scratch.engine()).genesisId();
         }

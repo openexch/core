@@ -106,7 +106,7 @@ public class ProjectorPrunedReplayTest {
 
     @Test
     public void aMissingRowUnderAMarkThatIsNotRightBelowTheFirstStoredRowStillParks() throws Exception {
-        parks("UPDATE money_journal_pruned SET through_seq = 8, max_before_ms = " + (T0 + 100), 1,
+        parks("UPDATE money_journal_pruned SET through_seq = 8, max_before_us = " + (T0 + 100), 1,
                 "a deleted row under a mark no delete can have written");
     }
 
@@ -227,10 +227,9 @@ public class ProjectorPrunedReplayTest {
             try (InProcessProjector p = projector(source).start()) {
                 InProcessProjector.await(() -> p.hasRows(4), 60_000, () -> "first projection: " + p.state.render());
             }
-            procs.migrate("V003__money_history_retention.sql");
             try (InProcessProjector p = projector(source)) {
                 exec(p, "DELETE FROM money_journal_leg WHERE journal_seq <= 2; DELETE FROM money_journal WHERE journal_seq <= 2");
-                assertEquals("2", procs.query("SELECT adopted_through FROM money_history_adopt_v1(" + cutoff + ")"));
+                assertEquals("2", procs.query("SELECT adopted_through FROM money_history_adopt_v2(" + cutoff + ")"));
                 p.start();
                 InProcessProjector.await(() -> p.state.halted || p.state.duplicateRecords >= 4, 60_000,
                         () -> "the replay over the adopted history: " + p.state.render());
@@ -265,7 +264,7 @@ public class ProjectorPrunedReplayTest {
         }
     }
 
-    /** Project 1..8, apply V003 in place, delete with cutoff +6: rows 6, 7, 8 are left and the mark is (5, +6). */
+    /** Project 1..8, delete with cutoff +6: rows 6, 7, 8 are left and the mark is (5, +6). */
     private InProcessJournalSource projectedAndPruned() throws Exception {
         assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
         procs.startPostgres();
@@ -275,8 +274,7 @@ public class ProjectorPrunedReplayTest {
             try (InProcessProjector p = projector(source).start()) {
                 InProcessProjector.await(() -> p.hasRows(8), 60_000, () -> "first projection: " + p.state.render());
             }
-            procs.migrate("V003__money_history_retention.sql");
-            assertEquals("5/8", procs.query("SELECT journal_deleted || '/' || legs_deleted FROM money_history_prune_v1("
+            assertEquals("5/8", procs.query("SELECT journal_deleted || '/' || legs_deleted FROM money_history_prune_v2("
                     + (T0 + 6) + ", 100)"));
             assertEquals("6,7,8", seqs());
             assertEquals("5/" + (T0 + 6), mark());
@@ -304,7 +302,7 @@ public class ProjectorPrunedReplayTest {
     }
 
     private String mark() throws Exception {
-        return procs.query("SELECT through_seq || '/' || max_before_ms FROM money_journal_pruned");
+        return procs.query("SELECT through_seq || '/' || max_before_us FROM money_journal_pruned");
     }
 
     private InProcessProjector projector(final InProcessJournalSource source) {

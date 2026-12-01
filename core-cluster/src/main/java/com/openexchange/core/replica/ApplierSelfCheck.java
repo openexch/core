@@ -40,6 +40,11 @@ public final class ApplierSelfCheck implements ShadowSelfCheck {
             final CoreLogApplier scratch = new CoreLogApplier(() -> {
                 throw new IllegalStateException("CoreConfig cross-check failed on the scratch applier");
             });
+            // the image's own unit: the check is that the image round-trips, not which unit it is in (the restore of
+            // an image of another unit than the bound one is refused where the image is restored)
+            final int payloadLength = new com.openexchange.cluster.SnapshotEnvelope().open(payload, length);
+            scratch.bindClusterTime(com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec.payloadUnit(
+                    payload, com.openexchange.cluster.SnapshotEnvelope.payloadOffset(), payloadLength), "self-check image");
             scratch.restore(payload, length);
             scratch.engine().verifyRestoredInvariants();
             final ExpandableArrayBuffer again = new ExpandableArrayBuffer(Math.max(64, length + 64));

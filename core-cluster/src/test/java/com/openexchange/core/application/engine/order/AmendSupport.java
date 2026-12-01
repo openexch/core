@@ -36,6 +36,8 @@ final class AmendSupport {
     static final int ME_REJECTED = 1;
     static final int T_AMEND = 52;
     static final long REPLACE_WINDOW_MS = 10_000L;
+    /** {@link #REPLACE_WINDOW_MS} in cluster units (microseconds). */
+    static final long REPLACE_WINDOW_US = REPLACE_WINDOW_MS * 1_000L;
     static final long PRICE = 100 * ONE;
 
     final OrderRig r;

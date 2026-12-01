@@ -19,13 +19,13 @@ public final class CreateOrderCommand {
     public long stopPrice;
     public long trailingDelta;
     public long displayQty;
-    public long expiresAtMs;
+    public long expiresAtUs;
     public int flags;
 
     public void reset() {
         correlationId = 0; userId = 0; clientOrderIdHigh = 0; clientOrderIdLow = 0; requestIdHigh = 0; requestIdLow = 0;
         marketId = 0; side = 0; orderType = 0; timeInForce = 0; price = 0; quantity = 0; budget = 0; stopPrice = 0;
-        trailingDelta = 0; displayQty = 0; expiresAtMs = 0; flags = 0;
+        trailingDelta = 0; displayQty = 0; expiresAtUs = 0; flags = 0;
     }
 
     /** Payload fingerprint for requestId replay detection: every field but correlationId and the requestId itself. */
@@ -33,7 +33,7 @@ public final class CreateOrderCommand {
         long h = 0x9E3779B97F4A7C15L;
         h = mix(h, userId); h = mix(h, clientOrderIdHigh); h = mix(h, clientOrderIdLow); h = mix(h, marketId);
         h = mix(h, side); h = mix(h, orderType); h = mix(h, timeInForce); h = mix(h, price); h = mix(h, quantity);
-        h = mix(h, budget); h = mix(h, stopPrice); h = mix(h, trailingDelta); h = mix(h, displayQty); h = mix(h, expiresAtMs);
+        h = mix(h, budget); h = mix(h, stopPrice); h = mix(h, trailingDelta); h = mix(h, displayQty); h = mix(h, expiresAtUs);
         h = mix(h, flags);
         return h;
     }

@@ -29,7 +29,7 @@ public class CoreWireRangeGateTest {
 
     /** One member: an engine and the demuxer of a jar whose top supported version is {@code jarMax}. */
     private static final class Member {
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         final CoreSbeDemuxer demuxer;
         final List<String> stops = new ArrayList<>();
 

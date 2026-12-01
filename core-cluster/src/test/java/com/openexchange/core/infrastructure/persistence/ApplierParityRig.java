@@ -103,7 +103,7 @@ final class ApplierParityRig {
         public void forEachClientSession(final Consumer<? super ClientSession> action) { }
         public boolean closeClientSession(final long id) { throw new UnsupportedOperationException(); }
         public long time() { return time; }
-        public TimeUnit timeUnit() { return TimeUnit.MILLISECONDS; }
+        public TimeUnit timeUnit() { return TimeUnit.MICROSECONDS; }
         public boolean scheduleTimer(final long correlationId, final long deadline) {
             scheduled++;
             return true;
@@ -172,6 +172,7 @@ final class ApplierParityRig {
             this.cluster = new StubCluster(role, container);
             service.failFast = () -> failFastCalls[0]++;
             // what a member's snapshot load or first term event does before any entry
+            service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
             service.bindClusterTime(cluster.timeUnit(), "stub cluster");
             inject(service, "cluster", cluster);
             inject(service, "isLeader", role == Cluster.Role.LEADER);
@@ -314,5 +315,15 @@ final class ApplierParityRig {
             counters = now;
             return sb.toString();
         }
+    }
+
+    /**
+     * {@code service} configured with {@code CLUSTER_TIME_UNIT=us} and bound to microseconds, as a member's
+     * {@code ClusterConfig} and its snapshot load (or first term event) leave it before any image or entry.
+     */
+    static CoreClusteredService bound(final CoreClusteredService service) {
+        service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "snapshot");
+        return service;
     }
 }

@@ -61,7 +61,7 @@ public class MeJournalBatchDemuxerTest {
      * gate open and a crossed BUY/SELL pair. Trade {@code t} rides journalSeq {@code t + 1} of the bound epoch.
      */
     private static final class Rig {
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         final RecordingCoreSink sink = new RecordingCoreSink();
         final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[8192]);
@@ -112,7 +112,7 @@ public class MeJournalBatchDemuxerTest {
             final MeJournalTradeEncoder e = new MeJournalTradeEncoder().wrapAndApplyHeader(buf, 0, header)
                     .egressSeq(1_000 + tradeId).tradeId(tradeId).marketId(MKT)
                     .takerOrderId(LEG_SELL).takerUserId(2).makerOrderId(LEG_BUY).makerUserId(1)
-                    .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestampMs(TS)
+                    .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestampUs(TS)
                     .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(tradeId + 1);
             return HEADER + e.encodedLength();
         }
@@ -125,7 +125,7 @@ public class MeJournalBatchDemuxerTest {
                 final long id = firstTradeId + i;
                 g.next().egressSeq(1_000 + id).tradeId(id).marketId(MKT)
                         .takerOrderId(LEG_SELL).takerUserId(2).makerOrderId(LEG_BUY).makerUserId(1)
-                        .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestampMs(TS)
+                        .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestampUs(TS)
                         .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(id + 1);
             }
             return HEADER + e.encodedLength();
@@ -359,8 +359,8 @@ public class MeJournalBatchDemuxerTest {
             o.attempt = i % 3;
             o.clientOrderIdHigh = i;
             o.clientOrderIdLow = 2L * i;
-            o.createdAtMs = TS;
-            o.updatedAtMs = TS + i;
+            o.createdAtUs = TS;
+            o.updatedAtUs = TS + i;
             page[i] = o;
         }
         return page;
@@ -402,7 +402,7 @@ public class MeJournalBatchDemuxerTest {
                 assertEquals(o.attempt, g.sliceSeq());
                 assertEquals(o.clientOrderIdHigh, g.clientOrderIdHigh());
                 assertEquals(o.clientOrderIdLow, g.clientOrderIdLow());
-                assertEquals(o.updatedAtMs, g.updatedAtMs());
+                assertEquals(o.updatedAtUs, g.updatedAtUs());
             }
         }
         assertEquals("all 60 entries went out", 60, next);

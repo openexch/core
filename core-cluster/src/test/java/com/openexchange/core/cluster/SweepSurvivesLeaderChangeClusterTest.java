@@ -95,7 +95,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
     private static final class Capture implements EgressListener {
         final List<String> frames = new CopyOnWriteArrayList<>();
         final List<Long> arrivedAt = new CopyOnWriteArrayList<>();
-        volatile long lastRejectedAtMs = -1;
+        volatile long lastRejectedAtUs = -1;
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
         private final OrderAckDecoder ack = new OrderAckDecoder();
         private final OrderRejectDecoder reject = new OrderRejectDecoder();
@@ -120,13 +120,13 @@ public class SweepSurvivesLeaderChangeClusterTest {
                 case OrderAckDecoder.TEMPLATE_ID:
                     ack.wrapAndApplyHeader(buffer, offset, header);
                     add("ORDERACK corr=" + ack.correlationId() + " order=" + ack.orderId() + " status=" + ack.status()
-                            + " hold=" + ack.holdAmount() + " at=" + ack.acceptedAtMs());
+                            + " hold=" + ack.holdAmount() + " at=" + ack.acceptedAtUs());
                     break;
                 case OrderRejectDecoder.TEMPLATE_ID:
                     reject.wrapAndApplyHeader(buffer, offset, header);
-                    lastRejectedAtMs = reject.rejectedAtMs();
+                    lastRejectedAtUs = reject.rejectedAtUs();
                     add("REJECT ref=" + reject.refTemplateId() + " reason=" + reject.reason() + " corr=" + reject.correlationId()
-                            + " at=" + reject.rejectedAtMs());
+                            + " at=" + reject.rejectedAtUs());
                     break;
                 case OrderEventDecoder.TEMPLATE_ID:
                     event.wrapAndApplyHeader(buffer, offset, header);
@@ -269,12 +269,12 @@ public class SweepSurvivesLeaderChangeClusterTest {
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 
-    private int encodeCreate(final long corr, final long userId, final long requestLow, final TimeInForce tif, final long expiresAtMs) {
+    private int encodeCreate(final long corr, final long userId, final long requestLow, final TimeInForce tif, final long expiresAtUs) {
         final CreateOrderEncoder e = new CreateOrderEncoder().wrapAndApplyHeader(ingress, 0, headerEnc)
                 .correlationId(corr).userId(userId).clientOrderIdHigh(0).clientOrderIdLow(0)
                 .requestIdHigh(1).requestIdLow(requestLow).marketId(1).side(Side.BUY).orderType(OrderType.LIMIT)
                 .timeInForce(tif).price(100 * ONE).quantity(ONE).budget(0).stopPrice(0).trailingDelta(0)
-                .displayQty(0).expiresAtMs(expiresAtMs);
+                .displayQty(0).expiresAtUs(expiresAtUs);
         e.flags().clear();
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
@@ -287,7 +287,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
         final MeCommandOutcomeEncoder e = new MeCommandOutcomeEncoder().wrapAndApplyHeader(ingress, 0, headerEnc)
                 .egressSeq(2).commandIdHigh(omsOrderId).commandIdLow(0L).userId(userId).omsOrderId(omsOrderId).oldOrderId(0)
                 .price(100 * ONE).quantity(ONE).budget(0).marketId(1).commandKind((short) 0).orderType((short) 0).orderSide((short) 0)
-                .appliedPosition(2).meTimestampMs(1L).orderId(legId).status(0).reason(0).oldCancelled((short) 0).result(0)
+                .appliedPosition(2).meTimestampUs(1L).orderId(legId).status(0).reason(0).oldCancelled((short) 0).result(0)
                 .meEpoch(GENESIS).journalSeq(2).timeInForce((short) 0).expectedOldRemaining(0).ledgerSize(1)
                 .ledgerCapacity(CoreRestoreRig.ME_CAPACITY).behaviorVersion(2);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
@@ -426,14 +426,14 @@ public class SweepSurvivesLeaderChangeClusterTest {
         return o;
     }
 
-    private static void assertGtdDeadlineIndexed(final Member m, final long orderId, final long expiresAtMs) {
+    private static void assertGtdDeadlineIndexed(final Member m, final long orderId, final long expiresAtUs) {
         final boolean[] indexed = {false};
         m.service.engine().deadlines().forEach((d, id, k) -> {
-            if (k == DeadlineIndex.KIND_GTD && id == orderId && d == expiresAtMs) {
+            if (k == DeadlineIndex.KIND_GTD && id == orderId && d == expiresAtUs) {
                 indexed[0] = true;
             }
         });
-        assertTrue("member " + m.id + " holds the GTD deadline (" + expiresAtMs + ", order " + orderId + ") in its index: the index is "
+        assertTrue("member " + m.id + " holds the GTD deadline (" + expiresAtUs + ", order " + orderId + ") in its index: the index is "
                 + "replicated state, not the dead leader's timer", indexed[0]);
     }
 
@@ -480,9 +480,11 @@ public class SweepSurvivesLeaderChangeClusterTest {
             offer(gateway, encodeCreate(0xA1L, USER, 1, TimeInForce.GTC, 0L));
             gw.await(gateway, f -> f.startsWith("REJECT ref=50 reason=GATE_CLOSED corr=" + 0xA1L), System.currentTimeMillis() + TIMEOUT_MS,
                     "the probe create before the gate opens must be rejected GATE_CLOSED");
-            final long clusterNow = gw.lastRejectedAtMs;
-            assertTrue("cluster time is epoch milliseconds (K3), got " + clusterNow, Math.abs(clusterNow - System.currentTimeMillis()) < 60_000);
-            final long expiresAtMs = clusterNow + GTD_WINDOW_MS;
+            final long clusterNow = gw.lastRejectedAtUs;
+            assertTrue("cluster time is epoch microseconds, got " + clusterNow,
+                    Math.abs(clusterNow / 1_000L - System.currentTimeMillis()) < 60_000);
+            final long expiresAtUs = clusterNow + GTD_WINDOW_MS * 1_000L;
+            final long expiresAtMs = expiresAtUs / 1_000L; // the deadline on the test's wall clock
 
             // the ME epoch bound by the FRESH 68 of a registered BRIDGE (the same session answers the create below); its
             // re-registration (DUPLICATE) is answered after the 68 applied, so the OPEN below is in the log after the bind
@@ -503,7 +505,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
                     "the ADMIN gate open must be acked").contains("result=ACCEPTED"));
 
             // GTD BUY LIMIT expiring 25 s from the cluster time; the forwarder sees its create.
-            offer(gateway, encodeCreate(0xA2L, USER, 2, TimeInForce.GTD, expiresAtMs));
+            offer(gateway, encodeCreate(0xA2L, USER, 2, TimeInForce.GTD, expiresAtUs));
             final String ack = gw.await(gateway, f -> f.startsWith("ORDERACK corr=" + 0xA2L), System.currentTimeMillis() + TIMEOUT_MS,
                     "the GTD create must be acked");
             assertTrue(ack, ack.contains(" order=" + ORDER_ID + " ") && ack.contains("status=PENDING_NEW"));
@@ -556,7 +558,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
                 assertNotNull("member " + m.id + " holds the GTD order (replicated state)", o);
                 assertEquals("member " + m.id + " knows the leg learned from the BRIDGE outcome", LEG, o.currentLegId);
                 assertFalse("member " + m.id + ": no expiry yet, the deadline is still ahead", o.has(CoreOrder.F_EXPIRY_REQUESTED));
-                assertGtdDeadlineIndexed(m, ORDER_ID, expiresAtMs);
+                assertGtdDeadlineIndexed(m, ORDER_ID, expiresAtUs);
             }
 
             // Nothing before the deadline.

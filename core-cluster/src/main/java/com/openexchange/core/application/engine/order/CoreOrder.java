@@ -9,7 +9,7 @@ import com.openexchange.core.domain.CoreOrderView;
  * the engine. Codes are wire codes (money-schema v6 enums) so the record serializes without a mapping table.
  *
  * <p>Serialized size is fixed at {@link #SNAPSHOT_BYTES}: 37 longs, 4 ints, 1 short, 6 bytes (added
- * {@code pendingDispatchSeq} and {@code replaceDeadlineMs}; added {@code pendingLegQty} and
+ * {@code pendingDispatchSeq} and {@code replaceDeadlineUs}; added {@code pendingLegQty} and
  * {@code pendingExpectedOldRemaining}, 288 -> 304 B; snapshot layout v8 added {@code pendingClientOrderIdHigh} and
  * {@code pendingClientOrderIdLow}, 304 -> 320 B, every behaviour).</p>
  */
@@ -56,15 +56,15 @@ public final class CoreOrder implements CoreOrderView {
     public long displayQty;
     public long hiddenQty;
     public long sliceRemainingQty;
-    public long expiresAtMs;
+    public long expiresAtUs;
     public long filledQty;
     public long remainingQty;
     public long cumQuoteQty;
     public long lastPrice;
     public long lastQty;
     public long holdAmount;
-    public long createdAtMs;
-    public long updatedAtMs;
+    public long createdAtUs;
+    public long updatedAtUs;
     public long eventSeq;
     public long currentLegId;
     public long pendingPrice;
@@ -75,7 +75,7 @@ public final class CoreOrder implements CoreOrderView {
     /** dispatchSeq of the ME command in flight (0 = none); orders the RequestPendingDispatch replay. */
     public long pendingDispatchSeq;
     /** Log-time deadline of the open replace window (0 = none); its deadline-index entry is derived from it. */
-    public long replaceDeadlineMs;
+    public long replaceDeadlineUs;
     /** The AMEND quantity minted ({@code newQty - filledQty} at mint); 0 outside a replace window. */
     public long pendingLegQty;
     /** {@code remainingQty} at the amend mint; 0 outside a replace window. */
@@ -104,9 +104,9 @@ public final class CoreOrder implements CoreOrderView {
     public void clear() {
         orderId = 0; userId = 0; clientOrderIdHigh = 0; clientOrderIdLow = 0; requestIdHigh = 0; requestIdLow = 0;
         price = 0; quantity = 0; budget = 0; stopPrice = 0; trailingDelta = 0; trailingArmPrice = 0; displayQty = 0;
-        hiddenQty = 0; sliceRemainingQty = 0; expiresAtMs = 0; filledQty = 0; remainingQty = 0; cumQuoteQty = 0;
-        lastPrice = 0; lastQty = 0; holdAmount = 0; createdAtMs = 0; updatedAtMs = 0; eventSeq = 0; currentLegId = 0;
-        pendingPrice = 0; pendingQuantity = 0; pendingHoldDelta = 0; pendingHoldTarget = 0; oldLegId = 0; pendingDispatchSeq = 0; replaceDeadlineMs = 0;
+        hiddenQty = 0; sliceRemainingQty = 0; expiresAtUs = 0; filledQty = 0; remainingQty = 0; cumQuoteQty = 0;
+        lastPrice = 0; lastQty = 0; holdAmount = 0; createdAtUs = 0; updatedAtUs = 0; eventSeq = 0; currentLegId = 0;
+        pendingPrice = 0; pendingQuantity = 0; pendingHoldDelta = 0; pendingHoldTarget = 0; oldLegId = 0; pendingDispatchSeq = 0; replaceDeadlineUs = 0;
         pendingLegQty = 0; pendingExpectedOldRemaining = 0; pendingClientOrderIdHigh = 0; pendingClientOrderIdLow = 0;
         marketId = 0; flags = 0; holdAssetId = 0; attempt = 0; stateFlags = 0;
         side = 0; orderType = 0; timeInForce = 0; status = 0; rejectReason = 0; pendingKind = 0;
@@ -156,15 +156,15 @@ public final class CoreOrder implements CoreOrderView {
     public long holdAmount() { return holdAmount; }
     public long clientOrderIdHigh() { return clientOrderIdHigh; }
     public long clientOrderIdLow() { return clientOrderIdLow; }
-    public long createdAtMs() { return createdAtMs; }
-    public long updatedAtMs() { return updatedAtMs; }
+    public long createdAtUs() { return createdAtUs; }
+    public long updatedAtUs() { return updatedAtUs; }
     public long cumQuoteQty() { return cumQuoteQty; }
     public long replaceClientOrderIdHigh() { return pendingClientOrderIdHigh; }
     public long replaceClientOrderIdLow() { return pendingClientOrderIdLow; }
     public long budget() { return budget; }
     public long displayQty() { return displayQty; }
     public long hiddenQty() { return hiddenQty; }
-    public long expiresAtMs() { return expiresAtMs; }
+    public long expiresAtUs() { return expiresAtUs; }
     public long trailingArmPrice() { return trailingArmPrice; }
     public int sliceSeq() { return attempt; }
 

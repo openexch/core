@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * Place an order in the core (replaces the OMS REST create). budget: MARKET BUY quote cap, 0 = core default from the last MarketTick; must be 0 otherwise. expiresAtMs: GTD cluster-time deadline.
+ * Place an order in the core (replaces the OMS REST create). budget: MARKET BUY quote cap, 0 = core default from the last MarketTick; must be 0 otherwise. expiresAtUs: GTD deadline, epoch microseconds of the core cluster time.
  */
 @SuppressWarnings("all")
 public final class CreateOrderEncoder
@@ -881,27 +881,27 @@ public final class CreateOrderEncoder
     }
 
 
-    public static int expiresAtMsId()
+    public static int expiresAtUsId()
     {
         return 17;
     }
 
-    public static int expiresAtMsSinceVersion()
+    public static int expiresAtUsSinceVersion()
     {
         return 0;
     }
 
-    public static int expiresAtMsEncodingOffset()
+    public static int expiresAtUsEncodingOffset()
     {
         return 103;
     }
 
-    public static int expiresAtMsEncodingLength()
+    public static int expiresAtUsEncodingLength()
     {
         return 8;
     }
 
-    public static String expiresAtMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String expiresAtUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -911,22 +911,22 @@ public final class CreateOrderEncoder
         return "";
     }
 
-    public static long expiresAtMsNullValue()
+    public static long expiresAtUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long expiresAtMsMinValue()
+    public static long expiresAtUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long expiresAtMsMaxValue()
+    public static long expiresAtUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public CreateOrderEncoder expiresAtMs(final long value)
+    public CreateOrderEncoder expiresAtUs(final long value)
     {
         buffer.putLong(offset + 103, value, BYTE_ORDER);
         return this;

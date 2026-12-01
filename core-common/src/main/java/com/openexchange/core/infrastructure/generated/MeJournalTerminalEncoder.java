@@ -341,27 +341,27 @@ public final class MeJournalTerminalEncoder
         return this;
     }
 
-    public static int meTimestampMsId()
+    public static int meTimestampUsId()
     {
         return 6;
     }
 
-    public static int meTimestampMsSinceVersion()
+    public static int meTimestampUsSinceVersion()
     {
         return 0;
     }
 
-    public static int meTimestampMsEncodingOffset()
+    public static int meTimestampUsEncodingOffset()
     {
         return 29;
     }
 
-    public static int meTimestampMsEncodingLength()
+    public static int meTimestampUsEncodingLength()
     {
         return 8;
     }
 
-    public static String meTimestampMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String meTimestampUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -371,22 +371,22 @@ public final class MeJournalTerminalEncoder
         return "";
     }
 
-    public static long meTimestampMsNullValue()
+    public static long meTimestampUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long meTimestampMsMinValue()
+    public static long meTimestampUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long meTimestampMsMaxValue()
+    public static long meTimestampUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public MeJournalTerminalEncoder meTimestampMs(final long value)
+    public MeJournalTerminalEncoder meTimestampUs(final long value)
     {
         buffer.putLong(offset + 29, value, BYTE_ORDER);
         return this;

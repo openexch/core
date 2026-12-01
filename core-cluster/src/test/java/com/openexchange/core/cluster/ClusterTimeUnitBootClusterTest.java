@@ -16,16 +16,16 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The cluster time unit from the log on a real three-member cluster ({@code CLUSTER_TIME_UNIT=ms} from the test
+ * The cluster time unit from the log on a real three-member cluster ({@code CLUSTER_TIME_UNIT=us} from the test
  * environment, as every member reads it in {@code ClusterConfig}).
  * <ul>
  *   <li>Members bind the unit the log reports: from the first term event on a fresh member, from the snapshot on a
  *       member restarted onto one; every later term event re-checks it. "Bound" is the unit read back from the
  *       service, never "config parsed".</li>
- *   <li>A log of another unit (a nanosecond consensus clock under {@code CLUSTER_TIME_UNIT=ms}) halts every member
+ *   <li>A log of another unit (a nanosecond consensus clock under {@code CLUSTER_TIME_UNIT=us}) halts every member
  *       FATAL with the {@code [CLUSTER-TIME]} text at the first term event, and nothing is applied.</li>
  * </ul>
- * The process rows (absent, misspelled, {@code us}, {@code -Daeron.cluster.clock}: exit 78, on an embedded and an
+ * * The process rows (absent, misspelled, {@code ms}, {@code -Daeron.cluster.clock}: exit 78, on an embedded and an
  * external driver) are {@link ClusterTimeUnitBootExternalDriverProcessTest}.
  */
 public class ClusterTimeUnitBootClusterTest {
@@ -39,7 +39,7 @@ public class ClusterTimeUnitBootClusterTest {
 
     private static void assertBound(final ShadowClusterRig.Member m, final String source) {
         assertEquals("member " + m.id + " source", source, m.service.clusterTimeSource().replaceAll("[0-9]+", "N"));
-        assertEquals("member " + m.id + " binds the unit the log reports", TimeUnit.MILLISECONDS,
+        assertEquals("member " + m.id + " binds the unit the log reports", TimeUnit.MICROSECONDS,
                 m.service.clusterTime().unit());
         assertEquals("member " + m.id + " never halted", "[]", m.halts.toString());
     }
@@ -68,7 +68,7 @@ public class ClusterTimeUnitBootClusterTest {
             rig.awaitReady(leader, 120_000);
             for (final ShadowClusterRig.Member m : rig.members) {
                 assertEquals("member " + m.id + " never halted", "[]", m.halts.toString());
-                assertEquals(TimeUnit.MILLISECONDS, m.service.clusterTime().unit());
+                assertEquals(TimeUnit.MICROSECONDS, m.service.clusterTime().unit());
                 assertTrue("member " + m.id + " applied the genesis", m.service.engine().configured());
             }
         }
@@ -81,7 +81,7 @@ public class ClusterTimeUnitBootClusterTest {
         System.setErr(new PrintStream(new Tee(prior, err), true, StandardCharsets.UTF_8));
         try (ShadowClusterRig rig = new ShadowClusterRig(PORT_BASE + 400, "ctu-nanos")) {
             for (final ShadowClusterRig.Member m : rig.members) {
-                // a consensus module stamping nanoseconds under CLUSTER_TIME_UNIT=ms (the property is refused at boot,
+                // a consensus module stamping nanoseconds under CLUSTER_TIME_UNIT=us (the property is refused at boot,
                 // so the context is set directly: the shape of a member built with another clock)
                 m.afterConfig = mm -> mm.cfg.consensusModuleContext().clusterClock(new NanosecondClusterClock());
             }
@@ -97,7 +97,7 @@ public class ClusterTimeUnitBootClusterTest {
                 assertTrue("member " + m.id + " ran the FATAL seam: " + m.halts, m.halts.size() >= 1);
             }
             assertTrue("the halt names both units: " + text, text.contains("FATAL [CLUSTER-TIME] log unit NANOSECONDS"
-                    + " != configured MILLISECONDS (CLUSTER_TIME_UNIT=ms) (term "));
+                    + " != configured MICROSECONDS (CLUSTER_TIME_UNIT=us) (term "));
         } finally {
             System.setErr(prior);
         }

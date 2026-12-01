@@ -48,7 +48,7 @@ public class SweepTimerServiceTest {
         public void forEachClientSession(final Consumer<? super ClientSession> action) { }
         public boolean closeClientSession(final long id) { throw new UnsupportedOperationException(); }
         public long time() { return time; }
-        public TimeUnit timeUnit() { return TimeUnit.MILLISECONDS; }
+        public TimeUnit timeUnit() { return TimeUnit.MICROSECONDS; }
         public boolean scheduleTimer(final long correlationId, final long deadline) {
             scheduled.add(new long[] {correlationId, deadline});
             return true;
@@ -83,7 +83,8 @@ public class SweepTimerServiceTest {
 
     private static CoreClusteredService leaderService(final StubCluster cluster) throws Exception {
         final CoreClusteredService service = new CoreClusteredService();
-        service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "stub cluster"); // a member binds before its first entry
+        service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "stub cluster"); // a member binds before its first entry
         inject(service, "cluster", cluster);
         inject(service, "isLeader", cluster.role == Cluster.Role.LEADER);
         inject(service, "idleStrategy", cluster.idleStrategy());
@@ -101,7 +102,7 @@ public class SweepTimerServiceTest {
         service.engine().deadlines().add(cluster.time + 5_000, 1, DeadlineIndex.KIND_GTD);
         service.onSessionOpen(null, cluster.time);
         assertEquals(1, cluster.sweepArms());
-        assertEquals(cluster.time + CoreClusteredService.SWEEP_PERIOD_MS, cluster.lastSweepDeadline());
+        assertEquals(cluster.time + CoreClusteredService.SWEEP_PERIOD_MS * 1_000L, cluster.lastSweepDeadline());
         service.onSessionOpen(null, cluster.time);
         assertEquals("re-arming an armed sweep is a no-op", 1, cluster.sweepArms());
     }

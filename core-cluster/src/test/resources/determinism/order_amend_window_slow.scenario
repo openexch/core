@@ -1,0 +1,21 @@
+# BUY 100 x 2 is amended UP to 110 (PENDING_REPLACE, one AMEND dispatch) and the ME does not answer: log time runs
+# across the open replace window. 4 s in, the window is still open; at 11 s it has fired once (10 s of log time) and
+# re-armed 10 s past its deadline; at 21 s it has fired again and re-armed at 30 s. The window is still open at the end
+# (the ME never answered), so its deadline is part of the final state. A replace window not converted into the cluster
+# unit would fire at once and re-arm elsewhere on microseconds: the scaling-invariance test runs this scenario on both
+# units and compares the deadline and the replace-slow count.
+# Behaviour 4: past the genesis (V3GENESIS: ADOPT 4 and the ME FRESH 68 binding epoch 24301 at journalSeq 1) every ME
+# entry carries that epoch and the exactly-next journalSeq (seq = journalSeq here).
+CLOCK 1700000000000
+V3GENESIS
+GATE market=0 open=1
+DEPOSIT u=1 asset=0 amt=250.0
+CREATE u=1 market=1 side=0 type=0 px=100.0 qty=2.0 rid=1
+MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301
+AMEND u=1 order=1 px=110.0 rid=2 corr=1
+TICK 4000                                                       # 4 s: the window is open
+ORDERSNAP u=1 corr=2
+TICK 7000                                                       # 11 s: fired once, re-armed at 20 s
+ORDERSNAP u=1 corr=3
+TICK 10000                                                      # 21 s: fired again, re-armed at 30 s
+ORDERSNAP u=1 corr=4

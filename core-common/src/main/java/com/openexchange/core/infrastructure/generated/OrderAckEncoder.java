@@ -585,27 +585,27 @@ public final class OrderAckEncoder
     }
 
 
-    public static int acceptedAtMsId()
+    public static int acceptedAtUsId()
     {
         return 11;
     }
 
-    public static int acceptedAtMsSinceVersion()
+    public static int acceptedAtUsSinceVersion()
     {
         return 0;
     }
 
-    public static int acceptedAtMsEncodingOffset()
+    public static int acceptedAtUsEncodingOffset()
     {
         return 58;
     }
 
-    public static int acceptedAtMsEncodingLength()
+    public static int acceptedAtUsEncodingLength()
     {
         return 8;
     }
 
-    public static String acceptedAtMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String acceptedAtUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -615,22 +615,22 @@ public final class OrderAckEncoder
         return "";
     }
 
-    public static long acceptedAtMsNullValue()
+    public static long acceptedAtUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long acceptedAtMsMinValue()
+    public static long acceptedAtUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long acceptedAtMsMaxValue()
+    public static long acceptedAtUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public OrderAckEncoder acceptedAtMs(final long value)
+    public OrderAckEncoder acceptedAtUs(final long value)
     {
         buffer.putLong(offset + 58, value, BYTE_ORDER);
         return this;
