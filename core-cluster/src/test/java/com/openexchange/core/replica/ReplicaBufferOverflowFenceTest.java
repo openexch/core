@@ -93,7 +93,7 @@ public class ReplicaBufferOverflowFenceTest {
 
         // the full image of a genesis engine, through the same applier: the payload room is half of it
         final ReplayContainer sizing = new ReplayContainer(ReplicaTestBindings.production(() -> { }).engine(),
-                binding.appVersion(), binding.validator(), ShadowTriggerListener.NONE);
+                binding.appVersion(), binding.validator(), com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
         sizing.genesis();
         final int full = sizing.serialize(new ExpandableArrayBuffer(64 * 1024));
         final int room = full / 2;
@@ -103,9 +103,9 @@ public class ReplicaBufferOverflowFenceTest {
         assertEquals(room, image.payloadCapacity());
         final ShadowTriggerPolicy policy = new ShadowTriggerPolicy(image, binding.engineId(),
                 () -> container[0].cursor(), identity(), dst -> container[0].serialize(dst), SystemNanoClock.INSTANCE,
-                new BusySpinIdleStrategy(), TimeUnit.SECONDS.toNanos(1), 0, 16, fences::add, ReplicaFaults.NONE,
+                new BusySpinIdleStrategy(), TimeUnit.SECONDS.toNanos(1), com.openexchange.core.TestClusterTime.MS, 0, 16, fences::add, ReplicaFaults.NONE,
                 EnumSet.noneOf(ReplicaNegativeControl.class));
-        container[0] = new ReplayContainer(binding.engine(), binding.appVersion(), binding.validator(), policy);
+        container[0] = new ReplayContainer(binding.engine(), binding.appVersion(), binding.validator(), com.openexchange.core.TestClusterTime.MS, policy);
         container[0].genesis();
         policy.startAt(container[0].cursor());
         final IdleWriter writer = new IdleWriter();

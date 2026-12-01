@@ -290,7 +290,7 @@ public class CoreSessionAuthorityTest {
                 final CoreLogApplier applier = new CoreLogApplier(() -> { });
                 final ReplayContainer container = new ReplayContainer(CoreReplayParityTest.shadowEngine(applier),
                         CoreReplayParityTest.APP_VERSION, AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR,
-                        ShadowTriggerListener.NONE);
+                        com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
                 container.genesis();
                 final Image image = fixture.replay(rec.recordingId(), 0, AeronArchive.NULL_LENGTH);
                 final ClusterLogReader reader = new ClusterLogReader(container, 16, 0);

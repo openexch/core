@@ -224,7 +224,7 @@ public class CoreReplayParityTest {
             this.total = log.steps().size();
             applier.setEventSink(sink);
             container = new ReplayContainer(shadowEngine(applier), APP_VERSION,
-                    AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR, ShadowTriggerListener.NONE);
+                    AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR, com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
             container.genesis();
             probe = new Probe(new Arm() {
                 public void apply(final LogStep step) {

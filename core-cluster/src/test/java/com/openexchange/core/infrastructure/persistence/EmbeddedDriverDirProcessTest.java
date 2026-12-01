@@ -261,7 +261,7 @@ public class EmbeddedDriverDirProcessTest {
         final int probePort = portBase + com.openexchange.cluster.ClusterPorts.NODE_ENDPOINT_OFFSET;
         final List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED", "--add-opens=java.base/java.nio=ALL-UNNAMED",
-                "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "-Xmx512m", "-Daeron.threading.mode=SHARED",
+                "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.util.zip=ALL-UNNAMED", "-Xmx512m", "-Daeron.threading.mode=SHARED",
                 "-Daeron.archive.threading.mode=SHARED", "-Daeron.archive.segment.file.length=1048576",
                 "-Daeron.dir=" + aeronDir, "-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp",
                 System.getProperty("java.class.path"), ENGINE_MAIN));

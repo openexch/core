@@ -50,7 +50,7 @@ public class ReplicaIncompatibleVersionTest {
         final Path log = dir.resolve("child.log");
         final List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java")
                 .toString(), "--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED",
-                "--add-opens=java.base/java.nio=ALL-UNNAMED", "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
+                "--add-opens=java.base/java.nio=ALL-UNNAMED", "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.util.zip=ALL-UNNAMED",
                 "-cp", System.getProperty("java.class.path"), ReplicaIncompatibleVersionTest.class.getName(),
                 Integer.toString(OWN.level() + 2)));
         final Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
@@ -85,7 +85,7 @@ public class ReplicaIncompatibleVersionTest {
             binding = aeronDefault(binding);
         }
         final ReplayContainer c = new ReplayContainer(binding.engine(), binding.appVersion(), binding.validator(),
-                ShadowTriggerListener.NONE);
+                com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
         c.genesis();
         try {
             assertEquals(2, memberLog().replay(-1, Long.MAX_VALUE, c));
@@ -123,7 +123,7 @@ public class ReplicaIncompatibleVersionTest {
                 MemberCompat.of(OWN.generation(), Integer.parseInt(args[0])),
                 MemberCompat.fatalOnRefusal(lifecycle, BuildInfo.of(CoreShadowReplicaMain.Binding.class)));
         final ReplayContainer c = new ReplayContainer(binding.engine(), binding.appVersion(), binding.validator(),
-                ShadowTriggerListener.NONE);
+                com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
         c.genesis();
         final int[] applied = {0};
         try {

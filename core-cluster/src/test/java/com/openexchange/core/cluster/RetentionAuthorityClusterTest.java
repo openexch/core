@@ -66,7 +66,7 @@ public class RetentionAuthorityClusterTest {
     /** One member's view: every decision it took, in log order. {logPosition, boundary, holds, stranded, gate}. Reject counts are node-local diagnostics, deliberately not part of a decision. */
     static final class RetentionProbeService implements ClusteredService {
         final int memberId;
-        final ReaderRegistry registry = new ReaderRegistry(EPOCH, new int[] {0, 1, 2});
+        final ReaderRegistry registry = new ReaderRegistry(EPOCH, new int[] {0, 1, 2}, com.openexchange.core.TestClusterTime.MS);
         final List<long[]> decisions = new CopyOnWriteArrayList<>();
         volatile long rejects;
         volatile Cluster.Role role = Cluster.Role.FOLLOWER;
