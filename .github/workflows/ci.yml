@@ -92,7 +92,7 @@ jobs:
       # A pull request's image-check job builds the container image from this jar.
       - name: Keep the engine jar for the image check
         if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: image-jar
           path: core-cluster/target/core-cluster.jar
@@ -153,7 +153,7 @@ jobs:
       # The build job sums these and checks that no class ran twice or nowhere. Overwritten by a re-run of this job.
       - name: Keep this job's test summary
         if: success() || failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-summary-${{ env.JOB_LABEL }}
           path: test-summary-${{ env.JOB_LABEL }}.tsv
@@ -169,7 +169,7 @@ jobs:
 
       - name: Upload the failing test classes' JVM logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jvm-diagnostics-${{ env.JOB_LABEL }}-${{ github.run_attempt }}
           path: jvm-diagnostics/
@@ -231,7 +231,7 @@ jobs:
 
       - name: Keep this job's test summary
         if: success() || failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-summary-${{ env.JOB_LABEL }}
           path: test-summary-${{ env.JOB_LABEL }}.tsv
@@ -245,7 +245,7 @@ jobs:
 
       - name: Upload the failing test classes' JVM logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jvm-diagnostics-${{ env.JOB_LABEL }}-${{ github.run_attempt }}
           path: jvm-diagnostics/
@@ -343,7 +343,7 @@ jobs:
 
       - name: Upload the failing test classes' JVM logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jvm-diagnostics-${{ github.job }}-${{ github.run_attempt }}
           path: jvm-diagnostics/
@@ -426,7 +426,7 @@ jobs:
 
       - name: Upload the failing test classes' JVM logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jvm-diagnostics-${{ github.job }}-${{ github.run_attempt }}
           path: jvm-diagnostics/
@@ -703,7 +703,7 @@ jobs:
       # publishes no image.
       - name: Keep the published engine jar for the image job
         if: github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: image-jar
           path: core-cluster/target/core-cluster.jar
