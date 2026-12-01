@@ -49,6 +49,8 @@ final class ReplicaChild {
         cmd.addAll(args);
         final ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.environment().keySet().removeIf(k -> SCRUBBED_PREFIXES.stream().anyMatch(k::startsWith));
+        // the profile's cluster time unit (required by the replica, no default), scrubbed with CLUSTER_* above
+        pb.environment().put("CLUSTER_TIME_UNIT", "ms");
         pb.environment().putAll(env);
         final Path out = dir.resolve(name + ".out");
         final Path err = dir.resolve(name + ".err");
