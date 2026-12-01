@@ -20,7 +20,7 @@ public class IdleRigSessionProcessTest {
 
     @Test(timeout = 600_000)
     public void depositsAfterAnUnpolledWaitLongerThanTheSessionTimeoutAreAcknowledged() throws Exception {
-        try (ArchiveRestartRig rig = new ArchiveRestartRig("idle-rig-session-", 19_500, false)) {
+        try (ArchiveRestartRig rig = new ArchiveRestartRig("idle-rig-session-", 18_300, false)) {
             rig.start();
             rig.load(20);
             final CoreRestoreRig.Session before = rig.clients.tool;
