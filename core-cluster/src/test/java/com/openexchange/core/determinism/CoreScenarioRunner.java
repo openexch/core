@@ -37,8 +37,8 @@ import java.util.Map;
  *   CLOCK 1000                             set absolute logical timestamp
  *   TICK 100                               advance logical time and run the deadline sweep at the new time
  *   SWEEP                                  run the deadline sweep at the current time
- *   DEPOSIT  u=100 asset=0 amt=1000.0
- *   WITHDRAW u=100 asset=0 amt=50.0
+ *   DEPOSIT  u=100 asset=0 amt=1000.0 [rid= corr=]
+ *   WITHDRAW u=100 asset=0 amt=50.0 [rid= corr=]
  *   HOLD     order=1 u=100 asset=0 amt=600.0
  *   RELEASE  order=1 u=100 [amt=..]        (no amt = release full residual)
  *   SET_JOURNAL 1                          arm (1) / disarm (0) the money journal, via the log
@@ -482,6 +482,10 @@ public final class CoreScenarioRunner {
         c.setUserId(reqLong(kv, "u"));
         c.setAssetId(reqInt(kv, "asset"));
         c.setAmount(reqAmount(kv, "amt"));
+        if (kv.containsKey("rid")) { // optional requestId (high 0) and correlation id: the replay rows
+            c.setRequestIdLow(reqLong(kv, "rid"));
+            c.setCorrelationId(optLong(kv, "corr", 0L));
+        }
         return c;
     }
 
@@ -490,6 +494,10 @@ public final class CoreScenarioRunner {
         c.setUserId(reqLong(kv, "u"));
         c.setAssetId(reqInt(kv, "asset"));
         c.setAmount(reqAmount(kv, "amt"));
+        if (kv.containsKey("rid")) { // optional requestId (high 0) and correlation id: the replay rows
+            c.setRequestIdLow(reqLong(kv, "rid"));
+            c.setCorrelationId(optLong(kv, "corr", 0L));
+        }
         return c;
     }
 
