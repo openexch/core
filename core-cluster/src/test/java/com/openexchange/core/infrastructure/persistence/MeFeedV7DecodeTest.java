@@ -91,7 +91,7 @@ public class MeFeedV7DecodeTest {
             final MeCommandOutcomeEncoder e = new MeCommandOutcomeEncoder().wrapAndApplyHeader(buf, 0, header)
                     .egressSeq(5).commandIdHigh(orderId).commandIdLow(0).userId(userId).omsOrderId(orderId).oldOrderId(0)
                     .price(PX).quantity(ONE).budget(0).marketId(MKT).commandKind((short) 0).orderType((short) 0)
-                    .orderSide((short) 0).appliedPosition(5).meTimestamp(TS).orderId(legId).status(0).reason(0)
+                    .orderSide((short) 0).appliedPosition(5).meTimestampMs(TS).orderId(legId).status(0).reason(0)
                     .oldCancelled((short) 0).result(result).meEpoch(V3Genesis.GENESIS_ID)
                     .journalSeq(2).timeInForce((short) tif).expectedOldRemaining(0).ledgerSize(1).ledgerCapacity(100_000)
                     .behaviorVersion(2);
@@ -102,7 +102,7 @@ public class MeFeedV7DecodeTest {
             buf.setMemory(0, buf.capacity(), (byte) 0);
             final MeJournalTerminalEncoder e = new MeJournalTerminalEncoder().wrapAndApplyHeader(buf, 0, header)
                     .egressSeq(7).orderId(leg).userId(user).marketId(MKT).status(OrderStatus.get((short) status))
-                    .meTimestamp(TS).omsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(2).rejectReason((short) rejectReason);
+                    .meTimestampMs(TS).omsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(2).rejectReason((short) rejectReason);
             return HEADER + e.encodedLength();
         }
 

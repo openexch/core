@@ -276,7 +276,7 @@ public class ReleaseBacklogRestoreClusterTest {
     private int ack(final long js, final long h, final long user, final long leg) {
         final MeCommandOutcomeEncoder e = new MeCommandOutcomeEncoder().wrapAndApplyHeader(ingress, 0, headerEnc).egressSeq(100 + js)
                 .commandIdHigh(h).commandIdLow(0).userId(user).omsOrderId(h).oldOrderId(0).price(100 * ONE).quantity(ONE).budget(0)
-                .marketId(1).commandKind((short) 0).orderType((short) 0).orderSide((short) 0).appliedPosition(100 + js).meTimestamp(1)
+                .marketId(1).commandKind((short) 0).orderType((short) 0).orderSide((short) 0).appliedPosition(100 + js).meTimestampMs(1)
                 .orderId(leg).status(0).reason(0).oldCancelled((short) 0).result(0).meEpoch(GENESIS).journalSeq(js)
                 .timeInForce((short) 0).expectedOldRemaining(0).ledgerSize(1).ledgerCapacity(4096).behaviorVersion(2);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();

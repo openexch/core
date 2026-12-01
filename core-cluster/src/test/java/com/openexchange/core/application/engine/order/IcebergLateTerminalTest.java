@@ -198,7 +198,7 @@ public class IcebergLateTerminalTest {
 
     private static int terminalRelease(final V3Rig r, final long order, final long user) {
         final TerminalReleaseEncoder e = new TerminalReleaseEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
-                .journalPosition(9_999).orderId(order).userId(user).timestamp(r.now);
+                .journalPosition(9_999).orderId(order).userId(user).meTimestampMs(r.now);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 

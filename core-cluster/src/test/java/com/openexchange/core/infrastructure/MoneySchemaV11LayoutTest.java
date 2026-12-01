@@ -484,7 +484,7 @@ public class MoneySchemaV11LayoutTest {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[256]);
         final MeJournalTradeEncoder e = new MeJournalTradeEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
                 .egressSeq(1).tradeId(2).marketId(3).takerOrderId(4).takerUserId(5).makerOrderId(6).makerUserId(7)
-                .price(8).quantity(9).takerIsBuy(BoolFlag.TRUE).meTimestamp(10).takerOmsOrderId(11).makerOmsOrderId(12)
+                .price(8).quantity(9).takerIsBuy(BoolFlag.TRUE).meTimestampMs(10).takerOmsOrderId(11).makerOmsOrderId(12)
                 .meEpoch(13).journalSeq(14);
         assertEquals(109, e.encodedLength());
         // the v6 layout (block 101): meEpoch was the last field at 93

@@ -154,7 +154,7 @@ public class FeedHostileDeliveryVerifierTest {
     static int single61(final V3Rig r, final Entry e, final int takerIsBuyRaw) {
         final MeJournalTradeEncoder enc = new MeJournalTradeEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header());
         enc.egressSeq(e.egress).tradeId(e.tradeId).marketId(MKT).takerOrderId(202).takerUserId(2).makerOrderId(101).makerUserId(1)
-                .price(PX).quantity(Q).takerIsBuy(BoolFlag.FALSE).meTimestamp(r.now).takerOmsOrderId(2).makerOmsOrderId(1)
+                .price(PX).quantity(Q).takerIsBuy(BoolFlag.FALSE).meTimestampMs(r.now).takerOmsOrderId(2).makerOmsOrderId(1)
                 .meEpoch(EPOCH).journalSeq(e.jseq);
         r.buffer().putByte(MessageHeaderEncoder.ENCODED_LENGTH + MeJournalTradeEncoder.takerIsBuyEncodingOffset(), (byte) takerIsBuyRaw);
         return MessageHeaderEncoder.ENCODED_LENGTH + enc.encodedLength();

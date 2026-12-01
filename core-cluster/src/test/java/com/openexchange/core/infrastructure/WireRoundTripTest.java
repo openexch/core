@@ -389,7 +389,7 @@ public class WireRoundTripTest {
         tradeEncoder.wrapAndApplyHeader(ingress, 0, header)
                 .egressSeq(egressSeq).tradeId(tradeId).marketId(MKT)
                 .takerOrderId(LEG_BUY).takerUserId(200).makerOrderId(LEG_SELL).makerUserId(100)
-                .price(price).quantity(qty).takerIsBuy(BoolFlag.TRUE).meTimestamp(TS)
+                .price(price).quantity(qty).takerIsBuy(BoolFlag.TRUE).meTimestampMs(TS)
                 .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(journalSeq);
         demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + tradeEncoder.encodedLength(), TS);
     }
@@ -398,7 +398,7 @@ public class WireRoundTripTest {
     private void terminal(CoreSbeDemuxer demuxer, long egressSeq, long journalSeq, long leg, long userId, long omsOrderId,
                           OrderStatus status) {
         terminalEncoder.wrapAndApplyHeader(ingress, 0, header)
-                .egressSeq(egressSeq).orderId(leg).userId(userId).marketId(MKT).status(status).meTimestamp(TS)
+                .egressSeq(egressSeq).orderId(leg).userId(userId).marketId(MKT).status(status).meTimestampMs(TS)
                 .omsOrderId(omsOrderId).meEpoch(V3Genesis.GENESIS_ID).journalSeq(journalSeq);
         demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + terminalEncoder.encodedLength(), TS);
     }

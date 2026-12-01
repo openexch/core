@@ -331,7 +331,7 @@
         <field name="journalPosition" id="1" type="int64"/>
         <field name="orderId"         id="2" type="int64"/>
         <field name="userId"          id="3" type="int64"/>
-        <field name="timestamp"       id="4" type="int64"/>
+        <field name="meTimestampMs"   id="4" type="int64" description="epoch ms of the ME cluster time of the journal record"/>
     </sbe:message>
 
     <sbe:message name="QueryFeedPosition" id="7" description="read-only: answered with FeedPositionReport; deterministic no-op on state">
@@ -474,7 +474,7 @@
         <field name="price"           id="8"  type="int64"/>
         <field name="quantity"        id="9"  type="int64"/>
         <field name="takerIsBuy"      id="10" type="BoolFlag"/>
-        <field name="meTimestamp"     id="11" type="int64"/>
+        <field name="meTimestampMs"   id="11" type="int64" description="epoch ms of the ME cluster time of the journal record"/>
         <field name="takerOmsOrderId" id="12" type="int64"/>
         <field name="makerOmsOrderId" id="13" type="int64"/>
         <field name="meEpoch"         id="14" type="int64"/>
@@ -494,7 +494,7 @@
             <field name="price"           id="8"  type="int64"/>
             <field name="quantity"        id="9"  type="int64"/>
             <field name="takerIsBuy"      id="10" type="BoolFlag"/>
-            <field name="meTimestamp"     id="11" type="int64"/>
+            <field name="meTimestampMs"   id="11" type="int64" description="epoch ms of the ME cluster time of the journal record"/>
             <field name="takerOmsOrderId" id="12" type="int64"/>
             <field name="makerOmsOrderId" id="13" type="int64"/>
             <field name="meEpoch"         id="14" type="int64"/>
@@ -508,7 +508,7 @@
         <field name="userId"       id="3" type="int64"/>
         <field name="marketId"     id="4" type="int32"/>
         <field name="status"       id="5" type="OrderStatus"/>
-        <field name="meTimestamp"  id="6" type="int64"/>
+        <field name="meTimestampMs" id="6" type="int64" description="epoch ms of the ME cluster time of the journal record"/>
         <field name="omsOrderId"   id="7" type="int64"/>
         <field name="meEpoch"      id="8" type="int64"/>
         <!-- v7 (RC2 S1): decoded, not passed (S7). rejectReason is the ME OrderRejectReason verbatim, 0 = NONE on FILLED/CANCELLED; 255 is never written by the bridge and is a decode reject at the core. -->
@@ -531,7 +531,7 @@
         <field name="orderType"       id="12" type="uint8"/>
         <field name="orderSide"       id="13" type="uint8"/>
         <field name="appliedPosition" id="14" type="int64"/>
-        <field name="meTimestamp"     id="15" type="int64"/>
+        <field name="meTimestampMs"   id="15" type="int64" description="epoch ms of the ME cluster time of the journal record"/>
         <field name="orderId"         id="16" type="int64"/>
         <field name="status"          id="17" type="int32"/>
         <field name="reason"          id="18" type="int32"/>

@@ -285,27 +285,27 @@ public final class TerminalReleaseDecoder
     }
 
 
-    public static int timestampId()
+    public static int meTimestampMsId()
     {
         return 4;
     }
 
-    public static int timestampSinceVersion()
+    public static int meTimestampMsSinceVersion()
     {
         return 0;
     }
 
-    public static int timestampEncodingOffset()
+    public static int meTimestampMsEncodingOffset()
     {
         return 24;
     }
 
-    public static int timestampEncodingLength()
+    public static int meTimestampMsEncodingLength()
     {
         return 8;
     }
 
-    public static String timestampMetaAttribute(final MetaAttribute metaAttribute)
+    public static String meTimestampMsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -315,22 +315,22 @@ public final class TerminalReleaseDecoder
         return "";
     }
 
-    public static long timestampNullValue()
+    public static long meTimestampMsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long timestampMinValue()
+    public static long meTimestampMsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long timestampMaxValue()
+    public static long meTimestampMsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public long timestamp()
+    public long meTimestampMs()
     {
         return buffer.getLong(offset + 24, BYTE_ORDER);
     }
@@ -386,8 +386,8 @@ public final class TerminalReleaseDecoder
         builder.append("userId=");
         builder.append(this.userId());
         builder.append('|');
-        builder.append("timestamp=");
-        builder.append(this.timestamp());
+        builder.append("meTimestampMs=");
+        builder.append(this.meTimestampMs());
 
         limit(originalLimit);
 

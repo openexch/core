@@ -403,7 +403,7 @@ final class CoreRestoreRig {
                           final long journalSeq) {
             outcome.wrapAndApplyHeader(buf, 0, header).egressSeq(journalSeq).commandIdHigh(orderId).commandIdLow(0L).userId(user)
                     .omsOrderId(orderId).oldOrderId(0).price(0).quantity(0).budget(0).marketId(market).commandKind((short) 0)
-                    .orderType((short) 0).orderSide((short) 0).appliedPosition(journalSeq).meTimestamp(1L).orderId(legId).status(0)
+                    .orderType((short) 0).orderSide((short) 0).appliedPosition(journalSeq).meTimestampMs(1L).orderId(legId).status(0)
                     .reason(0).oldCancelled((short) 0).result(0).meEpoch(genesis).journalSeq(journalSeq).timeInForce((short) 0)
                     .expectedOldRemaining(0).ledgerSize(1).ledgerCapacity(ME_CAPACITY).behaviorVersion(2);
             return MessageHeaderEncoder.ENCODED_LENGTH + outcome.encodedLength();
