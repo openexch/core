@@ -51,10 +51,9 @@ import java.util.function.LongConsumer;
  *
  * <p>It owns the two engine-global scalars that are not per-account state:</p>
  * <ul>
- *   <li>{@code lastAppliedTradeId} — a monotonic high-water mark for settlement idempotency. The
- *       matching engine's tradeId is globally monotonic and gap-free on the recorded stream, so a
- *       {@code Settle} whose {@code tradeId <= lastAppliedTradeId} has already been applied and is a
- *       no-op (cheaper and exactly correct versus an unbounded processed-set).</li>
+ *   <li>{@code lastAppliedTradeId}: the last applied tradeId. The matching engine's tradeId is dense on
+ *       the journal, so the trade apply admits exactly {@code lastAppliedTradeId + 1} and refuses a
+ *       duplicate or a gap (TRADE_GAP).</li>
  *   <li>{@code consumePosition} — how far into the matching engine's recorded trade stream this state
  *       reflects. Snapshotted atomically with balances so recovery has no skew. Inert until Phase 1.</li>
  *   <li>{@code journalSeq}: the money journal's dense sequence (last assigned; 0 = nothing journaled).
@@ -354,14 +353,15 @@ public final class CoreEngine {
      * non-positive price or quantity, notional overflow, bad party): a {@code SettleRejected} is emitted,
      * nothing moves, and the caller must NOT advance the journal cursor past it. Every one of these
      * used to be a throw out of the apply path, which would have latched this replica and, on replay,
-     * every replica. A duplicate (tradeId at or below the high-water) is an idempotent no-op and returns
-     * {@code true}: it was consumed, just not applied again.
+     * every replica. Reached only from the order engine's trade apply, which admits exactly
+     * {@code lastAppliedTradeId + 1} (a duplicate or a gap is refused there, TRADE_GAP), so the tradeId is
+     * always new here. Refused with no reply before the genesis CoreConfig.
      */
     public boolean settle(SettleCommand c, long timestamp) {
-        observeLogTime(timestamp);
-        if (c.getTradeId() <= lastAppliedTradeId) {
-            return true; // already applied (monotonic, gap-free): idempotent no-op, journals nothing
+        if (refuseUnconfigured()) {
+            return false;
         }
+        observeLogTime(timestamp);
         final Market m = marketOrNull(c.getMarketId());
         if (m == null) {
             return refuseSettle(c, SettleRejectReason.UNKNOWN_MARKET, c.getMarketId());
@@ -761,6 +761,61 @@ public final class CoreEngine {
         this.dispatchSeq = value;
     }
 
+    /** ADOPTs refused because the ledger was not virgin. Node-local. */
+    private long adoptOnNonVirginRefusedCount;
+
+    public long adoptOnNonVirginRefusedCount() {
+        return adoptOnNonVirginRefusedCount;
+    }
+
+    /**
+     * Why this ledger is not virgin, or null when it is. Virgin is what a log with no recorded CoreConfig can leave
+     * behind: before the genesis every money and order command is refused, so no account, hold, order, request,
+     * user or market risk record, event, dispatch, feed or limits record exists and every replicated counter is at its
+     * initial value. What is allowed before the genesis stays out of it: sessions, the money journal arm flag (not
+     * journalSeq) and the log time.
+     */
+    public String virginBreach() {
+        if (!accounts.isEmpty()) {
+            return accounts.size() + " account(s), first user " + accounts.keySet().iterator().next();
+        }
+        if (lastAppliedTradeId != 0L) {
+            return "lastAppliedTradeId " + lastAppliedTradeId;
+        }
+        if (consumePosition != 0L) {
+            return "consumePosition " + consumePosition;
+        }
+        if (journalSeq != 0L) {
+            return "journalSeq " + journalSeq;
+        }
+        if (nextOrderId != 0L) {
+            return "nextOrderId " + nextOrderId;
+        }
+        if (eventSeq != 0L) {
+            return "eventSeq " + eventSeq;
+        }
+        if (dispatchSeq != 0L) {
+            return "dispatchSeq " + dispatchSeq;
+        }
+        if (feed.boundMeEpoch() != 0L || feed.lastAppliedJournalSeq() != 0L || feed.latched() || !feed.haltTableEmpty()) {
+            return "feed state (boundMeEpoch " + feed.boundMeEpoch() + ", lastAppliedJournalSeq " + feed.lastAppliedJournalSeq()
+                    + ", latched " + feed.latched() + ", halt table empty " + feed.haltTableEmpty() + ")";
+        }
+        final OrderEntryGate genesisGate = new OrderEntryGate();
+        for (int m = 0; m <= OrderEntryGate.MARKETS; m++) {
+            if (gate.state(m) != genesisGate.state(m) || gate.reason(m) != genesisGate.reason(m)
+                    || gate.reasons(m) != genesisGate.reasons(m)) {
+                return "gate " + m + " " + gate.state(m) + "/" + gate.reason(m) + " reasons 0x"
+                        + Integer.toHexString(gate.reasons(m)) + " (genesis " + genesisGate.state(m) + "/"
+                        + genesisGate.reason(m) + ")";
+            }
+        }
+        if (limits.version() != 0L) {
+            return "limits record version " + limits.version();
+        }
+        return orders.virginBreach();
+    }
+
     /**
      * The structural invariants a restored ledger must satisfy before this node serves (layout page §3):
      * no negative balance, and for every (account, asset) {@code locked == Σ remaining} over that asset's
@@ -810,6 +865,14 @@ public final class CoreEngine {
         }
         if (!configured() && (feed.boundMeEpoch() != 0 || feed.lastAppliedJournalSeq() != 0 || feed.latched())) {
             throw new IllegalStateException("restored feed state is not empty before any CoreConfig");
+        }
+        // Nothing moves before the genesis, so an image with no CoreConfig must be virgin: money or orders in one
+        // (sections 8, 10, 11 and 12 stripped from a live image, say) would otherwise restore and be adopted on top
+        if (!configured()) {
+            final String dirty = virginBreach();
+            if (dirty != null) {
+                throw new IllegalStateException("restored image records no CoreConfig but is not virgin: " + dirty);
+            }
         }
         if (feed.boundMeEpoch() == 0 && gate.state(OrderEntryGate.GLOBAL) != GateState.SUSPENDED) {
             throw new IllegalStateException("restored core is unbound with GLOBAL " + gate.state(OrderEntryGate.GLOBAL));
@@ -912,9 +975,21 @@ public final class CoreEngine {
     /** CoreConfig (70), ADMIN class: contract section 3, then the node-local cross-check (section 4). */
     public void applyCoreConfig(com.openexchange.core.domain.commands.CoreConfigCommand c, long timestamp) {
         observeLogTime(timestamp);
-        final var decision = coreConfig.decide(c);
-        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID) {
+        var decision = coreConfig.decide(c);
+        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT) {
+            // A genesis installs its behaviour on an empty ledger only: anything a money or order command leaves behind
+            // here came from somewhere other than this log (a doctored or foreign image), so it is never adopted
+            final String dirty = virginBreach();
+            if (dirty != null) {
+                adoptOnNonVirginRefusedCount++;
+                LOG.warn("CoreConfig REJECTED INVALID: configVersion=%d: ADOPT on a non-virgin ledger: %s", c.configVersion, dirty);
+                decision = com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID;
+            }
+        } else if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID) {
             String why = com.openexchange.core.application.engine.config.CoreConfigStateMachine.invalidReason(c);
+            if (why == null) {
+                why = coreConfig.adoptRefusedReason(c);
+            }
             if (why == null) {
                 why = coreConfig.ceilingLoweredReason(c);
             }
@@ -949,13 +1024,16 @@ public final class CoreEngine {
     }
 
     /**
-     * CoreLimitsSet (77), ADMIN class, every behaviour. A structurally invalid record is REJECTED INVALID; an equal
+     * CoreLimitsSet (77), ADMIN class; refused with no reply before the genesis CoreConfig. A structurally invalid record is REJECTED INVALID; an equal
      * version with equal values is DUPLICATE; a version at or below the recorded one is STALE; otherwise the record is
      * taken at this log position: the TTL for requests remembered from now on, the cap at once (nothing is evicted), and
      * the ring is resized keeping its newest events. Reply AdminAck then ConfigApplied{LIMITS, market 0}.
      */
     public void applyCoreLimitsSet(final long correlationId, final long configVersion, final long requestTtlMs,
                                    final int requestPerUserCap, final int orderEventRingCapacity, final long timestamp) {
+        if (refuseUnconfigured()) {
+            return;
+        }
         observeLogTime(timestamp);
         final var decision = limits.decide(configVersion, requestTtlMs, requestPerUserCap, orderEventRingCapacity);
         switch (decision) {
@@ -1076,6 +1154,9 @@ public final class CoreEngine {
 
     /** An internal gate transition (no AdminAck): MeCommandOutcome CAPACITY, bridge halt, apply fault. */
     public void suspendGateInternally(int marketId, GateReason reason) {
+        if (refuseUnconfigured()) {
+            return;
+        }
         // D4: add the bit, AdmissionState only when it is new
         if (gate.addReason(marketId, reason)) {
             emitAdmission(marketId, false);

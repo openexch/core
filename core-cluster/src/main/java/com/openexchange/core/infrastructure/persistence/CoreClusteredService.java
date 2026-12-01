@@ -726,6 +726,15 @@ public final class CoreClusteredService implements ClusteredService {
                 .counter("core_ingress_unconfigured_refusals_total",
                         "Money and order commands refused because no CoreConfig is recorded yet (before the genesis)",
                         demuxer::unconfiguredRefusedCount)
+                .counter("core_engine_unconfigured_refusals_total",
+                        "Engine entry points refused because no CoreConfig is recorded yet (the belt behind the ingress refusal; should stay 0)",
+                        engine::unconfiguredRefusedCount)
+                .counter("core_legacy_settle_refusals_total",
+                        "Legacy settle templates (Settle 5, TerminalRelease 6, SettleBatch 33) refused for every authority; a sender still speaks them",
+                        engine::v5MoneyRefusedCount)
+                .counter("core_config_adopt_non_virgin_refusals_total",
+                        "Genesis CoreConfig ADOPTs refused because the ledger was not virgin; MUST be alerted on",
+                        engine::adoptOnNonVirginRefusedCount)
                 .counter("core_settle_rejects_total",
                         "Feed settles refused before any mutation (unknown market, bad amounts, overflow); MUST be alerted on",
                         engine::getSettleRejectCount)

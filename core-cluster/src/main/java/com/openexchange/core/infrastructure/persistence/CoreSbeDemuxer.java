@@ -594,9 +594,10 @@ public final class CoreSbeDemuxer {
 
         // 5b. No behaviour runs before the genesis CoreConfig is recorded: every money and order command is refused
         //     until then (nothing moves). Allowed before it: the CoreConfig itself, RegisterSession, the read-only
-        //     queries and SetMoneyJournal (the genesis arms the journal first; arming moves nothing). A feed frame is
-        //     counted and dropped without a reply (a FORWARDER/BRIDGE resends from its cursor); every other command
-        //     gets the ORIGIN OrderReject{GATE_CLOSED} (the global gate is SUSPENDED/GENESIS until the genesis opens it).
+        //     queries and SetMoneyJournal (the genesis arms the journal first; arming moves nothing). A feed frame
+        //     (MarketTick included) is counted and dropped without a reply (a FORWARDER/BRIDGE resends from its
+        //     cursor); every other command gets the ORIGIN OrderReject{GATE_CLOSED} (the global gate is
+        //     SUSPENDED/GENESIS until the genesis opens it).
         if (!engine.configured() && !servedBeforeConfig(templateId)) {
             refuseUnconfigured(templateId);
             return;
@@ -1420,8 +1421,9 @@ public final class CoreSbeDemuxer {
     }
 
     /**
-     * Step 5b: a command that needs a recorded CoreConfig arrived before one. A feed frame is counted and dropped
-     * (no reply: the source resends from its cursor once the feed binds); every other command gets the ORIGIN
+     * Step 5b: a command that needs a recorded CoreConfig arrived before one. A feed frame (the ME journal entries,
+     * FeedHalt and the FORWARDER's MarketTick) is counted and dropped (no reply: the source resends from its cursor
+     * once the feed binds, and a later tick supersedes a dropped one); every other command gets the ORIGIN
      * {@code OrderReject{GATE_CLOSED}} with detail 0 naming the template. Nothing is applied.
      */
     private void refuseUnconfigured(final int templateId) {
@@ -1430,8 +1432,9 @@ public final class CoreSbeDemuxer {
             System.err.println("INGRESS REFUSED (no CoreConfig recorded): templateId=" + templateId
                     + "; unconfiguredRefusals=" + n);
         }
-        if (isFeedTemplate(templateId) || templateId == FeedHaltDecoder.TEMPLATE_ID) {
-            return;
+        if (isFeedTemplate(templateId) || templateId == FeedHaltDecoder.TEMPLATE_ID
+                || templateId == MarketTickDecoder.TEMPLATE_ID) {
+            return; // a FORWARDER tick is a feed frame too: the next tick supersedes it, so no reply per tick
         }
         engine.rejectUnauthorised(templateId, correlationIdOf(templateId), userIdOf(templateId),
                 CoreRejectReason.GATE_CLOSED, 0L);

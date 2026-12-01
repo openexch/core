@@ -1019,6 +1019,9 @@ public final class OrderEngine {
     // ---------------------------------------------------------------- admin: risk config, breaker, tick
 
     public void applyRiskConfigSet(final RiskConfigSetCommand c, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
         ledger.observeLogTime(timestamp);
         final CoreEventSink sink = ledger.eventSink();
         if (c.marketId < 1 || c.marketId > MARKETS) {
@@ -1048,6 +1051,9 @@ public final class OrderEngine {
     }
 
     public void applyCircuitBreaker(final long correlationId, final int marketId, final boolean trip, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
         ledger.observeLogTime(timestamp);
         final CoreEventSink sink = ledger.eventSink();
         if (marketId < 1 || marketId > MARKETS) {
@@ -1422,7 +1428,7 @@ public final class OrderEngine {
         emitEvent(o, EventKind.SLICE_SUBMITTED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
 
-    /** What a create ACK triggers once the leg is known: the cancel asked for meanwhile (C8b) or the IOC cancel (C13). */
+    /** What a create ACK triggers once the leg is known: the cancel asked for meanwhile (C8b). */
     private void afterAck(final CoreOrder o, final long now) {
         if (o.has(CoreOrder.F_QUARANTINED) || o.has(CoreOrder.F_DISPATCH_PENDING)) {
             return;
@@ -1431,9 +1437,6 @@ public final class OrderEngine {
             return; // The ME ends such an order inside its create; a cancel would only meet UNKNOWN_LEG
         }
         if (o.has(CoreOrder.F_CANCEL_PENDING)) {
-            mintCancel(o, now);
-        } else if (o.has(CoreOrder.F_IOC) && o.remainingQty > 0) {
-            o.set(CoreOrder.F_CANCEL_PENDING);
             mintCancel(o, now);
         }
     }
@@ -1600,102 +1603,6 @@ public final class OrderEngine {
                              final long meTimestamp, final long meEpoch, final long timestamp) {
         applyOutcome(egressSeq, commandIdHigh, commandIdLow, userId, omsOrderId, oldOrderId, price, quantity, budget, marketId,
                 commandKind, result, legId, reason, meTimestamp, meEpoch, timestamp, false);
-    }
-
-    private void outcome(final long egressSeq, final long commandIdHigh, final long commandIdLow, final long userId,
-                         final long omsOrderId, final long oldOrderId, final long price, final long quantity, final long budget,
-                         final int marketId, final int commandKind, final int result, final long legId, final int reason,
-                         final long meTimestamp, final long meEpoch, final long timestamp, final boolean oldCancelled) {
-        ledger.observeLogTime(timestamp);
-        final long now = ledger.getLastLogTime();
-        final CoreOrder o = orders.get(commandIdHigh);
-        if (o == null || !o.has(CoreOrder.F_DISPATCH_PENDING)
-                || commandIdLow != (((long) o.attempt << 2) | kindCodeOf(o.pendingKind))) {
-            if (o != null && legId != 0 && legId == o.currentLegId && result == RESULT_APPLIED) {
-                redundantOutcomeCount++; // the leg was already learned (implicit ack by trade) or delivered twice
-            } else {
-                staleOutcomeCount++;
-            }
-            return;
-        }
-        final int pending = o.pendingKind;
-        if (oldCancelled && pending != CoreOrder.PK_AMEND) {
-            oldCancelledIgnoredCount++; // D9a: only an AMEND can cancel an old leg
-        }
-        if (result == RESULT_APPLIED && pending != CoreOrder.PK_CANCEL && beltRefuses(o, legId)) {
-            // Sites 5 (CREATE APPLIED) and 6 (AMEND APPLIED): the pending command is left as it is
-            legRegressionCount++;
-            staleOutcomeCount++;
-            return;
-        }
-        switch (result) {
-            case RESULT_APPLIED:
-                if (pending == CoreOrder.PK_CREATE) {
-                    o.currentLegId = legId;
-                    clearPending(o);
-                    if (o.status == ST_PENDING_NEW) {
-                        o.status = (byte) ST_NEW;
-                    }
-                    o.updatedAtMs = now;
-                    emitEvent(o, EventKind.ACK_NEW, CoreRejectReason.NONE, 0L, 0L, 0L, now);
-                    afterAck(o, now); // C8b cancel asked for meanwhile, or C13 IOC: one cancel
-                } else if (pending == CoreOrder.PK_CANCEL) {
-                    clearPending(o);
-                    if (o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
-                        terminalize(o, ST_EXPIRED, EventKind.EXPIRED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
-                    } else {
-                        terminalize(o, ST_CANCELLED, EventKind.CANCELLED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
-                    }
-                } else {
-                    clearPending(o);
-                    resolveReplace(o, legId, now);
-                    afterWindow(o, now);
-                }
-                break;
-            case RESULT_REJECTED:
-            case RESULT_UNKNOWN_LEG:
-            case RESULT_NOT_OWNER:
-            case RESULT_UNKNOWN_MARKET: {
-                final CoreRejectReason why = result == RESULT_REJECTED ? CoreRejectReason.ME_REJECTED
-                        : result == RESULT_UNKNOWN_LEG ? CoreRejectReason.ME_UNKNOWN_LEG
-                        : result == RESULT_NOT_OWNER ? CoreRejectReason.NOT_OWNER : CoreRejectReason.UNKNOWN_MARKET;
-                if (pending == CoreOrder.PK_CREATE) {
-                    clearPending(o);
-                    terminalize(o, ST_REJECTED, EventKind.REJECTED, why, 0L, 0L, 0L, now);
-                } else if (pending == CoreOrder.PK_AMEND && result == RESULT_REJECTED && oldCancelled) {
-                    // The ME cancelled the old leg and placed nothing. The order ends REJECTED
-                    // with its true filledQty; terminalize releases the whole residual (top-up, hidden remainder included)
-                    clearPending(o);
-                    terminalize(o, ST_REJECTED, EventKind.REJECTED, CoreRejectReason.ME_REJECTED, 0L, 0L, 0L, now);
-                } else if (pending == CoreOrder.PK_CANCEL) {
-                    clearPending(o); // the leg is gone or refused: the journal terminal settles it; the flag stays
-                    cancelRefusedCount++;
-                } else {
-                    clearPending(o);
-                    abortReplace(o, why, now);
-                    afterWindow(o, now);
-                }
-                break;
-            }
-            case RESULT_CONFLICT:
-                clearPending(o);
-                if (!o.has(CoreOrder.F_QUARANTINED)) {
-                    quarantinedLive++;
-                }
-                o.set(CoreOrder.F_QUARANTINED);
-                o.rejectReason = (byte) CoreRejectReason.ME_CONFLICT.code();
-                o.updatedAtMs = now;
-                conflictCount++;
-                emitEvent(o, EventKind.QUARANTINED, CoreRejectReason.ME_CONFLICT, 0L, 0L, 0L, now);
-                break;
-            case RESULT_CAPACITY:
-                // the ME command ledger is full: close order entry, keep the dispatch pending for the resync (2.6)
-                ledger.suspendGateInternally(OrderEntryGate.GLOBAL, GateReason.ME_CAPACITY);
-                break;
-            default:
-                staleOutcomeCount++;
-                break;
-        }
     }
 
     // ================================================================ releases, Tables A-D, the 67, capacity
@@ -2723,6 +2630,9 @@ public final class OrderEngine {
 
     /** QuarantineOrder (74). Contract §3.5 (lifecycle C14). */
     public void applyQuarantine(final long correlationId, final long orderId, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
         ledger.observeLogTime(timestamp);
         final long now = ledger.getLastLogTime();
         final CoreEventSink sink = ledger.eventSink();
@@ -2952,6 +2862,40 @@ public final class OrderEngine {
     // ---------------------------------------------------------------- reads
 
     public OrderStore orders() { return orders; }
+
+    /**
+     * The order side of {@link CoreEngine#virginBreach}: why this engine holds something only a money or order command
+     * can leave behind, or null.
+     */
+    public String virginBreach() {
+        if (orders.size() != 0) {
+            return orders.size() + " order(s)";
+        }
+        if (requests.size() != 0 || requests.nextRequestSeq() != 1L) {
+            return requests.size() + " remembered request(s), nextRequestSeq " + requests.nextRequestSeq();
+        }
+        if (!users.isEmpty()) {
+            return users.size() + " user risk record(s)";
+        }
+        for (int m = 0; m < markets.length; m++) {
+            final MarketRisk r = markets[m];
+            final MarketRisk g = new MarketRisk(m);
+            if (r.configVersion != 0L || r.breakerTripped || r.lastTradePrice != 0L || r.lastTradeId != 0L || r.bestBid != 0L
+                    || r.bestAsk != 0L || r.bookVersion != 0L || r.lastTickTs != 0L
+                    || !r.sameConfig(g.minQuantity, g.maxQuantity, g.minNotional, g.maxNotional, g.priceCollarBps,
+                            g.maxOrdersPerSec, g.maxOrdersPerMin, g.maxOpenOrders, g.maxPositionPerMarket, g.marketBuySlippageBps)) {
+                return "market " + m + " risk state (configVersion " + r.configVersion + ", breaker " + r.breakerTripped
+                        + ", bookVersion " + r.bookVersion + ", lastTradeId " + r.lastTradeId + ")";
+            }
+        }
+        if (eventRing.count() != 0) {
+            return eventRing.count() + " order event(s) in the replay ring";
+        }
+        if (backlog.size() != 0 || meLedgerSize != 0L || capacityHigh) {
+            return "ME link (backlog " + backlog.size() + ", ledgerSize " + meLedgerSize + ", capacityHigh " + capacityHigh + ")";
+        }
+        return null;
+    }
     public RequestTable requests() { return requests; }
     public MarketRisk market(final int marketId) { return markets[marketId]; }
     public UserRisk user(final long userId) { return users.get(userId); }

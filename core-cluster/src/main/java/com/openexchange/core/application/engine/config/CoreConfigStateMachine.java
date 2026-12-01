@@ -220,6 +220,24 @@ public final class CoreConfigStateMachine {
         return null;
     }
 
+    /**
+     * The log text when {@link #decide} refuses {@code c} as a genesis (nothing recorded yet, structurally valid) because
+     * of its behaviour or its genesisId, else null. For the log only; {@link #decide} takes the decision.
+     */
+    public String adoptRefusedReason(final CoreConfigCommand c) {
+        if (recorded != null || invalidReason(c) != null) {
+            return null;
+        }
+        if (c.behaviorVersion != GENESIS_BEHAVIOR_VERSION) {
+            return "ADOPT at behaviour " + c.behaviorVersion + ": this build adopts only behaviour " + GENESIS_BEHAVIOR_VERSION
+                    + " (a genesis records it directly; behaviours 1 to 3 do not exist)";
+        }
+        if (c.genesisId <= 0) {
+            return "ADOPT with genesisId " + c.genesisId + ": a genesis records only [1, 2^63 - 1]";
+        }
+        return null;
+    }
+
     /** Section 3 row 1: structural validity, or null. */
     public static String invalidReason(final CoreConfigCommand c) {
         if (c.configVersion < 1 || c.behaviorVersion < 1) {
