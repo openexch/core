@@ -56,6 +56,13 @@ public final class CoreShadowReplicaMain {
         try {
             run(lifecycle);
         } catch (final Throwable t) {
+            // a refused archive durability setting or cluster time unit: exit 78 with its one line (the first recorded
+            // stop wins, so startupFailed below prints the trace and keeps 78)
+            if (t instanceof com.openexchange.cluster.ArchiveBoot.Refused refused) {
+                lifecycle.fatal(refused.exitCode(), refused.line());
+            } else if (t instanceof com.openexchange.cluster.time.ClusterTimeUnitSetting.Refused refused) {
+                lifecycle.fatal(refused.exitCode(), refused.getMessage());
+            }
             lifecycle.startupFailed(t);
             return;
         }

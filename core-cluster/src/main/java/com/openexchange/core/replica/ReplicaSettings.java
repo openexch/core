@@ -759,6 +759,11 @@ public final class ReplicaSettings {
                 .rebootstrapWindowMs(numeric(Key.SHADOW_REBOOTSTRAP_WINDOW_MS))
                 .rebootstrapKeep(intOf(Key.SHADOW_REBOOTSTRAP_KEEP))
                 .rebootstrapNotTakenLogMs(numeric(Key.SHADOW_REBOOTSTRAP_NOT_TAKEN_LOG_MS))
+                // the replica archive's durability settings (ARCHIVE_FILE_SYNC_LEVEL and the three host-restart keys)
+                // and the followed log's cluster time unit (CLUSTER_TIME_UNIT): required, no default; a missing or
+                // malformed value refuses the start with exit 78 (CoreShadowReplicaMain)
+                .archiveDurability(com.openexchange.cluster.ArchiveDurability.fromEnv())
+                .clusterTime(com.openexchange.cluster.time.ClusterTimeUnitSetting.fromEnv().clusterTime())
                 .nodePort(nodePort());
     }
 

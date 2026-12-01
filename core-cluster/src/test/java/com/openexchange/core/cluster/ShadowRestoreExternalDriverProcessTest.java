@@ -787,6 +787,12 @@ public class ShadowRestoreExternalDriverProcessTest {
         final int nodeId;
         final int members;
         final ClusterConfig layout;
+        /**
+         * The engine runs its own embedded media driver instead of connecting to a driver process: {@link #aeronDir}
+         * is then the embedded driver's directory, which the engine derives from {@code -Daeron.dir} (a directory
+         * the engine creates and deletes itself).
+         */
+        final boolean embedded;
         Process driver;
         Process engine;
         Aeron aeron;
@@ -799,8 +805,17 @@ public class ShadowRestoreExternalDriverProcessTest {
 
         /** Member {@code nodeId} of a {@code members}-member cluster on this host (port stride 100 when more than one). */
         Node(final String prefix, final int portBase, final int nodeId, final int members) throws IOException {
+            this(prefix, portBase, nodeId, members, false);
+        }
+
+        /** As above; {@code embedded}: the engine runs an embedded media driver (no {@link #startDriver}). */
+        Node(final String prefix, final int portBase, final int nodeId, final int members, final boolean embedded)
+                throws IOException {
             this.base = dir(prefix);
-            this.aeronDir = shmDir(prefix + "aeron-");
+            this.embedded = embedded;
+            // embedded: the engine's driver directory is <aeron.dir>-core-<id>-driver (ClusterConfig.create)
+            this.aeronDir = embedded ? shmDir(prefix + "aeron-").resolve("aeron-core-" + nodeId + "-driver")
+                    : shmDir(prefix + "aeron-");
             this.portBase = portBase;
             // the child's computed probe port: base + node x stride (100 when co-located) + the endpoint offset
             this.probePort = ClusterPorts.port(nodeId, portBase, ClusterPorts.NODE_ENDPOINT_OFFSET,
@@ -857,6 +872,11 @@ public class ShadowRestoreExternalDriverProcessTest {
             starts++;
             final List<String> cmd = java();
             cmd.addAll(jvmArgs);
+            if (embedded) {
+                final String dir = aeronDir.getFileName().toString();
+                cmd.add("-Daeron.dir=" + aeronDir.resolveSibling(dir.substring(0, dir.length()
+                        - ("-core-" + nodeId + "-driver").length())));
+            }
             cmd.addAll(List.of("-Dcore.auth.keys=" + TestAuth.KEYS, "-Dsnapshot.interval.minutes=0",
                     "-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", System.getProperty("java.class.path"),
                     mainClass));
@@ -864,7 +884,7 @@ public class ShadowRestoreExternalDriverProcessTest {
             final Map<String, String> env = pb.environment();
             env.put("BASE_DIR", base.resolve("state").toString());
             env.put("AERON_DIR", aeronDir.toString());
-            env.put("TRANSPORT_DRIVER_MODE", "external");
+            env.put("TRANSPORT_DRIVER_MODE", embedded ? "embedded" : "external");
             env.put("TRANSPORT_IDLE_MODE", "backoff");
             env.put("TRANSPORT_LOG_TERM_LENGTH", "4m");
         env.put("TRANSPORT_LOG_RCV_WINDOW", "2m"); // at most half the log term (the boot refuses more)
@@ -880,7 +900,13 @@ public class ShadowRestoreExternalDriverProcessTest {
             env.put("CORE_NODE_PORT", String.valueOf(probePort));
             env.put("SNAPSHOT_MODE", "shadow");
             env.put("SHADOW_PRODUCER", "none"); // the test producer stands in for the follower here
-            env.putAll(extraEnv);
+            for (final Map.Entry<String, String> e : extraEnv.entrySet()) {
+                if (e.getValue() == null) {
+                    env.remove(e.getKey()); // a null value: the child runs without the variable
+                } else {
+                    env.put(e.getKey(), e.getValue());
+                }
+            }
             engine = pb.redirectErrorStream(true).redirectOutput(logFile().toFile()).start();
             processes.add(engine);
             return engine;
@@ -1094,6 +1120,22 @@ public class ShadowRestoreExternalDriverProcessTest {
             CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, all);
             CoreRestoreRig.bindMe(bridge, GENESIS, all);
             return bridge;
+        }
+
+        /**
+         * The order path after {@link #adopt}: the request limits, the behaviour-4 bind, the gate OPEN, then a
+         * registered GATEWAY session (returned) that places orders.
+         */
+        Session openOrders() throws InterruptedException {
+            final Encoders enc = new Encoders();
+            CoreRestoreRig.offer(admin, enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024), all);
+            bindMe();
+            CoreRestoreRig.offer(admin, enc.buf, enc.gateOpen(0x73L), all);
+            CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0,
+                    System.currentTimeMillis() + 60_000, "the ADMIN OPEN must be accepted");
+            final Session gateway = session(nodes, SessionClass.GATEWAY);
+            CoreRestoreRig.register(gateway, SessionClass.GATEWAY, false, false, all);
+            return gateway;
         }
 
         void armJournal() {

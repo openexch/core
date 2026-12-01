@@ -347,6 +347,23 @@ public final class CoreClusteredService implements ClusteredService {
      */
     private com.openexchange.core.infrastructure.feed.BalanceConflationStore balanceFeed;
 
+    /** The archive boot of this member (its /metrics series and loss flag); null in a rig without one. */
+    private volatile CoreArchiveBoot archiveBoot;
+
+    /**
+     * Set by the launcher before launch: the archive boot of this member, whose counters and loss flag /metrics and
+     * /health carry. Null in a rig that launches no archive through it.
+     */
+    void archiveBoot(final CoreArchiveBoot boot) {
+        this.archiveBoot = boot;
+    }
+
+    /** The archive boot's series, rendered per scrape (the loss gauge reads the flag file each time). */
+    private String archiveBootMetrics() {
+        final CoreArchiveBoot boot = archiveBoot;
+        return boot == null ? "" : boot.metrics();
+    }
+
     public void setBalanceFeed(com.openexchange.core.infrastructure.feed.BalanceConflationStore store) {
         this.balanceFeed = store;
     }
@@ -775,7 +792,8 @@ public final class CoreClusteredService implements ClusteredService {
                 .gauge("core_last_log_time_ms", "Monotone log time last applied by this ledger (cluster epoch ms)",
                         engine::getLastLogTime)
                 .include(com.openexchange.core.infrastructure.metrics.OrderEngineMetrics.of(engine.metricsView(), this::egressDiscardCloses))
-                .include(this::snapshotModeMetrics);
+                .include(this::snapshotModeMetrics)
+                .text(this::archiveBootMetrics);
     }
 
     /** The stub-mode, restore, skip-window, tail and floor counters (plain longs). */
@@ -1201,7 +1219,8 @@ public final class CoreClusteredService implements ClusteredService {
      * detail line on every answer.
      */
     com.openexchange.cluster.NodeReadiness.Probe probe() {
-        final com.openexchange.cluster.NodeReadiness.Probe base = withJournalRetention(readiness.probe());
+        final com.openexchange.cluster.NodeReadiness.Probe base =
+                withArchiveLoss(withJournalRetention(readiness.probe()));
         final com.openexchange.core.infrastructure.journal.OrderJournal j = orderJournal;
         if (j == null) {
             return base;
@@ -1221,6 +1240,16 @@ public final class CoreClusteredService implements ClusteredService {
      * bad reader file, an unreadable tail), or a pass that fails. Live and ready are unchanged: a member that keeps
      * its journal serves.
      */
+    private com.openexchange.cluster.NodeReadiness.Probe withArchiveLoss(
+            final com.openexchange.cluster.NodeReadiness.Probe base) {
+        // a pending host-restart loss flag: a degraded marker, never a readiness gate (the member is ready once caught
+        // up), read from the flag file on every probe so an acknowledgement clears it without a restart
+        final CoreArchiveBoot boot = archiveBoot;
+        final String loss = boot == null ? null : boot.healthText();
+        return loss == null ? base : new com.openexchange.cluster.NodeReadiness.Probe(base.live(), base.ready(),
+                base.detail() + " " + loss);
+    }
+
     private com.openexchange.cluster.NodeReadiness.Probe withJournalRetention(
             final com.openexchange.cluster.NodeReadiness.Probe base) {
         final com.openexchange.cluster.journal.JournalRetentionAgent retention = journalRetention;

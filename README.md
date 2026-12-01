@@ -85,6 +85,9 @@ The main engine settings:
 | `TRANSPORT_LOG_SO_RCVBUF`, `TRANSPORT_LOG_SO_SNDBUF` | `16m` | the log channel's socket buffers (64k..1g); `SO_RCVBUF` below the window refuses the boot |
 | `TRANSPORT_CONSENSUS_TERM_LENGTH` | `1m`, logged at boot | the consensus channel's term (members and the replica). Without it the channel took the driver's term (16m): two publications and two images of 48 MB per member of three. A power of two in [64k, 1g]; anything else refuses the boot (`[BOOT-GUARD] consensus term 1m default (aeron:udp?term-length=1m)`). Consensus messages are under 300 B, so even 64k carries them |
 | `ARCHIVE_SEGMENT_LENGTH` | max(64m, `TRANSPORT_LOG_TERM_LENGTH`), logged at boot | the archive's segment file length (members and the replica). A log purge removes whole segments only, so a log keeps up to one segment below the floor; a small box or a test fixture sets it down (the docker fixture runs 1m) so its logs actually purge. A power of two in [64k, 1g] and at least `TRANSPORT_LOG_TERM_LENGTH` (Aeron would raise the log's segments to the term silently); anything else refuses the boot. The boot guard's line names it: `[BOOT-GUARD] archive segment 1m set (1048576 B; ...)`. `-Daeron.archive.segment.file.length` is not read: the core sets the length explicitly |
+| `ARCHIVE_FILE_SYNC_LEVEL` | none, required | the file sync level (`0`, `1` or `2`) of the member archive (which also holds the money and order journals), of the consensus module and of the replica archive; set on the archive and the consensus module before launch and checked after. Missing or malformed refuses the start with exit 78, as does an Aeron `aeron.archive.file.sync.level`, `aeron.archive.catalog.file.sync.level` or `aeron.cluster.file.sync.level` property that differs |
+| `ARCHIVE_HOST_RESTART_VERIFY`, `ARCHIVE_HOST_RESTART_MIN_SEGMENTS`, `ARCHIVE_EVIDENCE_MAX_BYTES` | none, required (profiles: `recent`, `2`, `268435456`) | after a host restart: check the newest segments of each recording (`recent`, at least the given count) or `all`; the bytes the archive boot removes are kept beside the archive up to the bound. Missing or malformed refuses with exit 78 |
+| `CLUSTER_TIME_UNIT` | none, required by the replica | the cluster time unit of the followed log; `ms` is the only unit this build runs |
 | `CORE_DRIVER_DIR_ACTIVE_MS` | `10000` | embedded mode: a driver directory whose heartbeat is at most this old belongs to a live driver and refuses the boot (2000..600000); external mode ignores it |
 | `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` | `5000` | embedded mode: the member driver's client liveness timeout (1000..600000). It is also the longest whole-process pause (a frozen VM, a stopped container) a member survives: after a longer stall the member's own Aeron clients close themselves and the member exits 1 for a supervised restart. External mode takes `aeron.client.liveness.timeout` from the aeronmd's properties instead |
 | `TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS` | `10000` | embedded mode: the member driver's publication unblock timeout (2000..1200000); it must exceed `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` or the boot refuses (Aeron's rule). External mode: `aeron.publication.unblock.timeout` |
@@ -97,6 +100,29 @@ The main engine settings:
 The log channel's socket buffers are probed at boot in both driver modes: when the kernel grants less than `TRANSPORT_LOG_SO_RCVBUF` / `TRANSPORT_LOG_SO_SNDBUF`, the member exits 1 with `CORE BOOT GUARD:` naming `net.core.rmem_max` / `net.core.wmem_max`, the current and the needed value. Every member host needs `net.core.rmem_max` and `net.core.wmem_max` >= 16777216 with the defaults (`sysctl -w`, persisted in `/etc/sysctl.d`). In external mode the URI's `rcv-wnd`, `so-rcvbuf` and `so-sndbuf` override the aeronmd's own defaults for the log image. A restart within `CORE_DRIVER_DIR_ACTIVE_MS` of a kill of the member's own embedded driver refuses until the bound passes: the process manager's restart delay must cover it.
 
 The three timing settings decide the leaderless window after a leader dies (about heartbeat timeout plus one election) and how often load or a GC pause on a healthy leader is taken for a death. No client is acked before a quorum commits and applies its command, so a failover never loses an acked command; during the window ingress is refused and clients retry with their request id. Every member of a cluster must use the same values.
+
+### Archive boot
+
+Every archive a core process launches (the member archive in both driver modes, the replica archive, the bundle
+capture's staging archive) passes cluster-kit's `ArchiveBoot` first: CRC-32C record checksums (the JVM needs
+`--add-opens java.base/java.util.zip=ALL-UNNAMED`; `deploy/bin/core-launch` sets it), the profile's file sync level,
+an exclusive lock per directory, the repair of a torn tail after a hard stop, and after a host restart a check of the
+newest segments with a cut at the first lost write. A shape the boot cannot explain stops the process with exit 78 and
+one `[ARCHIVE-TAIL] REFUSED reason=<NAME> ... step=<manual step>` line; a refused boot changes no file. Archive
+directories from builds before the archive boot are refused (no format marker): a new archive starts at a clean
+genesis or a member restore.
+
+A cut after a host restart raises a loss flag (`<archive>/oe-host-restart-loss.pending`): `/metrics` carries
+`core_archive_host_restart_loss_unacked{archive="core"} 1` and `/health` the text "rejoined after host restart with
+possible loss of acknowledged data; cut at <position>" until an operator acknowledges with
+`java -cp core-cluster.jar com.openexchange.cluster.ArchiveLossAck <archiveDir> --operator <name> --note <text>`;
+readiness is unchanged. A member that cut below what its peers still hold is refused at boot (external driver mode
+reads the peers' log starts first) or stopped by the catch-up watchdog with exit 78. The counters are on `/metrics`:
+`core_archive_tail_repairs_total`, `core_archive_tail_stop_set_total`, `core_archive_host_restart_verifications_total`,
+`core_archive_host_restart_cuts_total`, `core_archive_host_restart_cut_bytes_total` (labels `archive`, `kind`) and
+`core_archive_host_restart_cut_position{archive,recording}`, each this boot's count; the history is the archive's
+`oe-tail-repairs.log`. A cut of the money journal or the order journal after a host restart is refused
+(`HOST_RESTART_CUT_UNSUPPORTED_KIND`, reseed the member): their continuity after a cut is not shown yet.
 
 ### Log retention and catch-up
 
