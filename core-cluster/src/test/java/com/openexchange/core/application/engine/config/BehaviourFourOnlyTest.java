@@ -47,7 +47,7 @@ public class BehaviourFourOnlyTest {
     private static final long NOW = 1_700_000_000_000L;
 
     private static CoreEngine engine(final RecordingCoreSink sink) {
-        final CoreEngine e = new CoreEngine();
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         e.setEventSink(sink);
         e.setConfigFailFast(() -> { throw new AssertionError("no cross-check stop expected"); });
         return e;

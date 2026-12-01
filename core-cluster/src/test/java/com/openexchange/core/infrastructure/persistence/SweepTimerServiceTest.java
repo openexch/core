@@ -83,6 +83,7 @@ public class SweepTimerServiceTest {
 
     private static CoreClusteredService leaderService(final StubCluster cluster) throws Exception {
         final CoreClusteredService service = new CoreClusteredService();
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "stub cluster"); // a member binds before its first entry
         inject(service, "cluster", cluster);
         inject(service, "isLeader", cluster.role == Cluster.Role.LEADER);
         inject(service, "idleStrategy", cluster.idleStrategy());

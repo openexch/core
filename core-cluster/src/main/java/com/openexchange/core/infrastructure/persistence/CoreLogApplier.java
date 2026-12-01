@@ -58,7 +58,10 @@ public final class CoreLogApplier implements ShadowEngine {
     public static final int TIMER_SWEEP = 1;
     public static final int TIMER_DRAIN = 2;
 
-    private final CoreEngine engine = new CoreEngine();
+    /** Its cluster time unit is bound from the log ({@link #bindClusterTime}), never from the environment. */
+    private final CoreEngine engine = CoreEngine.unitFromTheLog();
+    /** What bound the cluster time: {@code snapshot}, {@code term N event} or the replica's configured unit. */
+    private String clusterTimeSource;
     // The demuxer wraps the same engine instance for the life of the applier: restore decodes INTO that instance.
     private final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
     private final SnapshotEnvelope envelope = new SnapshotEnvelope();
@@ -114,6 +117,47 @@ public final class CoreLogApplier implements ShadowEngine {
     /** Test seam: restore as a build that carries another set of snapshot layouts. */
     void useLayouts(final com.openexchange.cluster.SnapshotLayouts<BalanceSnapshotCodec.Layout> layouts) {
         this.layouts = Objects.requireNonNull(layouts, "layouts");
+    }
+
+    // ---------------------------------------------------------------- cluster time
+
+    /**
+     * Binds the unit the log reports ({@code cluster.timeUnit()} after a snapshot load, a term event's unit; the
+     * replica's configured unit, which its replay container checks against every term event). Not an entry: it does
+     * not end the pristine state. The same unit again is a no-op; another unit, or one that is not a cluster time
+     * unit, throws a {@code [CLUSTER-TIME]} text and latches this instance.
+     */
+    public void bindClusterTime(final TimeUnit reported, final String source) {
+        ensureNotFailed();
+        try {
+            final com.openexchange.cluster.time.ClusterTime time;
+            try {
+                time = com.openexchange.cluster.time.ClusterTime.of(reported);
+            } catch (final IllegalArgumentException unsupported) {
+                throw new IllegalStateException("[CLUSTER-TIME] " + unsupported.getMessage() + " (" + source + ")");
+            }
+            try {
+                engine.bindClusterTime(time);
+            } catch (final IllegalStateException mismatch) {
+                throw new IllegalStateException(mismatch.getMessage() + " (" + source + ")");
+            }
+            if (clusterTimeSource == null) {
+                clusterTimeSource = source;
+            }
+        } catch (final RuntimeException | Error failure) {
+            failed = true;
+            throw failure;
+        }
+    }
+
+    /** The bound cluster time; null before the bind. */
+    public com.openexchange.cluster.time.ClusterTime clusterTime() {
+        return engine.clusterTime();
+    }
+
+    /** What bound the cluster time ({@code snapshot}, {@code term N event}, ...); null before the bind. */
+    public String clusterTimeSource() {
+        return clusterTimeSource;
     }
 
     // ---------------------------------------------------------------- the shadow-engine surface
@@ -187,6 +231,7 @@ public final class CoreLogApplier implements ShadowEngine {
                               final byte[] encodedPrincipal) {
         enter();
         try {
+            requireClusterTime("session open");
             if (engine.sessions().get(clusterSessionId) != null) {
                 throw new IllegalStateException("clashing open clusterSessionId=" + clusterSessionId);
             }
@@ -212,6 +257,7 @@ public final class CoreLogApplier implements ShadowEngine {
                                final CloseReason closeReason) {
         enter();
         try {
+            requireClusterTime("session close");
             if (engine.sessions().get(clusterSessionId) != null) {
                 engine.setLogPosition(logPosition);
                 engine.sessions().close(clusterSessionId);
@@ -235,6 +281,7 @@ public final class CoreLogApplier implements ShadowEngine {
                                     final DirectBuffer buffer, final int offset, final int length) {
         enter();
         try {
+            requireClusterTime("session message");
             if (isTransportSubscribe(buffer, offset, length)) {
                 return false;
             }
@@ -258,6 +305,7 @@ public final class CoreLogApplier implements ShadowEngine {
     public int onTimerEvent(final long correlationId, final long logPosition, final long timestamp) {
         enter();
         try {
+            requireClusterTime("timer event");
             final int kind = timerKind(correlationId);
             if (kind == TIMER_SWEEP) {
                 engine.setLogPosition(logPosition);
@@ -271,14 +319,16 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     /**
-     * Nothing: the term id is the owner's (timer ids); (G28) drives the owner's term event, not this. Like
-     * every {@code on*} entry it ends the pristine state, so a replayer restores or declares genesis before the first
-     * term entry.
+     * Binds the cluster time unit the term event reports, or re-checks it against the bound one (a mismatch throws
+     * the {@code [CLUSTER-TIME]} text and latches). Nothing else: the term id is the owner's (timer ids); (G28) drives
+     * the owner's term event, not this. Like every {@code on*} entry it ends the pristine state, so a replayer
+     * restores or declares genesis before the first term entry.
      */
     @Override
     public void onNewLeadershipTermEvent(final long leadershipTermId, final long logPosition, final long timestamp,
                                          final TimeUnit timeUnit) {
         enter();
+        bindClusterTime(timeUnit, "term " + leadershipTermId + " event");
     }
 
     // ---------------------------------------------------------------- pure classification
@@ -370,6 +420,17 @@ public final class CoreLogApplier implements ShadowEngine {
     private void ensureNotFailed() {
         if (failed) {
             throw new IllegalStateException("core applier failed; discard the instance");
+        }
+    }
+
+    /**
+     * An entry before the unit is bound: impossible on Aeron (a snapshot load or the term event comes first, F3),
+     * refused by name rather than applied with a guessed unit.
+     */
+    private void requireClusterTime(final String entry) {
+        if (engine.clusterTime() == null) {
+            throw new IllegalStateException("[CLUSTER-TIME] " + entry + " before the cluster time unit was bound (no"
+                    + " snapshot and no term event)");
         }
     }
 

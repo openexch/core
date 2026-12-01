@@ -110,7 +110,7 @@ public class CoreSnapshotSizingTest {
         // Section 12 FEED_HALTS (24-byte head, no record here)
         assertEquals("v3 = the v1/v2 layout + section 10 (92 + 12 + 8 bytes) + section 11 (16-byte head) + section 12 (24-byte head)",
                 v2Shape + SECTION_HEADER_BYTES + 92 + 12 + 8 + SECTION_HEADER_BYTES + 16 + SECTION_HEADER_BYTES + 24, length);
-        final CoreEngine restored = new CoreEngine();
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         restored.setEventSink(new QuietSink());
         final BalanceSnapshotCodec.Decoded decoded = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(out.byteArray(), 0, length),
                 0, length, restored);
@@ -179,7 +179,7 @@ public class CoreSnapshotSizingTest {
             src = null;
         }
 
-        final CoreEngine restored = new CoreEngine();
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         restored.setEventSink(new QuietSink());
         final long d0 = System.nanoTime();
         final BalanceSnapshotCodec.Decoded decoded = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(out.byteArray(), 0, length),
@@ -272,7 +272,7 @@ public class CoreSnapshotSizingTest {
     // ---------------------------------------------------------------- the build
 
     private static Built build(final int users, final int orders) {
-        final CoreEngine e = new CoreEngine();
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         final QuietSink sink = new QuietSink();
         e.setEventSink(sink);
         final Built b = new Built(e);
@@ -463,7 +463,7 @@ public class CoreSnapshotSizingTest {
     @Test
     public void quietSinkSeesRejects() {
         // guard on the guard: the build's admission check must be able to see a refusal
-        final CoreEngine e = new CoreEngine();
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         final QuietSink sink = new QuietSink();
         e.setEventSink(sink);
         com.openexchange.core.determinism.V3Genesis.boot(e, START_MS); // the genesis leaves GLOBAL SUSPENDED

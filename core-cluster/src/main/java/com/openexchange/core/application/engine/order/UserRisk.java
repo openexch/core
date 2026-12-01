@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.cluster.time.ClusterTime;
+
 /**
  * Per-user replicated risk state (risk spec B2; layout section 3, 80 B): fixed-window rate counters keyed
  * on log time and the net filled position per market. Open-order and clientOrderId indexes are derived
@@ -22,14 +24,18 @@ public final class UserRisk {
         this.userId = userId;
     }
 
-    /** Roll the windows to the buckets of {@code logTime}; counts reset when their bucket changes. */
-    public void roll(final long logTime) {
-        final long sec = logTime / 1_000L;
+    /**
+     * Roll the windows to the buckets of {@code logTime}; counts reset when their bucket changes. The bucket numbers
+     * are the same on every cluster time unit: {@code oneSecond} and {@code oneMinute} are those periods in cluster
+     * units ({@code time.seconds(1)}, {@code time.minutes(1)}).
+     */
+    public void roll(final ClusterTime time, final long oneSecond, final long oneMinute, final long logTime) {
+        final long sec = time.bucket(logTime, oneSecond);
         if (sec != secBucket) {
             secBucket = sec;
             secCount = 0;
         }
-        final long min = logTime / 60_000L;
+        final long min = time.bucket(logTime, oneMinute);
         if (min != minBucket) {
             minBucket = min;
             minCount = 0;

@@ -157,7 +157,7 @@ public class FeedDuplicateBeltTest {
         // a snapshot round trip: the FRESH digest and the window come back
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int len = BalanceSnapshotCodec.serialize(r.engine, buf, 0);
-        final CoreEngine back = new CoreEngine();
+        final CoreEngine back = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         final RecordingCoreSink sink = new RecordingCoreSink();
         back.setEventSink(sink);
         BalanceSnapshotCodec.deserialize(buf, 0, len, back);

@@ -159,7 +159,7 @@ final class CoreShadowRig {
     static final class Arm {
         final StampSink sink = new StampSink();
         final int[] failFast = new int[1];
-        final CoreLogApplier applier = new CoreLogApplier(() -> failFast[0]++);
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> failFast[0]++));
         final ReplayContainer container;
         final ExpandableArrayBuffer buffer = new ExpandableArrayBuffer(1 << 20);
 
@@ -206,7 +206,7 @@ final class CoreShadowRig {
         @Override
         public boolean verify(final DirectBuffer payload, final int length) {
             calls++;
-            final CoreLogApplier scratch = new CoreLogApplier(() -> { });
+            final CoreLogApplier scratch = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
             scratch.restore(payload, length);
             scratch.engine().verifyRestoredInvariants();
             final ExpandableArrayBuffer again = new ExpandableArrayBuffer(length + 64);

@@ -456,7 +456,7 @@ public class MoneySchemaV11ValuesTest {
         final AmendSupport s = replaceBase();
         s.amend(amendWithId(s, 99 * ONE, 2));
         final byte[] image = image(s.r.engine);
-        final CoreEngine restored = new CoreEngine();
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, restored);
         restored.verifyRestoredInvariants();
         assertTrue("the image is a function of state", Arrays.equals(image, image(restored)));
@@ -598,7 +598,7 @@ public class MoneySchemaV11ValuesTest {
         s.amend(amendWithId(s, 99 * ONE, 2));
         s.order(1).pendingClientOrderIdLow = 1; // the order's own id
         final byte[] image = image(s.r.engine);
-        final CoreEngine restored = new CoreEngine();
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         try {
             BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, restored);
             restored.verifyRestoredInvariants();

@@ -171,6 +171,8 @@ final class ApplierParityRig {
             this.container = container;
             this.cluster = new StubCluster(role, container);
             service.failFast = () -> failFastCalls[0]++;
+            // what a member's snapshot load or first term event does before any entry
+            service.bindClusterTime(cluster.timeUnit(), "stub cluster");
             inject(service, "cluster", cluster);
             inject(service, "isLeader", role == Cluster.Role.LEADER);
             inject(service, "idleStrategy", cluster.idleStrategy());
@@ -223,7 +225,7 @@ final class ApplierParityRig {
     /** One applier driven by frame ids; {@code dropOpens} feeds it the log with every OPEN removed. */
     static final class ApplierArm implements Arm {
         final int[] failFastCalls = new int[1];
-        final CoreLogApplier applier = new CoreLogApplier(() -> failFastCalls[0]++);
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> failFastCalls[0]++));
         final StampSink sink = new StampSink();
         final boolean dropOpens;
         private final UnsafeBuffer frame = new UnsafeBuffer(new byte[0]);

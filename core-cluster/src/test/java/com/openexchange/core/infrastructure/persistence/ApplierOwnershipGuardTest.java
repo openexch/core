@@ -282,7 +282,8 @@ public class ApplierOwnershipGuardTest {
             "io.aeron.cluster.service.Cluster", "io.aeron.cluster.service.ClientSession");
     private static final List<String> ALLOWED_PREFIXES = List.of(
             "org.agrona.", "com.openexchange.core.", "java.lang.", "io.aeron.cluster.codecs.CloseReason",
-            "java.util.concurrent.TimeUnit");
+            "java.util.concurrent.TimeUnit",
+            "com.openexchange.cluster.time.ClusterTime"); // the bound unit: an immutable value, no transport
 
     private static void checkType(final List<String> out, final String where, final Class<?> type) {
         Class<?> t = type;

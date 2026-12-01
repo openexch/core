@@ -58,7 +58,7 @@ public class RestoreJournalTailRetryTest {
 
     private static ShadowRestore restore(final SnapshotModeSettings settings, final SnapshotModeCounters counters) {
         return new ShadowRestore(new ShadowRestore.Inputs(new File("."), new AeronArchive.Context(), 0, 0),
-                new CoreLogApplier(() -> { }), settings, counters, new com.openexchange.cluster.shadow.ShadowCounters(),
+                com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { })), settings, counters, new com.openexchange.cluster.shadow.ShadowCounters(),
                 new com.openexchange.cluster.shadow.ShadowVerdicts(), ShadowRestore.Faults.testing(), term -> { },
                 NoopCoreEventSink.INSTANCE, text -> { }, ShadowRestore.StartupPull.disabled());
     }

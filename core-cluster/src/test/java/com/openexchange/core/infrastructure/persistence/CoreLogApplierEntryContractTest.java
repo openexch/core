@@ -65,7 +65,7 @@ public class CoreLogApplierEntryContractTest {
     }
 
     private static byte[] fundedImage() {
-        final CoreLogApplier source = new CoreLogApplier(() -> { });
+        final CoreLogApplier source = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         drive(source, fundLog());
         return image(source);
     }
@@ -88,7 +88,7 @@ public class CoreLogApplierEntryContractTest {
 
     @Test
     public void aFreshApplierAppliesWithoutAnySinkWired() {
-        final CoreLogApplier applier = new CoreLogApplier(() -> { });
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         drive(applier, fundLog()); // the deposit and withdrawal emit acks and balance updates
         assertEquals(600 * CoreFrameStory.ONE, applier.engine().account(7).available(0));
         assertFalse(applier.failed());
@@ -99,7 +99,7 @@ public class CoreLogApplierEntryContractTest {
 
     @Test
     public void anApplyFailureLatchesEveryEntry() {
-        final CoreLogApplier applier = new CoreLogApplier(() -> { });
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         final IllegalStateException injected = new IllegalStateException("injected sink");
         applier.setEventSink((com.openexchange.core.domain.CoreEventSink) java.lang.reflect.Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[] {com.openexchange.core.domain.CoreEventSink.class},
@@ -122,14 +122,14 @@ public class CoreLogApplierEntryContractTest {
     public void restoreAndGenesisNeedAPristineInstance() {
         final byte[] image = fundedImage();
 
-        final CoreLogApplier applied = new CoreLogApplier(() -> { });
+        final CoreLogApplier applied = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         applied.onSessionOpen(901, 64, CoreFrameStory.T0, SessionedLog.principalOf(SessionClass.BRIDGE));
         assertTrue(assertThrows(IllegalStateException.class, () -> applied.restore(new UnsafeBuffer(image), image.length))
                 .getMessage().contains("pristine"));
         assertTrue(assertThrows(IllegalStateException.class, applied::genesis).getMessage().contains("pristine"));
         assertFalse("a precondition refusal decodes nothing and does not latch", applied.failed());
 
-        final CoreLogApplier twice = new CoreLogApplier(() -> { });
+        final CoreLogApplier twice = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         assertNull(twice.lastRestored());
         twice.restore(new UnsafeBuffer(image), image.length);
         assertNotNull(twice.lastRestored());
@@ -138,7 +138,7 @@ public class CoreLogApplierEntryContractTest {
                 () -> twice.restore(new UnsafeBuffer(image), image.length)).getMessage().contains("pristine"));
         assertArrayEquals(image, image(twice));
 
-        final CoreLogApplier genesis = new CoreLogApplier(() -> { });
+        final CoreLogApplier genesis = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         genesis.genesis();
         assertThrows(IllegalStateException.class, genesis::genesis);
         assertThrows(IllegalStateException.class, () -> genesis.restore(new UnsafeBuffer(image), image.length));
@@ -149,7 +149,7 @@ public class CoreLogApplierEntryContractTest {
         final byte[] image = fundedImage();
         final byte[] flipped = image.clone();
         flipped[SnapshotEnvelope.payloadOffset() + 20] ^= 1;
-        final CoreLogApplier applier = new CoreLogApplier(() -> { });
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         assertTrue(assertThrows(IllegalStateException.class, () -> applier.restore(new UnsafeBuffer(flipped), flipped.length))
                 .getMessage().contains("CRC32C"));
         assertThrows(IllegalStateException.class, () -> applier.restore(new UnsafeBuffer(new byte[8]), 0)); // empty
@@ -162,7 +162,7 @@ public class CoreLogApplierEntryContractTest {
     @Test
     public void aRefusalAfterTheCrcLatchesTheInstance() {
         // A CRC-valid image that lies about the ledger (locked != sum of holds), as SnapshotEnvelopeAdoptionTest builds it.
-        final com.openexchange.core.application.engine.CoreEngine source = new com.openexchange.core.application.engine.CoreEngine();
+        final com.openexchange.core.application.engine.CoreEngine source = new com.openexchange.core.application.engine.CoreEngine(com.openexchange.core.TestClusterTime.MS);
         source.setEventSink(new SnapshotEnvelopeAdoptionTest.NoopSink());
         com.openexchange.core.determinism.V3Genesis.adopt(source, 9);
         final com.openexchange.core.domain.commands.DepositCommand d = new com.openexchange.core.domain.commands.DepositCommand();
@@ -184,7 +184,7 @@ public class CoreLogApplierEntryContractTest {
         payload.putLong(lockedOffset, payload.getLong(lockedOffset) + 1);
         final int length = new SnapshotEnvelope().seal(payload, payloadLength);
 
-        final CoreLogApplier applier = new CoreLogApplier(() -> { });
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         assertTrue(assertThrows(IllegalStateException.class, () -> applier.restore(payload, length)).getMessage()
                 .contains("locked"));
         assertNull(applier.lastRestored());
@@ -200,8 +200,56 @@ public class CoreLogApplierEntryContractTest {
         assertEquals(CoreLogApplier.TIMER_SWEEP, CoreLogApplier.timerKind(CoreClusteredService.SWEEP_TIMER_ID));
         assertEquals(CoreLogApplier.TIMER_SWEEP, CoreLogApplier.timerKind(
                 CoreClusteredService.SWEEP_TIMER_BASE + 7 * CoreClusteredService.TIMER_ID_TERM_STRIDE));
-        final CoreLogApplier applier = new CoreLogApplier(() -> { });
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         assertEquals(CoreLogApplier.TIMER_DRAIN, applier.onTimerEvent(CoreLogApplier.EGRESS_DRAIN_TIMER_BASE, 64, 1));
         assertEquals("only a session message stamps the position (rule 1.3)", 0, applier.engine().getLogPosition());
+    }
+
+    /**
+     * The cluster time unit is bound from the log, never assumed: every entry kind before the bind is refused by name and
+     * latches the instance; the first term event binds its unit, a later term event of another unit (or a unit that is
+     * not a cluster time unit) is refused by name and latches, and the bound unit stays.
+     */
+    @Test
+    public void anEntryBeforeTheClusterTimeUnitIsBoundIsRefusedByNameAndLatches() {
+        final String before = " before the cluster time unit was bound (no snapshot and no term event)";
+        final CoreLogApplier open = new CoreLogApplier(() -> { });
+        assertEquals("[CLUSTER-TIME] session open" + before, assertThrows(IllegalStateException.class,
+                () -> open.onSessionOpen(1, 64, 1, SessionedLog.principalOf(SessionClass.ADMIN))).getMessage());
+        assertLatched(open);
+        final CoreLogApplier close = new CoreLogApplier(() -> { });
+        assertEquals("[CLUSTER-TIME] session close" + before, assertThrows(IllegalStateException.class,
+                () -> close.onSessionClose(1, 64, 1, CloseReason.CLIENT_ACTION)).getMessage());
+        assertLatched(close);
+        final CoreLogApplier message = new CoreLogApplier(() -> { });
+        assertEquals("[CLUSTER-TIME] session message" + before, assertThrows(IllegalStateException.class,
+                () -> message.onSessionMessage(1, 64, 1, new UnsafeBuffer(new byte[16]), 0, 16)).getMessage());
+        assertLatched(message);
+        final CoreLogApplier timer = new CoreLogApplier(() -> { });
+        assertEquals("[CLUSTER-TIME] timer event" + before, assertThrows(IllegalStateException.class,
+                () -> timer.onTimerEvent(CoreLogApplier.SWEEP_TIMER_BASE, 64, 1)).getMessage());
+        assertLatched(timer);
+    }
+
+    @Test
+    public void theFirstTermEventBindsItsUnitAndAnotherUnitLaterIsRefusedByName() {
+        final CoreLogApplier applier = new CoreLogApplier(() -> { });
+        assertNull(applier.clusterTime());
+        applier.onNewLeadershipTermEvent(0, 64, 1, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals(java.util.concurrent.TimeUnit.MILLISECONDS, applier.clusterTime().unit());
+        assertEquals("term 0 event", applier.clusterTimeSource());
+        applier.onNewLeadershipTermEvent(1, 128, 2, java.util.concurrent.TimeUnit.MILLISECONDS); // re-checked: the same
+        assertEquals("[CLUSTER-TIME] log unit MICROSECONDS != bound MILLISECONDS (term 2 event)",
+                assertThrows(IllegalStateException.class, () -> applier.onNewLeadershipTermEvent(2, 192, 3,
+                        java.util.concurrent.TimeUnit.MICROSECONDS)).getMessage());
+        assertEquals("the bound unit stays", java.util.concurrent.TimeUnit.MILLISECONDS, applier.clusterTime().unit());
+        assertLatched(applier);
+
+        final CoreLogApplier nanos = new CoreLogApplier(() -> { });
+        assertEquals("[CLUSTER-TIME] cluster time unit NANOSECONDS is not supported: only MILLISECONDS or MICROSECONDS"
+                + " (term 0 event)", assertThrows(IllegalStateException.class,
+                () -> nanos.onNewLeadershipTermEvent(0, 64, 1, java.util.concurrent.TimeUnit.NANOSECONDS)).getMessage());
+        assertNull(nanos.clusterTime());
+        assertLatched(nanos);
     }
 }

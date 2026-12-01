@@ -24,7 +24,7 @@ final class OrderRig {
     static final int USD = 0;
     static final int BTC = 1;
 
-    final CoreEngine engine = new CoreEngine();
+    final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
     final RecordingCoreSink sink = new RecordingCoreSink();
     final OrderEngine orders;
     long now = 1_700_000_000_000L;

@@ -97,7 +97,7 @@ public class CoreShadowEngineConformanceTest {
             assertTrue(m.getName(), Modifier.isPublic(impl.getModifiers()));
         }
         assertEquals(CoreLogApplier.ENGINE_ID_CORE,
-                CoreReplayParityTest.shadowEngine(new CoreLogApplier(() -> { })).engineId());
+                CoreReplayParityTest.shadowEngine(com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }))).engineId());
         assertEquals(1, CoreLogApplier.ENGINE_ID_CORE);
     }
 
@@ -109,9 +109,9 @@ public class CoreShadowEngineConformanceTest {
         final List<CoreLogApplier> made = new ArrayList<>();
 
         CoreLogApplier fresh() {
-            final CoreLogApplier a = new CoreLogApplier(() -> {
+            final CoreLogApplier a = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> {
                 throw new AssertionError("the sample must not trip the node-local CoreConfig stop");
-            });
+            }));
             a.setEventSink(sink);
             made.add(a);
             return a;

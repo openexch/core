@@ -107,5 +107,12 @@ public final class CoreMetricsView {
     public long marketBestBid(final int marketId) { return o().market(marketId).bestBid; }
     public long marketBestAsk(final int marketId) { return o().market(marketId).bestAsk; }
     public long marketLastTradeId(final int marketId) { return o().market(marketId).lastTradeId; }
-    public long marketTickClusterMs(final int marketId) { return o().market(marketId).lastTickTs; }
+    /**
+     * The market's last tick in epoch ms of cluster time, through the bound unit (the identity on milliseconds). 0
+     * before the bind: the unit binds before any snapshot is loaded or entry applied, so no tick exists then.
+     */
+    public long marketTickClusterMs(final int marketId) {
+        final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
+        return time == null ? 0L : time.toMillis(o().market(marketId).lastTickTs);
+    }
 }

@@ -2,6 +2,7 @@
 package com.openexchange.core;
 
 import com.openexchange.cluster.time.ClusterTime;
+import com.openexchange.core.infrastructure.persistence.CoreLogApplier;
 
 import java.util.concurrent.TimeUnit;
 
@@ -9,6 +10,16 @@ import java.util.concurrent.TimeUnit;
 public final class TestClusterTime {
 
     public static final ClusterTime MS = ClusterTime.of(TimeUnit.MILLISECONDS);
+
+    /**
+     * {@code applier} with milliseconds bound, as a member binds before its first entry (the snapshot's unit, or the
+     * first term event) and the replica binds its configured unit: for tests that apply entries without a term event
+     * first (a log read from mid-term, a shadow tail).
+     */
+    public static CoreLogApplier bound(final CoreLogApplier applier) {
+        applier.bindClusterTime(TimeUnit.MILLISECONDS, "test");
+        return applier;
+    }
 
     private TestClusterTime() {
     }

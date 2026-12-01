@@ -85,12 +85,12 @@ public class CoreLimitsRecordTest {
 
     @Test
     public void genesisIsTheDefaultRecordAtVersionZero() {
-        final CoreLimits l = new CoreEngine().limits();
+        final CoreLimits l = new CoreEngine(com.openexchange.core.TestClusterTime.MS).limits();
         assertEquals(0L, l.version());
         assertEquals(900_000L, l.requestTtlMs());
         assertEquals(256, l.requestPerUserCap());
         assertEquals(65_536, l.orderEventRingCapacity());
-        assertEquals(65_536, new CoreEngine().orders().eventRing().capacity());
+        assertEquals(65_536, new CoreEngine(com.openexchange.core.TestClusterTime.MS).orders().eventRing().capacity());
     }
 
     /** The cap row: with the record at cap 4 the fifth create and the fifth amend are refused. */
@@ -241,7 +241,7 @@ public class CoreLimitsRecordTest {
         assertEquals(1, r.orders.eventRing().count());
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int length = BalanceSnapshotCodec.serialize(r.engine, buf, 0);
-        final CoreEngine restored = new CoreEngine();
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.deserialize(buf, 0, length, restored);
         assertEquals(CoreLimits.MAX_ORDER_EVENT_RING_CAPACITY, restored.orders().eventRing().capacity());
         assertEquals(1, restored.orders().eventRing().count());
@@ -256,7 +256,7 @@ public class CoreLimitsRecordTest {
         }
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int length = BalanceSnapshotCodec.serialize(r.engine, buf, 0);
-        final CoreEngine restored = new CoreEngine();
+        final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         BalanceSnapshotCodec.deserialize(buf, 0, length, restored);
         restored.verifyRestoredInvariants();
         assertEquals(3L, restored.limits().version());

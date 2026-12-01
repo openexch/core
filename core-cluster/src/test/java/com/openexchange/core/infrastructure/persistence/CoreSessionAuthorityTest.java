@@ -69,6 +69,7 @@ public class CoreSessionAuthorityTest {
             ApplierParityRig.inject(service, "cluster",
                     new ApplierParityRig.StubCluster(Cluster.Role.LEADER, new HashMap<>()));
             service.failFast = () -> stops[0]++;
+            service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "stub cluster"); // a member's first term
             readiness = (NodeReadiness) ApplierParityRig.read(service, CoreClusteredService.class, "readiness");
             readiness.started();
             readiness.observe(1, 1, 1, Cluster.Role.LEADER, 100, 100, true, true, 0);
@@ -154,7 +155,7 @@ public class CoreSessionAuthorityTest {
     @Test
     public void theApplierOnlyThrowsTheKitException() {
         final int[] configFailFast = {0};
-        final CoreLogApplier applier = new CoreLogApplier(() -> configFailFast[0]++);
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> configFailFast[0]++));
         applier.genesis();
         final String log = captureErr(() -> {
             final Throwable t = captureThrow(() -> applier.onSessionOpen(77, 6304, 1, new byte[0]));
@@ -194,7 +195,7 @@ public class CoreSessionAuthorityTest {
 
     @Test
     public void aRestoredPrincipalLessRowHaltsTheNode() {
-        final CoreLogApplier source = new CoreLogApplier(() -> { });
+        final CoreLogApplier source = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         source.genesis();
         source.engine().sessions().open(5, new byte[0]); // a pre-fix registry row with no authority
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
@@ -287,7 +288,7 @@ public class CoreSessionAuthorityTest {
 
             final String[] refusals = new String[2];
             for (int m = 0; m < 2; m++) {
-                final CoreLogApplier applier = new CoreLogApplier(() -> { });
+                final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
                 final ReplayContainer container = new ReplayContainer(CoreReplayParityTest.shadowEngine(applier),
                         CoreReplayParityTest.APP_VERSION, AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR,
                         com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);

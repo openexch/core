@@ -98,6 +98,7 @@ public class IncompatibleConfigExitSeamTest {
         final String mode = args[0];
         final boolean both1 = args.length > 1 && "both1".equals(args[1]);
         final CoreClusteredService service = new CoreClusteredService();
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "test"); // as a member's first term event
         if (both1) {
             service.failFastIncompatible = CoreClusteredService::failFastHalt;
         }

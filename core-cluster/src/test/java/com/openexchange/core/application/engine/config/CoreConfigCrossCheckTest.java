@@ -51,7 +51,7 @@ public class CoreConfigCrossCheckTest {
 
     /** One node: engine, recording sink, recording failFast. */
     private static final class Node {
-        final CoreEngine engine = new CoreEngine();
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         final RecordingCoreSink sink = new RecordingCoreSink();
         int failFastCalls;
         int mark;

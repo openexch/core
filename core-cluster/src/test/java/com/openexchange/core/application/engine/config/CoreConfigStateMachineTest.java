@@ -47,7 +47,7 @@ public final class CoreConfigStateMachineTest {
 
     @Before
     public void setUp() {
-        engine = new CoreEngine();
+        engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         sink = new RecordingCoreSink();
         engine.setEventSink(sink);
         engine.setConfigFailFast(() -> failFastCalls++);

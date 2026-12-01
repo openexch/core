@@ -142,9 +142,9 @@ public class CoreShadowRestoreEquivalenceTest {
 
         @Override
         public CoreLogApplier get() {
-            final CoreLogApplier a = new CoreLogApplier(() -> {
+            final CoreLogApplier a = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> {
                 throw new AssertionError("the corpus must not trip the node-local CoreConfig stop");
-            });
+            }));
             final PositionedSink s = new PositionedSink();
             a.setEventSink(s.proxy);
             sinks.put(a, s);

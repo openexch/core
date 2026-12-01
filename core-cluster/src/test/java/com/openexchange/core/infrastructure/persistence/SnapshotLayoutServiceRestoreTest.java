@@ -27,7 +27,7 @@ public class SnapshotLayoutServiceRestoreTest {
 
     /** An engine on the next build at behaviour 5, the behaviour that adopts v9. */
     private static CoreEngine atBehaviourFive() {
-        final CoreEngine engine = new CoreEngine();
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         engine.setEventSink(NoopCoreEventSink.INSTANCE);
         V3Genesis.boot(engine, NOW);
         engine.coreConfig().setSupportedBehaviorVersions(NEXT_BEHAVIORS);

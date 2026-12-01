@@ -143,7 +143,7 @@ public class ConservationInvariantTest {
     }
 
     /** No negative balances, and for each (account, asset) locked == Σ remaining over that asset's holds. */
-    private static void assertStructural(CoreEngine e, String ctx) {
+    static void assertStructural(CoreEngine e, String ctx) {
         e.forEachAccount(acc -> {
             long[] sumHold = new long[N];
             acc.forEachHold((orderId, assetId, remaining, omsManagedRelease) -> sumHold[assetId] += remaining);

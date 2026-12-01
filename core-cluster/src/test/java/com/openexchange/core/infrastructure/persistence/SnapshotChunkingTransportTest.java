@@ -120,7 +120,7 @@ public class SnapshotChunkingTransportTest {
             assertArrayEquals("reassembled payload must be byte-identical to the serialized ledger",
                     expected, Arrays.copyOf(accum.byteArray(), accumLen[0]));
 
-            final CoreEngine restored = new CoreEngine();
+            final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
             restored.setEventSink(NOOP);
             // loadSnapshot's contract: open the envelope on the reassembled image, then decode the payload.
             final int payloadLength = new com.openexchange.cluster.SnapshotEnvelope().open(accum, accumLen[0]);
@@ -154,7 +154,7 @@ public class SnapshotChunkingTransportTest {
     }
 
     private static CoreEngine populated() {
-        final CoreEngine e = new CoreEngine();
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         e.setEventSink(NOOP);
         com.openexchange.core.determinism.V3Genesis.adopt(e, 1L); // nothing applies before the genesis
         final DepositCommand dep = new DepositCommand();

@@ -35,6 +35,7 @@ import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
 import com.openexchange.core.domain.commands.SettleCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
 import com.openexchange.core.infrastructure.Logger;
+import com.openexchange.cluster.time.ClusterTime;
 import org.agrona.collections.Long2ObjectHashMap;
 
 import java.util.ArrayList;
@@ -74,6 +75,15 @@ public final class CoreEngine {
     public static final int CMD_SET_MONEY_JOURNAL = 6;
 
     private static final Logger LOG = Logger.getLogger(CoreEngine.class);
+
+    /**
+     * The unit of cluster time every duration compared with log time converts into: the rate windows, the request
+     * TTL, the replace window and a client's GTD instant all go through it. Bound once, never from the environment:
+     * at construction for an engine of a stated unit (tests, tools), or by the applier from the unit the LOG reports
+     * ({@code cluster.timeUnit()} after a snapshot load, or the first term event). Not replicated state and not
+     * snapshotted: the log's unit selects it. Volatile for the metrics thread; the order engine keeps its own copy.
+     */
+    private volatile ClusterTime clusterTime;
 
     private final Long2ObjectHashMap<Account> accounts = new Long2ObjectHashMap<>();
     private final SettlementService settlement = new SettlementService();
@@ -146,6 +156,45 @@ public final class CoreEngine {
     // of insertion/replay history, so they reproduce identically across replicas and across a restore.
     private final ArrayList<Account> snapshotScratch = new ArrayList<>();
     private boolean orderedTraversalActive;
+
+    /** An engine of the stated cluster time unit (tests and tools; there is no default unit). */
+    public CoreEngine(final ClusterTime clusterTime) {
+        bindClusterTime(java.util.Objects.requireNonNull(clusterTime, "clusterTime"));
+    }
+
+    private CoreEngine() {
+    }
+
+    /**
+     * An engine whose cluster time unit the log binds later ({@link #bindClusterTime}): the applier's, which exists
+     * before the unit is known. Every conversion refuses by name until then.
+     */
+    public static CoreEngine unitFromTheLog() {
+        return new CoreEngine();
+    }
+
+    /**
+     * Binds the unit, once. The same unit again is a no-op (every term event re-checks it); another unit throws
+     * {@code [CLUSTER-TIME] log unit X != bound Y}: a log carries one unit for its whole life (Aeron refuses a member
+     * of another unit, and a snapshot of another unit).
+     */
+    public void bindClusterTime(final ClusterTime time) {
+        java.util.Objects.requireNonNull(time, "time");
+        final ClusterTime bound = clusterTime;
+        if (bound != null) {
+            if (bound.unit() != time.unit()) {
+                throw new IllegalStateException("[CLUSTER-TIME] log unit " + time.unit() + " != bound " + bound.unit());
+            }
+            return;
+        }
+        orders.bindClusterTime(time);
+        clusterTime = time;
+    }
+
+    /** The bound cluster time; null before the bind. */
+    public ClusterTime clusterTime() {
+        return clusterTime;
+    }
 
     public void setEventSink(CoreEventSink sink) {
         this.sink = sink;

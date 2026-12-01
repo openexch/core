@@ -47,7 +47,7 @@ public class MeFeedV7DecodeTest {
     private static final long LEG_SELL = 202L;
 
     private static final class Rig {
-        final CoreEngine engine = new CoreEngine();
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         final RecordingCoreSink sink = new RecordingCoreSink();
         final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[8192]);

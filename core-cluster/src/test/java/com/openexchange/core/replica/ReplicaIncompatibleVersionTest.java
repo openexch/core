@@ -78,7 +78,7 @@ public class ReplicaIncompatibleVersionTest {
     @Test
     public void aReplicaOneLevelAheadFollows() {
         final List<String> refusals = new ArrayList<>();
-        ReplicaEngine binding = new CoreShadowReplicaMain.Binding(() -> { },
+        ReplicaEngine binding = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.MS, () -> { },
                 MemberCompat.of(OWN.generation(), OWN.level() + 1),
                 (own, other) -> refusals.add(own + "/" + other));
         if ("aeronDefault".equals(CONTROL)) {
@@ -119,7 +119,7 @@ public class ReplicaIncompatibleVersionTest {
     /** Child: the production refusal on a real lifecycle, a binding at level {@code args[0]} of this generation. */
     public static void main(final String[] args) {
         final EngineLifecycle lifecycle = EngineLifecycle.install("Core replica", System.out::println);
-        final CoreShadowReplicaMain.Binding binding = new CoreShadowReplicaMain.Binding(() -> { },
+        final CoreShadowReplicaMain.Binding binding = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.MS, () -> { },
                 MemberCompat.of(OWN.generation(), Integer.parseInt(args[0])),
                 MemberCompat.fatalOnRefusal(lifecycle, BuildInfo.of(CoreShadowReplicaMain.Binding.class)));
         final ReplayContainer c = new ReplayContainer(binding.engine(), binding.appVersion(), binding.validator(),

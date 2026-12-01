@@ -87,7 +87,7 @@ public class CoreShadowIdentityTest {
             assertTrue("the story ADOPTs", adoptedAt > 0);
             assertTrue("the pre-ADOPT write refusal ran", refusedBeforeAdopt);
             final byte[] image = arm.image();
-            final CoreLogApplier back = new CoreLogApplier(() -> { });
+            final CoreLogApplier back = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
             back.restore(new org.agrona.concurrent.UnsafeBuffer(image), image.length);
             assertEquals("unchanged across a snapshot round trip", CoreShadowRig.GENESIS,
                     CoreShadowRig.identityOf(back).genesisId());
@@ -149,7 +149,7 @@ public class CoreShadowIdentityTest {
         assertEquals(engine.getJournalSeq(), id.journalSeq());
         final ExpandableArrayBuffer b = new ExpandableArrayBuffer(1 << 16);
         final int n = arm.applier.serialize(b);
-        final CoreLogApplier back = new CoreLogApplier(() -> { });
+        final CoreLogApplier back = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         back.restore(b, n);
         assertTrue(CoreShadowRig.identityOf(back).journalEnabled());
         assertEquals(id.journalSeq(), CoreShadowRig.identityOf(back).journalSeq());

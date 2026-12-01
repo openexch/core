@@ -50,13 +50,13 @@ public class CoreConfigGapTest {
     @Test
     public void s4a_aRestoredImageWhoseMarketsDifferFromTheCompiledTableFailsFastAtRestore() {
         // a node that adopted a foreign table (it halted, but the image exists) is restored by a correct jar
-        final CoreEngine source = new CoreEngine();
+        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         source.setEventSink(new RecordingCoreSink());
         source.applyCoreConfig(withMarket1Symbol(TickLotBandSupport.genesis(LOT), "XBT-USD"), 1L);
         assertNotNull(source.coreConfig().recorded());
         final byte[] image = bytes(source);
 
-        final CoreEngine target = new CoreEngine();
+        final CoreEngine target = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         target.setEventSink(new RecordingCoreSink());
         final AtomicInteger halts = new AtomicInteger();
         target.setConfigFailFast(halts::incrementAndGet);
@@ -67,7 +67,7 @@ public class CoreConfigGapTest {
 
     @Test
     public void s4b_anExtraValidAssetAtAdoptFailsFast() {
-        final CoreEngine e = new CoreEngine();
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         final RecordingCoreSink sink = new RecordingCoreSink();
         e.setEventSink(sink);
         final AtomicInteger halts = new AtomicInteger();
@@ -120,7 +120,7 @@ public class CoreConfigGapTest {
     @Test
     public void s5_withNothingRecordedNothingIsAdmitted() {
         // no silent default: before the genesis CoreConfig there are no rules to admit under, so the create is refused
-        final CoreEngine e = new CoreEngine();
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
         final RecordingCoreSink sink = new RecordingCoreSink();
         e.setEventSink(sink);
         final CreateOrderCommand c = new OrderRig().limit(1, 1, 0, PX_OFF_TICK, 15_000_000L);

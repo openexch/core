@@ -21,9 +21,9 @@ import static org.junit.Assert.assertTrue;
 public class ApplierSelfCheckTest {
 
     private static byte[] genesisImage() {
-        final CoreLogApplier live = new CoreLogApplier(() -> {
+        final CoreLogApplier live = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> {
             throw new IllegalStateException("test applier cross-check");
-        });
+        }));
         live.genesis();
         final ExpandableArrayBuffer out = new ExpandableArrayBuffer(4096);
         final int n = live.serialize(out);

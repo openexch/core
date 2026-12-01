@@ -207,7 +207,7 @@ public class CoreReplayParityTest {
     static final class ArmR implements ClusterLogListener {
         final StampSink sink = new StampSink();
         final int[] failFastCalls = new int[1];
-        final CoreLogApplier applier = new CoreLogApplier(() -> failFastCalls[0]++);
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> failFastCalls[0]++));
         final ReplayContainer container;
         final List<Entry> entries = new ArrayList<>();
         final ExpandableArrayBuffer imageBuffer = new ExpandableArrayBuffer(64 * 1024);
