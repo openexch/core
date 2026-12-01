@@ -212,8 +212,8 @@
                             --add-opens java.base/java.util.zip=ALL-UNNAMED
                         </argLine>
                         <!-- The archive durability settings every archive reads at boot, with the values every
-                             profile carries, and the cluster time unit the replica reads; none has a default. Child
-                             processes of the tests inherit them. -->
+                             profile carries, and the cluster time unit the members and the replica read; none has a
+                             default. Child processes of the tests inherit them. -->
                         <environmentVariables>
                             <ARCHIVE_FILE_SYNC_LEVEL>0</ARCHIVE_FILE_SYNC_LEVEL>
                             <ARCHIVE_HOST_RESTART_VERIFY>recent</ARCHIVE_HOST_RESTART_VERIFY>

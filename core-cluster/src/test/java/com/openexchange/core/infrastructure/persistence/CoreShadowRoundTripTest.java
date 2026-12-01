@@ -219,7 +219,7 @@ public class CoreShadowRoundTripTest {
         assertEquals(ShadowIdentity.Outcome.OK, ShadowIdentity.check(ve.header(),
                 CoreShadowRig.member(CoreShadowRig.GENESIS, log.terms())));
         // the header's identity, decoded independently from section 8 and the scalars of the restored payload
-        final CoreLogApplier scratch = new CoreLogApplier(() -> { });
+        final CoreLogApplier scratch = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         scratch.restore(new UnsafeBuffer(shadowPayload), shadowPayload.length);
         assertEquals("header genesisId == section 8 genesisId", ve.header().genesisId(),
                 scratch.engine().coreConfig().recorded().genesisId);
@@ -336,7 +336,7 @@ public class CoreShadowRoundTripTest {
 
     /** The shadow image with the recorded CoreConfig's genesisId replaced (an engine of another cluster). */
     static byte[] imageOfGenesis(final long genesisId) {
-        final CoreLogApplier other = new CoreLogApplier(() -> { });
+        final CoreLogApplier other = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         other.restore(new UnsafeBuffer(shadowPayload), shadowPayload.length);
         final com.openexchange.core.domain.commands.CoreConfigCommand r = other.engine().coreConfig().recorded();
         final com.openexchange.core.domain.commands.CoreConfigCommand c =
@@ -366,7 +366,7 @@ public class CoreShadowRoundTripTest {
 
     /** A self-consistent but DIFFERENT engine image of the same length: one deposit more, envelope resealed. */
     static byte[] extraDeposit() {
-        final CoreLogApplier other = new CoreLogApplier(() -> { });
+        final CoreLogApplier other = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         other.restore(new UnsafeBuffer(shadowPayload), shadowPayload.length);
         final com.openexchange.core.domain.commands.DepositCommand d =
                 new com.openexchange.core.domain.commands.DepositCommand();

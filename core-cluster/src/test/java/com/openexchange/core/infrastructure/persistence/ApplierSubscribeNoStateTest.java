@@ -178,7 +178,7 @@ public class ApplierSubscribeNoStateTest {
 
     @Test
     public void theClassificationIsExactlyTheServicesFourConditions() {
-        final CoreLogApplier applier = new CoreLogApplier(() -> { });
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         int positives = 0;
         for (int mask = 0; mask < 16; mask++) {
             final boolean fullHeader = (mask & 1) != 0;
@@ -214,7 +214,7 @@ public class ApplierSubscribeNoStateTest {
         assertTrue("fixture: the previous version is in the jar range", previous >= CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION);
         final UnsafeBuffer frame = subscribe(0, SubscribeDecoder.TEMPLATE_ID, SubscribeDecoder.SCHEMA_ID, previous, BLOCK);
         assertTrue("v" + previous + " Subscribe on the v" + MessageHeaderDecoder.SCHEMA_VERSION + " jar is transport",
-                new CoreLogApplier(() -> { }).isTransportSubscribe(frame, 0, HEADER + BLOCK));
+                com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { })).isTransportSubscribe(frame, 0, HEADER + BLOCK));
         final ApplierArm arm = seeded();
         final State before = state(arm);
         assertFalse("v" + previous + " Subscribe never reaches the engine",

@@ -29,7 +29,7 @@ public class ClusterTimeUnitBootExternalDriverProcessTest {
     private static final String UNIT = "CLUSTER_TIME_UNIT";
 
     private final ShadowRestoreExternalDriverProcessTest procs = new ShadowRestoreExternalDriverProcessTest();
-    private int port = 26_700;
+    private int port = 46_700;
 
     @After
     public void cleanUp() throws Exception {

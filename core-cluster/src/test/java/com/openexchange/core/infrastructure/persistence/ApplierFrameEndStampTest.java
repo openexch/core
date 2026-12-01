@@ -18,7 +18,7 @@ public class ApplierFrameEndStampTest {
 
     @Test
     public void openCloseAndSweepStampTheirFrameEnd() {
-        final CoreLogApplier applier = new CoreLogApplier(() -> { });
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         applier.onSessionOpen(ADMIN, 640, 1, SessionedLog.principalOf(SessionClass.ADMIN));
         assertEquals("event logPosition 0 != frame end 640 (SessionOpen)", 640, applier.engine().getLogPosition());
 
@@ -38,7 +38,7 @@ public class ApplierFrameEndStampTest {
 
     @Test
     public void stampLogPositionSetsTheImagePositionWithoutEndingPristine() {
-        final CoreLogApplier applier = new CoreLogApplier(() -> { });
+        final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         applier.stampLogPosition(4096);
         assertEquals(4096, applier.engine().getLogPosition());
         applier.genesis(); // still pristine: genesis is legal after a stamp

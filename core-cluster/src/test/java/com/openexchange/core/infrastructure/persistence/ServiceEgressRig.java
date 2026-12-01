@@ -131,6 +131,7 @@ final class ServiceEgressRig {
 
     final class StubCluster implements Cluster {
         Role role = Role.LEADER;
+        TimeUnit unit = TimeUnit.MILLISECONDS; // the unit the log (a snapshot or a term event) reports
         public Role role() { return role; }
         public long logPosition() { return position; }
         public int memberId() { return 0; }
@@ -142,7 +143,7 @@ final class ServiceEgressRig {
         public void forEachClientSession(final Consumer<? super ClientSession> action) { sessions.values().forEach(action); }
         public boolean closeClientSession(final long id) { sessions.get(id).close(); return true; }
         public long time() { return now; }
-        public TimeUnit timeUnit() { return TimeUnit.MILLISECONDS; }
+        public TimeUnit timeUnit() { return unit; }
         public boolean scheduleTimer(final long correlationId, final long deadline) { return true; }
         public boolean cancelTimer(final long correlationId) { return true; }
         public IdleStrategy idleStrategy() { return NoOpIdleStrategy.INSTANCE; }
@@ -162,7 +163,18 @@ final class ServiceEgressRig {
     private long corr = 1;
 
     ServiceEgressRig() {
+        this(true);
+    }
+
+    /**
+     * @param bound bind the stub cluster's unit as a real member's snapshot load or first term event does before any
+     *              entry (false: the cluster time halt rows)
+     */
+    ServiceEgressRig(final boolean bound) {
         service.failFast = () -> { throw new AssertionError("fail-fast"); };
+        if (bound) {
+            service.bindClusterTime(cluster.timeUnit(), "stub cluster");
+        }
         ApplierParityRig.inject(service, "cluster", cluster);
         ApplierParityRig.inject(service, "isLeader", true);
         ApplierParityRig.inject(service, "idleStrategy", NoOpIdleStrategy.INSTANCE);
