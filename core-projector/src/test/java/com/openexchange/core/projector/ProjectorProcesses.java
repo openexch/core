@@ -101,8 +101,16 @@ final class ProjectorProcesses implements AutoCloseable {
         return pgPort;
     }
 
-    /** A throwaway cluster: trust auth, TCP on 127.0.0.1 only, socket in its own dir, V001 applied to "core". */
+    /**
+     * A throwaway cluster: trust auth, TCP on 127.0.0.1 only, socket in its own dir, {@link #PROJECTOR_MIGRATIONS}
+     * applied to "core".
+     */
     int startPostgres() throws Exception {
+        return startPostgres(PROJECTOR_MIGRATIONS);
+    }
+
+    /** {@link #startPostgres()} with {@code migrations} applied to "core", in that order. */
+    int startPostgres(final List<String> migrations) throws Exception {
         final Path bin = pgBin();
         assertTrue("no PostgreSQL server binaries", bin != null);
         final Path root = dir("projector-pg-");
@@ -127,38 +135,79 @@ final class ProjectorProcesses implements AutoCloseable {
             Thread.sleep(200);
         }
         run(root.resolve("createdb.log"), psql(port, "postgres", "-v", "ON_ERROR_STOP=1", "-c", "CREATE DATABASE core"));
-        final Path migration = root.resolve("V001__money_journal.sql");
-        try (var in = ProjectorProcesses.class.getResourceAsStream("/db/migration/V001__money_journal.sql")) {
-            assertTrue("V001 on the classpath", in != null);
-            Files.copy(in, migration);
-        }
-        run(root.resolve("migrate.log"), psql(port, "core", "-v", "ON_ERROR_STOP=1", "-f", migration.toString()));
         pgPort = port;
+        for (final String file : migrations) {
+            migrate("core", file);
+        }
         return port;
     }
 
-    /** A further database {@code name} on the running throwaway cluster, with V001 applied. */
+    /**
+     * The migrations every throwaway database gets: the tables (V001) and the requestId columns the projector writes
+     * (V004). V004 adds two columns, a check and an index to money_journal and reads nothing V002 or V003 create, so a
+     * test applies V002 and V003 after it (a deployment applies V001 to V004 in order).
+     */
+    static final List<String> PROJECTOR_MIGRATIONS = List.of("V001__money_journal.sql",
+            "V004__money_journal_request_id.sql");
+
+    /** A further database {@code name} on the running throwaway cluster, with {@link #PROJECTOR_MIGRATIONS} applied. */
     void createDatabase(final String name) throws Exception {
         final Path root = dir("projector-pg-db-");
         run(root.resolve("createdb.log"), psql(pgPort, "postgres", "-v", "ON_ERROR_STOP=1", "-c",
                 "CREATE DATABASE " + name));
-        final Path migration = root.resolve("V001__money_journal.sql");
-        try (var in = ProjectorProcesses.class.getResourceAsStream("/db/migration/V001__money_journal.sql")) {
-            assertTrue("V001 on the classpath", in != null);
-            Files.copy(in, migration);
+        for (final String file : PROJECTOR_MIGRATIONS) {
+            migrate(name, file);
         }
-        run(root.resolve("migrate.log"), psql(pgPort, name, "-v", "ON_ERROR_STOP=1", "-f", migration.toString()));
     }
 
     /** Applies the packaged migration {@code file} (under /db/migration) to the "core" database as user core. */
     void migrate(final String file) throws Exception {
+        migrate("core", file);
+    }
+
+    /** Applies the packaged migration {@code file} (under /db/migration) to database {@code database} as user core. */
+    void migrate(final String database, final String file) throws Exception {
         final Path root = dir("projector-pg-migrate-");
         final Path migration = root.resolve(file);
         try (var in = ProjectorProcesses.class.getResourceAsStream("/db/migration/" + file)) {
             assertTrue(file + " on the classpath", in != null);
             Files.copy(in, migration);
         }
-        run(root.resolve("migrate.log"), psql(pgPort, "core", "-v", "ON_ERROR_STOP=1", "-f", migration.toString()));
+        run(root.resolve("migrate.log"), psql(pgPort, database, "-v", "ON_ERROR_STOP=1", "-f", migration.toString()));
+    }
+
+    /** What psql answered: its exit status and its output. */
+    record PsqlResult(int exit, String out) {
+    }
+
+    /**
+     * Runs the packaged migration {@code file} on "core" as an operator would with a plain {@code psql -f}: no
+     * ON_ERROR_STOP, never asserting; the exit status and the output for the caller to judge.
+     */
+    PsqlResult migratePlain(final String file) throws Exception {
+        final Path root = dir("projector-pg-migrate-plain-");
+        final Path migration = root.resolve(file);
+        try (var in = ProjectorProcesses.class.getResourceAsStream("/db/migration/" + file)) {
+            assertTrue(file + " on the classpath", in != null);
+            Files.copy(in, migration);
+        }
+        return psqlResult(psql(pgPort, "core", "-f", migration.toString()));
+    }
+
+    /** Runs {@code sql} on "core" with ON_ERROR_STOP (tuples only, unaligned), never asserting. */
+    PsqlResult sql(final String sql) throws Exception {
+        return psqlResult(psql(pgPort, "core", "-v", "ON_ERROR_STOP=1", "-Atc", sql));
+    }
+
+    private PsqlResult psqlResult(final String[] cmd) throws Exception {
+        final Path out = Files.createTempFile("projector-psql-", ".out");
+        try {
+            final Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(out.toFile()).start();
+            assertTrue(String.join(" ", cmd) + " timed out", p.waitFor(60, TimeUnit.SECONDS));
+            return new PsqlResult(p.exitValue(), Files.readString(out));
+        } finally {
+            Files.deleteIfExists(out);
+        }
     }
 
     /** The JDBC URL of database {@code name} on the throwaway cluster (user core, trust auth). */

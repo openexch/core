@@ -33,7 +33,10 @@ public final class CoreJournalProfiles {
     private static final int ORDER_HEADER = com.openexchange.core.infrastructure.orderjournal.generated
             .MessageHeaderDecoder.ENCODED_LENGTH;
 
-    /** Stream 4101, schema 3: no epoch, the log position at the end of every version 2 block. */
+    /**
+     * Stream 4101, schema 3: no epoch; the log position in every version 2 block, last in the opening and the settle,
+     * before the requestId in the deposit and the withdrawal.
+     */
     public static final JournalProfile MONEY = new JournalProfile(MONEY_NAME,
             InfrastructureConstants.MONEY_JOURNAL_STREAM_ID, "aeron:ipc", JournalSettleDecoder.SCHEMA_ID,
             HEADER + JournalSettleDecoder.journalSeqEncodingOffset(), JournalProfile.NO_EPOCH,

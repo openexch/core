@@ -83,7 +83,8 @@ public final class MoneyJournal implements MoneyJournalSink {
 
     @Override
     public void onDeposit(final long journalSeq, final long userId, final int assetId, final long amount,
-                          final long balanceAfter, final long clusterTimeMs, final long logPosition) {
+                          final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                          final long requestIdHigh, final long requestIdLow) {
         depositEncoder.wrapAndApplyHeader(scratch, 0, headerEncoder)
                 .journalSeq(journalSeq)
                 .userId(userId)
@@ -91,14 +92,17 @@ public final class MoneyJournal implements MoneyJournalSink {
                 .amount(amount)
                 .balanceAfter(balanceAfter)
                 .clusterTimeMs(clusterTimeMs)
-                .logPosition(logPosition);
+                .logPosition(logPosition)
+                .requestIdHigh(requestIdHigh)
+                .requestIdLow(requestIdLow);
         blockingWrite(MSG_TYPE_DEPOSIT,
                 MessageHeaderEncoder.ENCODED_LENGTH + depositEncoder.encodedLength(), journalSeq);
     }
 
     @Override
     public void onWithdraw(final long journalSeq, final long userId, final int assetId, final long amount,
-                           final long balanceAfter, final long clusterTimeMs, final long logPosition) {
+                           final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                           final long requestIdHigh, final long requestIdLow) {
         withdrawEncoder.wrapAndApplyHeader(scratch, 0, headerEncoder)
                 .journalSeq(journalSeq)
                 .userId(userId)
@@ -106,7 +110,9 @@ public final class MoneyJournal implements MoneyJournalSink {
                 .amount(amount)
                 .balanceAfter(balanceAfter)
                 .clusterTimeMs(clusterTimeMs)
-                .logPosition(logPosition);
+                .logPosition(logPosition)
+                .requestIdHigh(requestIdHigh)
+                .requestIdLow(requestIdLow);
         blockingWrite(MSG_TYPE_WITHDRAW,
                 MessageHeaderEncoder.ENCODED_LENGTH + withdrawEncoder.encodedLength(), journalSeq);
     }

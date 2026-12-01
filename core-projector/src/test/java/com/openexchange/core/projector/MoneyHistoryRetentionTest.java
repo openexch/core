@@ -68,10 +68,10 @@ public class MoneyHistoryRetentionTest {
         store.project(List.of(
                 MoneyJournalRecord.opening(1, A, 0, 1_000L, 100L),
                 MoneyJournalRecord.opening(2, B, 1, 9L, 100L),
-                MoneyJournalRecord.deposit(3, A, 1, 5L, 5L, 1_000L, 100L),
+                MoneyJournalRecord.deposit(3, A, 1, 5L, 5L, 1_000L, 100L, 0x5EEDL, 3),
                 MoneyJournalRecord.settle(4, 77L, 1, 100L, 2L, A, B, true, 7L, 800L, 7L, 200L, 1_100L, 200L),
-                MoneyJournalRecord.withdraw(5, A, 0, 50L, 750L, 1_200L, 300L),
-                MoneyJournalRecord.deposit(6, B, 0, 10L, 210L, 5_000L, 400L),
+                MoneyJournalRecord.withdraw(5, A, 0, 50L, 750L, 1_200L, 300L, 0x5EEDL, 5),
+                MoneyJournalRecord.deposit(6, B, 0, 10L, 210L, 5_000L, 400L, 0x5EEDL, 6),
                 MoneyJournalRecord.settle(7, 78L, 1, 100L, 1L, A, B, true, 8L, 650L, 6L, 310L, 5_100L, 500L)));
     }
 
@@ -156,10 +156,10 @@ public class MoneyHistoryRetentionTest {
     @Test
     public void stopsAtTheFirstMovementThatIsNotOldEvenWhenALaterOneIs() throws Exception {
         store.project(List.of(
-                MoneyJournalRecord.deposit(1, A, 0, 5L, 5L, 1_000L, 100L),
-                MoneyJournalRecord.deposit(2, A, 0, 5L, 10L, 9_000L, 200L),
-                MoneyJournalRecord.deposit(3, A, 0, 5L, 15L, 1_000L, 300L), // a time that went back
-                MoneyJournalRecord.deposit(4, A, 0, 5L, 20L, 9_500L, 400L)));
+                MoneyJournalRecord.deposit(1, A, 0, 5L, 5L, 1_000L, 100L, 0x5EEDL, 1),
+                MoneyJournalRecord.deposit(2, A, 0, 5L, 10L, 9_000L, 200L, 0x5EEDL, 2),
+                MoneyJournalRecord.deposit(3, A, 0, 5L, 15L, 1_000L, 300L, 0x5EEDL, 3), // a time that went back
+                MoneyJournalRecord.deposit(4, A, 0, 5L, 20L, 9_500L, 400L, 0x5EEDL, 4)));
         procs.migrate(V003);
         assertEquals("1/1", prune(2_000L, 100));
         assertEquals(List.of(2L, 3L, 4L), seqs());
@@ -171,8 +171,8 @@ public class MoneyHistoryRetentionTest {
         store.project(List.of(
                 MoneyJournalRecord.opening(1, A, 0, 1_000L, 100L),
                 MoneyJournalRecord.opening(2, B, 1, 9L, 100L),
-                MoneyJournalRecord.deposit(3, A, 1, 5L, 5L, 5_000L, 100L),
-                MoneyJournalRecord.deposit(4, A, 1, 5L, 10L, 6_000L, 200L)));
+                MoneyJournalRecord.deposit(3, A, 1, 5L, 5L, 5_000L, 100L, 0x5EEDL, 3),
+                MoneyJournalRecord.deposit(4, A, 1, 5L, 10L, 6_000L, 200L, 0x5EEDL, 4)));
         procs.migrate(V003);
         assertEquals("0/0", prune(2_000L, 100));
         assertEquals("a batch that ends inside the openings", "0/0", prune(2_000L, 1));
@@ -272,10 +272,10 @@ public class MoneyHistoryRetentionTest {
         exec("TRUNCATE money_journal_leg, money_journal");
         assertEquals("a rebuild starts with no totals", "", totals());
         store.project(List.of(
-                MoneyJournalRecord.deposit(1, A, 0, Long.MAX_VALUE, Long.MAX_VALUE, 1_000L, 100L),
-                MoneyJournalRecord.deposit(2, B, 0, Long.MAX_VALUE, Long.MAX_VALUE, 1_001L, 200L),
-                MoneyJournalRecord.deposit(3, B, 0, 7L, 7L, 1_002L, 300L),
-                MoneyJournalRecord.deposit(4, B, 0, 1L, 8L, 9_000L, 400L)));
+                MoneyJournalRecord.deposit(1, A, 0, Long.MAX_VALUE, Long.MAX_VALUE, 1_000L, 100L, 0x5EEDL, 1),
+                MoneyJournalRecord.deposit(2, B, 0, Long.MAX_VALUE, Long.MAX_VALUE, 1_001L, 200L, 0x5EEDL, 2),
+                MoneyJournalRecord.deposit(3, B, 0, 7L, 7L, 1_002L, 300L, 0x5EEDL, 3),
+                MoneyJournalRecord.deposit(4, B, 0, 1L, 8L, 9_000L, 400L, 0x5EEDL, 4)));
         assertEquals("1/1", prune(2_000L, 1));
         assertEquals("2/2", prune(2_000L, 100));
         assertEquals("2:0:18446744073709551621:3", totals());

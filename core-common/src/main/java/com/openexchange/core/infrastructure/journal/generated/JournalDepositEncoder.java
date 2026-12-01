@@ -5,12 +5,12 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * An APPLIED deposit: amount credited to the user's available balance. balanceAfter = post-credit (available + locked) total. clusterTimeMs = deterministic cluster timestamp of the applying log entry.
+ * An APPLIED deposit: amount credited to the user's available balance. balanceAfter = post-credit (available + locked) total. clusterTimeMs = deterministic cluster timestamp of the applying log entry. requestIdHigh/requestIdLow = the requestId of the applying command, as it carried it; 0/0 only when that command carried none (an ADMIN or TOOL session, or the in-process trusted dispatch, may omit it; a TREASURY session's 0/0 is refused before the engine; a GATEWAY session cannot send a Deposit). Not finding a deposit by its requestId does not prove it was not applied (see the schema description).
  */
 @SuppressWarnings("all")
 public final class JournalDepositEncoder
 {
-    public static final int BLOCK_LENGTH = 52;
+    public static final int BLOCK_LENGTH = 68;
     public static final int TEMPLATE_ID = 2;
     public static final int SCHEMA_ID = 3;
     public static final int SCHEMA_VERSION = 2;
@@ -457,6 +457,110 @@ public final class JournalDepositEncoder
     public JournalDepositEncoder logPosition(final long value)
     {
         buffer.putLong(offset + 44, value, BYTE_ORDER);
+        return this;
+    }
+
+
+    public static int requestIdHighId()
+    {
+        return 8;
+    }
+
+    public static int requestIdHighSinceVersion()
+    {
+        return 2;
+    }
+
+    public static int requestIdHighEncodingOffset()
+    {
+        return 52;
+    }
+
+    public static int requestIdHighEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String requestIdHighMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long requestIdHighNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long requestIdHighMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long requestIdHighMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public JournalDepositEncoder requestIdHigh(final long value)
+    {
+        buffer.putLong(offset + 52, value, BYTE_ORDER);
+        return this;
+    }
+
+
+    public static int requestIdLowId()
+    {
+        return 9;
+    }
+
+    public static int requestIdLowSinceVersion()
+    {
+        return 2;
+    }
+
+    public static int requestIdLowEncodingOffset()
+    {
+        return 60;
+    }
+
+    public static int requestIdLowEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String requestIdLowMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long requestIdLowNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long requestIdLowMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long requestIdLowMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public JournalDepositEncoder requestIdLow(final long value)
+    {
+        buffer.putLong(offset + 60, value, BYTE_ORDER);
         return this;
     }
 

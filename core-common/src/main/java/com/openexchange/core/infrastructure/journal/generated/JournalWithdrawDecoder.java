@@ -5,12 +5,12 @@ import org.agrona.DirectBuffer;
 
 
 /**
- * An APPLIED withdrawal: amount debited from the user's available balance. balanceAfter = post-debit (available + locked) total. clusterTimeMs = deterministic cluster timestamp of the applying log entry.
+ * An APPLIED withdrawal: amount debited from the user's available balance. balanceAfter = post-debit (available + locked) total. clusterTimeMs = deterministic cluster timestamp of the applying log entry. requestIdHigh/requestIdLow = the requestId of the applying command, as it carried it; 0/0 only when that command carried none (an ADMIN or TOOL session, or the in-process trusted dispatch, may omit it; a TREASURY session's 0/0 is refused before the engine; a GATEWAY session cannot send a Withdraw). Not finding a withdrawal by its requestId does not prove it was not applied (see the schema description).
  */
 @SuppressWarnings("all")
 public final class JournalWithdrawDecoder
 {
-    public static final int BLOCK_LENGTH = 52;
+    public static final int BLOCK_LENGTH = 68;
     public static final int TEMPLATE_ID = 3;
     public static final int SCHEMA_ID = 3;
     public static final int SCHEMA_VERSION = 2;
@@ -494,6 +494,118 @@ public final class JournalWithdrawDecoder
     }
 
 
+    public static int requestIdHighId()
+    {
+        return 8;
+    }
+
+    public static int requestIdHighSinceVersion()
+    {
+        return 2;
+    }
+
+    public static int requestIdHighEncodingOffset()
+    {
+        return 52;
+    }
+
+    public static int requestIdHighEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String requestIdHighMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long requestIdHighNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long requestIdHighMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long requestIdHighMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long requestIdHigh()
+    {
+        if (parentMessage.actingVersion < 2)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 52, BYTE_ORDER);
+    }
+
+
+    public static int requestIdLowId()
+    {
+        return 9;
+    }
+
+    public static int requestIdLowSinceVersion()
+    {
+        return 2;
+    }
+
+    public static int requestIdLowEncodingOffset()
+    {
+        return 60;
+    }
+
+    public static int requestIdLowEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String requestIdLowMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long requestIdLowNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long requestIdLowMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long requestIdLowMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long requestIdLow()
+    {
+        if (parentMessage.actingVersion < 2)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 60, BYTE_ORDER);
+    }
+
+
     public String toString()
     {
         if (null == buffer)
@@ -555,6 +667,12 @@ public final class JournalWithdrawDecoder
         builder.append('|');
         builder.append("logPosition=");
         builder.append(this.logPosition());
+        builder.append('|');
+        builder.append("requestIdHigh=");
+        builder.append(this.requestIdHigh());
+        builder.append('|');
+        builder.append("requestIdLow=");
+        builder.append(this.requestIdLow());
 
         limit(originalLimit);
 

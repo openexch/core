@@ -20,7 +20,8 @@ public class MoneyJournalRecordTest {
 
     @Test
     public void depositMapsToOneLegWithPositiveDelta() {
-        MoneyJournalRecord r = MoneyJournalRecord.deposit(7L, 1001L, 2, 500_000L, 1_500_000L, 42L, 9_000L);
+        MoneyJournalRecord r = MoneyJournalRecord.deposit(7L, 1001L, 2, 500_000L, 1_500_000L, 42L, 9_000L,
+                0xABCDL, 0x1234L);
         assertEquals(7L, r.journalSeq());
         assertEquals(MoneyJournalRecord.TYPE_DEPOSIT, r.movementType());
         assertEquals(Long.valueOf(42L), r.clusterTimeMs());
@@ -31,6 +32,8 @@ public class MoneyJournalRecordTest {
         assertNull(r.tradeId());
         assertNull(r.marketId());
         assertNull(r.takerIsBuy());
+        assertEquals("the applying command's requestId", Long.valueOf(0xABCDL), r.requestIdHigh());
+        assertEquals(Long.valueOf(0x1234L), r.requestIdLow());
 
         assertEquals(1, r.legs().size());
         MoneyJournalRecord.Leg leg = r.legs().get(0);
@@ -44,8 +47,11 @@ public class MoneyJournalRecordTest {
 
     @Test
     public void withdrawMapsToOneLegWithNegativeDelta() {
-        MoneyJournalRecord r = MoneyJournalRecord.withdraw(8L, 1001L, 2, 300_000L, 1_200_000L, 43L, 9_100L);
+        MoneyJournalRecord r = MoneyJournalRecord.withdraw(8L, 1001L, 2, 300_000L, 1_200_000L, 43L, 9_100L,
+                0xABCEL, 0x1235L);
         assertEquals(MoneyJournalRecord.TYPE_WITHDRAW, r.movementType());
+        assertEquals(Long.valueOf(0xABCEL), r.requestIdHigh());
+        assertEquals(Long.valueOf(0x1235L), r.requestIdLow());
         assertEquals(1, r.legs().size());
         MoneyJournalRecord.Leg leg = r.legs().get(0);
         assertEquals(1_200_000L, leg.balanceAfter());
@@ -59,6 +65,8 @@ public class MoneyJournalRecordTest {
         MoneyJournalRecord r = MoneyJournalRecord.opening(1L, 1001L, 3, 9_000_000L, 8_800L);
         assertEquals(MoneyJournalRecord.TYPE_OPENING, r.movementType());
         assertNull("opening epoch has no cluster timestamp", r.clusterTimeMs());
+        assertNull("an opening has no requestId", r.requestIdHigh());
+        assertNull(r.requestIdLow());
         assertEquals(Long.valueOf(9_000_000L), r.amount());
         assertEquals(Long.valueOf(9_000_000L), r.balanceAfter());
         assertEquals(1, r.legs().size());
@@ -95,6 +103,8 @@ public class MoneyJournalRecordTest {
         assertNull(r.assetId());
         assertNull(r.amount());
         assertNull(r.balanceAfter());
+        assertNull("a settle has no requestId", r.requestIdHigh());
+        assertNull(r.requestIdLow());
 
         List<MoneyJournalRecord.Leg> legs = r.legs();
         assertEquals(4, legs.size());
@@ -123,15 +133,19 @@ public class MoneyJournalRecordTest {
         final MoneyJournalRecord a = MoneyJournalRecord.settle(9L, 1L, 2, 3L, 4L, 5L, 6L, true, 7L, 8L, 9L, 10L, 11L, 12L);
         assertEquals(a, MoneyJournalRecord.settle(9L, 1L, 2, 3L, 4L, 5L, 6L, true, 7L, 8L, 9L, 10L, 11L, 12L));
         assertEquals(a, MoneyJournalRecord.stored(9L, 12L, MoneyJournalRecord.TYPE_SETTLE, 11L, null, null, null, null,
-                1L, 2, 3L, 4L, 5L, 6L, true, a.legs()));
+                1L, 2, 3L, 4L, 5L, 6L, true, null, null, a.legs()));
         assertNotEquals("a leg total", a,
                 MoneyJournalRecord.settle(9L, 1L, 2, 3L, 4L, 5L, 6L, true, 7L, 8L, 9L, 99L, 11L, 12L));
         assertNotEquals("the log position", a,
                 MoneyJournalRecord.settle(9L, 1L, 2, 3L, 4L, 5L, 6L, true, 7L, 8L, 9L, 10L, 11L, 13L));
         assertNotEquals("the taker side", a,
                 MoneyJournalRecord.settle(9L, 1L, 2, 3L, 4L, 5L, 6L, false, 7L, 8L, 9L, 10L, 11L, 12L));
-        assertNotEquals("an amount", MoneyJournalRecord.deposit(1L, 2L, 3, 4L, 5L, 6L, 7L),
-                MoneyJournalRecord.deposit(1L, 2L, 3, 40L, 5L, 6L, 7L));
+        final MoneyJournalRecord d = MoneyJournalRecord.deposit(1L, 2L, 3, 4L, 5L, 6L, 7L, 8L, 9L);
+        assertNotEquals("an amount", d, MoneyJournalRecord.deposit(1L, 2L, 3, 40L, 5L, 6L, 7L, 8L, 9L));
+        assertNotEquals("the requestId high half", d, MoneyJournalRecord.deposit(1L, 2L, 3, 4L, 5L, 6L, 7L, 80L, 9L));
+        assertNotEquals("the requestId low half", d, MoneyJournalRecord.deposit(1L, 2L, 3, 4L, 5L, 6L, 7L, 8L, 90L));
+        assertEquals("a stored deposit row", d, MoneyJournalRecord.stored(1L, 7L, MoneyJournalRecord.TYPE_DEPOSIT, 6L, 2L,
+                3, 4L, 5L, null, null, null, null, null, null, null, 8L, 9L, d.legs()));
         assertNotEquals("no stored row", a, null);
     }
 

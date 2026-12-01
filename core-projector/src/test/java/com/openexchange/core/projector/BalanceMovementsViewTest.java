@@ -49,11 +49,11 @@ public class BalanceMovementsViewTest {
         final PostgresMoneyJournalStore store = new PostgresMoneyJournalStore(core);
         store.project(List.of(
                 MoneyJournalRecord.opening(1, A, USD, 1_000L, 100L),
-                MoneyJournalRecord.deposit(2, A, BTC, 5L, 5L, 1_000L, 200L),
-                MoneyJournalRecord.deposit(3, B, BTC, 5L, 5L, 1_100L, 300L),
+                MoneyJournalRecord.deposit(2, A, BTC, 5L, 5L, 1_000L, 200L, 0x5EEDL, 2),
+                MoneyJournalRecord.deposit(3, B, BTC, 5L, 5L, 1_100L, 300L, 0x5EEDL, 3),
                 // A buys 2 BTC from B for 200 USD on market 1 (BTC-USD)
                 MoneyJournalRecord.settle(4, 77L, 1, 100L, 2L, A, B, true, 7L, 800L, 3L, 200L, 1_200L, 400L),
-                MoneyJournalRecord.withdraw(5, A, USD, 50L, 750L, 1_300L, 500L)));
+                MoneyJournalRecord.withdraw(5, A, USD, 50L, 750L, 1_300L, 500L, 0x5EEDL, 5)));
         try (Connection c = core.getConnection()) {
             c.createStatement().execute("CREATE ROLE gw_money_login LOGIN; GRANT oe_money_reader TO gw_money_login");
         }

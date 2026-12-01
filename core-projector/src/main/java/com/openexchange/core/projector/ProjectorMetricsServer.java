@@ -95,7 +95,7 @@ public final class ProjectorMetricsServer {
                 "Gaps on one source answered by reading the next source before parking",
                 state.sourceSwitches);
         counter(sb, "projector_version_refusals_total",
-                "Records of a money journal version this projector does not read - MUST stay 0",
+                "Records of a money journal version or layout this projector does not read - MUST stay 0",
                 state.versionRefusals);
         counter(sb, "projector_gaps_detected_total",
                 "Dense journalSeq gaps detected (a lost money movement) - MUST stay 0; alert on any increase",
