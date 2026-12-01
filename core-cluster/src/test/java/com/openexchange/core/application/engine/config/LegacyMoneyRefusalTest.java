@@ -55,7 +55,7 @@ public class LegacyMoneyRefusalTest {
 
     private static int terminalRelease(final V3Rig r) {
         final TerminalReleaseEncoder e = new TerminalReleaseEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
-                .journalPosition(7_779).orderId(-5_011).userId(9).timestamp(r.now);
+                .journalPosition(7_779).orderId(-5_011).userId(9).meTimestampMs(r.now);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 

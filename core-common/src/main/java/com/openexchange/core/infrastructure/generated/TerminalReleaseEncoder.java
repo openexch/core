@@ -253,27 +253,27 @@ public final class TerminalReleaseEncoder
     }
 
 
-    public static int timestampId()
+    public static int meTimestampMsId()
     {
         return 4;
     }
 
-    public static int timestampSinceVersion()
+    public static int meTimestampMsSinceVersion()
     {
         return 0;
     }
 
-    public static int timestampEncodingOffset()
+    public static int meTimestampMsEncodingOffset()
     {
         return 24;
     }
 
-    public static int timestampEncodingLength()
+    public static int meTimestampMsEncodingLength()
     {
         return 8;
     }
 
-    public static String timestampMetaAttribute(final MetaAttribute metaAttribute)
+    public static String meTimestampMsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -283,22 +283,22 @@ public final class TerminalReleaseEncoder
         return "";
     }
 
-    public static long timestampNullValue()
+    public static long meTimestampMsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long timestampMinValue()
+    public static long meTimestampMsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long timestampMaxValue()
+    public static long meTimestampMsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public TerminalReleaseEncoder timestamp(final long value)
+    public TerminalReleaseEncoder meTimestampMs(final long value)
     {
         buffer.putLong(offset + 24, value, BYTE_ORDER);
         return this;

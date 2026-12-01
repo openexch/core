@@ -39,10 +39,30 @@ public class MoneySchemaAppendOnlyTest {
     private static final Path CURRENT = Path.of("src", "main", "resources", "sbe", "money-schema.xml");
     private static final Path BASELINE = Path.of("src", "test", "resources", "sbe", "money-schema-v10.xml.baseline");
 
+    /**
+     * The renames version 11 makes against the version 10 baseline, field by field: the ME timestamps carry their unit
+     * in the name. Version 10 never entered a published release set, so a name change inside version 11 is allowed,
+     * but only these, keyed {@code <message id>[/<group id>]:<field id>} with the old and the new name; the field keeps
+     * its position, id, type, offset and sinceVersion (the bytes are unchanged). Any other rename is still a violation,
+     * and a listed rename that the schemas do not show is one too.
+     */
+    static final Map<String, String[]> V11_RENAMES = Map.of(
+            "6:4", new String[] {"timestamp", "meTimestampMs"},        // TerminalRelease
+            "61:11", new String[] {"meTimestamp", "meTimestampMs"},    // MeJournalTrade
+            "62/20:11", new String[] {"meTimestamp", "meTimestampMs"}, // MeJournalTradeBatch/trades
+            "63:6", new String[] {"meTimestamp", "meTimestampMs"},     // MeJournalTerminal
+            "64:15", new String[] {"meTimestamp", "meTimestampMs"});   // MeCommandOutcome
+
     // ---------------------------------------------------------------------------------------------- the rule
 
     /** The violations of the append-only rule from {@code previous} to {@code current}, empty when it holds. */
     static List<String> violations(final String previous, final String current) throws Exception {
+        return violations(previous, current, Map.of());
+    }
+
+    /** As above, with the field renames {@code renames} allows (keyed as {@link #V11_RENAMES}). */
+    static List<String> violations(final String previous, final String current, final Map<String, String[]> renames)
+            throws Exception {
         final Element p = parse(previous);
         final Element c = parse(current);
         final List<String> out = new ArrayList<>();
@@ -85,6 +105,7 @@ public class MoneySchemaAppendOnlyTest {
         // messages
         final Map<String, Element> pMessages = messages(p);
         final Map<String, Element> cMessages = messages(c);
+        final java.util.Set<String> renamed = new java.util.HashSet<>();
         for (final Map.Entry<String, Element> e : pMessages.entrySet()) {
             final Element now = cMessages.get(e.getKey());
             if (now == null) {
@@ -95,7 +116,13 @@ public class MoneySchemaAppendOnlyTest {
                 out.add("message id " + e.getKey() + " renamed from " + e.getValue().getAttribute("name") + " to "
                         + now.getAttribute("name"));
             }
-            compareMembers(e.getValue().getAttribute("name"), e.getValue(), now, pVersion, cVersion, out);
+            compareMembers(e.getValue().getAttribute("name"), e.getKey(), e.getValue(), now, pVersion, cVersion, renames,
+                    renamed, out);
+        }
+        for (final String key : renames.keySet()) {
+            if (!renamed.contains(key)) {
+                out.add("rename " + key + " " + String.join(" -> ", renames.get(key)) + " is listed but not in the schemas");
+            }
         }
         // a new message in a new version carries that version
         for (final Map.Entry<String, Element> e : cMessages.entrySet()) {
@@ -108,8 +135,9 @@ public class MoneySchemaAppendOnlyTest {
     }
 
     /** Fields, then groups and data, of one message or group: the previous ones are a prefix of the current ones. */
-    private static void compareMembers(final String where, final Element p, final Element c, final int pVersion,
-                                       final int cVersion, final List<String> out) {
+    private static void compareMembers(final String where, final String key, final Element p, final Element c,
+                                       final int pVersion, final int cVersion, final Map<String, String[]> renames,
+                                       final java.util.Set<String> renamed, final List<String> out) {
         final List<Element> pf = children(p, "field");
         final List<Element> cf = children(c, "field");
         for (int i = 0; i < pf.size(); i++) {
@@ -120,7 +148,12 @@ public class MoneySchemaAppendOnlyTest {
                 continue;
             }
             final Element now = cf.get(i);
-            if (!now.getAttribute("name").equals(name)) {
+            final String[] rename = renames.get(key + ":" + old.getAttribute("id"));
+            final boolean listed = rename != null && rename[0].equals(name) && rename[1].equals(now.getAttribute("name"));
+            if (listed) {
+                renamed.add(key + ":" + old.getAttribute("id")); // a listed rename: the attributes must still match
+            }
+            if (!listed && !now.getAttribute("name").equals(name)) {
                 out.add("field " + where + "." + name + " moved (position " + i + " is now " + now.getAttribute("name") + ")");
             } else if (!attrs(old, "id", "type", "offset", "sinceVersion", "presence").equals(
                     attrs(now, "id", "type", "offset", "sinceVersion", "presence"))) {
@@ -144,7 +177,8 @@ public class MoneySchemaAppendOnlyTest {
                 out.add("group " + where + "." + old.getAttribute("name") + " removed or moved");
                 continue;
             }
-            compareMembers(where + "." + old.getAttribute("name"), old, cg.get(i), pVersion, cVersion, out);
+            compareMembers(where + "." + old.getAttribute("name"), key + "/" + old.getAttribute("id"), old, cg.get(i),
+                    pVersion, cVersion, renames, renamed, out);
         }
         for (int i = pg.size(); i < cg.size(); i++) {
             final Element added = cg.get(i);
@@ -242,7 +276,44 @@ public class MoneySchemaAppendOnlyTest {
 
     @Test
     public void theCurrentSchemaIsAnAppendOnlyEvolutionOfTheBaseline() throws Exception {
-        assertEquals(List.of(), violations(read(BASELINE), read(CURRENT)));
+        assertEquals(List.of(), violations(read(BASELINE), read(CURRENT), V11_RENAMES));
+    }
+
+    /** Without the exception list the five ME timestamp renames are violations, each named. */
+    @Test
+    public void theFiveRenamesAreViolationsWithoutTheirExceptions() throws Exception {
+        final List<String> v = violations(read(BASELINE), read(CURRENT));
+        assertEquals(v.toString(), List.of(
+                "field TerminalRelease.timestamp moved (position 3 is now meTimestampMs)",
+                "field MeJournalTrade.meTimestamp moved (position 10 is now meTimestampMs)",
+                "field MeJournalTradeBatch.trades.meTimestamp moved (position 10 is now meTimestampMs)",
+                "field MeJournalTerminal.meTimestamp moved (position 5 is now meTimestampMs)",
+                "field MeCommandOutcome.meTimestamp moved (position 14 is now meTimestampMs)"),
+                v.stream().filter(s -> s.contains("Timestamp") || s.contains("timestamp")).toList());
+    }
+
+    /** A rename not on the list still fails, also next to the listed ones; a listed one must not change its type. */
+    @Test
+    public void aRenameNotOnTheListIsNamedAndAListedOneKeepsItsAttributes() throws Exception {
+        final String base = read(BASELINE);
+        final String userId = "<field name=\"userId\"        id=\"2\" type=\"int64\"/>";
+        final String renamed = inDeposit(base, m -> once(m, userId, userId.replace("userId\"   ", "accountId\"")));
+        assertTrue(violations(base, renamed, V11_RENAMES).contains(
+                "field Deposit.userId moved (position 1 is now accountId)"));
+        final String current = read(CURRENT);
+        final String terminalTs = "<field name=\"meTimestampMs\"   id=\"4\" type=\"int64\"";
+        final List<String> v = violations(base, once(current, terminalTs, terminalTs.replace("int64", "int32")),
+                V11_RENAMES);
+        assertTrue(v.toString(), v.contains("field TerminalRelease.timestamp changed id, type, offset or sinceVersion"));
+    }
+
+    /** A listed rename the schemas do not show is reported: the list cannot go stale. */
+    @Test
+    public void aListedRenameThatDidNotHappenIsNamed() throws Exception {
+        final String base = read(BASELINE);
+        final List<String> v = violations(base, base, V11_RENAMES);
+        assertTrue(v.toString(), v.contains("rename 6:4 timestamp -> meTimestampMs is listed but not in the schemas"));
+        assertEquals(v.toString(), 5, v.size());
     }
 
     /** The baseline is the released schema of the version right before the current one. */

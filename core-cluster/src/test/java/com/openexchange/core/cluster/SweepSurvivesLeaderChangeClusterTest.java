@@ -287,7 +287,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
         final MeCommandOutcomeEncoder e = new MeCommandOutcomeEncoder().wrapAndApplyHeader(ingress, 0, headerEnc)
                 .egressSeq(2).commandIdHigh(omsOrderId).commandIdLow(0L).userId(userId).omsOrderId(omsOrderId).oldOrderId(0)
                 .price(100 * ONE).quantity(ONE).budget(0).marketId(1).commandKind((short) 0).orderType((short) 0).orderSide((short) 0)
-                .appliedPosition(2).meTimestamp(1L).orderId(legId).status(0).reason(0).oldCancelled((short) 0).result(0)
+                .appliedPosition(2).meTimestampMs(1L).orderId(legId).status(0).reason(0).oldCancelled((short) 0).result(0)
                 .meEpoch(GENESIS).journalSeq(2).timeInForce((short) 0).expectedOldRemaining(0).ledgerSize(1)
                 .ledgerCapacity(CoreRestoreRig.ME_CAPACITY).behaviorVersion(2);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();

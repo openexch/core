@@ -112,7 +112,7 @@ public class MeJournalBatchDemuxerTest {
             final MeJournalTradeEncoder e = new MeJournalTradeEncoder().wrapAndApplyHeader(buf, 0, header)
                     .egressSeq(1_000 + tradeId).tradeId(tradeId).marketId(MKT)
                     .takerOrderId(LEG_SELL).takerUserId(2).makerOrderId(LEG_BUY).makerUserId(1)
-                    .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestamp(TS)
+                    .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestampMs(TS)
                     .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(tradeId + 1);
             return HEADER + e.encodedLength();
         }
@@ -125,7 +125,7 @@ public class MeJournalBatchDemuxerTest {
                 final long id = firstTradeId + i;
                 g.next().egressSeq(1_000 + id).tradeId(id).marketId(MKT)
                         .takerOrderId(LEG_SELL).takerUserId(2).makerOrderId(LEG_BUY).makerUserId(1)
-                        .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestamp(TS)
+                        .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestampMs(TS)
                         .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(id + 1);
             }
             return HEADER + e.encodedLength();

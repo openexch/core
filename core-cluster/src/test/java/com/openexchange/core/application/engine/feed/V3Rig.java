@@ -545,7 +545,7 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
         for (final BatchEntry t : entries) {
             g.next().egressSeq(t.egressSeq()).tradeId(t.tradeId()).marketId(MKT).takerOrderId(202).takerUserId(2)
                     .makerOrderId(101).makerUserId(1).price(price).quantity(t.qty()).takerIsBuy(BoolFlag.FALSE)
-                    .meTimestamp(now).takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(t.epoch()).journalSeq(t.jseq());
+                    .meTimestampMs(now).takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(t.epoch()).journalSeq(t.jseq());
         }
         final int length = MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
         // raw takerIsBuy bytes (poison rows) written after the fact, at the generated group-relative offset

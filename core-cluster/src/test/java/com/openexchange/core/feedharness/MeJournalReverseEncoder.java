@@ -34,7 +34,7 @@ public final class MeJournalReverseEncoder {
                 final MeJournalTradeDecoder t = new MeJournalTradeDecoder().wrapAndApplyHeader(b, 0, h);
                 out.add(j.trade(t.journalSeq(), t.meEpoch(), t.egressSeq(), t.tradeId(), t.marketId(),
                         swap ? t.makerOrderId() : t.takerOrderId(), t.takerUserId(), swap ? t.takerOrderId() : t.makerOrderId(),
-                        t.makerUserId(), t.price(), t.quantity(), t.takerIsBuyRaw(), t.meTimestamp(), t.takerOmsOrderId(),
+                        t.makerUserId(), t.price(), t.quantity(), t.takerIsBuyRaw(), t.meTimestampMs(), t.takerOmsOrderId(),
                         t.makerOmsOrderId()));
             }
             case 62 -> {
@@ -43,19 +43,19 @@ public final class MeJournalReverseEncoder {
                     out.add(j.trade(t.journalSeq(), t.meEpoch(), t.egressSeq(), t.tradeId(), t.marketId(),
                             swap ? t.makerOrderId() : t.takerOrderId(), t.takerUserId(),
                             swap ? t.takerOrderId() : t.makerOrderId(), t.makerUserId(), t.price(), t.quantity(),
-                            t.takerIsBuyRaw(), t.meTimestamp(), t.takerOmsOrderId(), t.makerOmsOrderId()));
+                            t.takerIsBuyRaw(), t.meTimestampMs(), t.takerOmsOrderId(), t.makerOmsOrderId()));
                 }
             }
             case 63 -> {
                 final MeJournalTerminalDecoder t = new MeJournalTerminalDecoder().wrapAndApplyHeader(b, 0, h);
                 out.add(j.terminal(t.journalSeq(), t.meEpoch(), t.egressSeq(), t.orderId(), t.userId(), t.marketId(),
-                        t.statusRaw(), t.meTimestamp(), t.omsOrderId(), t.rejectReason()));
+                        t.statusRaw(), t.meTimestampMs(), t.omsOrderId(), t.rejectReason()));
             }
             case 64 -> {
                 final MeCommandOutcomeDecoder o = new MeCommandOutcomeDecoder().wrapAndApplyHeader(b, 0, h);
                 out.add(j.outcome(o.journalSeq(), o.meEpoch(), o.egressSeq(), o.commandIdHigh(), o.commandIdLow(), o.userId(),
                         o.omsOrderId(), o.oldOrderId(), o.price(), o.quantity(), o.budget(), o.marketId(), o.commandKind(),
-                        o.orderType(), o.orderSide(), o.appliedPosition(), o.meTimestamp(), o.orderId(), o.status(), o.reason(),
+                        o.orderType(), o.orderSide(), o.appliedPosition(), o.meTimestampMs(), o.orderId(), o.status(), o.reason(),
                         o.oldCancelled(), o.result(), o.timeInForce(), o.expectedOldRemaining(), o.ledgerSize(),
                         o.ledgerCapacity(), o.behaviorVersion()));
             }
