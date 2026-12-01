@@ -68,6 +68,7 @@ public class OrderEventReplayClusterTest {
             tool.deposits(100); // users 1..5 hold 20 USD each
             final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
             admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 8, 1_024)); // 8 remembered requests per user
+            rig.bindMe(g);
             admin.offer(enc.buf, enc.gateOpen(0x73L));
             rig.await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0
                             && admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > 0, 30_000,

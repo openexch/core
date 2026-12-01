@@ -25,6 +25,9 @@ import org.agrona.concurrent.IdleStrategy;
 import org.agrona.concurrent.UnsafeBuffer;
 
 import java.io.PrintStream;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -876,6 +879,25 @@ public final class CoreOrderLoadGenerator {
               --version               print the build sha
             The GATEWAY credential is CORE_AUTH_CREDENTIAL (or -Dcore.auth.credential).""";
 
+    /**
+     * The egress endpoint must be reachable from the cluster leader (match#151 class of bug:
+     * an iface-name guess silently falls back to loopback on cloud hosts). Resolution order:
+     * explicit arg/env, then the OS's routed source address toward the first core host, then loopback.
+     */
+    static String resolveEgressHost(final String explicit, final String firstHost) {
+        if (explicit != null && !explicit.isBlank()) return explicit;
+        final String env = System.getenv("EGRESS_HOST");
+        if (env != null && !env.isBlank()) return env;
+        try (DatagramSocket probe = new DatagramSocket()) {
+            probe.connect(new InetSocketAddress(InetAddress.getByName(firstHost), 9)); // discard port
+            final InetAddress local = probe.getLocalAddress();
+            if (local != null && !local.isAnyLocalAddress()) return local.getHostAddress();
+        } catch (final Exception ignore) {
+            // fall through
+        }
+        return "127.0.0.1";
+    }
+
     public static void main(final String[] args) {
         com.openexchange.core.config.RetiredSettings.refuseRetired("core-loadgen.jar", args);
         for (final String a : args) {
@@ -931,7 +953,7 @@ public final class CoreOrderLoadGenerator {
                 .dirDeleteOnStart(true)
                 .dirDeleteOnShutdown(true));
         final String aeronDir = driver != null ? driver.aeronDirectoryName() : s.aeronDir;
-        final String egressHost = MoneyLoadGenerator.resolveEgressHost(s.egressHost, s.coreHosts.get(0));
+        final String egressHost = resolveEgressHost(s.egressHost, s.coreHosts.get(0));
         final StringBuilder endpoints = new StringBuilder();
         for (int i = 0; i < s.coreHosts.size(); i++) {
             endpoints.append(i == 0 ? "" : ",").append(i).append('=').append(s.coreHosts.get(i).trim()).append(':')

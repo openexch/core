@@ -2,11 +2,7 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.infrastructure.generated.BoolFlag;
-import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionDecoder;
-import com.openexchange.core.infrastructure.generated.SessionClass;
-import com.openexchange.core.infrastructure.generated.SettleBatchEncoder;
 import com.openexchange.core.infrastructure.persistence.ApplierParityRig.Arm;
 import com.openexchange.core.infrastructure.persistence.ApplierParityRig.Probe;
 import com.openexchange.core.infrastructure.persistence.ApplierParityRig.ServiceArm;
@@ -50,7 +46,8 @@ import static org.junit.Assert.assertTrue;
  * live service does.
  *
  * <p>The log is the sessioned story ({@code SessionedLog.from(CoreFrameStory.build(0x5EED_0001L, 2_000))}) plus
- * one SettleBatch longer than the MTU (fragmented on the log) and four appended steps: a close of
+ * one MeJournalTradeBatch longer than the MTU (fragmented on the log; {@link CoreFrameStory#buildWithTradeBatch}) and four
+ * appended steps: a close of
  * {@code UNREGISTERED_BRIDGE}, a second close of the same id (unknown to the container), a close of an id never opened,
  * and a message from the closed id. It is written with the kit's {@link ClusterLogWriter} to a 64 KiB-term recording
  * (the term rotates many times, with padding) behind one NewLeadershipTermEvent, and the writer's returned frame-end
@@ -67,7 +64,7 @@ import static org.junit.Assert.assertTrue;
  * Negative controls (each must make step 2 mismatch at the stated entry, and nowhere earlier): the 5th OPEN (the
  * story's first, {@code GATEWAY_SESSION}) dropped by a listener decorator mismatches at that session's Register frame;
  * every session message handed to the container 32 bytes past its frame end mismatches at the first message; the
- * fragmented SettleBatch handed over one fragment short mismatches at the SettleBatch.
+ * fragmented trade batch handed over one fragment short mismatches at the trade batch.
  */
 public class CoreReplayParityTest {
 
@@ -78,7 +75,7 @@ public class CoreReplayParityTest {
     static final int APP_VERSION = SemanticVersion.compose(0, 0, 1);
     /** An id no story, prefix or tail step opens. */
     static final long NEVER_OPENED = 4_242_424L;
-    static final int SETTLE_BATCH_ENTRIES = 40;
+    static final int TRADE_BATCH_ENTRIES = 20;
     /** The 5th OPEN of the log is the story's first (GATEWAY_SESSION): the SessionedLog prefix opens four class homes. */
     static final int GATEWAY_OPEN_ORDINAL = 5;
 
@@ -95,33 +92,17 @@ public class CoreReplayParityTest {
 
     // ------------------------------------------------------------------------------------------------- the log
 
-    /** The 4.5 log: the sessioned story, one SettleBatch above the MTU, then the four appended steps. */
+    /** The 4.5 log: the sessioned story ending in one trade batch above the MTU, then the four appended steps. */
     static List<LogStep> coreSteps(final long seed, final int frames) {
-        final List<LogStep> out = new ArrayList<>(SessionedLog.from(CoreFrameStory.build(seed, frames)));
+        final List<LogStep> out = new ArrayList<>(SessionedLog.from(
+                CoreFrameStory.buildWithTradeBatch(seed, frames, TRADE_BATCH_ENTRIES)));
         final long ts = out.get(out.size() - 1).timestamp() + 1;
-        out.add(SessionedLog.message(SessionedLog.sessionOf(SessionClass.BRIDGE), ts, settleBatch(SETTLE_BATCH_ENTRIES)));
         out.add(SessionedLog.close(CoreFrameStory.UNREGISTERED_BRIDGE, ts + 1));
         out.add(SessionedLog.close(CoreFrameStory.UNREGISTERED_BRIDGE, ts + 2));
         out.add(SessionedLog.close(NEVER_OPENED, ts + 3));
         out.add(SessionedLog.message(CoreFrameStory.UNREGISTERED_BRIDGE, ts + 4,
                 new CoreFrameEncoders().terminal(9_999_001L, 10_001, 1, 1, 3, ts + 4, 1)));
         return out;
-    }
-
-    /** A v5 SettleBatch of fresh trades (no hold: every entry settles and emits), longer than one MTU. */
-    static byte[] settleBatch(final int entries) {
-        final ExpandableArrayBuffer buf = new ExpandableArrayBuffer(8192);
-        final SettleBatchEncoder e = new SettleBatchEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder());
-        final SettleBatchEncoder.SettlesEncoder g = e.settlesCount(entries);
-        for (int i = 0; i < entries; i++) {
-            g.next().tradeId(1_000_000L + i).marketId(1).takerOrderId(8_000_000L + i).takerUserId(1 + (i % 3))
-                    .makerOrderId(8_100_000L + i).makerUserId(4 + (i % 3)).price(100L * CoreFrameStory.ONE)
-                    .quantity(CoreFrameStory.ONE / 1000 * (1 + i)).takerIsBuy(i % 2 == 0 ? BoolFlag.TRUE : BoolFlag.FALSE)
-                    .journalPosition(10_000_000L + i);
-        }
-        final byte[] bytes = new byte[MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength()];
-        buf.getBytes(0, bytes);
-        return bytes;
     }
 
     /** A recording of one log: the steps, the writer's frame end for each, the term event's end, the stop position. */
@@ -459,16 +440,18 @@ public class CoreReplayParityTest {
         assertTrue("stamped calls " + r.sink.stamps.size(), r.sink.stamps.size() > 100);
         final int batch = steps.size() - 5;
         assertEquals(Kind.MESSAGE, steps.get(batch).kind());
-        assertTrue("the SettleBatch spans fragments: " + (positions[batch] - positions[batch - 1]) + " bytes",
+        assertTrue("the trade batch spans fragments: " + (positions[batch] - positions[batch - 1]) + " bytes",
                 positions[batch] - positions[batch - 1] > MTU);
-        assertTrue("every SettleBatch entry emitted (events " + r.entries.get(batch).events() + ")",
-                r.entries.get(batch).events() >= SETTLE_BATCH_ENTRIES);
-        assertEquals(1_000_000L + SETTLE_BATCH_ENTRIES - 1, r.applier.engine().getLastAppliedTradeId());
+        assertTrue("every trade batch entry emitted (events " + r.entries.get(batch).events() + ")",
+                r.entries.get(batch).events() >= TRADE_BATCH_ENTRIES);
+        final FrameReplica before = CoreFrameStory.replay(CoreFrameStory.build(SEED, FRAMES));
+        assertEquals("the batch's last entry applied", before.engine.getLastAppliedTradeId() + TRADE_BATCH_ENTRIES,
+                r.applier.engine().getLastAppliedTradeId());
         assertFalse("the closed session left the table",
                 r.applier.engine().sessions().sessionIds().contains(CoreFrameStory.UNREGISTERED_BRIDGE));
         System.out.println("GREEN parity: steps=" + steps.size() + " stop=" + written.stopPosition() + " events="
-                + r.sink.events().size() + " stamps=" + r.sink.stamps.size() + " settleBatchEvents="
-                + r.entries.get(batch).events() + " settleBatchFrame=" + (positions[batch] - positions[batch - 1]));
+                + r.sink.events().size() + " stamps=" + r.sink.stamps.size() + " tradeBatchEvents="
+                + r.entries.get(batch).events() + " tradeBatchFrame=" + (positions[batch] - positions[batch - 1]));
     }
 
     @Test
@@ -521,13 +504,13 @@ public class CoreReplayParityTest {
     }
 
     @Test
-    public void negativeControlTruncatedFragmentedMessageMismatchesAtTheSettleBatch() {
+    public void negativeControlTruncatedFragmentedMessageMismatchesAtTheTradeBatch() {
         final int batch = written.steps().size() - 5;
         final Mismatch mismatch = compare(written, runArmR(Variant.TRUNCATE_FRAGMENTED_MESSAGE));
         System.out.println("NC TRUNCATE_FRAGMENTED_MESSAGE -> " + mismatch);
         if (mismatch == null) {
-            throw new AssertionError("comparator blind: a SettleBatch one fragment short compared equal");
+            throw new AssertionError("comparator blind: a trade batch one fragment short compared equal");
         }
-        assertEquals("first mismatch at the SettleBatch (" + mismatch + ")", batch, mismatch.index());
+        assertEquals("first mismatch at the trade batch (" + mismatch + ")", batch, mismatch.index());
     }
 }

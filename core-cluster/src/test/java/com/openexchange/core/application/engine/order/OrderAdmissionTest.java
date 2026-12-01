@@ -50,7 +50,7 @@ public class OrderAdmissionTest {
         final CreateOrderCommand badMarket = r.limit(1, 9, 0, 100 * ONE, ONE);
         final CreateOrderCommand badQty = r.limit(1, 1, 0, 100 * ONE, 0);
         final CreateOrderCommand badSide = r.limit(1, 1, 7, 100 * ONE, ONE);
-        final CreateOrderCommand fok = r.limit(1, 1, 0, 100 * ONE, ONE);
+        final CreateOrderCommand fok = r.market(1, 1, 1, ONE, 0L); // FOK is native on LIMIT only: a MARKET FOK is unsupported
         fok.timeInForce = 2;
         final CreateOrderCommand flags = r.limit(1, 1, 0, 100 * ONE, ONE);
         flags.flags = 1;
@@ -323,7 +323,7 @@ public class OrderAdmissionTest {
     public void aMarketGateBlocksOnlyItsMarket() {
         final OrderRig r = OrderRig.open();
         r.deposit(1, USD, 1_000 * ONE);
-        r.engine.gate().set(2, GateState.SUSPENDED, GateReason.BRIDGE_HALT);
+        r.engine.gate().addReason(2, GateReason.BRIDGE_HALT);
         r.markNow();
         r.create(r.limit(1, 2, 0, 100 * ONE, ONE));
         assertEquals(CoreRejectReason.GATE_CLOSED, r.reject().reason());

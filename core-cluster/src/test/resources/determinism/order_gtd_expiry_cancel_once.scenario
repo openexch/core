@@ -1,11 +1,16 @@
 # A GTD BUY LIMIT resting as leg 101 expires at its deadline: the sweep mints exactly
 # one CANCEL dispatch; ten more sweeps after the deadline mint nothing; the ME terminal CANCELLED on the leg
 # surfaces as EXPIRED (EXPIRY_REQUESTED) and releases the hold; a sweep after that pops nothing.
+# Behaviour 4: past the genesis (V3GENESIS: ADOPT 4 and the ME FRESH 68 binding epoch 24301 at journalSeq 1) every ME
+# entry carries that epoch and the exactly-next journalSeq (seq = journalSeq here); tradeIds are dense. Each resolved
+# create mints its UP_TO RELEASE_ID and each terminal its ORDER RELEASE_ID; nobody answers them here, so they stay in
+# the PENDINGDISPATCH pages.
 CLOCK 1700000000000
+V3GENESIS
 GATE market=0 open=1
 DEPOSIT u=1 asset=0 amt=250.0
 CREATE u=1 market=1 side=0 type=0 px=100.0 qty=2.0 tif=3 exp=1700000010000 rid=1
-MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101
+MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301
 TICK 9900
 ORDERSNAP u=1 corr=1
 TICK 100
@@ -21,6 +26,6 @@ TICK 100
 TICK 100
 TICK 100
 PENDINGDISPATCH corr=3
-METERMINAL order=1 leg=101 status=3
+METERMINAL order=1 leg=101 status=3 seq=3 jseq=3 epoch=24301
 ORDERSNAP u=1 corr=4
 TICK 100

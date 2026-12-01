@@ -56,7 +56,7 @@ public class SyntheticRiskAndTriggerGapTest {
 
     /** Next tick with a last trade (the collar reference). */
     private static void tickWithTrade(final TriggerRig t, final long bid, final long ask, final long lastPx, final long lastId) {
-        t.r.orders.applyMarketTick(MKT, ++t.version, bid, ask, lastPx, lastId, 0L, t.r.now);
+        t.r.orders.applyMarketTick(MKT, ++t.version, bid, ask, lastPx, lastId, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, t.r.now);
     }
 
     private static CreateOrderCommand iceberg(final TriggerRig t, final long user, final int side, final long price,
@@ -309,7 +309,7 @@ public class SyntheticRiskAndTriggerGapTest {
         assertEquals("R12: hold released", 0L, t.r.engine.account(2).locked(BTC));
         assertEquals("R12: the seller is whole", 100 * ONE, t.r.engine.account(2).available(BTC));
         assertEquals("R12: no GTD deadline left", 0, gtdDeadlines(t.r));
-        t.assertNoDispatch("R12: no ME command for an armed trailing expiry");
+        t.assertOnlyOrderRelease("R12: no ME command for an armed trailing expiry", id, 3L);
 
         t.r.markNow();
         t.tick(90 * ONE, 101 * ONE); // arm 100, delta 2: would fire
@@ -419,11 +419,13 @@ public class SyntheticRiskAndTriggerGapTest {
         assertEquals("no CANCELLED event", 0L, kindCount(t.r, 1L, EventKind.CANCELLED));
         assertEquals("hold released", 0L, t.r.engine.account(2).locked(BTC));
         assertEquals("seller whole", 100 * ONE, t.r.engine.account(2).available(BTC));
-        t.assertNoDispatch("no second command");
+        t.assertOnlyOrderRelease("no second command", 1L, (2L << 2) | 3);
     }
 
     @Test
-    public void gtdExpiryOfATriggeredChildBeforeItsAckMintsTheCancelAtTheAck() {
+    public void gtdExpiryOfATriggeredChildBeforeItsAckMintsNoCancelAndTheMeEndsIt() {
+        // behaviour 4: the child of a STOP_LOSS is a MARKET order, which the ME ends inside its create, so the ACK mints no
+        // cancel for it (a cancel would only meet UNKNOWN_LEG); the expiry flags stay and the ME's terminal ends it EXPIRED
         final TriggerRig t = triggeredSellStop(ONE, true);
         fire(t, 1L);
         t.r.advance(5_000L);
@@ -433,13 +435,15 @@ public class SyntheticRiskAndTriggerGapTest {
         assertNotNull("still live", t.order(1L));
         t.r.markNow();
         OutcomeFeed.outcome(t.r, 1L, 1, KIND_CREATE, APPLIED, CHILD_LEG, 0L);
-        final CoreEngineEvent.MeDispatch d = t.onlyDispatch("cancel at the child ACK");
-        assertEquals("CANCEL minted at the ACK", DispatchKind.CANCEL, d.kind());
-        assertEquals("names the child leg", CHILD_LEG, d.oldOrderId());
-        OutcomeFeed.outcome(t.r, 1L, 2, KIND_CANCEL, APPLIED, CHILD_LEG, CHILD_LEG);
-        assertNull("CANCEL APPLIED ends it", t.order(1L));
+        assertEquals("no trading command at the child ACK, got " + t.r.events(), 0L, OutcomeFeed.trading(t.r));
+        OutcomeFeed.oneRelease(t.r, "the resolved child create", 1L, 1L << 2, com.openexchange.core.domain.ReleaseScope.UP_TO);
+        assertTrue("the expiry flags stay", t.order(1L).has(CoreOrder.F_EXPIRY_REQUESTED) && t.order(1L).has(CoreOrder.F_CANCEL_PENDING));
+        t.r.markNow();
+        OutcomeFeed.terminal(t.r, 1L, CHILD_LEG, ME_CANCELLED);
+        assertNull("the ME's terminal ends it", t.order(1L));
         assertEquals("EXPIRED", 1L, kindCount(t.r, 1L, EventKind.EXPIRED));
         assertEquals("hold released", 0L, t.r.engine.account(2).locked(BTC));
+        t.assertOnlyOrderRelease("no ME command at the end", 1L, (1L << 2) | 3);
     }
 
     // ---------------------------------------------------------------- (7) 3.6 non-REJECTED branch
@@ -466,7 +470,7 @@ public class SyntheticRiskAndTriggerGapTest {
         assertNull("record removed", t.order(id));
         assertEquals("hold released", 0L, t.r.engine.account(1).locked(USD));
         assertEquals("buyer whole", 10_000 * ONE, t.r.engine.account(1).available(USD));
-        t.assertNoDispatch("no ME command");
+        t.assertOnlyOrderRelease("no ME command", id, (1L << 2) | 3);
 
         t.r.markNow();
         OutcomeFeed.outcome(t.r, id, 1, MKT, 1, KIND_CREATE, APPLIED, CHILD_LEG, 0L, 0);

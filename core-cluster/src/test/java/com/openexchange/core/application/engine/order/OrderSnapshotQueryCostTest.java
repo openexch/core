@@ -23,7 +23,7 @@ public class OrderSnapshotQueryCostTest {
     private static final int ORDERS_PER_USER = 200;
 
     private static OrderRig withOpenOrders(final int orders) {
-        final OrderRig r = OrderRig.open();
+        final OrderRig r = OrderRig.openWithCapacity(1L << 20); // 10 000 pending creates stay under the 3.5 capacity rule
         final int users = orders / ORDERS_PER_USER;
         for (int u = 1; u <= users; u++) {
             r.deposit(u, USD, 1_000_000 * ONE);

@@ -29,7 +29,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * {@link CoreApplyRunner} and {@code serve}. The runner reproduces the production image of a re-homed v3
+ * {@link CoreApplyRunner} and {@code serve}. The runner reproduces the production image of a re-homed
  * {@link CoreFrameStory}; BRIDGE frames need a registered session; a clean story run equals the builder's
  * expected Result; duplicates and redelivery inside a round keep the snapshot hash (the 6.3 time rule); a feedless round
  * breaks it (why the story rule exists); a bridge restart reuses the pinned session; a lost frame latches
@@ -125,15 +125,15 @@ public class CoreApplyRunnerTest {
     // ------------------------------------------------------------------
 
     @Test
-    public void reproducesTheV3CoreFrameStoryImage() {
+    public void reproducesTheCoreFrameStoryImage() {
         for (long seed = 1; seed <= 4; seed++) {
             reproduces(seed);
         }
     }
 
-    /** The image of a re-homed v3 CoreFrameStory through the runner equals FrameReplica's of the same log. */
+    /** The image of a re-homed CoreFrameStory through the runner equals FrameReplica's of the same log. */
     public static void reproduces(final long seed) {
-        final List<SessionedLog.LogStep> log = rehome(CoreFrameStory.build(seed, 600, true));
+        final List<SessionedLog.LogStep> log = SessionedLog.from(CoreFrameStory.build(seed, 600));
         final CoreApplyRunner runner = CoreApplyRunner.empty();
         final FrameReplica replica = new FrameReplica();
         for (final SessionedLog.LogStep s : log) {
@@ -168,26 +168,6 @@ public class CoreApplyRunnerTest {
         assertTrue("seed " + seed + ": the story retains order events, so the mask is not vacuous",
                 runner.engine().orders().eventRing().count() > 0
                         && !FeedFiles.sha256Hex(runner.image()).equals(runner.result().snapshotSha256()));
-    }
-
-    /**
-     * {@link SessionedLog#from} for a v3 story: the same re-homing (one production session per class, the SessionedLog
-     * prefix and position rule), with the v7 feed templates SessionedLog predates homed as the demuxer's class mask says
-     * (66, 67, 68 BRIDGE; 76 ADMIN).
-     */
-    static List<SessionedLog.LogStep> rehome(final List<CoreFrameStory.Step> story) {
-        final List<CoreFrameStory.Step> mapped = new ArrayList<>();
-        for (final CoreFrameStory.Step s : story) {
-            final int t = s.templateId();
-            if (s.kind() == CoreFrameStory.Kind.FRAME && s.sessionId() == CoreFrameStory.TRUSTED && (t == 66 || t == 67 || t == 68
-                    || t == 76)) {
-                final SessionClass c = t == 76 ? SessionClass.ADMIN : SessionClass.BRIDGE;
-                mapped.add(new CoreFrameStory.Step(s.kind(), s.bytes(), s.timestamp(), SessionedLog.sessionOf(c), s.logPosition()));
-            } else {
-                mapped.add(s);
-            }
-        }
-        return SessionedLog.from(mapped);
     }
 
     @Test

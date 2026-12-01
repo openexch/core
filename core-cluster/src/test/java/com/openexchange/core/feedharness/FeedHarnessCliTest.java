@@ -360,9 +360,7 @@ public class FeedHarnessCliTest {
         core.add(new FeedFiles.LogEntry(FeedFiles.LogEntry.SESSION_OPEN, 801, 1, com.openexchange.cluster.auth.ClusterPrincipal
                 .anyUser(com.openexchange.core.auth.CoreSessionClasses.toKit(
                         com.openexchange.core.infrastructure.generated.SessionClass.ADMIN), 1).encode()));
-        for (long v = 1; v <= 3; v++) {
-            core.add(new FeedFiles.LogEntry(FeedFiles.LogEntry.FRAME, 801, 2, enc.coreConfig(v, v, v, g)));
-        }
+        core.add(new FeedFiles.LogEntry(FeedFiles.LogEntry.FRAME, 801, 2, enc.coreConfig(3, 3, 4, g)));
         final Path dir = tmp.newFolder("apply").toPath();
         Files.write(dir.resolve("core.flog"), FeedFiles.encodeFlog(core));
         final List<FeedFiles.Entry> feed = ScriptedRecords.renumber(TranslatorProofs.named("fx_all").input(), g);

@@ -313,25 +313,6 @@ public class LaneHaltTableTest {
         assertEquals(CoreRejectReason.UNAUTHORIZED_CLASS.code(), registerAck(r, 63, SessionClass.BRIDGE, 7).reason());
     }
 
-    /** Below behaviour 3 a logged RegisterSession replays with the result it was recorded with. */
-    @Test
-    public void duplicateIdentityIsNotExclusiveBelowBehaviourThree() {
-        final V3Rig r = V3Rig.v2();
-        r.openSession(51, SessionClass.BRIDGE);
-        r.openSession(52, SessionClass.BRIDGE);
-        assertEquals(AdminResult.ACCEPTED, registerAck(r, 51, SessionClass.BRIDGE, 3).result());
-        assertEquals("v1/v2: the second holder is ACCEPTED as before the lane-halt table", AdminResult.ACCEPTED,
-                registerAck(r, 52, SessionClass.BRIDGE, 3).result());
-        assertEquals(2, r.engine.sessions().registeredCount(SessionClass.BRIDGE));
-        // the same engine after the switch to behaviour 3: the rule applies from that apply on
-        com.openexchange.core.determinism.V3Genesis.widen(r.engine);
-        r.engine.applyCoreConfig(com.openexchange.core.determinism.V3Genesis.config(3, 3), r.now);
-        assertTrue(r.engine.behaviorV3());
-        r.openSession(53, SessionClass.BRIDGE);
-        assertEquals("v3: one live session per BRIDGE identity", CoreRejectReason.DUPLICATE_IDENTITY.code(),
-                registerAck(r, 53, SessionClass.BRIDGE, 3).reason());
-    }
-
     @Test
     public void registeredCountsFollowRevokeAndRestore() {
         final V3Rig r = V3Rig.open();
@@ -477,7 +458,7 @@ public class LaneHaltTableTest {
     }
 
     @Test
-    public void sectionTwelveIsMandatoryUnderVThreeAndRefusedBelow() {
+    public void sectionTwelveIsMandatoryWithAConfigAndRefusedWithout() {
         final byte[] img = image(book());
         final int[] s = section(img, BalanceSnapshotCodec.SECTION_FEED_HALTS);
         // section 12 is cut out; the limits record (13) and the event ring (14) that follow it stay
@@ -488,8 +469,8 @@ public class LaneHaltTableTest {
         final UnsafeBuffer c = new UnsafeBuffer(cut);
         c.putInt(8 + 7 * 8 + 1, c.getInt(8 + 7 * 8 + 1) - 1);
         assertRefused(cut, "no FEED_HALTS section (12)");
-        final byte[] v2 = image(V3Rig.v2());
-        // a section 12 spliced into a behaviour 2 image, in id order: before the limits record
+        final byte[] v2 = image(V3Rig.preGenesis());
+        // a section 12 spliced into an image taken before the genesis CoreConfig, in id order: before the limits record
         final int at = section(v2, BalanceSnapshotCodec.SECTION_LIMITS)[0] - 6;
         final int extra = 6 + FeedState.HALT_SECTION_HEAD_BYTES;
         final byte[] longer = new byte[v2.length + extra];
@@ -500,7 +481,7 @@ public class LaneHaltTableTest {
         b.putInt(at + 2, FeedState.HALT_SECTION_HEAD_BYTES);
         b.putByte(at + 6, (byte) 1);
         b.putInt(8 + 7 * 8 + 1, b.getInt(8 + 7 * 8 + 1) + 1);
-        assertRefused(longer, "below behaviour 3 carries a FEED_HALTS section (12)");
+        assertRefused(longer, "without a CoreConfig carries a FEED_HALTS section (12)");
     }
 
     private static void assertRefused(final byte[] img, final String text) {
@@ -508,18 +489,4 @@ public class LaneHaltTableTest {
         assertTrue("expected \"" + text + "\" in: " + e.getMessage(), e.getMessage().contains(text));
     }
 
-    @Test
-    public void switchToThreeWithAKeptBridgeHaltGivesItAHolder() {
-        // a v2 core whose GLOBAL was SUSPENDED/BRIDGE_HALT by ADMIN (the v2 overwrite rule) switches to v3: the kept bit
-        // has a holder (NONGAP_AWAITING_OPEN), so the restore invariant "bit iff holders" holds and only ADMIN OPEN clears it
-        final V3Rig r = V3Rig.v2();
-        r.engine.applyOrderEntryGate(1L, G, GateState.SUSPENDED, GateReason.BRIDGE_HALT, r.now);
-        com.openexchange.core.determinism.V3Genesis.widen(r.engine);
-        r.engine.applyCoreConfig(com.openexchange.core.determinism.V3Genesis.config(3, 3), r.now);
-        assertTrue(r.engine.behaviorV3());
-        assertTrue((r.globalReasons() & (1 << GateReason.BRIDGE_HALT.code())) != 0);
-        assertEquals(FeedState.HOLDER_NONGAP_AWAITING_OPEN, r.feed().holders());
-        r.engine.verifyRestoredInvariants();
-        assertNotEquals(GateState.OPEN, state(r));
-    }
 }

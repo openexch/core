@@ -152,7 +152,7 @@ public class BalanceFeedClusterTest {
     }
 
     @Test
-    public void feedCarriesConflatedLiveUpdatesAndNeverSnapshotReplies() {
+    public void feedCarriesConflatedLiveUpdatesAndNeverSnapshotReplies() throws Exception {
         System.setProperty("balance.feed.channel", "aeron:ipc");
         final File tmp = new File(System.getProperty("java.io.tmpdir"), "core-balance-feed-" + PORT_BASE);
         IoUtil.delete(tmp, true);
@@ -198,6 +198,9 @@ public class BalanceFeedClusterTest {
                     cfg.consensusModuleContext());
             feedRuntime.start(aeronDir, Throwable::printStackTrace);
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
+            // the behaviour-4 genesis: nothing moves money before it
+            CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 
             // The measurement side: a PLAIN subscription on the same media driver — no cluster session.
             feedAeron = Aeron.connect(new Aeron.Context().aeronDirectoryName(aeronDir));

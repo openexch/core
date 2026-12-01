@@ -131,8 +131,9 @@ public class MoneySchemaV11ValuesTest {
                                 final long takerUser, final long makerOrder, final long makerLeg, final long makerUser,
                                 final long px, final long qty, final boolean takerIsBuy) {
         final long e = ++egress;
-        assertTrue("the trade applied", r.engine.onMeTrade(e, e, tradeId, MKT, takerLeg, takerUser, makerLeg, makerUser, px,
-                qty, takerIsBuy, r.now, takerOrder, makerOrder, 0L, r.now));
+        // the feed admits the exactly-next journalSeq of the bound ME epoch
+        assertTrue("the trade applied", r.engine.onMeTrade(e, ++r.jseq, tradeId, MKT, takerLeg, takerUser, makerLeg, makerUser, px,
+                qty, takerIsBuy, r.now, takerOrder, makerOrder, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, r.now));
     }
 
     /** The ledger's quote term of one fill, computed independently: floor(price * qty / 10^8), both positive. */

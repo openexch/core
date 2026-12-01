@@ -62,6 +62,6 @@ public final class CoreShadowIdentity implements ShadowIdentitySource {
 
     @Override
     public int payloadLayoutHint() {
-        return layouts.writtenBy(engine.coreConfig().behaviorVersion()).version();
+        return layouts.writtenBy(BalanceSnapshotCodec.layoutBehavior(engine)).version();
     }
 }

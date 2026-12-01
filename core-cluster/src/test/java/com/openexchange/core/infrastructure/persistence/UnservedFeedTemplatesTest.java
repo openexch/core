@@ -2,11 +2,11 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.auth.CoreSessionClasses;
 import com.openexchange.cluster.auth.ClusterPrincipal;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.RecordingCoreSink;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.AdminResult;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
@@ -30,12 +30,15 @@ import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 /**
  * FeedHalt 66, MeCommandRelease 67 and MeEngineConfig 68 (BRIDGE, registration
- * required) and FeedLatchClear 76 (ADMIN) are defined in money-schema v7. Below behaviour v3 each passes the
- * frame gate, the session authority and its raw-range checks, and is then counted unhandled: no mutation, no egress.
- * Authority failures are the usual ORIGIN OrderReject (66 and 76 echo their correlationId, 67 and 68 carry none).
+ * required) and FeedLatchClear 76 (ADMIN), money-schema v7. Before the genesis CoreConfig each passes the frame gate and
+ * the session authority and is then refused unconfigured: no mutation (66, 67 and 68 silently, 76 with the ORIGIN
+ * GATE_CLOSED). Authority failures are the usual ORIGIN OrderReject (66 and 76 echo their correlationId, 67 and 68
+ * carry none). Past the genesis and the ME's FRESH bind they are served: raw ranges are decode rejects, judged by the
+ * frame's own block dimensions.
  */
 public class UnservedFeedTemplatesTest {
 
@@ -45,13 +48,20 @@ public class UnservedFeedTemplatesTest {
     private static final class Rig {
         final CoreEngine engine = new CoreEngine();
         final RecordingCoreSink sink = new RecordingCoreSink();
-        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[2048]);
         final MessageHeaderEncoder header = new MessageHeaderEncoder();
         int mark;
 
         Rig() {
             engine.setEventSink(sink);
+        }
+
+        /** The behaviour-4 genesis and the ME's FRESH bind at journalSeq 1 (epoch {@link V3Genesis#GENESIS_ID}). */
+        Rig booted() {
+            V3Genesis.boot(engine, TS);
+            markNow();
+            return this;
         }
 
         /** Open a session with {@code cls}'s principal and register it with the same class (accepted). */
@@ -88,8 +98,14 @@ public class UnservedFeedTemplatesTest {
         }
 
         int release(final int n, final int scope, final int result) {
+            return release(n, scope, result, 2);
+        }
+
+        /** {@code n} entries at {@code journalSeq} of the bound epoch, the last one with the raw scope and result. */
+        int release(final int n, final int scope, final int result, final long journalSeq) {
             final MeCommandReleaseEncoder e = new MeCommandReleaseEncoder().wrapAndApplyHeader(zeroed(), 0, header)
-                    .egressSeq(1).journalSeq(2).meEpoch(1).releaseSeq(3).ledgerSize(4).ledgerCapacity(5).tombstoneRanges(0);
+                    .egressSeq(journalSeq).journalSeq(journalSeq).meEpoch(V3Genesis.GENESIS_ID).releaseSeq(3).ledgerSize(4)
+                    .ledgerCapacity(5).tombstoneRanges(0);
             final MeCommandReleaseEncoder.ReleasesEncoder g = e.releasesCount(n);
             for (int i = 0; i < n; i++) {
                 g.next().commandIdHigh(10 + i).idLowFloor(4).scope(ReleaseScope.UP_TO).result(ReleaseResult.NOOP).removed(0);
@@ -105,7 +121,7 @@ public class UnservedFeedTemplatesTest {
 
         int engineConfig(final int decision) {
             final MeEngineConfigEncoder e = new MeEngineConfigEncoder().wrapAndApplyHeader(zeroed(), 0, header)
-                    .egressSeq(1).journalSeq(1).meEpoch(1).configVersion(1).behaviorVersion(1).ledgerCapacity(100_000)
+                    .egressSeq(2).journalSeq(2).meEpoch(V3Genesis.GENESIS_ID).configVersion(1).behaviorVersion(1).ledgerCapacity(100_000)
                     .maxWireVersion(12).decision(ConfigDecision.FRESH);
             buf.putByte(HEADER + MeEngineConfigEncoder.decisionEncodingOffset(), (byte) decision);
             return HEADER + e.encodedLength();
@@ -145,7 +161,7 @@ public class UnservedFeedTemplatesTest {
     }
 
     @Test
-    public void wellFormedFramesFromTheirClassAreCountedUnhandledWithNoMutationAndNoEgress() {
+    public void wellFormedFramesFromTheirClassBeforeTheGenesisAreRefusedWithNoMutation() {
         final Rig r = new Rig();
         final long bridge = r.registered(10, SessionClass.BRIDGE);
         final long admin = r.registered(11, SessionClass.ADMIN);
@@ -160,14 +176,22 @@ public class UnservedFeedTemplatesTest {
         for (final int decision : new int[] {0, 1, 2, 3}) {
             r.dispatch(bridge, r.engineConfig(decision));
         }
+        assertEquals("the feed frames are dropped without a reply", List.of(), r.events());
         for (final int reason : new int[] {1, 2, 3, 4, 5}) {
             r.dispatch(admin, r.latchClear(reason, reason));
         }
-        assertEquals(5 + 3 + 4 + 5, r.demuxer.unhandledTemplateCount());
+        assertEquals(5 + 3 + 4 + 5, r.demuxer.unconfiguredRefusedCount());
+        assertEquals(0, r.demuxer.unhandledTemplateCount());
         assertEquals(0, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.applyErrorCount());
-        assertEquals(0, r.demuxer.unauthorisedCount());
-        assertEquals("no egress", List.of(), r.events());
+        assertEquals("the five 76 refusals are counted with the refused commands", 5, r.demuxer.unauthorisedCount());
+        assertEquals("each 76 gets the ORIGIN GATE_CLOSED echoing its correlationId", 5, r.events().size());
+        for (int i = 0; i < 5; i++) {
+            final CoreEngineEvent.OrderReject rej = (CoreEngineEvent.OrderReject) r.events().get(i);
+            assertEquals(CoreRejectReason.GATE_CLOSED, rej.reason());
+            assertEquals(76, rej.refTemplateId());
+            assertEquals(i + 1, rej.correlationId());
+        }
         assertArrayEquals("no mutation", before, r.snapshot());
     }
 
@@ -255,40 +279,39 @@ public class UnservedFeedTemplatesTest {
     }
 
     /**
-     * Verifier addition: the adversarial fuzz corpus (CoreFrameStory) carries no 67 frame, so the wide-block
-     * variants FrameMutator would derive are pinned here. A 67 re-encoded with a wider root block and wider entries is
-     * judged by the frame's own dimensions: a valid one is counted unhandled, a poisoned entry in the wide layout is a
-     * decode reject, never a read at the generated offsets.
+     * Verifier addition: the wide-block variants of a 67 are pinned here. A 67 re-encoded with a wider root block and
+     * wider entries is judged by the frame's own dimensions: a valid one is served (the cursor takes its journalSeq), a
+     * poisoned entry in the wide layout is a decode reject, never a read at the generated offsets.
      */
     @Test
     public void wideBlockReleaseFramesAreJudgedByTheirOwnDimensions() {
-        final Rig r = new Rig();
+        final Rig r = new Rig().booted();
         final long bridge = r.registered(60, SessionClass.BRIDGE);
-        final byte[] before = r.snapshot();
-        r.markNow();
-        final int len = r.release(3, 1, 2);
+        final int len = r.release(3, 1, 2, 2);
         final byte[] canonical = new byte[len];
         r.buf.getBytes(0, canonical);
         final byte[] wide = widen(canonical, 16, 8); // root 44 -> 60, entries 22 -> 30
         final UnsafeBuffer w = new UnsafeBuffer(new byte[wide.length + 64]);
         w.putBytes(0, wide);
         r.demuxer.dispatch(bridge, w, 0, wide.length, TS);
-        assertEquals("a valid wide 67 is unhandled", 1, r.demuxer.unhandledTemplateCount());
+        assertEquals("a valid wide 67 is served", 2L, r.engine.feed().lastAppliedJournalSeq());
         assertEquals(0, r.demuxer.decodeRejectCount());
-        // poison the LAST entry's result byte at the wide layout's offset (root 60, entry 30)
+        // the next entry (journalSeq 3), its LAST entry's result byte poisoned at the wide layout's offset (root 60, entry 30)
+        final long seq = HEADER + MeCommandReleaseEncoder.journalSeqEncodingOffset();
+        w.putLong((int) seq, 3L, java.nio.ByteOrder.LITTLE_ENDIAN);
         final int lastEntry = HEADER + 60 + 4 + 2 * 30;
         w.putByte(lastEntry + MeCommandReleaseEncoder.ReleasesEncoder.resultEncodingOffset(), (byte) 3);
         r.demuxer.dispatch(bridge, w, 0, wide.length, TS);
         assertEquals("poison in the wide layout is seen", 1, r.demuxer.decodeRejectCount());
-        assertEquals(1, r.demuxer.unhandledTemplateCount());
+        assertEquals("nothing of the poisoned entry applied", 2L, r.engine.feed().lastAppliedJournalSeq());
         // the same bytes with the count claiming one more entry than the frame holds: frame-bounds reject
         w.putByte(lastEntry + MeCommandReleaseEncoder.ReleasesEncoder.resultEncodingOffset(), (byte) 0);
         w.putShort(HEADER + 60 + 2, (short) 4, java.nio.ByteOrder.LITTLE_ENDIAN);
         r.demuxer.dispatch(bridge, w, 0, wide.length, TS);
         assertEquals(2, r.demuxer.decodeRejectCount());
+        assertEquals(2L, r.engine.feed().lastAppliedJournalSeq());
+        assertEquals(0, r.demuxer.unhandledTemplateCount());
         assertEquals(0, r.demuxer.applyErrorCount());
-        assertEquals(List.of(), r.events());
-        assertArrayEquals(before, r.snapshot());
     }
 
     /** The frame with the root block wider by {@code wRoot} and every group entry wider by {@code w} zero bytes. */
@@ -316,11 +339,9 @@ public class UnservedFeedTemplatesTest {
 
     @Test
     public void outOfRangeEnumBytesAreDecodeRejects() {
-        final Rig r = new Rig();
+        final Rig r = new Rig().booted();
         final long bridge = r.registered(50, SessionClass.BRIDGE);
         final long admin = r.registered(51, SessionClass.ADMIN);
-        final byte[] before = r.snapshot();
-        r.markNow();
         r.dispatch(bridge, r.feedHalt(1, 0));      // NONE is not a halt
         r.dispatch(bridge, r.feedHalt(1, 6));
         r.dispatch(admin, r.latchClear(1, 0));     // nothing to clear
@@ -332,7 +353,12 @@ public class UnservedFeedTemplatesTest {
         assertEquals(8, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.unhandledTemplateCount());
         assertEquals(0, r.demuxer.applyErrorCount());
-        assertEquals(List.of(), r.events());
-        assertArrayEquals(before, r.snapshot());
+        assertEquals("nothing applied: the cursor stays at the bind", 1L, r.engine.feed().lastAppliedJournalSeq());
+        for (final CoreEngineEvent ev : r.events()) {
+            // a poisoned feed entry may latch (5.4); nothing else is emitted
+            assertTrue("only refusal and latch events: " + ev.render(), ev instanceof CoreEngineEvent.AdmissionState
+                    || ev instanceof CoreEngineEvent.FeedLatch || (ev instanceof CoreEngineEvent.OrderFault of
+                    && of.kind() == com.openexchange.core.domain.OrderFaultKind.FEED_HALT));
+        }
     }
 }

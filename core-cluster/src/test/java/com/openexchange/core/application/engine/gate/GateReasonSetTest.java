@@ -232,34 +232,4 @@ public class GateReasonSetTest {
         assertEquals(GateState.OPEN, r.engine.gate().state(G));
     }
 
-    @Test
-    public void switchConvertsGatesAndV2StaysOverwrite() {
-        final V3Rig r = V3Rig.v2();
-        // v2: one state, one reason, overwritten; the set is derived
-        r.adminGate(2, GateState.SUSPENDED, GateReason.RETENTION_BUDGET);
-        r.adminGate(3, GateState.SUSPENDED, GateReason.ME_CAPACITY);
-        r.adminGate(4, GateState.SUSPENDED, GateReason.ADMIN);
-        r.adminGate(4, GateState.SUSPENDED, GateReason.RECOVERY);
-        assertEquals("v2 overwrites", GateReason.RECOVERY, r.engine.gate().reason(4));
-        assertEquals("v2 derived set", bit(GateReason.RECOVERY), r.engine.gate().reasons(4));
-        assertEquals(bit(GateReason.ME_CAPACITY), r.engine.gate().reasons(3));
-        // the switch to 3 converts in the same apply, with no egress
-        r.mark();
-        r.engine.applyCoreConfig(V3Genesis.config(3, 3), r.now);
-        assertEquals(3L, r.engine.coreConfig().behaviorVersion());
-        assertEquals("the conversion emits no AdmissionState", 0, r.count(CoreEngineEvent.AdmissionState.class));
-        assertEquals("OPEN market: no bit", 0, r.engine.gate().reasons(1));
-        assertEquals("ADMIN-owned reason kept", bit(GateReason.RETENTION_BUDGET), r.engine.gate().reasons(2));
-        assertEquals("engine-owned reason left by ADMIN becomes ADMIN (NOTE-A)", bit(GateReason.ADMIN), r.engine.gate().reasons(3));
-        assertEquals(GateReason.ADMIN, r.engine.gate().reason(3));
-        assertEquals(bit(GateReason.RECOVERY), r.engine.gate().reasons(4));
-        assertEquals("GLOBAL keeps its reason and gains GENESIS (NOTE-B)", bit(GateReason.GENESIS), r.globalReasons());
-
-        // GLOBAL suspended by ADMIN under v2 converts to ADMIN | GENESIS
-        final V3Rig a = V3Rig.v2();
-        a.adminGate(G, GateState.SUSPENDED, GateReason.ADMIN);
-        a.engine.applyCoreConfig(V3Genesis.config(3, 3), a.now);
-        assertEquals(bit(GateReason.ADMIN) | bit(GateReason.GENESIS), a.globalReasons());
-        assertEquals(GateReason.ADMIN, a.engine.gate().reason(G));
-    }
 }

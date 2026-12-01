@@ -32,18 +32,20 @@ public final class CoreConfigCeilingTableTest {
         engine = new CoreEngine();
         engine.setEventSink(new RecordingCoreSink());
         sm = engine.coreConfig();
+        sm.setSupportedBehaviorVersions(4, 5);
         engine.setConfigFailFast(() -> stops.add(sm.crossCheck()));
     }
 
     private CoreConfigCommand config(final long version, final long behavior, final long ceiling) {
-        final CoreConfigCommand c = CoreScenarioRunner.coreConfigFor(version, behavior, 1L, 1L, 1_000_000_000_000_000L, 0L,
+        // the test's behaviour 1 is the genesis behaviour 4, its 2 the next one (5, on a jar that runs it)
+        final CoreConfigCommand c = CoreScenarioRunner.coreConfigFor(version, behavior + 3, 1L, 1L, 1_000_000_000_000_000L, 0L,
                 corr++);
         c.maxWireVersion = ceiling;
         return c;
     }
 
     private Decision decideAndApply(final CoreConfigCommand c) {
-        final Decision d = sm.decide(c, false, true);
+        final Decision d = sm.decide(c);
         engine.applyCoreConfig(c, 1L);
         return d;
     }
@@ -126,11 +128,11 @@ public final class CoreConfigCeilingTableTest {
         sm.setSupportedMaxWireVersion(11);
         assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 10)));
         assertEquals(Decision.SWITCH, decideAndApply(config(2, 2, 11)));
-        assertEquals(2L, sm.behaviorVersion());
+        assertEquals(5L, sm.behaviorVersion());
         assertEquals(11L, sm.recordedMaxWireVersion());
         // and a lowered ceiling refuses a switch as well
         assertEquals(Decision.INVALID, decideAndApply(config(3, 3, 10)));
-        assertEquals(2L, sm.behaviorVersion());
+        assertEquals(5L, sm.behaviorVersion());
     }
 
     // ------------------------------------------------------------------ the node-local check

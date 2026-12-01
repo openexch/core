@@ -57,6 +57,10 @@ final class CoreRestoreRig {
     static final int PORT_BASE = 20500;
     static final long ONE = FixedPoint.fromDouble(1.0);
     static final long OP_TIMEOUT_MS = 30_000;
+    /** The ME ledger capacity the rig's FRESH bind records: the widest the core admits (2^31 - 1). */
+    static final int ME_CAPACITY = Integer.MAX_VALUE;
+    /** The ME wire version the rig's FRESH bind records: the lowest a core admits on a 68 (12). */
+    static final int ME_WIRE = 12;
     private static final long[] BASE_PX = {0, 50_000 * ONE, 3_000 * ONE, 150 * ONE, 2 * ONE, ONE};
 
     private CoreRestoreRig() {
@@ -247,6 +251,89 @@ final class CoreRestoreRig {
                 cls + " RegisterSession must be acked (AdminAck ref=80)");
     }
 
+    /**
+     * Binds the ME epoch {@code genesis} through the registered BRIDGE session {@code bridge}: the FRESH 68 at
+     * journalSeq 1, then a QueryFeedPosition on the same session, answered after the 68 applied. Returns once the
+     * report names the bound epoch, so an ADMIN OPEN offered after this call is in the log after the bind.
+     */
+    static void bindMe(final Session bridge, final long genesis, final List<Session> all) {
+        final Encoders enc = new Encoders();
+        offer(bridge, enc.buf, enc.meFresh(genesis), all);
+        final long corr = 0xB1D0L + BIND_QUERIES.incrementAndGet();
+        offer(bridge, enc.buf, enc.feedQuery(corr), all);
+        await(all, () -> bridge.in.count(f -> f.startsWith("FEEDPOS corr=" + corr + " ")) > 0,
+                System.currentTimeMillis() + OP_TIMEOUT_MS, "the bind's feed report must arrive");
+        final String report = bridge.in.frames.stream().filter(f -> f.startsWith("FEEDPOS corr=" + corr + " ")).findFirst()
+                .orElseThrow();
+        if (!report.contains(" epoch=" + genesis + " ") || !report.contains(" halted=FALSE")) {
+            throw new AssertionError("the FRESH 68 must bind epoch " + genesis + ": " + report);
+        }
+    }
+
+    private static final AtomicInteger BIND_QUERIES = new AtomicInteger();
+
+    /**
+     * The behaviour-4 genesis for a test that drives its own raw clients: a short-lived ADMIN session through the
+     * driver {@code aeronDir} and {@code ingressEndpoints} offers the CoreConfig ADOPT of {@code genesis}, waits for
+     * ADOPTED and closes (nothing moves money before the genesis).
+     */
+    static void adoptOnce(final String aeronDir, final String ingressEndpoints, final long genesis) throws InterruptedException {
+        final Listener in = new Listener();
+        final AeronCluster client = rawConnect(aeronDir, ingressEndpoints, SessionClass.ADMIN, in);
+        try {
+            final Session admin = new Session(client, in);
+            final List<Session> all = List.of(admin);
+            final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
+            offer(admin, buf, Encoders.coreConfig(buf, 0x70L, 1, genesis), all);
+            await(all, () -> in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
+                    System.currentTimeMillis() + OP_TIMEOUT_MS, "the genesis CoreConfig must be ADOPTED");
+        } finally {
+            CloseHelper.quietClose(client);
+        }
+    }
+
+    /**
+     * {@link #adoptOnce}, then the ME epoch bound through a short-lived registered BRIDGE session ({@link #bindMe}),
+     * closed afterwards (a BRIDGE identity is exclusive, so the test's own BRIDGE registers after it). GLOBAL opens
+     * only on a bound epoch; the test's own ADMIN OPEN comes after this returns.
+     */
+    static void adoptAndBindOnce(final String aeronDir, final String ingressEndpoints, final long genesis)
+            throws InterruptedException {
+        adoptOnce(aeronDir, ingressEndpoints, genesis);
+        final Listener in = new Listener();
+        final AeronCluster client = rawConnect(aeronDir, ingressEndpoints, SessionClass.BRIDGE, in);
+        try {
+            final Session bridge = new Session(client, in);
+            final List<Session> all = List.of(bridge);
+            register(bridge, SessionClass.BRIDGE, true, false, all);
+            bindMe(bridge, genesis, all);
+        } finally {
+            CloseHelper.quietClose(client);
+        }
+    }
+
+    private static AeronCluster rawConnect(final String aeronDir, final String ingressEndpoints, final SessionClass cls,
+                                           final Listener in) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 60_000;
+        RuntimeException last = null;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                return AeronCluster.connect(new AeronCluster.Context()
+                        .credentialsSupplier(TestAuth.credentials(cls))
+                        .egressListener(in)
+                        .egressChannel("aeron:udp?endpoint=localhost:0")
+                        .ingressChannel("aeron:udp?term-length=16m|mtu=8192")
+                        .aeronDirectoryName(aeronDir)
+                        .ingressEndpoints(ingressEndpoints)
+                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
+            } catch (final RuntimeException e) {
+                last = e;
+                Thread.sleep(250);
+            }
+        }
+        throw new IllegalStateException("could not connect a " + cls + " session", last);
+    }
+
     // ---------------------------------------------------------------- encoders
 
     static final class Encoders {
@@ -308,25 +395,31 @@ final class CoreRestoreRig {
             return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
         }
 
-        /** MeCommandOutcome APPLIED for (orderId, attempt 0, CREATE) carrying the ME leg id. */
-        int createApplied(final long orderId, final long user, final int market, final long legId) {
-            outcome.wrapAndApplyHeader(buf, 0, header).egressSeq(1).commandIdHigh(orderId).commandIdLow(0L).userId(user)
+        /**
+         * MeCommandOutcome APPLIED for (orderId, attempt 0, CREATE) carrying the ME leg id, as the ME journal entry
+         * {@code journalSeq} of the epoch {@code genesis} (the exactly-next entry after the bind, which is 1).
+         */
+        int createApplied(final long orderId, final long user, final int market, final long legId, final long genesis,
+                          final long journalSeq) {
+            outcome.wrapAndApplyHeader(buf, 0, header).egressSeq(journalSeq).commandIdHigh(orderId).commandIdLow(0L).userId(user)
                     .omsOrderId(orderId).oldOrderId(0).price(0).quantity(0).budget(0).marketId(market).commandKind((short) 0)
-                    .orderType((short) 0).orderSide((short) 0).appliedPosition(0).meTimestamp(0L).orderId(legId).status(0).reason(0)
-                    .oldCancelled((short) 0).result(0).meEpoch(0L);
+                    .orderType((short) 0).orderSide((short) 0).appliedPosition(journalSeq).meTimestamp(1L).orderId(legId).status(0)
+                    .reason(0).oldCancelled((short) 0).result(0).meEpoch(genesis).journalSeq(journalSeq).timeInForce((short) 0)
+                    .expectedOldRemaining(0).ledgerSize(1).ledgerCapacity(ME_CAPACITY).behaviorVersion(2);
             return MessageHeaderEncoder.ENCODED_LENGTH + outcome.encodedLength();
         }
 
         /**
-         * An ADMIN CoreConfig (every market and asset, the rig's ticks and bands) at {@code version} for config and
-         * behaviour, into {@code into} (a CoreConfig does not fit {@link #buf}). Version 1 is the ADOPT of
-         * {@code genesis}; a later version is a switch of the adopted genesis.
+         * An ADMIN CoreConfig (every market and asset, the rig's ticks and bands) at config {@code version} and
+         * behaviour 4 (the only behaviour the jar runs), into {@code into} (a CoreConfig does not fit {@link #buf}).
+         * Version 1 is the ADOPT of {@code genesis}; a later version is an ACCEPT of the adopted genesis at the same
+         * behaviour.
          */
         static int coreConfig(final UnsafeBuffer into, final long corr, final long version, final long genesis) {
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder e =
                     new com.openexchange.core.infrastructure.generated.CoreConfigEncoder()
                             .wrapAndApplyHeader(into, 0, new MessageHeaderEncoder()).correlationId(corr)
-                            .configVersion(version).behaviorVersion(version).genesisId(genesis).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
+                            .configVersion(version).behaviorVersion(4).genesisId(genesis).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder.MarketsEncoder m =
                     e.marketsCount(Market.ALL.length);
             for (final Market d : Market.ALL) {
@@ -339,6 +432,28 @@ final class CoreRestoreRig {
             for (final Asset d : Asset.values()) {
                 a.next().assetId(d.id()).code(d.name()).scale((short)8);
             }
+            return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
+        }
+
+        /**
+         * The ME's FRESH MeEngineConfig (68) at journalSeq 1 binding {@code genesis} (the genesisId the CoreConfig
+         * adopted) with the widest ledger capacity, so no rig's open orders trip the capacity rule. Behaviour 4 binds
+         * the epoch with it, and GLOBAL opens only on a bound epoch.
+         */
+        int meFresh(final long genesis) {
+            final com.openexchange.core.infrastructure.generated.MeEngineConfigEncoder e =
+                    new com.openexchange.core.infrastructure.generated.MeEngineConfigEncoder();
+            e.wrapAndApplyHeader(buf, 0, header)
+                    .egressSeq(1).journalSeq(1).meEpoch(genesis).configVersion(1).behaviorVersion(2)
+                    .ledgerCapacity(ME_CAPACITY).maxWireVersion(ME_WIRE)
+                    .decision(com.openexchange.core.infrastructure.generated.ConfigDecision.FRESH);
+            return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
+        }
+
+        int feedQuery(final long corr) {
+            final com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder e =
+                    new com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder().wrapAndApplyHeader(buf, 0, header)
+                            .correlationId(corr);
             return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
         }
 
@@ -435,7 +550,7 @@ final class CoreRestoreRig {
                         registered.incrementAndGet();
                     }
                     frames.add("ADMINACK ref=" + adminAck.refTemplateId() + " result=" + adminAck.result() + " reason="
-                            + com.openexchange.core.infrastructure.generated.CoreRejectReason.get(adminAck.reason()));
+                            + adminAckReason(adminAck.reason()));
                     break;
                 case DepositAckDecoder.TEMPLATE_ID:
                     depositAck.wrapAndApplyHeader(buffer, offset, header);
@@ -455,6 +570,14 @@ final class CoreRestoreRig {
                     }
                     availableByUserAsset.put(depositAck.userId() * 64 + depositAck.assetId(), depositAck.newAvailable());
                     break;
+                case com.openexchange.core.infrastructure.generated.FeedPositionReportDecoder.TEMPLATE_ID: {
+                    final com.openexchange.core.infrastructure.generated.FeedPositionReportDecoder r =
+                            new com.openexchange.core.infrastructure.generated.FeedPositionReportDecoder()
+                                    .wrapAndApplyHeader(buffer, offset, header);
+                    frames.add("FEEDPOS corr=" + r.correlationId() + " epoch=" + r.meEpoch() + " jseq="
+                            + r.lastAppliedJournalSeq() + " halted=" + r.feedHalted() + " reason=" + r.haltReason());
+                    break;
+                }
                 case OrderSnapshotEndDecoder.TEMPLATE_ID:
                     snapshotEnd.wrapAndApplyHeader(buffer, offset, header);
                     snapshotEnds.add(new long[] {snapshotEnd.correlationId(), snapshotEnd.entryCount(), snapshotEnd.nextOrderId(),
@@ -463,6 +586,19 @@ final class CoreRestoreRig {
                 default:
                     break;
             }
+        }
+
+        /**
+         * AdminAck.reason is a uint8: the money-schema enum, plus the AdminAck-only codes (DUPLICATE_IDENTITY 44,
+         * HALT_HOLDER_PENDING 45) the enum does not name.
+         */
+        private static String adminAckReason(final short code) {
+            for (final com.openexchange.core.domain.CoreRejectReason r : com.openexchange.core.domain.CoreRejectReason.values()) {
+                if (r.adminAckOnly() && r.code() == code) {
+                    return r.name();
+                }
+            }
+            return String.valueOf(com.openexchange.core.infrastructure.generated.CoreRejectReason.get(code));
         }
 
         long[] snapshotEnd(final long corr) {

@@ -444,39 +444,6 @@ public class OrderJournalRecordTest {
         expectText("fills of one batch share one ME cause", () -> assertTradeCause(once, 2, 1, EPOCH, first + 1, 1_001, r.now));
     }
 
-    /**
-     * The same batch below behaviour 3 (behaviour 2 recorded: the batch loop applies each element through the order
-     * engine, with no admission): every pair of FILL records names its own group element.
-     */
-    @Test
-    public void aBatchBelowBehaviour3GivesOneCausePerElement() {
-        final OrderJournalCapture c = new OrderJournalCapture();
-        final V3Rig r = V3Rig.v2();
-        r.engine.applyOrderEntryGate(1L, com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL,
-                com.openexchange.core.domain.GateState.OPEN, com.openexchange.core.domain.GateReason.ADMIN, r.now);
-        r.engine.setOrderJournalSink(c.journal);
-        r.twoParty();
-        final int mark = c.records().size();
-        final List<V3Rig.BatchEntry> entries = new ArrayList<>();
-        final long first = 500;
-        for (int i = 0; i < 8; i++) {
-            entries.add(new V3Rig.BatchEntry(first + i, EPOCH, 2_000 + i, 1 + i, 0, ONE / 32));
-        }
-        r.dispatchTrusted(r.tradeBatch(entries));
-        final List<byte[]> f = fills(since(c, mark));
-        assertEquals("16 FILL records below behaviour 3", 16, f.size());
-        for (int i = 0; i < 8; i++) {
-            final List<byte[]> pair = f.subList(2 * i, 2 * i + 2);
-            for (final byte[] p : pair) {
-                if (OrderJournalCapture.decode(p).meJournalSeq() != first + i) {
-                    throw new AssertionError("fills of one batch share one ME cause: element " + i + " names meJournalSeq "
-                            + OrderJournalCapture.decode(p).meJournalSeq() + ", expected " + (first + i));
-                }
-            }
-            assertTradeCause(pair, 2, 1, EPOCH, first + i, 2_000 + i, r.now);
-        }
-    }
-
     // ------------------------------------------------------------------------------------------ holds
 
     /**
@@ -662,7 +629,6 @@ public class OrderJournalRecordTest {
         final OrderRig r = new OrderRig();
         final OrderJournalCapture c = new OrderJournalCapture();
         r.engine.setOrderJournalSink(c.journal);
-        V3Genesis.widen(r.engine);
         r.engine.applyCoreConfig(V3Genesis.config(1, 1), r.now);
         assertEquals("the ADOPT recorded the genesis", V3Genesis.GENESIS_ID, r.engine.recordedGenesisId());
         assertTrue("no order event at the ADOPT", c.records().isEmpty());

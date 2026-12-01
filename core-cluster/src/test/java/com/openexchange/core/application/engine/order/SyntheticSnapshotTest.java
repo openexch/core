@@ -143,12 +143,12 @@ public class SyntheticSnapshotTest {
     /** The same tail applied to an engine: slice-2 ACK, a fill that exhausts 9's slice, then five ticks that fire all six. */
     private static void tail(final OrderEngine oe, final long now) {
         oe.applyOutcome(9_001, 7, (1L << 2), 3, 7, 0L, 0L, 0L, 0L, MKT, 0, 0, 702, 0, now, 0L, now);
-        oe.applyTrade(9_002, 3, MKT, 1001, 1, 901, 3, 102 * ONE, 3 * ONE / 10, true, now, 10, 9, 0L, now);
-        oe.applyMarketTick(MKT, 3, 97 * ONE, 97 * ONE + HALF, 0L, 0L, 0L, now);            // 5 fires; 6 arm -> 97.5
-        oe.applyMarketTick(MKT, 4, 95 * ONE + HALF, 96 * ONE, 0L, 0L, 0L, now);            // 3 fires; 6 arm -> 96
-        oe.applyMarketTick(MKT, 5, 99 * ONE, 99 * ONE + HALF, 0L, 0L, 0L, now);            // 6 fires (99.5 - 96 >= 3)
-        oe.applyMarketTick(MKT, 6, 104 * ONE + HALF, 105 * ONE, 0L, 0L, 0L, now);          // 2 and 4 fire
-        oe.applyMarketTick(MKT, 7, 94 * ONE, 94 * ONE + HALF, 0L, 0L, 0L, now);            // 1 fires
+        oe.applyTradeV3(0L, 9_002, 3, MKT, 1001, 1, 901, 3, 102 * ONE, 3 * ONE / 10, true, now, 10, 9, 0L, now);
+        oe.applyMarketTick(MKT, 3, 97 * ONE, 97 * ONE + HALF, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);            // 5 fires; 6 arm -> 97.5
+        oe.applyMarketTick(MKT, 4, 95 * ONE + HALF, 96 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);            // 3 fires; 6 arm -> 96
+        oe.applyMarketTick(MKT, 5, 99 * ONE, 99 * ONE + HALF, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);            // 6 fires (99.5 - 96 >= 3)
+        oe.applyMarketTick(MKT, 6, 104 * ONE + HALF, 105 * ONE, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);          // 2 and 4 fire
+        oe.applyMarketTick(MKT, 7, 94 * ONE, 94 * ONE + HALF, 0L, 0L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, now);            // 1 fires
     }
 
     private static List<Field> recordFields() {
@@ -254,12 +254,13 @@ public class SyntheticSnapshotTest {
 
     private static final List<String> SPLICE = List.of(
             "CLOCK 1700000000000",
+            "V3GENESIS",                                                                       // behaviour 4, feed bound (jseq 1, epoch 0x5EED)
             "GATE market=0 open=1",
             "DEPOSIT u=1 asset=0 amt=100000.0",
             "DEPOSIT u=2 asset=1 amt=100.0",
             "DEPOSIT u=3 asset=0 amt=100000.0",
             "DEPOSIT u=3 asset=1 amt=100.0",
-            "MARKETTICK market=1 bid=100.0 ask=101.0 ver=1",
+            "MARKETTICK market=1 bid=100.0 ask=101.0 ver=1 epoch=24301",
             "CREATE u=2 market=1 side=1 type=3 qty=1.0 stop=95.0 rid=1",                       // 1 SELL STOP_LOSS
             "CREATE u=1 market=1 side=0 type=3 qty=1.0 stop=105.0 rid=2",                      // 2 BUY STOP_LOSS, estimate 110.25
             "CREATE u=1 market=1 side=0 type=4 px=104.5 qty=1.0 stop=104.0 rid=3",             // 3 BUY STOP_LIMIT
@@ -273,34 +274,34 @@ public class SyntheticSnapshotTest {
             "CREATE u=2 market=1 side=1 type=3 qty=1.0 stop=101.0 rid=11",                     // STOP_WOULD_TRIGGER_IMMEDIATELY
             "CREATE u=2 market=1 side=1 type=6 px=99.0 qty=1.0 display=1.0 rid=12",            // INVALID: display == qty
             "CREATE u=1 market=1 side=0 type=3 qty=1.0 stop=105.0 tif=1 rid=13",               // UNSUPPORTED_TIF
-            "MEOUTCOME order=6 kind=0 attempt=0 result=0 leg=601",
-            "MEOUTCOME order=7 kind=0 attempt=0 result=0 leg=701",
-            "MEOUTCOME order=8 kind=0 attempt=0 result=0 leg=801",
-            "METRADE id=1 market=1 taker=7 maker=6 px=99.0 qty=1.0 takerBuy=0",                // slice 1 exhausted: slice 2 out
-            "MARKETTICK market=1 bid=100.5 ask=100.8 ver=2",                                   // arms advance, nothing fires
-            "MEOUTCOME order=6 kind=0 attempt=1 result=0 leg=602",
-            "METERMINAL order=6 leg=601 status=2",                                             // previous slice FILLED: no-op
-            "METRADE id=2 market=1 taker=7 maker=6 px=99.0 qty=0.5 takerBuy=0",                // 7 FILLED; slice 2 has 0.5
+            "MEOUTCOME order=6 kind=0 attempt=0 result=0 leg=601 seq=2 jseq=2 epoch=24301",
+            "MEOUTCOME order=7 kind=0 attempt=0 result=0 leg=701 seq=3 jseq=3 epoch=24301",
+            "MEOUTCOME order=8 kind=0 attempt=0 result=0 leg=801 seq=4 jseq=4 epoch=24301",
+            "METRADE id=1 market=1 taker=7 maker=6 px=99.0 qty=1.0 takerBuy=0 seq=5 jseq=5 epoch=24301",                // slice 1 exhausted: slice 2 out
+            "MARKETTICK market=1 bid=100.5 ask=100.8 ver=2 epoch=24301",                                   // arms advance, nothing fires
+            "MEOUTCOME order=6 kind=0 attempt=1 result=0 leg=602 seq=6 jseq=6 epoch=24301",
+            "METERMINAL order=6 leg=601 status=2 seq=7 jseq=7 epoch=24301",                                             // previous slice FILLED: no-op
+            "METRADE id=2 market=1 taker=7 maker=6 px=99.0 qty=0.5 takerBuy=0 seq=8 jseq=8 epoch=24301",                // 7 FILLED; slice 2 has 0.5
             "CANCEL u=1 order=10 rid=14",                                                      // armed: CANCELLED, no ME command
-            "MARKETTICK market=1 bid=97.0 ask=97.5 ver=3",                                     // 4 fires; 5 arm -> 97.5
-            "MARKETTICK market=1 bid=97.0 ask=97.5 ver=3",                                     // stale duplicate
-            "MARKETTICK market=1 bid=98.0 ask=97.0 ver=4",                                     // crossed: invalid
-            "MARKETTICK market=1 bid=100.5 ask=101.0 ver=4",                                   // 5 fires (101 - 97.5 >= 3)
+            "MARKETTICK market=1 bid=97.0 ask=97.5 ver=3 epoch=24301",                                     // 4 fires; 5 arm -> 97.5
+            "MARKETTICK market=1 bid=97.0 ask=97.5 ver=3 epoch=24301",                                     // stale duplicate
+            "MARKETTICK market=1 bid=98.0 ask=97.0 ver=4 epoch=24301",                                     // crossed: invalid
+            "MARKETTICK market=1 bid=100.5 ask=101.0 ver=4 epoch=24301",                                   // 5 fires (101 - 97.5 >= 3)
             "TICK 6000",                                                                       // 9 EXPIRED while armed
-            "MARKETTICK market=1 bid=104.8 ask=105.0 ver=5",                                   // 2 and 3 fire
-            "MARKETTICK market=1 bid=89.0 ask=89.5 ver=6",                                     // 1 fires; expired 9 never
-            "MEOUTCOME order=4 kind=0 attempt=1 result=0 leg=401",
-            "METRADE id=3 market=1 taker=4 maker=6 px=99.0 qty=0.5 takerBuy=0",                // slice 2 exhausted: slice 3 out
-            "METERMINAL order=4 leg=401 status=3",                                             // ME cancels the market remainder
-            "MEOUTCOME order=2 kind=0 attempt=1 result=0 leg=201",
-            "METRADE id=4 market=1 taker=2 maker=8 px=105.0 qty=1.0 takerBuy=1",               // child 2 FILLED within its budget
-            "MEOUTCOME order=3 kind=0 attempt=1 result=1 reason=1",                            // STOP_LIMIT child refused: REJECTED
-            "METERMINAL order=1 leg=101 status=4",                                             // terminal before the outcome (3.6)
-            "MEOUTCOME order=1 kind=0 attempt=1 result=1",                                     // late outcome: no-op
-            "MEOUTCOME order=5 kind=0 attempt=1 result=0 leg=501",
+            "MARKETTICK market=1 bid=104.8 ask=105.0 ver=5 epoch=24301",                                   // 2 and 3 fire
+            "MARKETTICK market=1 bid=89.0 ask=89.5 ver=6 epoch=24301",                                     // 1 fires; expired 9 never
+            "MEOUTCOME order=4 kind=0 attempt=1 result=0 leg=401 seq=9 jseq=9 epoch=24301",
+            "METRADE id=3 market=1 taker=4 maker=6 px=99.0 qty=0.5 takerBuy=0 seq=10 jseq=10 epoch=24301",                // slice 2 exhausted: slice 3 out
+            "METERMINAL order=4 leg=401 status=3 seq=11 jseq=11 epoch=24301",                                             // ME cancels the market remainder
+            "MEOUTCOME order=2 kind=0 attempt=1 result=0 leg=201 seq=12 jseq=12 epoch=24301",
+            "METRADE id=4 market=1 taker=2 maker=8 px=105.0 qty=1.0 takerBuy=1 seq=13 jseq=13 epoch=24301",               // child 2 FILLED within its budget
+            "MEOUTCOME order=3 kind=0 attempt=1 result=1 reason=1 seq=14 jseq=14 epoch=24301",                            // STOP_LIMIT child refused: REJECTED
+            "METERMINAL order=1 leg=101 status=4 seq=15 jseq=15 epoch=24301",                                             // terminal before the outcome (3.6)
+            "MEOUTCOME order=1 kind=0 attempt=1 result=1 seq=16 jseq=16 epoch=24301",                                     // late outcome: no-op
+            "MEOUTCOME order=5 kind=0 attempt=1 result=0 leg=501 seq=17 jseq=17 epoch=24301",
             "CANCEL u=3 order=6 rid=15",                                                       // slice 3 create pending: flag only
-            "MEOUTCOME order=6 kind=0 attempt=2 result=0 leg=603",                             // ACK mints the cancel
-            "MEOUTCOME order=6 kind=1 attempt=3 result=0",                                     // CANCELLED with filled 1.5
+            "MEOUTCOME order=6 kind=0 attempt=2 result=0 leg=603 seq=18 jseq=18 epoch=24301",                             // ACK mints the cancel
+            "MEOUTCOME order=6 kind=1 attempt=3 result=0 seq=19 jseq=19 epoch=24301",                                     // CANCELLED with filled 1.5
             "PENDINGDISPATCH");
 
     private static int count(final String text, final String regex) {

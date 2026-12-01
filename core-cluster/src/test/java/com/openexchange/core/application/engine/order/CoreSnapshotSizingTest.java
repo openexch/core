@@ -111,7 +111,6 @@ public class CoreSnapshotSizingTest {
         assertEquals("v3 = the v1/v2 layout + section 10 (92 + 12 + 8 bytes) + section 11 (16-byte head) + section 12 (24-byte head)",
                 v2Shape + SECTION_HEADER_BYTES + 92 + 12 + 8 + SECTION_HEADER_BYTES + 16 + SECTION_HEADER_BYTES + 24, length);
         final CoreEngine restored = new CoreEngine();
-        restored.coreConfig().setSupportedBehaviorVersions(1, 2, 3, 4);
         restored.setEventSink(new QuietSink());
         final BalanceSnapshotCodec.Decoded decoded = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(out.byteArray(), 0, length),
                 0, length, restored);
@@ -161,7 +160,11 @@ public class CoreSnapshotSizingTest {
         // the event ring holds the newest events up to its capacity: at 100 000 orders the default ring is full
         final int ringEvents = (int) Math.min(src.getEventSeq(), src.limits().orderEventRingCapacity());
         assertEquals("the ring holds what the limits record allows", ringEvents, src.orders().eventRing().count());
-        final long expected = expectedImageBytes(users, orders, holds, orders, Market.ALL.length, Asset.count(), ringEvents);
+        // behaviour 4: every resolved create minted its UP_TO release, still in the backlog (the ME has not answered)
+        final int backlog = src.orders().backlog().size();
+        assertEquals("one release backlog entry per learned leg", b.legs, backlog);
+        final long expected = expectedImageBytes(users, orders, holds, orders, Market.ALL.length, Asset.count(), ringEvents)
+                + feedSectionsBytes(backlog);
 
         ExpandableArrayBuffer out = new ExpandableArrayBuffer((int) Math.min(Integer.MAX_VALUE - 64, expected + 64));
         final long s0 = System.nanoTime();
@@ -183,7 +186,8 @@ public class CoreSnapshotSizingTest {
                 0, length, restored);
         final long d1 = System.nanoTime();
         assertEquals("deserialize consumes exactly the payload", length, decoded.bytesConsumed);
-        assertEquals("sections (1..6, 8 CORE_CONFIG, 9 SESSIONS, 13 LIMITS, 14 ORDER_EVENT_RING)", 10, decoded.sectionCount);
+        assertEquals("sections (1..6, 8 CORE_CONFIG, 9 SESSIONS, 10 FEED_STATE, 11 ME_LINK, 12 FEED_HALTS, 13 LIMITS, "
+                + "14 ORDER_EVENT_RING)", 13, decoded.sectionCount);
         assertEquals("restored accounts", users, decoded.accountCount);
         assertEquals("restored holds", holds, decoded.holdCount);
 
@@ -194,7 +198,7 @@ public class CoreSnapshotSizingTest {
         assertEquals("restored armed stops (books derived from the records)", stops, armedStops(restored));
         assertEquals("restored GTD deadlines (derived from the records)", gtd, deadlines(restored, DeadlineIndex.KIND_GTD));
         assertNotNull("restored CoreConfig", restored.coreConfig().recorded());
-        assertEquals("restored behaviour version", 1L, restored.coreConfig().behaviorVersion());
+        assertEquals("restored behaviour version", 4L, restored.coreConfig().behaviorVersion());
         assertEquals("restored next orderId", srcNextOrderId, restored.getNextOrderId());
         assertEquals("restored dispatchSeq", srcDispatchSeq, restored.getDispatchSeq());
         restored.verifyRestoredInvariants();
@@ -234,6 +238,16 @@ public class CoreSnapshotSizingTest {
         }
     }
 
+    /**
+     * The sections a recorded CoreConfig adds: 10 FEED_STATE (92-byte head, freshDigest 8 + digestCount 4, one 8-byte digest:
+     * the bind), 11 ME_LINK (16-byte head + 56 bytes per release backlog entry), 12 FEED_HALTS (24-byte head, no record).
+     */
+    static long feedSectionsBytes(final int backlogEntries) {
+        return SECTION_HEADER_BYTES + 92 + 12 + 8
+                + SECTION_HEADER_BYTES + BalanceSnapshotCodec.ME_LINK_HEAD_BYTES + (long) backlogEntries * BalanceSnapshotCodec.ME_LINK_ENTRY_BYTES
+                + SECTION_HEADER_BYTES + 24;
+    }
+
     /** The declared layout: every term is (count x row) from the layout page, plus fixed section bodies. */
     static long expectedImageBytes(final int users, final int orders, final int holds, final int requestRows,
                                    final int configMarkets, final int configAssets, final int ringEvents) {
@@ -263,6 +277,14 @@ public class CoreSnapshotSizingTest {
         e.setEventSink(sink);
         final Built b = new Built(e);
         final long now = START_MS;
+        // the genesis CoreConfig (behaviour 4), then the ME's FRESH record; an ME this large never trips the 3.5 capacity rule
+        e.applyCoreConfig(CoreScenarioRunner.coreConfigFor(com.openexchange.core.determinism.V3Genesis.GENESIS_CONFIG_VERSION, 4,
+                1L, 1L, 1_000_000_000_000_000L, 0L, 2L), now);
+        assertEquals("the genesis CoreConfig is ADOPTED", AdminResult.ADOPTED, sink.lastAdmin);
+        assertTrue("the feed binds", e.onMeEngineConfig(1L, 1L, CoreScenarioRunner.DEFAULT_GENESIS_ID,
+                com.openexchange.core.determinism.V3Genesis.ME_CONFIG_VERSION, com.openexchange.core.determinism.V3Genesis.ME_BEHAVIOR,
+                (1L << 31) - 1, com.openexchange.core.determinism.V3Genesis.ME_MAX_WIRE, com.openexchange.core.domain.ConfigDecision.FRESH,
+                now, id -> { }));
 
         for (long u = 1; u <= users; u++) {
             deposit(e, u, Asset.USD.id(), 1_000_000 * ONE, now);
@@ -272,9 +294,6 @@ public class CoreSnapshotSizingTest {
         }
         e.applyOrderEntryGate(1L, OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN, now);
         assertTrue("the global gate opens", e.gate().admits(1));
-        sink.lastAdmin = null;
-        e.applyCoreConfig(CoreScenarioRunner.coreConfigFor(1, 1, 1L, 1L, 1_000_000_000_000_000L, 0L, 2L), now);
-        assertEquals("CoreConfig v1 is ADOPTED", AdminResult.ADOPTED, sink.lastAdmin);
 
         final CreateOrderCommand c = new CreateOrderCommand();
         long egressSeq = 0;
@@ -447,6 +466,7 @@ public class CoreSnapshotSizingTest {
         final CoreEngine e = new CoreEngine();
         final QuietSink sink = new QuietSink();
         e.setEventSink(sink);
+        com.openexchange.core.determinism.V3Genesis.boot(e, START_MS); // the genesis leaves GLOBAL SUSPENDED
         final CreateOrderCommand c = new CreateOrderCommand();
         c.reset();
         c.userId = 1;

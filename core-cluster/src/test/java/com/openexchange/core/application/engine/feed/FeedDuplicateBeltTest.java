@@ -158,7 +158,6 @@ public class FeedDuplicateBeltTest {
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int len = BalanceSnapshotCodec.serialize(r.engine, buf, 0);
         final CoreEngine back = new CoreEngine();
-        V3Genesis.widen(back);
         final RecordingCoreSink sink = new RecordingCoreSink();
         back.setEventSink(sink);
         BalanceSnapshotCodec.deserialize(buf, 0, len, back);

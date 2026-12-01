@@ -251,6 +251,7 @@ final class ReplicaRig implements AutoCloseable {
         final List<Session> all = rig.sessions();
         CoreRestoreRig.register(gw.session, SessionClass.GATEWAY, false, false, all);
         CoreRestoreRig.register(bridge.session, SessionClass.BRIDGE, true, false, all);
+        CoreRestoreRig.bindMe(bridge.session, rig.adoptGenesis, all);
         CoreRestoreRig.offer(admin.session, enc.buf, enc.gateOpen(0xAD1L), all);
         rig.await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 60_000,
                 "the ADMIN gate open must be ACCEPTED");
@@ -334,7 +335,7 @@ final class ReplicaRig implements AutoCloseable {
         System.out.println("[rig] rejected registrations: " + a + "; " + b);
     }
 
-    /** A CoreConfig switch to {@code version} (config and behaviour) through the ADMIN session, ACCEPTED. */
+    /** A CoreConfig of config {@code version} (behaviour 4, the only one) through the ADMIN session, ACCEPTED. */
     void configSwitch(final long version) {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
         final long before = admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ACCEPTED"));
@@ -352,6 +353,15 @@ final class ReplicaRig implements AutoCloseable {
             rig.forget(c);
         }
         clientHost = host;
+        // A BRIDGE identity is exclusive (a second live registration is refused DUPLICATE_IDENTITY and closed): the
+        // old BRIDGE session's close must be applied on every live member before the new one registers
+        rig.await(() -> rig.live().stream().allMatch(m -> {
+            try {
+                return m.service.engine().sessions().registeredCount(SessionClass.BRIDGE) == 0;
+            } catch (final RuntimeException stillClosing) {
+                return false; // read from the test thread while the service thread changes the map: read again
+            }
+        }), 30_000, "the old BRIDGE session's close must be applied on every live member");
         admin = rig.connect(SessionClass.ADMIN, host);
         tool = rig.connect(SessionClass.TOOL, host);
         gw = rig.connect(SessionClass.GATEWAY, host);

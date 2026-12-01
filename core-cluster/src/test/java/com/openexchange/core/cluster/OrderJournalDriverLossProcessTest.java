@@ -440,6 +440,9 @@ public class OrderJournalDriverLossProcessTest {
             CoreRestoreRig.await(all, () -> tool.in.lastDepositAckCorr >= 50, System.currentTimeMillis() + 60_000,
                     "deposit acks");
             CoreRestoreRig.offer(admin, enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024), all);
+            final Session bridge = session(SessionClass.BRIDGE); // the behaviour-4 bind: GLOBAL opens on a bound epoch
+            CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, all);
+            CoreRestoreRig.bindMe(bridge, ShadowClusterRig.GENESIS, all);
             CoreRestoreRig.offer(admin, enc.buf, enc.gateOpen(0x73L), all);
             CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0,
                     System.currentTimeMillis() + 60_000, "the ADMIN OPEN must be accepted");

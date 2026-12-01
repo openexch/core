@@ -8,7 +8,9 @@ import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
+import com.openexchange.core.domain.OrderFaultKind;
 import com.openexchange.core.domain.OrderStatus;
+import com.openexchange.core.domain.ReleaseScope;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import org.junit.Test;
 
@@ -31,6 +33,9 @@ import static com.openexchange.core.application.engine.order.OutcomeFeed.UNKNOWN
 import static com.openexchange.core.application.engine.order.OutcomeFeed.UNKNOWN_MARKET;
 import static com.openexchange.core.application.engine.order.OutcomeFeed.ack;
 import static com.openexchange.core.application.engine.order.OutcomeFeed.event;
+import static com.openexchange.core.application.engine.order.OutcomeFeed.firstTrading;
+import static com.openexchange.core.application.engine.order.OutcomeFeed.oneRelease;
+import static com.openexchange.core.application.engine.order.OutcomeFeed.trading;
 import static com.openexchange.core.application.engine.order.OutcomeFeed.gtdDeadlines;
 import static com.openexchange.core.application.engine.order.OutcomeFeed.kindCount;
 import static com.openexchange.core.application.engine.order.OutcomeFeed.lastAck;
@@ -46,8 +51,9 @@ import static org.junit.Assert.assertTrue;
 /**
  * Group G2 (contract 3.3 outcomes, 3.7 GTD; lifecycle C4, C8b, C9, C13, C15): the durable ME outcome is
  * the only thing that resolves a pending command; a cancel is minted exactly once, at ACK when the create was
- * still unresolved; GTD and IOC ride that same single cancel; a refusal terminalizes, counts or closes the gate,
- * never retries blindly.
+ * still unresolved; GTD rides that same single cancel, an IOC is ended by the ME; a refusal terminalizes, counts or
+ * closes the gate, never retries blindly. Every resolved create mints its UP_TO release and every terminal its ORDER
+ * release (behaviour 4), so dispatchSeq counts those mints too.
  */
 public class OutcomeAndDispatchTest {
 
@@ -78,8 +84,11 @@ public class OutcomeAndDispatchTest {
         final OrderRig r = buyer();
         r.markNow();
         ack(r, 1, LEG_A);
-        assertEquals("CREATE outcome APPLIED emits exactly one event, the ACK_NEW OrderEvent, got " + r.events(), 1, r.events().size());
-        final CoreEngineEvent.OrderEvent ev = r.only(CoreEngineEvent.OrderEvent.class);
+        assertEquals("CREATE outcome APPLIED emits the ACK_NEW OrderEvent then the UP_TO release of attempt 0, got " + r.events(),
+                2, r.events().size());
+        assertTrue("the ACK_NEW comes first, got " + r.events(), r.events().get(0) instanceof CoreEngineEvent.OrderEvent);
+        final CoreEngineEvent.OrderEvent ev = r.first(CoreEngineEvent.OrderEvent.class);
+        oneRelease(r, "the resolved create", 1, 0L, ReleaseScope.UP_TO, 2);
         assertEquals(EventKind.ACK_NEW, ev.kind());
         assertEquals(OrderStatus.NEW, ev.status());
         assertEquals(CoreRejectReason.NONE, ev.reason());
@@ -94,7 +103,7 @@ public class OutcomeAndDispatchTest {
         assertEquals(OrderStatus.NEW.code(), o.status);
         assertEquals("attempt stays 0 until the next mint", 0, o.attempt);
         assertEquals("the ack moves no money", 200 * ONE, r.engine.account(1).locked(USD));
-        assertEquals(1, r.engine.getDispatchSeq());
+        assertEquals("the create (1) and its UP_TO release (2)", 2, r.engine.getDispatchSeq());
         assertEquals(0, r.orders.staleOutcomeCount());
     }
 
@@ -108,8 +117,8 @@ public class OutcomeAndDispatchTest {
         ack(r, 1, LEG_A);
         assertEquals("resolved: no pending ME command", 0, o.pendingDispatchSeq);
         r.cancel(1, 1);
-        assertEquals("the cancel mint stamps dispatchSeq 2", 2, o.pendingDispatchSeq);
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals("the cancel mint stamps dispatchSeq 3 (2 is the create's UP_TO release)", 3, o.pendingDispatchSeq);
+        assertEquals(3, r.engine.getDispatchSeq());
         outcome(r, 1, 1, KIND_CANCEL, APPLIED, LEG_A, LEG_A);
         assertNull("terminal: the record is gone with its pending dispatch", r.orders.orders().get(1));
     }
@@ -158,7 +167,7 @@ public class OutcomeAndDispatchTest {
         assertTrue(o.has(CoreOrder.F_CANCEL_PENDING));
         assertEquals(LEG_A, o.currentLegId);
         assertEquals(OrderStatus.NEW.code(), o.status);
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals("create 1, its UP_TO release 2, cancel 3", 3, r.engine.getDispatchSeq());
     }
 
     @Test
@@ -171,12 +180,14 @@ public class OutcomeAndDispatchTest {
         assertEquals(1, r.engine.getDispatchSeq());
         r.markNow();
         ack(r, 1, LEG_A);
-        assertEquals("at ACK: ACK_NEW, one CANCEL dispatch, DISPATCHED (3 events), got " + r.events(), 3, r.events().size());
+        assertEquals("at ACK: ACK_NEW, one CANCEL dispatch, DISPATCHED, the UP_TO release of attempt 0 (4 events), got "
+                + r.events(), 4, r.events().size());
         assertTrue("the first event is the ACK_NEW OrderEvent, got " + r.events().get(0),
                 r.events().get(0) instanceof CoreEngineEvent.OrderEvent first && first.kind() == EventKind.ACK_NEW);
-        assertEquals("exactly one ME command minted at ACK", 1, r.count(CoreEngineEvent.MeDispatch.class));
-        final CoreEngineEvent.MeDispatch d = r.first(CoreEngineEvent.MeDispatch.class);
+        assertEquals("exactly one trading ME command minted at ACK", 1, trading(r));
+        final CoreEngineEvent.MeDispatch d = firstTrading(r);
         assertEquals(DispatchKind.CANCEL, d.kind());
+        oneRelease(r, "the resolved create", 1, 0L, ReleaseScope.UP_TO, 3);
         assertEquals(1, d.commandIdHigh());
         assertEquals("attempt 1, kind CANCEL", (1L << 2) | 1, d.commandIdLow());
         assertEquals("oldOrderId names the leg to cancel", LEG_A, d.oldOrderId());
@@ -193,7 +204,9 @@ public class OutcomeAndDispatchTest {
 
         r.markNow();
         outcome(r, 1, 1, KIND_CANCEL, APPLIED, LEG_A, LEG_A);
-        assertEquals("CANCEL APPLIED: the release (Balance) then the terminal OrderEvent, got " + r.events(), 2, r.events().size());
+        assertEquals("CANCEL APPLIED: the release (Balance), the terminal OrderEvent, the ORDER release, got " + r.events(), 3,
+                r.events().size());
+        oneRelease(r, "the terminal", 1, (1L << 2) | 3, ReleaseScope.ORDER, 4);
         assertEquals(1, r.count(CoreEngineEvent.Balance.class));
         final CoreEngineEvent.OrderEvent term = event(r, 1, EventKind.CANCELLED);
         assertEquals(OrderStatus.CANCELLED, term.status());
@@ -204,7 +217,7 @@ public class OutcomeAndDispatchTest {
         assertEquals(0, r.engine.account(1).locked(USD));
         assertEquals(1_000 * ONE, r.engine.account(1).available(USD));
         assertFalse(r.engine.account(1).hasHold(1));
-        assertEquals("no further dispatch", 2, r.engine.getDispatchSeq());
+        assertEquals("no further trading dispatch: the ORDER release is the last mint", 4, r.engine.getDispatchSeq());
         assertEquals(0, r.orders.staleOutcomeCount());
     }
 
@@ -221,12 +234,13 @@ public class OutcomeAndDispatchTest {
         assertEquals(DispatchKind.CANCEL, r.first(CoreEngineEvent.MeDispatch.class).kind());
         assertEquals(2, r.count(CoreEngineEvent.OrderAck.class));
         assertTrue("the second cancel is acknowledged as already pending", lastAck(r).duplicate());
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals("create 1, its UP_TO release 2, the one cancel 3", 3, r.engine.getDispatchSeq());
         assertEquals(1, live(r, 1).attempt);
         r.markNow();
         outcome(r, 1, 1, KIND_CANCEL, APPLIED, LEG_A, LEG_A);
         assertEquals(OrderStatus.CANCELLED, event(r, 1, EventKind.CANCELLED).status());
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals("no trading command after the cancel", 0, trading(r));
+        oneRelease(r, "the terminal", 1, (1L << 2) | 3, ReleaseScope.ORDER, 4);
     }
 
     @Test
@@ -250,9 +264,9 @@ public class OutcomeAndDispatchTest {
         assertTrue(o.has(CoreOrder.F_EXPIRY_REQUESTED));
         assertTrue(o.has(CoreOrder.F_CANCEL_PENDING));
         assertTrue(o.has(CoreOrder.F_DISPATCH_PENDING));
-        assertEquals(2, o.pendingDispatchSeq);
+        assertEquals("create 1, its UP_TO release 2, the cancel 3", 3, o.pendingDispatchSeq);
         assertEquals("the GTD entry popped once", 0, gtdDeadlines(r));
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals(3, r.engine.getDispatchSeq());
         r.markNow();
         outcome(r, 1, 1, KIND_CANCEL, APPLIED, LEG_A, LEG_A);
         final CoreEngineEvent.OrderEvent ev = event(r, 1, EventKind.EXPIRED);
@@ -262,6 +276,7 @@ public class OutcomeAndDispatchTest {
         assertEquals(0, r.engine.account(1).locked(USD));
         assertEquals(1_000 * ONE, r.engine.account(1).available(USD));
         assertEquals(0, gtdDeadlines(r));
+        oneRelease(r, "the terminal", 1, (1L << 2) | 3, ReleaseScope.ORDER, 4);
     }
 
     @Test
@@ -270,7 +285,8 @@ public class OutcomeAndDispatchTest {
         final OrderRig r = gtdBuyerWithLeg(1_000);
         r.advance(1_000);
         r.sweep();
-        assertEquals("precondition: the deadline minted the single cancel", 2, r.engine.getDispatchSeq());
+        assertEquals("precondition: the deadline minted the single cancel (after the create and its UP_TO release)", 3,
+                r.engine.getDispatchSeq());
         r.markNow();
         terminal(r, 1, LEG_A, ME_CANCELLED);
         final CoreEngineEvent.OrderEvent ev = event(r, 1, EventKind.EXPIRED);
@@ -279,9 +295,12 @@ public class OutcomeAndDispatchTest {
         assertNull(r.orders.orders().get(1));
         assertEquals(0, r.engine.account(1).locked(USD));
         assertEquals(0, gtdDeadlines(r));
+        oneRelease(r, "the terminal", 1, (1L << 2) | 3, ReleaseScope.ORDER, 4);
         r.markNow();
         outcome(r, 1, 1, 1, 1, KIND_CANCEL, APPLIED, LEG_A, LEG_A, 0);
-        assertEquals("the CANCEL outcome after the journal terminal is a counted no-op", 1, r.orders.staleOutcomeCount());
+        assertEquals("the CANCEL outcome after the ME's own terminal is a counted no-op (redundant: it names the ended leg)", 1,
+                r.orders.redundantOutcomeCount());
+        assertEquals(0, r.orders.staleOutcomeCount());
         assertEquals(0, r.events().size());
         assertEquals(0, r.orders.staleTerminalCount());
     }
@@ -302,15 +321,16 @@ public class OutcomeAndDispatchTest {
         assertEquals("nothing minted while the create is unresolved", 1, r.engine.getDispatchSeq());
         r.markNow();
         ack(r, 1, LEG_A);
-        assertEquals("the ACK mints the one cancel", 1, r.count(CoreEngineEvent.MeDispatch.class));
-        assertEquals((1L << 2) | 1, r.first(CoreEngineEvent.MeDispatch.class).commandIdLow());
+        assertEquals("the ACK mints the one cancel", 1, trading(r));
+        assertEquals((1L << 2) | 1, firstTrading(r).commandIdLow());
+        oneRelease(r, "the resolved create", 1, 0L, ReleaseScope.UP_TO, 3);
         assertEquals(1, kindCount(r, 1, EventKind.ACK_NEW));
         assertEquals(1, kindCount(r, 1, EventKind.DISPATCHED));
         for (int i = 0; i < 3; i++) {
             r.advance(100);
             r.sweep();
         }
-        assertEquals("later sweeps mint nothing more", 2, r.engine.getDispatchSeq());
+        assertEquals("later sweeps mint nothing more", 3, r.engine.getDispatchSeq());
         r.markNow();
         outcome(r, 1, 1, KIND_CANCEL, APPLIED, LEG_A, LEG_A);
         assertEquals(OrderStatus.EXPIRED, event(r, 1, EventKind.EXPIRED).status());
@@ -318,8 +338,9 @@ public class OutcomeAndDispatchTest {
     }
 
     @Test
-    public void rC13a_iocRestingPartiallyIsCancelledOnceAndTheResidualReleased() {
-        // contract 3.3 APPLIED/CREATE with IOC and remainingQty > 0, then a 3.1 fill and a 3.2 terminal; lifecycle C13
+    public void rC13a_iocRestingPartiallyIsEndedByTheMeAndTheResidualReleased() {
+        // contract 3.3 APPLIED/CREATE with IOC and remainingQty > 0, then a 3.1 fill and a 3.2 terminal; lifecycle C13.
+        // Behaviour 4: the ME ends an IOC inside its create, so the core mints no cancel for it at ACK.
         final OrderRig r = OrderRig.open();
         r.deposit(1, USD, 1_000 * ONE);
         r.deposit(2, BTC, 5 * ONE);
@@ -331,12 +352,11 @@ public class OutcomeAndDispatchTest {
         assertTrue(o.has(CoreOrder.F_IOC));
         r.markNow();
         ack(r, 1, LEG_A);
-        assertEquals("IOC at ACK: ACK_NEW, one CANCEL dispatch, DISPATCHED, got " + r.events(), 3, r.events().size());
-        final CoreEngineEvent.MeDispatch d = r.first(CoreEngineEvent.MeDispatch.class);
-        assertEquals(DispatchKind.CANCEL, d.kind());
-        assertEquals((1L << 2) | 1, d.commandIdLow());
-        assertEquals(LEG_A, d.oldOrderId());
-        assertTrue("the emulated IOC sets CANCEL_PENDING itself", o.has(CoreOrder.F_CANCEL_PENDING));
+        assertEquals("IOC at ACK: ACK_NEW and the UP_TO release, no CANCEL, got " + r.events(), 2, r.events().size());
+        assertEquals("no trading command at ACK", 0, trading(r));
+        oneRelease(r, "the resolved create", 1, 0L, ReleaseScope.UP_TO, 3);
+        assertFalse("the core does not cancel an IOC", o.has(CoreOrder.F_CANCEL_PENDING));
+        assertFalse(o.has(CoreOrder.F_DISPATCH_PENDING));
         assertEquals(OrderStatus.NEW.code(), o.status);
         ack(r, 2, LEG_B);
         r.markNow();
@@ -353,17 +373,18 @@ public class OutcomeAndDispatchTest {
         assertEquals(1, r.engine.getLastAppliedTradeId());
         r.markNow();
         terminal(r, 1, LEG_A, ME_CANCELLED);
-        final CoreEngineEvent.OrderEvent term = event(r, 1, EventKind.CANCELLED);
-        assertEquals("no EXPIRY_REQUESTED: CANCELLED, not EXPIRED", OrderStatus.CANCELLED, term.status());
+        final CoreEngineEvent.OrderEvent term = event(r, 1, EventKind.EXPIRED);
+        assertEquals("the ME's cancel of an IOC residual ends it EXPIRED", OrderStatus.EXPIRED, term.status());
         assertEquals(ONE, term.filledQty());
         assertEquals(ONE, term.remainingQty());
         assertNull(r.orders.orders().get(1));
         assertEquals("the residual 100 USD is back", 900 * ONE, r.engine.account(1).available(USD));
         assertEquals(0, r.engine.account(1).locked(USD));
         assertFalse(r.engine.account(1).hasHold(1));
-        assertEquals("two creates + one CANCEL in the whole life of the IOC", 3, r.engine.getDispatchSeq());
-        assertEquals("exactly one CANCEL dispatch for order 1", 1, r.sink.events().stream()
+        oneRelease(r, "the IOC's terminal", 1, 3L, ReleaseScope.ORDER, 6);
+        assertEquals("no CANCEL dispatch for order 1 in its whole life", 0, r.sink.events().stream()
                 .filter(e -> e instanceof CoreEngineEvent.MeDispatch md && md.kind() == DispatchKind.CANCEL && md.omsOrderId() == 1).count());
+        assertEquals("two creates, two UP_TO releases, two ORDER releases", 6, r.engine.getDispatchSeq());
     }
 
     @Test
@@ -382,8 +403,9 @@ public class OutcomeAndDispatchTest {
             final long id = i + 1;
             r.markNow();
             outcome(r, id, 0, KIND_CREATE, results[i], 0L, 0L);
-            assertEquals("case " + i + ": a refused CREATE terminalizes REJECTED: one Balance (release) + one OrderEvent, got "
-                    + r.events(), 2, r.events().size());
+            assertEquals("case " + i + ": a refused CREATE terminalizes REJECTED: one Balance (release) + one OrderEvent + the"
+                    + " ORDER release, got " + r.events(), 3, r.events().size());
+            oneRelease(r, "case " + i, id, 3L, ReleaseScope.ORDER, 5 + i);
             final CoreEngineEvent.OrderEvent ev = event(r, id, EventKind.REJECTED);
             assertEquals("case " + i, OrderStatus.REJECTED, ev.status());
             assertEquals("case " + i, reasons[i], ev.reason());
@@ -394,7 +416,7 @@ public class OutcomeAndDispatchTest {
         }
         assertEquals(0, r.orders.orders().openCount(1));
         assertEquals(1_000 * ONE, r.engine.account(1).available(USD));
-        assertEquals("no retry minted", 4, r.engine.getDispatchSeq());
+        assertEquals("no retry minted: four creates and their four ORDER releases", 8, r.engine.getDispatchSeq());
         assertEquals(0, r.orders.staleOutcomeCount());
     }
 
@@ -404,7 +426,8 @@ public class OutcomeAndDispatchTest {
         final OrderRig r = buyer();
         ack(r, 1, LEG_A);
         r.cancel(1, 1);
-        assertEquals("precondition: the cancel of the resting leg was minted (3.3 learned the leg)", 2, r.engine.getDispatchSeq());
+        assertEquals("precondition: the cancel of the resting leg was minted (3.3 learned the leg; 2 is the UP_TO release)", 3,
+                r.engine.getDispatchSeq());
         r.markNow();
         outcome(r, 1, 1, KIND_CANCEL, REJECTED, LEG_A, LEG_A);
         assertEquals("a refused cancel is counted", 1, r.orders.cancelRefusedCount());
@@ -414,8 +437,9 @@ public class OutcomeAndDispatchTest {
         assertTrue("the user's intent stays recorded", o.has(CoreOrder.F_CANCEL_PENDING));
         assertEquals(OrderStatus.NEW.code(), o.status);
         assertEquals(LEG_A, o.currentLegId);
-        assertEquals("no blind retry", 2, r.engine.getDispatchSeq());
-        assertEquals("nothing emitted for a refused cancel, got " + r.events(), 0, r.events().size());
+        assertEquals("no blind retry: no trading command", 0, trading(r));
+        oneRelease(r, "the refused cancel resolves attempt 1", 1, (1L << 2) | 1, ReleaseScope.UP_TO, 4);
+        assertEquals("nothing but the UP_TO release for a refused cancel, got " + r.events(), 1, r.events().size());
         assertEquals(200 * ONE, r.engine.account(1).locked(USD));
         r.markNow();
         terminal(r, 1, LEG_A, ME_CANCELLED);
@@ -454,7 +478,12 @@ public class OutcomeAndDispatchTest {
         outcome(r, 1, 0, KIND_CREATE, CAPACITY, 0L, 0L);
         assertEquals("ME capacity closes the GLOBAL gate", GateState.SUSPENDED, r.engine.gate().state(OrderEntryGate.GLOBAL));
         assertEquals(GateReason.ME_CAPACITY, r.engine.gate().reason(OrderEntryGate.GLOBAL));
-        final CoreEngineEvent.AdmissionState a = r.only(CoreEngineEvent.AdmissionState.class);
+        assertEquals("the fault (CAPACITY while the gate was open) then the gate transition, got " + r.events(), 2,
+                r.events().size());
+        final CoreEngineEvent.OrderFault f = r.first(CoreEngineEvent.OrderFault.class);
+        assertEquals(OrderFaultKind.ME_CAPACITY_WHILE_OPEN, f.kind());
+        assertEquals(1, f.orderId());
+        final CoreEngineEvent.AdmissionState a = r.first(CoreEngineEvent.AdmissionState.class);
         assertEquals(OrderEntryGate.GLOBAL, a.marketId());
         assertEquals(GateState.SUSPENDED, a.gateState());
         assertEquals(GateReason.ME_CAPACITY, a.gateReason());

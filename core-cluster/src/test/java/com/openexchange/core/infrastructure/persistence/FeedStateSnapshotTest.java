@@ -43,7 +43,6 @@ public class FeedStateSnapshotTest {
 
     static CoreEngine restore(final byte[] image) {
         final CoreEngine fresh = new CoreEngine();
-        V3Genesis.widen(fresh);
         fresh.setEventSink(new RecordingCoreSink());
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, fresh);
         assertEquals("the whole payload is consumed", image.length, d.bytesConsumed);
@@ -233,37 +232,13 @@ public class FeedStateSnapshotTest {
     }
 
     @Test
-    public void section10UnderV2Refused() {
-        final byte[] v2 = image(V3Rig.v2().engine);
-        assertEquals("no section 10 under v2", -1, section(v2, BalanceSnapshotCodec.SECTION_FEED_STATE));
+    public void section10WithoutAConfigRefused() {
+        final byte[] v2 = image(V3Rig.preGenesis().engine);
+        assertEquals("no section 10 before the genesis CoreConfig", -1, section(v2, BalanceSnapshotCodec.SECTION_FEED_STATE));
         restore(v2);
-        assertRefused("a v2 image with a section 10", appendSection(v2, BalanceSnapshotCodec.SECTION_FEED_STATE,
-                new byte[FeedState.SNAPSHOT_BYTES]));
-        final byte[] v1 = image(new CoreEngine());
-        assertRefused("a v1 image (no config) with a section 10", appendSection(v1, BalanceSnapshotCodec.SECTION_FEED_STATE,
+        assertRefused("a pre-genesis image with a section 10", appendSection(v2, BalanceSnapshotCodec.SECTION_FEED_STATE,
                 new byte[FeedState.SNAPSHOT_BYTES]));
         assertRefused("section 11 stays unknown", appendSection(v2, BalanceSnapshotCodec.SECTION_ME_LINK, new byte[4]));
     }
 
-    @Test
-    public void gatesV2AndCoreConfigV2() {
-        final V3Rig r = V3Rig.v2();
-        r.adminGate(2, GateState.SUSPENDED, GateReason.RECOVERY);
-        final byte[] img = image(r.engine);
-        assertEquals("section 5 layout v2: count + 6 gates x 10 bytes", 4 + 6 * 10,
-                sectionLength(img, BalanceSnapshotCodec.SECTION_GATES));
-        final UnsafeBuffer b = new UnsafeBuffer(img);
-        final int g = section(img, BalanceSnapshotCodec.SECTION_GATES) + 6;
-        assertEquals(6, b.getInt(g));
-        assertEquals("market 2 reasons (derived under v2)", 1 << GateReason.RECOVERY.code(), b.getInt(g + 4 + 2 * 10 + 6));
-        assertEquals("GLOBAL reasons (genesis)", 1 << GateReason.GENESIS.code(), b.getInt(g + 4 + 6));
-        final int c = section(img, BalanceSnapshotCodec.SECTION_CORE_CONFIG) + 6;
-        assertEquals("section 8 layout v2: configVersion", 2L, b.getLong(c));
-        assertEquals("behaviorVersion", 2L, b.getLong(c + 8));
-        assertEquals("genesisId after behaviorVersion", V3Genesis.GENESIS_ID, b.getLong(c + 16));
-        final CoreEngine back = restore(img);
-        assertEquals(V3Genesis.GENESIS_ID, back.coreConfig().recorded().genesisId);
-        assertEquals(GateReason.RECOVERY, back.gate().reason(2));
-        assertArrayEquals(img, image(back));
-    }
 }

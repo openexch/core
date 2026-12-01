@@ -162,13 +162,18 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
             if (ev.meOrderId() != leg) {
                 throw fail("ACK_NEW must carry the learned leg " + leg + ": " + ev.render());
             }
-            if (o.cancelPending || (o.tif == OrderEngine.TIF_IOC && o.remaining() > 0)) {
-                o.cancelPending = true; // C8b at ACK, or C13 (IOC rests)
-                mintCancel(o);
+            if (o.tif == OrderEngine.TIF_IOC) {
+                // behaviour 4: the ME ends an IOC inside its create, so the core mints no cancel at ACK (not even C8b)
+                o.meEnds = true;
+                if (trading() != 0) {
+                    throw fail("no cancel for an IOC at ACK, got " + events());
+                }
+            } else if (o.cancelPending) {
+                mintCancel(o); // C8b at ACK
                 expectDispatch(DispatchKind.CANCEL, o);
                 orderEvent(o.id, EventKind.DISPATCHED);
-            } else if (r.count(CoreEngineEvent.MeDispatch.class) != 0) {
-                throw fail("nothing to mint after a plain ACK, got " + events());
+            } else if (trading() != 0) {
+                throw fail("no trading command after a plain ACK, got " + events());
             }
         } else {
             final CoreEngineEvent.OrderEvent ev = orderEvent(o.id, EventKind.REJECTED);
@@ -235,7 +240,7 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         lastTrade = new long[]{id, taker.leg, taker.user, maker.leg, maker.user, price, qty, takerIsBuy ? 1 : 0, taker.id, maker.id};
         opText = "TRADE #" + id + " buy=" + b.id + " sell=" + s.id + " px=" + price + " qty=" + qty + " takerBuy=" + takerIsBuy
                 + (qty > Math.min(remB, remS) ? " OVERFILL" : "");
-        r.orders.applyTrade(++egressSeq, id, MARKET, taker.leg, taker.user, maker.leg, maker.user, price, qty, takerIsBuy, r.now,
+        r.orders.applyTradeV3(0L, ++egressSeq, id, MARKET, taker.leg, taker.user, maker.leg, maker.user, price, qty, takerIsBuy, r.now,
                 taker.id, maker.id, 0L, r.now);
         // money: the full trade quantity is drawn from each hold (3.1.2), the shortfall of an overfill from available
         final long cost = FixedPoint.multiply(price, qty);
@@ -289,9 +294,13 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
     private boolean opDuplicateTrade() {
         final long[] t = lastTrade;
         opText = "TRADE replay #" + t[0];
-        r.orders.applyTrade(++egressSeq, t[0], MARKET, t[1], t[2], t[3], t[4], t[5], t[6], t[7] == 1, r.now, t[8], t[9], 0L, r.now);
-        if (!r.events().isEmpty()) {
-            throw fail("a replayed tradeId is a no-op with no event (R-C5b), got " + events());
+        r.orders.applyTradeV3(0L, ++egressSeq, t[0], MARKET, t[1], t[2], t[3], t[4], t[5], t[6], t[7] == 1, r.now, t[8], t[9], 0L, r.now);
+        // behaviour 4 applies only the exactly-next tradeId: a replay is refused loudly (one SettleRejected TRADE_GAP naming the
+        // expected next id) and changes nothing
+        if (r.events().size() != 1 || !(r.events().get(0) instanceof CoreEngineEvent.SettleRejected rej)
+                || rej.tradeId() != t[0] || rej.reason() != com.openexchange.core.domain.SettleRejectReason.TRADE_GAP
+                || rej.detail() != tradeId + 1) {
+            throw fail("a replayed tradeId is refused with one SETTLEREJECTED TRADE_GAP and nothing else, got " + events());
         }
         if (r.engine.getLastAppliedTradeId() != tradeId) {
             throw fail("a replayed tradeId leaves lastAppliedTradeId at " + tradeId + ", is " + r.engine.getLastAppliedTradeId());
@@ -302,7 +311,8 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
     // ---------------------------------------------------------------- cancel and its resolution (C7, C8b, 3.2, 3.3)
 
     private boolean opCancel() {
-        final List<MOrder> cands = select(o -> !o.cancelPending && !o.replacePending);
+        // an acked IOC is the ME's to end (behaviour 4), so the user cancel goes only to the other orders
+        final List<MOrder> cands = select(o -> !o.cancelPending && !o.replacePending && !o.meEnds);
         if (cands.isEmpty()) {
             return false;
         }
@@ -317,7 +327,7 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         if (!o.dispatchPending && o.leg != 0) {
             mintCancel(o);
             expectDispatch(DispatchKind.CANCEL, o);
-        } else if (r.count(CoreEngineEvent.MeDispatch.class) != 0) {
+        } else if (trading() != 0) {
             throw fail("no cancel may be minted while a command is in flight (C8b): " + events());
         }
         return true;
@@ -327,13 +337,15 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         if (!gone.isEmpty() && rng.nextInt(100) < 15) {
             return opStaleTerminal();
         }
-        final List<MOrder> cands = select(o -> o.cancelPending && o.leg != 0 && (!o.dispatchPending || o.pendingKind == CoreOrder.PK_CANCEL));
+        final List<MOrder> cands = select(o -> (o.cancelPending || o.meEnds) && o.leg != 0
+                && (!o.dispatchPending || o.pendingKind == CoreOrder.PK_CANCEL));
         if (cands.isEmpty()) {
             return false;
         }
         final MOrder o = pick(cands);
         final boolean viaOutcome = o.dispatchPending && rng.nextInt(100) < 70;
-        final EventKind kind = o.expiryRequested ? EventKind.EXPIRED : EventKind.CANCELLED;
+        // an IOC the ME cancelled ends EXPIRED (behaviour 4), as does a GTD the core asked to expire
+        final EventKind kind = o.expiryRequested || o.tif == OrderEngine.TIF_IOC ? EventKind.EXPIRED : EventKind.CANCELLED;
         if (viaOutcome) {
             final boolean applied = rng.nextInt(100) < 75;
             opText = "OUTCOME CANCEL order=" + o.id + " attempt=" + o.attempt + (applied ? " APPLIED" : " REJECTED");
@@ -347,8 +359,8 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
                 o.pendingKind = CoreOrder.PK_NONE;
                 o.pendingDispatchSeq = 0;
                 expectedCancelRefused++;
-                if (r.count(CoreEngineEvent.OrderEvent.class) != 0 || r.count(CoreEngineEvent.MeDispatch.class) != 0) {
-                    throw fail("a refused cancel keeps the flag, emits no event and mints nothing: " + events());
+                if (r.count(CoreEngineEvent.OrderEvent.class) != 0 || trading() != 0) {
+                    throw fail("a refused cancel keeps the flag, emits no event and mints no trading command: " + events());
                 }
             }
         } else {

@@ -61,7 +61,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class CoreClusteredService implements ClusteredService {
 
-    // Every replicated-state mutation goes through the applier (engine, projector, demuxer, envelope).:
+    // Every replicated-state mutation goes through the applier (engine, demuxer, envelope).:
     // a CoreConfig cross-check failure stops this node, through the same seam as the apply fence; failFast
     // is read lazily, so a test's recorder swapped in later is the one that runs.
     private final CoreLogApplier applier = new CoreLogApplier(() -> this.failFast.run(),
@@ -673,8 +673,6 @@ public final class CoreClusteredService implements ClusteredService {
                 .counter("core_settle_faults_total",
                         "Settle legs that could not draw fully from their order hold (MUST be alerted on)",
                         engine::getSettleFaultCount)
-                .counter("core_suppressed_feed_releases_total",
-                        "Feed TerminalReleases suppressed on OMS-managed holds", engine::getSuppressedFeedReleaseCount)
                 .counter("core_exhausted_holds_reaped_total", "Fully drawn holds reaped from accounts",
                         engine::getExhaustedHoldsReaped)
                 .counter("core_drain_timer_fires_total",
@@ -725,6 +723,18 @@ public final class CoreClusteredService implements ClusteredService {
                 .counter("core_ingress_unhandled_template_total",
                         "Ingress frames whose v6 templateId this build does not serve yet (gateway ahead of the core)",
                         demuxer::unhandledTemplateCount)
+                .counter("core_ingress_unconfigured_refusals_total",
+                        "Money and order commands refused because no CoreConfig is recorded yet (before the genesis)",
+                        demuxer::unconfiguredRefusedCount)
+                .counter("core_engine_unconfigured_refusals_total",
+                        "Engine entry points refused because no CoreConfig is recorded yet (the belt behind the ingress refusal; should stay 0)",
+                        engine::unconfiguredRefusedCount)
+                .counter("core_legacy_settle_refusals_total",
+                        "Legacy settle templates (Settle 5, TerminalRelease 6, SettleBatch 33) refused for every authority; a sender still speaks them",
+                        engine::v5MoneyRefusedCount)
+                .counter("core_config_adopt_non_virgin_refusals_total",
+                        "Genesis CoreConfig ADOPTs refused because the ledger was not virgin; MUST be alerted on",
+                        engine::adoptOnNonVirginRefusedCount)
                 .counter("core_settle_rejects_total",
                         "Feed settles refused before any mutation (unknown market, bad amounts, overflow); MUST be alerted on",
                         engine::getSettleRejectCount)

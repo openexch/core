@@ -167,20 +167,6 @@ public class TifNativeCoreTest {
         }
     }
 
-    @Test
-    public void v2KeepsEmulation() {
-        final V3Rig r = V3Rig.v2();
-        r.engine.gate().set(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN);
-        r.deposit(3, V3Rig.BTC, 100 * ONE);
-        assertFalse("FOK refused under v2", admitted(r, of(r, OrderEngine.TYPE_LIMIT, OrderEngine.TIF_FOK)));
-        assertTrue("IOC on LIMIT_MAKER accepted under v2", admitted(r, of(r, OrderEngine.TYPE_LIMIT_MAKER, OrderEngine.TIF_IOC)));
-        final long h = r.create(of(r, OrderEngine.TYPE_LIMIT, OrderEngine.TIF_IOC));
-        r.mark();
-        r.engine.orders().applyOutcome(1, h, 0, 3, h, 0, 0, 0, 0, 1, 0, 0, 303, 0, r.now, 0, r.now);
-        assertEquals("the IOC cancel is emulated at the ack under v2", 1, dispatches(r, DispatchKind.CANCEL).size());
-        assertEquals("v2 wire tif = the record's code", OrderEngine.TIF_IOC, dispatches(r, DispatchKind.CANCEL).get(0).timeInForce());
-    }
-
     // ---------------------------------------------------------------- (coordinator decision 1)
 
     /** G5 row: under v3 AmendOrder on an order with F_IOC or F_FOK is NOT_OPEN (the native ME never rests such an order). */

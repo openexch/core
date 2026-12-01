@@ -1036,7 +1036,10 @@ public class ShadowRestoreExternalDriverProcessTest {
         final List<Session> all = new ArrayList<>();
         long corr = 1;
 
+        private final List<Node> nodes;
+
         Clients(final List<Node> nodes) throws InterruptedException {
+            this.nodes = nodes;
             clients.add(this);
             admin = session(nodes, SessionClass.ADMIN);
             tool = session(nodes, SessionClass.TOOL);
@@ -1080,6 +1083,17 @@ public class ShadowRestoreExternalDriverProcessTest {
             CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeAdopt(buf), all);
             CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
                     System.currentTimeMillis() + 60_000, "the CoreConfig ADOPT (genesis " + GENESIS + ") must be acked");
+        }
+
+        /**
+         * The behaviour-4 bind after {@link #adopt}: a registered BRIDGE session sends the ME's FRESH 68 for the
+         * genesis (GLOBAL opens only on a bound epoch). The session stays open (a BRIDGE identity is exclusive).
+         */
+        Session bindMe() throws InterruptedException {
+            final Session bridge = session(nodes, SessionClass.BRIDGE);
+            CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, all);
+            CoreRestoreRig.bindMe(bridge, GENESIS, all);
+            return bridge;
         }
 
         void armJournal() {

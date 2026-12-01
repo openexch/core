@@ -154,8 +154,8 @@ public final class ReleaseTestSupport {
                 assertEquals(what + ": locked == sum(holds) user " + a.userId() + " asset " + asset, sum[asset], a.locked(asset));
             }
         }
-        assertNull(what + ": 5.1", oe.orderRestoreBreach(e.behaviorV3()));
-        if (e.behaviorV3()) {
+        assertNull(what + ": 5.1", oe.orderRestoreBreach());
+        if (e.configured()) {
             assertNull(what + ": 5.2", oe.meLinkRestoreBreach());
         }
         oe.orders().forEachByOrderId(o -> {
@@ -191,10 +191,9 @@ public final class ReleaseTestSupport {
         return out;
     }
 
-    /** Restore {@code image} into a fresh widened engine and run the restore invariants. */
+    /** Restore {@code image} into a fresh engine and run the restore invariants. */
     public static CoreEngine restore(final byte[] image) {
         final CoreEngine e = new CoreEngine();
-        e.coreConfig().setSupportedBehaviorVersions(1, 2, 3, 4);
         e.setEventSink(new RecordingCoreSink());
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, e);
         e.verifyRestoredInvariants();

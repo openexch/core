@@ -63,7 +63,7 @@ public class IncompatibleConfigExitSeamTest {
         final int exit = run("incompatible", log);
         assertEquals(log.toString(), EngineLifecycle.EXIT_CONFIG, exit);
         assertTrue(log.toString(), log.toString().contains("CORE-CONFIG CRITICAL (ADOPT): this node differs from the"
-                + " cluster's declared config: behaviorVersion 1 is not supported by this jar [2, 3, 4]"));
+                + " cluster's declared config: behaviorVersion 4 is not supported by this jar [5]"));
     }
 
     @Test(timeout = 120_000)
@@ -104,13 +104,13 @@ public class IncompatibleConfigExitSeamTest {
         admin(service);
         switch (mode) {
             case "incompatible" -> {
-                // the ADOPT records behaviour 1; this jar stands in for one that no longer runs it
-                service.engine().coreConfig().setSupportedBehaviorVersions(2, 3, 4);
-                dispatch(service, new WireVersionFrames().coreConfig(10, 0x70L, 1, 1, 10));
+                // the ADOPT records behaviour 4; this jar stands in for a later one that no longer runs it
+                service.engine().coreConfig().setSupportedBehaviorVersions(5);
+                dispatch(service, new WireVersionFrames().coreConfig(10, 0x70L, 1, 4, 10));
             }
             case "markets" -> {
                 // a config this jar runs (behaviour and ceiling) whose market table differs from the compiled one
-                final byte[] frame = new WireVersionFrames().coreConfig(10, 0x70L, 1, 1, 10);
+                final byte[] frame = new WireVersionFrames().coreConfig(10, 0x70L, 1, 4, 10);
                 dispatch(service, marketsChanged(frame));
             }
             case "fault" -> {

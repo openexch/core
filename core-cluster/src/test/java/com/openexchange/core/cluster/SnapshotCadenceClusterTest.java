@@ -3,7 +3,9 @@ package com.openexchange.core.cluster;
 
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
+import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
+import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
@@ -52,6 +54,9 @@ public class SnapshotCadenceClusterTest {
     private final UnsafeBuffer ingress = new UnsafeBuffer(new byte[256]);
     private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
     private final DepositEncoder depositEnc = new DepositEncoder();
+    private final MessageHeaderDecoder headerDec = new MessageHeaderDecoder();
+    /** DepositAcks seen on egress: the deposits applied, so the snapshot is of a ledger that holds money. */
+    private long depositAcks;
 
     @Test
     public void theClusterSnapshotsAndReclaimsItsOwnLogWithNoAdminProcess() throws Exception {
@@ -102,10 +107,18 @@ public class SnapshotCadenceClusterTest {
                     cfg.archiveContext(),
                     cfg.consensusModuleContext());
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
+            // the behaviour-4 genesis: before it every deposit is refused and the snapshot would be of an empty ledger
+            CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 
             client = AeronCluster.connect(new AeronCluster.Context()
                     .credentialsSupplier(TestAuth.credentials(SessionClass.TOOL))
-                    .egressListener((sessionId, timestamp, buffer, offset, length, header) -> { })
+                    .egressListener((sessionId, timestamp, buffer, offset, length, header) -> {
+                        if (length >= MessageHeaderDecoder.ENCODED_LENGTH
+                                && headerDec.wrap(buffer, offset).templateId() == DepositAckDecoder.TEMPLATE_ID) {
+                            depositAcks++;
+                        }
+                    })
                     .egressChannel("aeron:udp?endpoint=localhost:0")
                     .ingressChannel("aeron:udp?term-length=64k")
                     .aeronDirectoryName(aeronDir)
@@ -120,6 +133,7 @@ public class SnapshotCadenceClusterTest {
             final long snapshotPosition = awaitSnapshot(clusterDir, client);
             assertTrue("the core should have snapshotted with nothing external asking for one",
                     snapshotPosition >= 0);
+            assertTrue("the deposits applied (" + depositAcks + " DepositAcks): the snapshot holds money", depositAcks > 0);
             System.out.println("[TEST] core snapshot at log position " + snapshotPosition
                     + " - no admin gateway, no ClusterTool");
 
@@ -179,6 +193,7 @@ public class SnapshotCadenceClusterTest {
         final BackoffIdleStrategy idle = new BackoffIdleStrategy();
         while (System.currentTimeMillis() < deadline) {
             if (client.offer(ingress, 0, length) > 0) {
+                client.pollEgress();
                 return;
             }
             client.pollEgress(); // keep the session serviced while backpressured

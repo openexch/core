@@ -1,3 +1,5 @@
+ADMINACK corr=7004 ref=70 result=ADOPTED reason=0 cfg=4
+CONFIGAPPLIED kind=CORE market=0 version=4
 ADMINACK corr=0 ref=73 result=ACCEPTED reason=0 cfg=0
 ADMISSION market=0 gate=OPEN reason=ADMIN breaker=off broadcast
 DEPOSITACK corr=0 u=1 asset=0 amt=50000000000 newAvail=50000000000
@@ -7,15 +9,17 @@ MEDISPATCH seq=1 id=1/0 kind=CREATE u=1 order=1 old=0 market=1 type=0 side=0 px=
 ORDERACK corr=0 order=1 u=1 market=1 status=PENDING_NEW dup=0 holdAsset=0 hold=20000000000 seq=1 filledQty=0 remainingQty=200000000 cumQuoteQty=0
 ORDEREVENT seq=1 order=1 u=1 market=1 kind=ACCEPTED status=PENDING_NEW reason=NONE px=10000000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=0 holdAsset=0 hold=20000000000 holdRemaining=20000000000
 ORDEREVENT seq=2 order=1 u=1 market=1 kind=ACK_NEW status=NEW reason=NONE px=10000000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=101 holdAsset=0 hold=20000000000 holdRemaining=20000000000
+MEDISPATCH seq=2 id=1/0 kind=RELEASE_ID u=0 order=0 old=0 market=0 type=0 side=0 px=0 qty=0 budget=0 tif=0 scope=UP_TO
 BALANCE u=1 asset=0 avail=28000000000 locked=22000000000
-MEDISPATCH seq=2 id=1/6 kind=AMEND u=1 order=1 old=101 market=1 type=0 side=0 px=11000000000 qty=200000000 budget=0 tif=0
+MEDISPATCH seq=3 id=1/6 kind=AMEND u=1 order=1 old=101 market=1 type=0 side=0 px=11000000000 qty=200000000 budget=0 tif=0 eor=200000000
 ORDERACK corr=1 order=1 u=1 market=1 status=PENDING_REPLACE dup=0 holdAsset=0 hold=20000000000 seq=2 filledQty=0 remainingQty=200000000 cumQuoteQty=0
 ORDEREVENT seq=3 order=1 u=1 market=1 kind=DISPATCHED status=PENDING_REPLACE reason=NONE px=10000000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=101 holdAsset=0 hold=20000000000 holdRemaining=22000000000 replaceClientOrderId=0/22
 ORDERREJECT corr=2 u=1 order=0 market=0 ref=51 reason=UNKNOWN_ORDER detail=0
 BALANCE u=1 asset=0 avail=30000000000 locked=20000000000
-ORDEREVENT seq=4 order=1 u=1 market=1 kind=REPLACED status=NEW reason=ME_REJECTED px=10000000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=101 holdAsset=0 hold=20000000000 holdRemaining=20000000000 replaceClientOrderId=0/22
+ORDEREVENT seq=4 order=1 u=1 market=1 kind=REPLACED status=NEW reason=ME_REJECTED px=10000000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=101 holdAsset=0 hold=20000000000 holdRemaining=20000000000 meReason=7 replaceClientOrderId=0/22
+MEDISPATCH seq=4 id=1/6 kind=RELEASE_ID u=0 order=0 old=0 market=0 type=0 side=0 px=0 qty=0 budget=0 tif=0 scope=UP_TO
 BALANCE u=1 asset=0 avail=21000000000 locked=29000000000
-MEDISPATCH seq=3 id=2/0 kind=CREATE u=1 order=2 old=0 market=1 type=0 side=0 px=9000000000 qty=100000000 budget=0 tif=0
+MEDISPATCH seq=5 id=2/0 kind=CREATE u=1 order=2 old=0 market=1 type=0 side=0 px=9000000000 qty=100000000 budget=0 tif=0
 ORDERACK corr=3 order=2 u=1 market=1 status=PENDING_NEW dup=0 holdAsset=0 hold=9000000000 seq=5 filledQty=0 remainingQty=100000000 cumQuoteQty=0
 ORDEREVENT seq=5 order=2 u=1 market=1 kind=ACCEPTED status=PENDING_NEW reason=NONE px=9000000000 qty=100000000 filled=0 remaining=100000000 lastPx=0 lastQty=0 trade=0 leg=0 holdAsset=0 hold=9000000000 holdRemaining=9000000000
 ORDERACK corr=4 order=2 u=1 market=1 status=PENDING_CANCEL dup=0 holdAsset=0 hold=9000000000 seq=5 filledQty=0 remainingQty=100000000 cumQuoteQty=0
@@ -23,7 +27,8 @@ ORDERSNAP corr=5 order=1 u=1 market=1 status=NEW px=10000000000 qty=200000000 fi
 ORDERSNAP corr=5 order=2 u=1 market=1 status=PENDING_NEW px=9000000000 qty=100000000 filled=0 remaining=100000000 holdAsset=0 hold=9000000000 leg=0 attempt=0
 ORDERSNAPEND corr=5 n=2 next=0
 ORDERACK corr=6 order=1 u=1 market=1 status=PENDING_CANCEL dup=0 holdAsset=0 hold=20000000000 seq=4 filledQty=0 remainingQty=200000000 cumQuoteQty=0
-MEDISPATCH seq=4 id=1/9 kind=CANCEL u=1 order=1 old=101 market=1 type=0 side=0 px=0 qty=0 budget=0 tif=0
+MEDISPATCH seq=6 id=1/9 kind=CANCEL u=1 order=1 old=101 market=1 type=0 side=0 px=0 qty=0 budget=0 tif=0
 ORDEREVENT seq=6 order=1 u=1 market=1 kind=DISPATCHED status=NEW reason=NONE px=10000000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=101 holdAsset=0 hold=20000000000 holdRemaining=20000000000
 BALANCE u=1 asset=0 avail=41000000000 locked=9000000000
-ORDEREVENT seq=7 order=1 u=1 market=1 kind=CANCELLED status=CANCELLED reason=NONE px=10000000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=101 holdAsset=0 hold=20000000000 holdRemaining=0
+ORDEREVENT seq=7 order=1 u=1 market=1 kind=CANCELLED status=CANCELLED reason=NONE px=10000000000 qty=200000000 filled=0 remaining=200000000 lastPx=0 lastQty=0 trade=0 leg=101 holdAsset=0 hold=20000000000 holdRemaining=0 meReason=0
+MEDISPATCH seq=7 id=1/11 kind=RELEASE_ID u=0 order=0 old=0 market=0 type=0 side=0 px=0 qty=0 budget=0 tif=0 scope=ORDER

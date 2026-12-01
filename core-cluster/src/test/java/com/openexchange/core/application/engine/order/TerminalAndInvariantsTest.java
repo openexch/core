@@ -56,9 +56,11 @@ public class TerminalAndInvariantsTest {
         assertEquals(OrderStatus.CANCELLED, e1.get(0).status());
         assertEquals(CoreRejectReason.NONE, e1.get(0).reason());
         assertEquals(10 * ONE, e1.get(0).remainingQty());
-        assertEquals("release BALANCE line, then the event with the record still present", 2, r.events().size());
+        assertEquals("release BALANCE line, then the event with the record still present, then the ORDER release", 3,
+                r.events().size());
         assertEquals("BALANCE u=1 asset=0 avail=100000000000 locked=0", r.events().get(0).render());
         assertTrue(r.events().get(1) instanceof CoreEngineEvent.OrderEvent);
+        OutcomeFeed.oneRelease(r, "the terminal of attempt 1", 1, (1L << 2) | 3, com.openexchange.core.domain.ReleaseScope.ORDER);
         assertEquals(0, r.engine.account(1).locked(USD));
         assertEquals(1_000 * ONE, r.engine.account(1).available(USD));
         assertFalse("hasHold false after the terminal", r.engine.account(1).hasHold(1));

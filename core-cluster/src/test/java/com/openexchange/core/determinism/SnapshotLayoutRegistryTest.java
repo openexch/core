@@ -250,8 +250,11 @@ public class SnapshotLayoutRegistryTest {
             assertTrue("behaviour " + behavior, BalanceSnapshotCodec.LAYOUTS.writes(behavior));
             assertEquals(BalanceSnapshotCodec.LAYOUT_V8_TAG, BalanceSnapshotCodec.LAYOUTS.writtenBy(behavior).tag());
         }
-        // an engine with no recorded config is behaviour 1
-        assertEquals(1L, new CoreEngine().coreConfig().behaviorVersion());
+        // an engine with no recorded config runs no behaviour; its image is written in the genesis behaviour's layout
+        final CoreEngine none = new CoreEngine();
+        assertEquals(0L, none.coreConfig().behaviorVersion());
+        assertEquals(CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, BalanceSnapshotCodec.layoutBehavior(none));
+        assertTrue(BalanceSnapshotCodec.LAYOUTS.writes(BalanceSnapshotCodec.layoutBehavior(none)));
         final String below = assertThrows(IllegalStateException.class,
                 () -> BalanceSnapshotCodec.LAYOUTS.writtenBy(0L)).getMessage();
         assertTrue(below, below.contains("behaviour 0 writes a layout this build no longer carries"));

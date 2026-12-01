@@ -32,11 +32,12 @@ import static org.junit.Assert.assertTrue;
  * <ul>
  *   <li>MUST_DROP (truncation at every length, length beyond the buffer, short/oversized blockLength, wrong schemaId or
  *       version, unknown templateId, group count beyond the frame, short group block, invalid raw enum bytes, also in a
- *       wider-than-generated block) go straight into F: a drop counter must move, no exception may escape, the image and
- *       the event stream must not change.</li>
+ *       wider-than-generated block) are judged in a sandbox restored from F's image: a drop counter must move, no
+ *       exception may escape, and the sandbox may change only by the refusal and feed-latch rules of {@link #intoF}; a
+ *       mutant that changed nothing is dispatched into F as well.</li>
  *   <li>OBSERVED (bit flips in header or body, a templateId swapped to another known one) are judged in a sandbox
- *       restored from F's image first: no exception may escape; a dropped one must leave the sandbox unchanged and is
- *       then dispatched into F as well; an accepted one (a different but well-formed command) stays out of F.</li>
+ *       restored from F's image first: no exception may escape; a dropped one is judged as MUST_DROP; an accepted one
+ *       (a different but well-formed command) stays out of F.</li>
  *   <li>EQUIVALENT (wider blocks with the same values, trailing bytes) are applied in two sandboxes next to the original
  *       frame: when the gate admits the variant, its effect must equal the original's.</li>
  * </ul>
@@ -54,35 +55,31 @@ public class AdversarialFrameFuzzTest {
     private static final String[] COLUMNS = {"dispatched", "schemaRej", "decodeRej", "unknownTpl", "unhandledTpl", "accepted",
         "equivalent", "faults", "findings"};
 
-    /** Seeds 1..4 on the v1/v2 story and on the behaviour-3 story (the 66/67/68/76 serve path and the cursor). */
-    @Parameters(name = "seed {0} v3 {1}")
+    /** Seeds 1..4 on the behaviour-4 story (the 66/67/68/76 serve path and the cursor). */
+    @Parameters(name = "seed {0}")
     public static Collection<Object[]> seeds() {
         final List<Object[]> out = new ArrayList<>();
-        for (final boolean v3 : new boolean[] {false, true}) {
-            for (long seed = 1; seed <= 4; seed++) {
-                out.add(new Object[] {seed, v3});
-            }
+        for (long seed = 1; seed <= 4; seed++) {
+            out.add(new Object[] {seed});
         }
         return out;
     }
 
     private final long seed;
-    private final boolean v3;
     private final Map<Category, long[]> tally = new EnumMap<>(Category.class);
     private final List<String> findings = new ArrayList<>();
     private boolean replaced;
     private int stepIndex;
 
-    public AdversarialFrameFuzzTest(final long seed, final boolean v3) {
+    public AdversarialFrameFuzzTest(final long seed) {
         this.seed = seed;
-        this.v3 = v3;
     }
 
-    /** v3 only (belt): 62 mutants have their own tally, the one category-free exemption of the drop count. */
+    /** Belt: 62 mutants have their own tally, the one category-free exemption of the drop count. */
     private final Map<Category, long[]> tally62 = new EnumMap<>(Category.class);
 
     private long[] row(final Mutant m) {
-        if (v3 && FrameMutator.templateOf(m.original()) == com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder.TEMPLATE_ID) {
+        if (FrameMutator.templateOf(m.original()) == com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder.TEMPLATE_ID) {
             return tally62.computeIfAbsent(m.category(), k -> new long[COLUMNS.length]);
         }
         return row(m.category());
@@ -131,45 +128,7 @@ public class AdversarialFrameFuzzTest {
     }
 
     /**
-     * Dispatch into F, which must drop it: no throw, a counter moves, no byte and no event changes. On a violation the
-     * finding is recorded and F is rebuilt from its pre-image so later checks stay meaningful.
-     */
-    private FrameReplica intoF(final FrameReplica f, final Mutant m, final long timestamp, final boolean countDispatch) {
-        if (v3) {
-            return intoFv3(f, m, timestamp, countDispatch);
-        }
-        final long[] row = row(m);
-        if (countDispatch) {
-            row[0]++;
-        }
-        final byte[] pre = f.image();
-        final int events = f.eventCount();
-        final long[] before = counters(f);
-        try {
-            dispatch(f, m, timestamp);
-        } catch (final Throwable t) {
-            row[7]++;
-            finding(m, "exception escaped dispatch: " + describe(t));
-            replaced = true;
-            return FrameReplica.restore(pre);
-        }
-        final boolean dropped = recordDrops(countDispatch ? row : new long[COLUMNS.length], before, counters(f));
-        if (!dropped) {
-            row[5]++;
-            finding(m, "a malformed frame was ACCEPTED (no drop counter moved)");
-        }
-        if (f.eventCount() != events || !Arrays.equals(pre, f.image())) {
-            finding(m, "state or events changed: " + (f.eventCount() - events) + " new events " + f.rendered(events)
-                    + (Arrays.equals(pre, f.image()) ? "" : "; snapshot image differs"));
-            replaced = true;
-            return FrameReplica.restore(pre);
-        }
-        return f;
-    }
-
-    /**
-     * The MUST_DROP judgement on a behaviour-3 replica, in a sandbox restored from F's image. Under v3
-     * a decode poison reaches the engine (5.4) and a 62 batch is judged entry by entry (3.5), so the rule is the reviewer's:
+     * The MUST_DROP judgement on a behaviour-4 replica, in a sandbox restored from F's image. A decode poison reaches the engine (5.4) and a 62 batch is judged entry by entry (3.5), so the rule is the reviewer's:
      * no exception; a single-frame template must move a drop counter (a 62 may not, when an earlier entry stopped the batch);
      * the only events allowed are the refusal and latch events (SettleRejected, AdmissionState, OrderFault FEED_HALT,
      * FEEDLATCH); with the latch slot and GLOBAL's bitmask put back, the image must equal the pre-image, or, when the
@@ -177,7 +136,7 @@ public class AdversarialFrameFuzzTest {
      * and every per-asset total must be the pre-image's. A mutant that changes nothing is also dispatched into F; any other
      * stays out of F (its latch would shut a gate the reference never shuts).
      */
-    private FrameReplica intoFv3(final FrameReplica f, final Mutant m, final long timestamp, final boolean countDispatch) {
+    private FrameReplica intoF(final FrameReplica f, final Mutant m, final long timestamp, final boolean countDispatch) {
         final long[] row = row(m);
         if (countDispatch) {
             row[0]++;
@@ -189,14 +148,14 @@ public class AdversarialFrameFuzzTest {
             dispatch(sandbox, m, timestamp);
         } catch (final Throwable t) {
             row[7]++;
-            finding(m, "exception escaped dispatch (v3 sandbox): " + describe(t));
+            finding(m, "exception escaped dispatch (sandbox): " + describe(t));
             return f;
         }
         final boolean dropped = recordDrops(countDispatch ? row : new long[COLUMNS.length], before, counters(sandbox));
         final int template = FrameMutator.templateOf(m.original());
         if (!dropped && template != com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder.TEMPLATE_ID) {
             row[5]++;
-            finding(m, "a malformed frame was ACCEPTED at v3 (no drop counter moved)");
+            finding(m, "a malformed frame was ACCEPTED (no drop counter moved)");
             return f;
         }
         if (sandbox.eventCount() == 0 && Arrays.equals(pre, sandbox.image())) {
@@ -211,7 +170,7 @@ public class AdversarialFrameFuzzTest {
             }
             return f;
         }
-        final String bad = v3Breach(pre, sandbox);
+        final String bad = breach(pre, sandbox);
         if (bad != null) {
             finding(m, bad);
         } else {
@@ -220,8 +179,8 @@ public class AdversarialFrameFuzzTest {
         return f;
     }
 
-    /** The v3 judgement of a sandbox that changed after a malformed frame (see {@link #intoFv3}); null when it holds. */
-    private static String v3Breach(final byte[] pre, final FrameReplica sandbox) {
+    /** The judgement of a sandbox that changed after a malformed frame (see {@link #intoF}); null when it holds. */
+    private static String breach(final byte[] pre, final FrameReplica sandbox) {
         final FrameReplica preReplica = FrameReplica.restore(pre);
         final com.openexchange.core.application.engine.feed.FeedState p = preReplica.engine.feed();
         final com.openexchange.core.application.engine.feed.FeedState q = sandbox.engine.feed();
@@ -230,11 +189,11 @@ public class AdversarialFrameFuzzTest {
                     || e instanceof CoreEngineEvent.SettleRejected
                     || (e instanceof CoreEngineEvent.OrderFault of && of.kind() == com.openexchange.core.domain.OrderFaultKind.FEED_HALT);
             if (!allowed && q.lastAppliedJournalSeq() == p.lastAppliedJournalSeq()) {
-                return "a malformed frame emitted a non-refusal event at v3 without applying anything: " + e.render();
+                return "a malformed frame emitted a non-refusal event without applying anything: " + e.render();
             }
         }
         if (q.lastAppliedJournalSeq() < p.lastAppliedJournalSeq()) {
-            return "the cursor moved back at v3";
+            return "the cursor moved back";
         }
         if (q.lastAppliedJournalSeq() > p.lastAppliedJournalSeq()) {
             // a well-formed exactly-next entry of a partly poisoned 62 applied (3.5): invariants and conservation must hold
@@ -265,7 +224,7 @@ public class AdversarialFrameFuzzTest {
         // a refused feed entry observes the log time (it is a log entry the core judged); put the pre-image's back too
         sandbox.engine.setLastLogTime(preReplica.engine.getLastLogTime());
         return Arrays.equals(pre, sandbox.image()) ? null
-                : "a refused or latched malformed frame changed more than the latch slot and the BRIDGE_HALT bit at v3";
+                : "a refused or latched malformed frame changed more than the latch slot and the BRIDGE_HALT bit";
     }
 
     private static long total(final FrameReplica r, final int asset) {
@@ -292,14 +251,7 @@ public class AdversarialFrameFuzzTest {
             row[5]++; // a different but well-formed command: kept out of F
             return f;
         }
-        if (v3) {
-            return intoFv3(f, m, timestamp, false); // a dropped flip of the next feed entry may latch by design (5.4)
-        }
-        if (sandbox.eventCount() != 0 || !Arrays.equals(pre, sandbox.image())) {
-            finding(m, "dropped, but state or events changed: " + sandbox.rendered(0));
-            return f;
-        }
-        return intoF(f, m, timestamp, false);
+        return intoF(f, m, timestamp, false); // a dropped flip of the next feed entry may latch by design (5.4)
     }
 
     /** EQUIVALENT: the variant and its original in two sandboxes; when admitted, the effects must be identical. */
@@ -318,15 +270,15 @@ public class AdversarialFrameFuzzTest {
             return;
         }
         if (recordDrops(row, new long[4], counters(variant))) {
-            if (v3 && recordDrops(new long[COLUMNS.length], new long[4], counters(plain))) {
-                // v3: the original is decode poison too (the story's poisoned 67); both must have the same effect (5.4)
+            if (recordDrops(new long[COLUMNS.length], new long[4], counters(plain))) {
+                // the original is decode poison too (the story's poisoned 67); both must have the same effect (5.4)
                 if (!plain.rendered(0).equals(variant.rendered(0)) || !Arrays.equals(plain.image(), variant.image())) {
-                    finding(m, "a re-encoded poison applied DIFFERENTLY from the original at v3");
+                    finding(m, "a re-encoded poison applied DIFFERENTLY from the original");
                 }
                 return;
             }
-            if (v3 && v3Breach(pre, variant) == null) {
-                return; // v3: a dropped re-encoding latched or was refused by design
+            if (breach(pre, variant) == null) {
+                return; // a dropped re-encoding latched or was refused by design
             }
             if (variant.eventCount() != 0 || !Arrays.equals(pre, variant.image())) {
                 finding(m, "dropped, but state or events changed: " + variant.rendered(0));
@@ -345,7 +297,7 @@ public class AdversarialFrameFuzzTest {
     @Test
     public void malformedFramesAreDroppedAndCountedAndNeverMutateTheReplica() {
         final long t0 = System.nanoTime();
-        final List<CoreFrameStory.Step> story = CoreFrameStory.build(seed, FRAMES, v3);
+        final List<CoreFrameStory.Step> story = CoreFrameStory.build(seed, FRAMES);
         final List<byte[]> sources = new ArrayList<>();
         for (final CoreFrameStory.Step s : story) {
             if (s.kind() == CoreFrameStory.Kind.FRAME) {
@@ -365,8 +317,7 @@ public class AdversarialFrameFuzzTest {
             sources.stream().filter(b -> FrameMutator.templateOf(b) == template).findFirst().ifPresent(b ->
                     truncateBefore.computeIfAbsent(rnd.nextInt(story.size()), k -> new ArrayList<>()).add(b));
         }
-        // V3_RANGE (the 3.9 mutants) is drawn only in the v3 run, so the v1/v2 random stream is the v1/v2 one
-        final Category[] drawn = Arrays.stream(Category.values()).filter(c -> c != Category.TRUNCATE && (v3 || c != Category.V3_RANGE))
+        final Category[] drawn = Arrays.stream(Category.values()).filter(c -> c != Category.TRUNCATE)
                 .toArray(Category[]::new);
         FrameReplica f = new FrameReplica();
         final FrameReplica reference = new FrameReplica();
@@ -384,7 +335,7 @@ public class AdversarialFrameFuzzTest {
                     // so a rare template (the trade batch, CoreConfig) is mutated as often as CreateOrder
                     final List<Integer> eligible = new ArrayList<>();
                     byTemplate.forEach((t, frames) -> {
-                        if (FrameMutator.applicable(c, frames.get(0), v3)) {
+                        if (FrameMutator.applicable(c, frames.get(0))) {
                             eligible.add(t);
                         }
                     });
@@ -402,9 +353,9 @@ public class AdversarialFrameFuzzTest {
             reference.apply(step);
         }
         final long ms = (System.nanoTime() - t0) / 1_000_000;
-        print("seed " + seed + " v3 " + v3 + " (" + story.size() + " steps, " + ms + " ms)", tally);
+        print("seed " + seed + " (" + story.size() + " steps, " + ms + " ms)", tally);
         if (!tally62.isEmpty()) {
-            print("seed " + seed + " v3 62 mutants (exempt from the drop count, 3.5)", tally62);
+            print("seed " + seed + " 62 mutants (exempt from the drop count, 3.5)", tally62);
         }
         synchronized (TOTAL) {
             tally.forEach((c, r) -> {
@@ -426,7 +377,7 @@ public class AdversarialFrameFuzzTest {
             assertEquals("F renders exactly R's events", reference.rendered(0), f.rendered(0));
         }
         for (final Category c : Category.values()) {
-            // v3: a malformed 62 whose earlier entry stopped the batch is never looked at again (3.5), so it moves no counter;
+            // a malformed 62 whose earlier entry stopped the batch is never looked at again (3.5), so it moves no counter;
             // its mutants live in tally62 and only they are exempt (belt)
             if (c.judgement == Judgement.MUST_DROP && tally.containsKey(c)) {
                 final long[] r = tally.get(c);
@@ -452,6 +403,6 @@ public class AdversarialFrameFuzzTest {
 
     @AfterClass
     public static void printTotals() {
-        print("TOTAL seeds 1..4, v1/v2 and v3", TOTAL);
+        print("TOTAL seeds 1..4", TOTAL);
     }
 }

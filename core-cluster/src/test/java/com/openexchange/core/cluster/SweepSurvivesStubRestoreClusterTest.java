@@ -103,6 +103,10 @@ public class SweepSurvivesStubRestoreClusterTest {
         register(rig, forwarder, SessionClass.FORWARDER, false, false, true);
         s.tool.offer(enc.buf, enc.deposit(0x7001L, USER, CoreRestoreRig.usd(), 1_000 * ShadowClusterRig.ONE));
         rig.await(() -> s.tool.in.lastDepositAckCorr >= 0x7001L, 30_000, "the USER deposit must be acked");
+        // the behaviour-4 bind: GLOBAL opens only on a bound ME epoch; the same BRIDGE session answers the create below
+        final Client bridge = rig.connect(SessionClass.BRIDGE, s.m);
+        register(rig, bridge, SessionClass.BRIDGE, true, false, false);
+        CoreRestoreRig.bindMe(bridge.session, ShadowClusterRig.GENESIS, rig.sessions());
         s.admin.offer(enc.buf, enc.gateOpen(0xAD1L));
         rig.await(() -> s.admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 30_000,
                 () -> "the gate open must be accepted: " + s.admin.in.frames);
@@ -111,9 +115,7 @@ public class SweepSurvivesStubRestoreClusterTest {
                 TimeInForce.GTD, expiresAtMs));
         rig.await(() -> forwarder.in.count(f -> f.startsWith("DISPATCH seq=1 ") && f.contains("kind=CREATE")) > 0, 30_000,
                 () -> "the forwarder must receive the create: " + forwarder.in.frames);
-        final Client bridge = rig.connect(SessionClass.BRIDGE, s.m);
-        register(rig, bridge, SessionClass.BRIDGE, true, false, false);
-        bridge.offer(enc.buf, enc.createApplied(ORDER_ID, USER, 1, LEG));
+        bridge.offer(enc.buf, enc.createApplied(ORDER_ID, USER, 1, LEG, ShadowClusterRig.GENESIS, 2));
         rig.await(() -> gwEvents.frames.stream().anyMatch(f -> f.contains("order=" + ORDER_ID + " kind=ACK_NEW")), 30_000,
                 () -> "the BRIDGE outcome must give the order its leg (ACK_NEW): " + gwEvents.frames);
         assertEquals("the record carries the learned leg", LEG,

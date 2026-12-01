@@ -59,19 +59,19 @@ final class EdgeSupport {
 
     /**
      * {@link AmendSupport#base()} (user 1 BUY 100 x 1, orderId 1, leg 77, dispatch 1) plus user 2 SELL 100 x 2
-     * (orderId 2, leg 88, dispatch 2) so a 1.5 fill against the amended BUY is possible.
+     * (orderId 2, leg 88, dispatch 3) so a 1.5 fill against the amended BUY is possible.
      */
     static AmendSupport baseWithWideSell() {
         final AmendSupport s = AmendSupport.base();
         s.r.deposit(2, BTC, 2 * ONE);
         s.r.create(s.r.limit(2, 1, SELL, PRICE, 2 * ONE));
         s.createOutcome(2, 2, SELL_LEG);
-        assertEquals("precondition: create 1, create 2", 2, s.r.engine.getDispatchSeq());
+        assertEquals("precondition: create 1, its UP_TO release 2, create 3, its UP_TO release 4", 4, s.r.engine.getDispatchSeq());
         return s;
     }
 
     /**
-     * GTD BUY 100 x 1 (orderId 1, expires in 5 s, leg 77), amended to 100 x 2 (AMEND = dispatch 2), then the GTD
+     * GTD BUY 100 x 1 (orderId 1, expires in 5 s, leg 77), amended to 100 x 2 (AMEND = dispatch 3), then the GTD
      * deadline swept while the window is open: contract 3.8 #9 says flags only, no mint, until the window closes.
      */
     static AmendSupport gtdExpiredInsideTheWindow() {
@@ -84,7 +84,7 @@ final class EdgeSupport {
         r.create(c);
         s.createOutcome(1, 1, LEG);
         s.amend(1, 1, PRICE, 2 * ONE);
-        assertEquals("precondition (3.4): the AMEND is dispatch 2", 2, r.engine.getDispatchSeq());
+        assertEquals("precondition (3.4): the AMEND is dispatch 3 (2 is the create's UP_TO release)", 3, r.engine.getDispatchSeq());
         assertEquals(1, gtdDeadlines(r));
         r.advance(5_000);
         r.markNow();
@@ -95,10 +95,10 @@ final class EdgeSupport {
         assertTrue("the window stays open", o.has(CoreOrder.F_REPLACE_PENDING));
         assertTrue(o.has(CoreOrder.F_DISPATCH_PENDING));
         assertEquals("the AMEND is still the command in flight", CoreOrder.PK_AMEND, o.pendingKind);
-        assertEquals(2, o.pendingDispatchSeq);
+        assertEquals(3, o.pendingDispatchSeq);
         assertEquals("3.8 #9: no mint while the window is open", 0, r.count(CoreEngineEvent.MeDispatch.class));
         assertEquals("the sweep emits nothing in this state, got " + r.events(), 0, r.events().size());
-        assertEquals("dispatchSeq unchanged by the sweep", 2, r.engine.getDispatchSeq());
+        assertEquals("dispatchSeq unchanged by the sweep", 3, r.engine.getDispatchSeq());
         assertEquals(1, o.attempt);
         assertEquals("the GTD entry popped once", 0, gtdDeadlines(r));
         return s;

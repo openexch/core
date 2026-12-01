@@ -55,6 +55,8 @@ class OrderFuzzHarness {
         boolean dispatchPending;
         long pendingDispatchSeq;
         boolean cancelPending;
+        /** An acked IOC: behaviour 4 mints no cancel for it, the ME's own terminal ends it (EXPIRED). */
+        boolean meEnds;
         boolean expiryRequested;
         boolean replacePending;
         long expiresAtMs;
@@ -87,6 +89,8 @@ class OrderFuzzHarness {
     final Random rng;
     final long[] external = new long[Asset.count()];
     final TreeMap<Long, MOrder> live = new TreeMap<>();
+    /** Orders that ended in the current op and owe their ORDER release (orderId -> floor attempt << 2 | 3). */
+    final Map<Long, Long> owedOrderRelease = new TreeMap<>();
     final Map<Long, long[]> position = new TreeMap<>();
     final List<Gone> gone = new ArrayList<>();
     long nextOrderId = 1;
@@ -144,6 +148,43 @@ class OrderFuzzHarness {
         }
         live.remove(o.id);
         gone.add(new Gone(o.id, o.user, o.leg));
+        owedOrderRelease.put(o.id, (long) o.attempt << 2 | 3);
+    }
+
+    /** The trading ME commands (CREATE, CANCEL, AMEND) since the mark; RELEASE_ID mints are checked by {@link #releases()}. */
+    long trading() {
+        return r.events().stream().filter(e -> e instanceof CoreEngineEvent.MeDispatch d && d.kind() != DispatchKind.RELEASE_ID)
+                .count();
+    }
+
+    /**
+     * Behaviour 4's release rule, checked after every op: each RELEASE_ID minted in the op takes the next dispatchSeq (after
+     * the op's trading mints); every order that ended owes exactly one ORDER release with floor attempt << 2 | 3; an UP_TO
+     * names a live order and a floor no later than its current attempt.
+     */
+    void releases() {
+        for (final CoreEngineEvent e : r.events()) {
+            if (!(e instanceof CoreEngineEvent.MeDispatch d) || d.kind() != DispatchKind.RELEASE_ID) {
+                continue;
+            }
+            if (d.dispatchSeq() != ++dispatchSeq) {
+                throw fail("a release takes the next dispatchSeq " + dispatchSeq + ": " + d.render());
+            }
+            if (d.releaseScope() == com.openexchange.core.domain.ReleaseScope.ORDER) {
+                final Long floor = owedOrderRelease.remove(d.commandIdHigh());
+                if (floor == null || floor != d.commandIdLow()) {
+                    throw fail("an ORDER release only for an order that ended in this op, floor " + floor + ": " + d.render());
+                }
+            } else {
+                final MOrder o = live.get(d.commandIdHigh());
+                if (o == null || (d.commandIdLow() >> 2) > o.attempt) {
+                    throw fail("an UP_TO release names a live order and a floor up to its attempt: " + d.render());
+                }
+            }
+        }
+        if (!owedOrderRelease.isEmpty()) {
+            throw fail("orders " + owedOrderRelease.keySet() + " ended without their ORDER release: " + events());
+        }
     }
 
     void expectTerminalEvent(final MOrder o, final EventKind kind) {
@@ -213,6 +254,7 @@ class OrderFuzzHarness {
     // ---------------------------------------------------------------- verification after every op
 
     void verify() {
+        releases();
         final LifecycleInvariants.Expectations x = new LifecycleInvariants.Expectations();
         x.context = ctx();
         x.external = external;

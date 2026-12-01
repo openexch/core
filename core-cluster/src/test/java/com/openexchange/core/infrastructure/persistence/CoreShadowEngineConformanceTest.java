@@ -192,8 +192,12 @@ public class CoreShadowEngineConformanceTest {
             this.sink = sink;
         }
 
+        /**
+         * A replicated scalar every log position may carry (the monotone log time): the drift must be legal at a splice
+         * before the genesis too, where the restore refuses anything a money or order command leaves behind.
+         */
         private void drift() {
-            applier.engine().setConsumePosition(applier.engine().getConsumePosition() + 1);
+            applier.engine().setLastLogTime(applier.engine().getLastLogTime() + 1);
         }
 
         private void emit() {

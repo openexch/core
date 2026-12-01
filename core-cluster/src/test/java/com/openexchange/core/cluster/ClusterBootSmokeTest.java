@@ -105,7 +105,7 @@ public class ClusterBootSmokeTest {
     }
 
     @Test
-    public void bootsAcceptsIngressAndEmitsEgress() {
+    public void bootsAcceptsIngressAndEmitsEgress() throws Exception {
         final File tmp = new File(System.getProperty("java.io.tmpdir"),
                 "core-boot-smoke-" + PORT_BASE);
         IoUtil.delete(tmp, true);
@@ -140,6 +140,9 @@ public class ClusterBootSmokeTest {
                     cfg.archiveContext(),
                     cfg.consensusModuleContext());
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
+            // the behaviour-4 genesis: nothing moves money before it
+            CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 
             client = AeronCluster.connect(new AeronCluster.Context()
                     .credentialsSupplier(TestAuth.credentials(SessionClass.TOOL))
@@ -153,7 +156,7 @@ public class ClusterBootSmokeTest {
 
             // DEPOSIT 1000 USD, then HOLD 600 USD for order 1 (carrying a correlationId to echo).
             offer(client, encodeDeposit(USER, Asset.USD.id(), FixedPoint.fromDouble(1000.0)));
-            offer(client, encodeHold(HOLD_CORR, 1L, USER, Asset.USD.id(), FixedPoint.fromDouble(600.0)));
+            offer(client, encodeHold(HOLD_CORR, -1L, USER, Asset.USD.id(), FixedPoint.fromDouble(600.0))); // external hold
 
             // Poll egress until we've seen the HoldAck + the post-hold BalanceUpdate (locked=600), or time out.
             final long expectLocked = FixedPoint.fromDouble(600.0);

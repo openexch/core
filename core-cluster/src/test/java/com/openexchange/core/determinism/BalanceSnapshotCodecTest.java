@@ -25,18 +25,30 @@ public class BalanceSnapshotCodecTest {
 
     private static final int N = Asset.count();
 
+    /**
+     * Past the behaviour-4 genesis: a SELL 1.5 BTC (order 1) and a BUY 2 BTC at 60000 (order 2), a partial trade so a
+     * residual hold and a nonzero high-water both exist, plus an external hold (a negative orderId) of user 300.
+     */
     private static CoreEngine engineWithState() {
         CoreScenarioRunner r = CoreScenarioRunner.newRunner();
         r.execAll(List.of(
                 "CLOCK 5000",
+                "V3GENESIS",
+                "GATE market=0 open=1",
                 "DEPOSIT u=100 asset=1 amt=2.0",
                 "DEPOSIT u=200 asset=0 amt=200000.0",
                 "DEPOSIT u=300 asset=2 amt=10.0",
-                "HOLD order=1 u=100 asset=1 amt=1.5",
-                "HOLD order=2 u=200 asset=0 amt=120000.0",
-                // partial settle so a residual hold + a nonzero high-water both exist in the snapshot
-                "SETTLE tradeId=7 market=1 takerOrder=2 takerUser=200 makerOrder=1 makerUser=100 px=60000.0 qty=1.0 takerBuy=1"));
-        return r.engine();
+                "CREATE u=100 market=1 side=1 type=0 px=60000.0 qty=1.5 rid=1",
+                "CREATE u=200 market=1 side=0 type=0 px=60000.0 qty=2.0 rid=2",
+                "HOLD order=-3 u=300 asset=2 amt=4.0",
+                "MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301",
+                "MEOUTCOME order=2 kind=0 attempt=0 result=0 leg=102 seq=3 jseq=3 epoch=24301",
+                "METRADE id=1 market=1 taker=2 maker=1 px=60000.0 qty=1.0 takerBuy=1 seq=4 jseq=4 epoch=24301"));
+        final CoreEngine e = r.engine();
+        if (e.getLastAppliedTradeId() != 1L || e.account(200).holdCount() != 1 || e.account(300).holdCount() != 1) {
+            throw new AssertionError("fixture: the trade settled and the three holds exist");
+        }
+        return e;
     }
 
     private static int serialize(CoreEngine e, ExpandableArrayBuffer buf) {
@@ -65,7 +77,9 @@ public class BalanceSnapshotCodecTest {
         orig.setMoneyJournalEnabled(true);
         orig.setLastLogTime(777_000L);
         orig.setNextOrderId(91L);
-        orig.setEventSeq(92L);
+        // the event ring retains the orders' events, so eventSeq is the ring's own (an arbitrary one names no retained event)
+        final long eventSeq = orig.getEventSeq();
+        assertTrue("the fixture emitted order events", eventSeq > 0);
         orig.setDispatchSeq(93L);
 
         ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
@@ -73,13 +87,13 @@ public class BalanceSnapshotCodecTest {
         CoreEngine restored = new CoreEngine();
         BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(buf, 0, len, restored);
 
-        assertEquals(7L, restored.getLastAppliedTradeId());
+        assertEquals(1L, restored.getLastAppliedTradeId());
         assertEquals(123456789L, restored.getConsumePosition());
         assertEquals(4242L, restored.getJournalSeq());
         assertTrue(restored.isMoneyJournalEnabled());
         assertEquals(777_000L, restored.getLastLogTime());
         assertEquals(91L, restored.getNextOrderId());
-        assertEquals(92L, restored.getEventSeq());
+        assertEquals(eventSeq, restored.getEventSeq());
         assertEquals(93L, restored.getDispatchSeq());
         assertEquals(4242L, d.journalSeq);
         assertEquals(len, d.bytesConsumed);
@@ -164,15 +178,27 @@ public class BalanceSnapshotCodecTest {
     }
 
     @Test
-    public void theReservedFeedStateAndMeLinkSectionsAreRefusedAndNeverWritten() {
-        // Ids 10 and 11 are reserved constants. Section 10 is now known, written
-        // iff v3 and refused when present below v3 (the v3 rows live in FeedStateSnapshotTest). Section 11 the
-        // same (written iff v3, refused below v3; the v3 rows live in MeLinkSnapshotTest).
+    public void theFeedStateAndMeLinkSectionsAreWrittenIffConfiguredAndRefusedWithoutAConfig() {
+        // Sections 10 (FEED_STATE), 11 (ME_LINK) and 12 (FEED_HALTS) are written iff a CoreConfig is recorded (behaviour
+        // 4: the genesis) and refused in an image without one (the configured rows live in FeedStateSnapshotTest and
+        // MeLinkSnapshotTest). Under behaviour 4 only, the image without a CoreConfig is the virgin node's.
         assertEquals(10, BalanceSnapshotCodec.SECTION_FEED_STATE);
         assertEquals(11, BalanceSnapshotCodec.SECTION_ME_LINK);
+        final java.util.Set<Short> configured = new java.util.TreeSet<>();
+        final ExpandableArrayBuffer cbuf = new ExpandableArrayBuffer();
+        final int clen = serialize(engineWithState(), cbuf);
+        for (int i = 0, pos = sectionCountOffset() + 4, n = cbuf.getInt(sectionCountOffset()); i < n; i++) {
+            configured.add(cbuf.getShort(pos));
+            pos += 6 + cbuf.getInt(pos + 2);
+            if (i == n - 1) {
+                assertEquals("the walk covers the whole configured image", clen, pos);
+            }
+        }
+        assertTrue("a configured image writes sections 10, 11 and 12: " + configured, configured.containsAll(java.util.List.of(
+                BalanceSnapshotCodec.SECTION_FEED_STATE, BalanceSnapshotCodec.SECTION_ME_LINK, BalanceSnapshotCodec.SECTION_FEED_HALTS)));
         for (final short reserved : new short[] {BalanceSnapshotCodec.SECTION_FEED_STATE, BalanceSnapshotCodec.SECTION_ME_LINK}) {
             ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
-            int len = serialize(engineWithState(), buf);
+            int len = serialize(new CoreEngine(), buf); // no CoreConfig recorded
             // the serializer writes neither: walk the section headers
             final int count = buf.getInt(sectionCountOffset());
             int pos = sectionCountOffset() + 4;
@@ -182,7 +208,7 @@ public class BalanceSnapshotCodecTest {
                 if (id == BalanceSnapshotCodec.SECTION_LIMITS) {
                     limitsAt = pos;
                 }
-                assertTrue("section " + id + " is below the reserved ids, or the limits record or the event ring",
+                assertTrue("section " + id + " of an image without a CoreConfig is below 10, or the limits record or the event ring",
                         id < BalanceSnapshotCodec.SECTION_FEED_STATE || id == BalanceSnapshotCodec.SECTION_LIMITS
                                 || id == BalanceSnapshotCodec.SECTION_ORDER_EVENT_RING);
                 pos += 6 + buf.getInt(pos + 2);

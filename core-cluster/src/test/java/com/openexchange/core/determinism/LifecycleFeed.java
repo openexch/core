@@ -39,10 +39,13 @@ final class LifecycleFeed {
     final long[] ver = new long[MARKETS + 1];
     final long[] lastPx = new long[MARKETS + 1];
     final long[] lastTid = new long[MARKETS + 1];
+    /** The epoch the genesis binds ({@link V3Genesis#GENESIS_ID}); every ME entry and every tick carries it. */
+    static final long EPOCH = V3Genesis.GENESIS_ID;
+    long journalSeq = 1;
     long tradeId;
     long legSeq = 100_000;
     int outcomes, trades, duplicateTrades, journalTerminals, earlyTerminals, marketTicks, staleTicks, oneSidedTicks;
-    int triggers, slices;
+    int triggers, slices, fokKills;
 
     LifecycleFeed(final Random rnd, final Consumer<String> sink) {
         this.rnd = rnd;
@@ -53,16 +56,23 @@ final class LifecycleFeed {
     void ack(final LifecycleModelOrder o) {
         o.leg = ++legSeq;
         outcomes++;
-        emit("MEOUTCOME order=" + o.orderId + " kind=0 attempt=" + o.attempt + " result=0 leg=" + o.leg);
+        emit(entry("MEOUTCOME order=" + o.orderId + " kind=0 attempt=" + o.attempt + " result=0 leg=" + o.leg));
     }
 
-    /** The ME processes the leg: trades, the ME's end of an unfilled MARKET rest, then any iceberg refills. */
+    /** The ME processes the leg: a FOK's kill, trades, the ME's end of an unfilled MARKET rest, then any iceberg refills. */
     void work(final LifecycleModelOrder o) {
+        if (o.fok && !me.fillsWhole(o)) {
+            fokKills++;
+            journalTerminals++;
+            emit(entry("METERMINAL order=" + o.orderId + " leg=" + o.leg + " status=3")); // the ME kills the FOK, no trade
+            terminal(o);
+            return;
+        }
         final List<LifecycleModelOrder> refills = new ArrayList<>();
         settle(me.submit(o), refills);
         if (o.meType == LifecycleModelOrder.MARKET && !o.terminal && o.legRemaining > 0) {
             journalTerminals++;
-            emit("METERMINAL order=" + o.orderId + " leg=" + o.leg + " status=3");
+            emit(entry("METERMINAL order=" + o.orderId + " leg=" + o.leg + " status=3"));
             terminal(o);
         }
         for (final LifecycleModelOrder r : refills) {
@@ -92,18 +102,18 @@ final class LifecycleFeed {
             if (early && i == fills.size() - 1) {
                 earlyTerminals++;
                 journalTerminals++;
-                emit("METERMINAL order=" + taker.orderId + " leg=" + takerLeg + " status=2"); // before the last trade
+                emit(entry("METERMINAL order=" + taker.orderId + " leg=" + takerLeg + " status=2")); // before the last trade
                 terminal(taker);
             }
-            final String line = "METRADE id=" + (++tradeId) + " market=" + taker.market + " taker=" + taker.orderId
+            final String line = entry("METRADE id=" + (++tradeId) + " market=" + taker.market + " taker=" + taker.orderId
                     + " maker=" + mk.orderId + " px=" + fmt(f.price()) + " qty=" + fmt(f.quantity())
                     + " takerBuy=" + (taker.buy() ? 1 : 0) + " takerLeg=" + takerLeg + " makerLeg=" + mk.leg
-                    + " takerUser=" + taker.user + " makerUser=" + mk.user;
+                    + " takerUser=" + taker.user + " makerUser=" + mk.user);
             trades++;
             emit(line);
             if (rnd.nextInt(100) == 0) {
                 duplicateTrades++;
-                emit(line); // redelivered: same tradeId, a no-op
+                emit(line); // the same journal entry delivered again: a DUPLICATE at the belt, a no-op
             }
             lastPx[taker.market] = f.price();
             lastTid[taker.market] = tradeId;
@@ -122,7 +132,7 @@ final class LifecycleFeed {
         }
         for (final long[] e : exhausted) {
             journalTerminals++;
-            emit("METERMINAL order=" + e[0] + " leg=" + e[1] + " status=2"); // the leg's FILLED journal entry
+            emit(entry("METERMINAL order=" + e[0] + " leg=" + e[1] + " status=2")); // the leg's FILLED journal entry
         }
     }
 
@@ -169,7 +179,7 @@ final class LifecycleFeed {
                 final long sb = Math.max(0L, b - STEP[m]);
                 final long sa = a > 0 ? a + STEP[m] : 0L;
                 staleTicks++;
-                emit("MARKETTICK market=" + m + " bid=" + fmt(sb) + " ask=" + fmt(sa) + " ver=" + ver[m]); // not newer
+                emit("MARKETTICK market=" + m + " bid=" + fmt(sb) + " ask=" + fmt(sa) + " ver=" + ver[m] + " epoch=" + EPOCH); // not newer
             }
             if (fired.isEmpty()) {
                 return;
@@ -186,7 +196,7 @@ final class LifecycleFeed {
         bid[m] = b;
         ask[m] = a;
         emit("MARKETTICK market=" + m + " bid=" + fmt(b) + " ask=" + fmt(a) + " ver=" + ver[m]
-                + (lastPx[m] > 0 ? " last=" + fmt(lastPx[m]) + " lastTradeId=" + lastTid[m] : ""));
+                + (lastPx[m] > 0 ? " last=" + fmt(lastPx[m]) + " lastTradeId=" + lastTid[m] : "") + " epoch=" + EPOCH);
     }
 
     /** #4-5 mirrored: stops on the quote they watch, trailing arms advance, fired in ascending orderId. */
@@ -278,6 +288,15 @@ final class LifecycleFeed {
 
     private void emit(final String line) {
         sink.accept(line);
+    }
+
+    /**
+     * One ME journal entry: the bound epoch and the exactly-next journalSeq (the egressSeq is the same number). The
+     * genesis FRESH 68 took journalSeq 1.
+     */
+    String entry(final String body) {
+        journalSeq++;
+        return body + " seq=" + journalSeq + " jseq=" + journalSeq + " epoch=" + EPOCH;
     }
 
     private static String fmt(final long raw) {

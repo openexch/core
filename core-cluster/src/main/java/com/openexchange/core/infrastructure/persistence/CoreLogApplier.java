@@ -4,7 +4,6 @@ package com.openexchange.core.infrastructure.persistence;
 import com.openexchange.cluster.WireCeiling;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.infrastructure.MoneySchemaLayout;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.MoneyJournalSink;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
@@ -20,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * The ONE place where the core's replicated state is mutated from log entries. It owns the
- * engine, its projector, its demuxer and the snapshot envelope for its whole life and is addressed by cluster session
+ * engine, its demuxer and the snapshot envelope for its whole life and is addressed by cluster session
  * id, never by a {@code ClientSession}, so a live service, a log reader and a shadow apply the same entries through
  * the same code. The live {@link CoreClusteredService} is a thin transport wrapper around one instance.
  *
@@ -60,10 +59,8 @@ public final class CoreLogApplier implements ShadowEngine {
     public static final int TIMER_DRAIN = 2;
 
     private final CoreEngine engine = new CoreEngine();
-    // The projector owns the feed-forward translation (Settle/TerminalRelease -> money mutation + consumePosition
-    // advance). It wraps the same engine instance for the life of the applier: restore decodes INTO that instance.
-    private final SettlementProjector projector = new SettlementProjector(engine);
-    private final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, projector);
+    // The demuxer wraps the same engine instance for the life of the applier: restore decodes INTO that instance.
+    private final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
     private final SnapshotEnvelope envelope = new SnapshotEnvelope();
     /** Classification only (Subscribe split); never shared with a transport peek. */
     private final MessageHeaderDecoder classifyHeader = new MessageHeaderDecoder();

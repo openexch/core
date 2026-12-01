@@ -3,6 +3,7 @@ package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.determinism.CoreScenarioRunner;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 import com.openexchange.core.domain.commands.DepositCommand;
 import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
@@ -103,8 +104,8 @@ public class CoreShadowIdentityTest {
         try (RecordedLogFixture f = new RecordedLogFixture()) {
             final Arm arm = new Arm().genesis();
             final CoreEngine engine = arm.applier.engine();
-            final CoreConfigCommand negative = CoreScenarioRunner.coreConfigFor(1, 1, 1L, 1L,
-                    1_000_000_000_000_000L, 0L, 1);
+            final CoreConfigCommand negative = CoreScenarioRunner.coreConfigFor(1, 4, 1L, 1L,
+                    1_000_000_000_000_000L, 0L, 1); // the genesis behaviour: only the nonce is wrong
             negative.genesisId = -42L;
             engine.applyCoreConfig(negative, 1L);
             final ShadowIdentitySource id = CoreShadowRig.identityOf(arm.applier);
@@ -137,6 +138,7 @@ public class CoreShadowIdentityTest {
         on.setEnabled(true);
         engine.applyCommand(CoreEngine.CMD_SET_MONEY_JOURNAL, on, 1L);
         assertTrue(id.journalEnabled());
+        V3Genesis.adopt(engine, 1L); // a deposit is refused before the genesis CoreConfig
         final DepositCommand d = new DepositCommand();
         d.reset();
         d.setUserId(1);

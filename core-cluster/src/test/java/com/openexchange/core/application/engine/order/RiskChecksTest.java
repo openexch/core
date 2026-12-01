@@ -78,19 +78,19 @@ public class RiskChecksTest {
     @Test
     public void c6_backwardsClusterTimeDoesNotRollTheBucket() {
         final OrderRig r = OrderRig.open();
-        r.now = 1_000; // the ledger's log time starts in the bucket before the one under test
+        final long base = r.now; // the genesis time (a whole second): the ledger's log time starts in the bucket before
         r.deposit(1, USD, 1_000_000 * ONE);
         limitPerSec(r, 1, 1, 2);
-        r.now = 2_000;
+        r.now = base + 1_000;
         r.create(r.limit(1, 1, 0, 100 * ONE, ONE));
-        r.now = 2_005;
+        r.now = base + 1_005;
         r.create(r.limit(1, 1, 0, 100 * ONE, ONE));
-        r.now = 1_990; // a step backwards: log time stays 2005
+        r.now = base + 990; // a step backwards: log time stays base + 1005
         r.markNow();
         r.create(r.limit(1, 1, 0, 100 * ONE, ONE));
         assertEquals(CoreRejectReason.RATE_LIMIT, r.reject().reason());
         assertEquals(2, r.orders.user(1).secCount);
-        assertEquals(2_005, r.engine.getLastLogTime());
+        assertEquals(base + 1_005, r.engine.getLastLogTime());
     }
 
     @Test
@@ -131,11 +131,17 @@ public class RiskChecksTest {
     @Test
     public void c10_overflowNeverThrows() {
         final OrderRig r = funded(1_000_000 * ONE);
+        // the genesis band caps the price (maxPrice 10^7 units): a price above it is refused before any product
         r.markNow();
         r.create(r.limit(1, 1, 0, 1L << 62, 3 * ONE));
+        assertEquals(CoreRejectReason.PRICE_OUT_OF_BAND, r.reject().reason());
+        // in band, the price x quantity product overflows a long: NOTIONAL_TOO_LARGE, never a throw
+        final long maxPrice = r.engine.coreConfig().market(1).maxPrice();
+        r.markNow();
+        r.create(r.limit(1, 1, 0, maxPrice, 10_000 * ONE)); // 10^7 x 10^4 = 10^11 units: past a long in 8 dp
         assertEquals(CoreRejectReason.NOTIONAL_TOO_LARGE, r.reject().reason());
         r.markNow();
-        r.create(r.limit(1, 1, 0, Long.MAX_VALUE, 3 * ONE));
+        r.create(r.limit(1, 1, 0, maxPrice, Long.MAX_VALUE));
         assertEquals(CoreRejectReason.NOTIONAL_TOO_LARGE, r.reject().reason());
         assertEquals(1_000_000 * ONE, r.engine.account(1).available(USD));
     }

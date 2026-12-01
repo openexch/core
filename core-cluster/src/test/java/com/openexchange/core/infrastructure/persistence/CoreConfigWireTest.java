@@ -2,7 +2,6 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.auth.CoreSessionClasses;
 import com.openexchange.cluster.auth.ClusterPrincipal;
 import com.openexchange.core.determinism.CoreEngineEvent;
@@ -47,8 +46,7 @@ public class CoreConfigWireTest {
     private static final class Rig {
         final CoreEngine engine = new CoreEngine();
         final RecordingCoreSink sink = new RecordingCoreSink();
-        final SettlementProjector projector = new SettlementProjector(engine);
-        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, projector);
+        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[2048]);
         final MessageHeaderEncoder header = new MessageHeaderEncoder();
         int failFastCalls;
@@ -121,8 +119,9 @@ public class CoreConfigWireTest {
         }
     }
 
-    private static CoreConfigCommand v1(final long corr) {
-        return CoreScenarioRunner.coreConfigFor(1, 1, TICK, MIN, MAX, LOT, corr);
+    /** The genesis CoreConfig: configVersion 1 at behaviour 4 (the only behaviour a genesis records). */
+    private static CoreConfigCommand genesis(final long corr) {
+        return CoreScenarioRunner.coreConfigFor(1, 4, TICK, MIN, MAX, LOT, corr);
     }
 
     private static void assertAdoptedFromTheWire(final Rig r, final CoreConfigCommand sent) {
@@ -146,7 +145,7 @@ public class CoreConfigWireTest {
     @Test
     public void trustedCoreConfigFrameDecodesBothGroupsAndAdopts() {
         final Rig r = new Rig();
-        final CoreConfigCommand sent = v1(41);
+        final CoreConfigCommand sent = genesis(41);
         r.markNow();
         r.dispatchTrusted(r.coreConfig(sent));
         assertAdoptedFromTheWire(r, sent);
@@ -156,7 +155,7 @@ public class CoreConfigWireTest {
     public void adminClassSessionCoreConfigReachesApplyAndAdopts() {
         final Rig r = new Rig();
         final long admin = r.open(61, ClusterPrincipal.anyUser(CoreSessionClasses.toKit(SessionClass.ADMIN), 2));
-        final CoreConfigCommand sent = v1(42);
+        final CoreConfigCommand sent = genesis(42);
         r.markNow();
         r.dispatch(admin, r.coreConfig(sent));
         assertEquals(0, r.demuxer.unauthorisedCount());
@@ -172,7 +171,7 @@ public class CoreConfigWireTest {
         assertEquals("the gateway is registered, so the refusal is the class mask",
                 AdminResult.ACCEPTED, r.first(CoreEngineEvent.AdminAck.class).result());
         r.markNow();
-        final CoreConfigCommand sent = v1(43);
+        final CoreConfigCommand sent = genesis(43);
         r.dispatch(gateway, r.coreConfig(sent));
         final CoreEngineEvent.OrderReject rej = r.first(CoreEngineEvent.OrderReject.class);
         assertEquals(CoreRejectReason.UNAUTHORIZED_CLASS, rej.reason());
@@ -192,7 +191,7 @@ public class CoreConfigWireTest {
     @Test
     public void symbolWithANonPrintableByteIsADecodeRejectNeverAnApply() {
         final Rig r = new Rig();
-        final int len = r.coreConfig(v1(44));
+        final int len = r.coreConfig(genesis(44));
         final int symbol = HEADER + CoreConfigEncoder.BLOCK_LENGTH + CoreConfigEncoder.MarketsEncoder.HEADER_SIZE
                 + CoreConfigEncoder.MarketsEncoder.symbolEncodingOffset();
         assertEquals('B', r.buf.getByte(symbol));
@@ -203,14 +202,14 @@ public class CoreConfigWireTest {
         assertEquals(0, r.demuxer.applyErrorCount());
         assertNull("never an apply", r.engine.coreConfig().recorded());
         assertTrue("no ack, no ConfigApplied: " + r.events(), r.events().isEmpty());
-        r.dispatchTrusted(r.coreConfig(v1(45))); // the healthy engine continues
+        r.dispatchTrusted(r.coreConfig(genesis(45))); // the healthy engine continues
         assertNotNull(r.engine.coreConfig().recorded());
     }
 
     @Test
     public void marketsGroupCountBeyondTheFrameIsADecodeReject() {
         final Rig r = new Rig();
-        final int len = r.coreConfig(v1(46));
+        final int len = r.coreConfig(genesis(46));
         r.buf.putShort(HEADER + CoreConfigEncoder.BLOCK_LENGTH + 2, (short) 0xFFFF, ByteOrder.LITTLE_ENDIAN);
         r.markNow();
         r.dispatchTrusted(len);
@@ -223,7 +222,7 @@ public class CoreConfigWireTest {
     @Test
     public void assetsGroupCountBeyondTheFrameIsADecodeReject() {
         final Rig r = new Rig();
-        final CoreConfigCommand sent = v1(47);
+        final CoreConfigCommand sent = genesis(47);
         final int len = r.coreConfig(sent);
         final int assetsHeader = HEADER + CoreConfigEncoder.BLOCK_LENGTH + CoreConfigEncoder.MarketsEncoder.HEADER_SIZE
                 + sent.markets.length * CoreConfigEncoder.MarketsEncoder.sbeBlockLength();

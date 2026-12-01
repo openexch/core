@@ -123,7 +123,7 @@ public class WireBumpRollingClusterTest {
             }
 
             // the raise, encoded at v11 by the previous admin tool
-            final byte[] raise = new WireVersionFrames().coreConfig(11, 0x72L, 2, 1, 12);
+            final byte[] raise = new WireVersionFrames().coreConfig(11, 0x72L, 2, 4, 12);
             admin.offer(new UnsafeBuffer(raise), raise.length);
             final Client a = admin;
             rig.await(() -> a.in.count(f -> f.startsWith("ADMINACK ref=70 result=ACCEPTED")) > 0, 60_000,

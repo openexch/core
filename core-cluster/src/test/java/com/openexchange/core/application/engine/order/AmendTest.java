@@ -7,6 +7,7 @@ import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.OrderStatus;
+import com.openexchange.core.domain.ReleaseScope;
 import com.openexchange.core.domain.commands.AmendOrderCommand;
 import org.junit.Test;
 
@@ -54,7 +55,7 @@ public class AmendTest {
         assertEquals("hold unchanged", 100 * ONE, a.holdRemaining(1));
         assertEquals(100 * ONE, a.locked(USD));
         assertEquals(900 * ONE, a.available(USD));
-        assertEquals("no dispatch", 1, r.engine.getDispatchSeq());
+        assertEquals("no dispatch (the create and its UP_TO release)", 2, r.engine.getDispatchSeq());
         assertEquals(0, s.replaceDeadlines());
     }
 
@@ -87,8 +88,8 @@ public class AmendTest {
         assertEquals("price installs only at resolution", PRICE, o.price);
         assertEquals(ONE, o.quantity);
         assertEquals(ONE, o.remainingQty);
-        assertEquals(2, r.engine.getDispatchSeq());
-        assertEquals("pendingDispatchSeq is the AMEND's dispatchSeq", 2, o.pendingDispatchSeq);
+        assertEquals("create 1, its UP_TO release 2, the AMEND 3", 3, r.engine.getDispatchSeq());
+        assertEquals("pendingDispatchSeq is the AMEND's dispatchSeq", 3, o.pendingDispatchSeq);
         assertEquals(1, r.count(CoreEngineEvent.MeDispatch.class));
         final CoreEngineEvent.MeDispatch d = r.first(CoreEngineEvent.MeDispatch.class);
         assertEquals(DispatchKind.AMEND, d.kind());
@@ -157,9 +158,10 @@ public class AmendTest {
         assertEquals(200 * ONE, ev.holdRemaining());
         assertEquals(NEW_LEG, ev.meOrderId());
         assertEquals(1, r.count(CoreEngineEvent.OrderEvent.class));
-        assertEquals("nothing minted at resolution", 0, r.count(CoreEngineEvent.MeDispatch.class));
+        assertEquals("no trading command minted at resolution", 0, OutcomeFeed.trading(r));
+        OutcomeFeed.oneRelease(r, "the resolved amend", 1, (1L << 2) | 2, ReleaseScope.UP_TO, 4);
         assertEquals("a positive delta moved at the amend; nothing moves at resolution", 0, r.count(CoreEngineEvent.Balance.class));
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals(4, r.engine.getDispatchSeq());
         assertEquals(0, r.orders.staleOutcomeCount());
     }
 
@@ -259,7 +261,8 @@ public class AmendTest {
         assertEquals(LEG, ev.meOrderId());
         assertEquals(100 * ONE, ev.holdRemaining());
         assertEquals("the release is a balance line", 1, r.count(CoreEngineEvent.Balance.class));
-        assertEquals(0, r.count(CoreEngineEvent.MeDispatch.class));
+        assertEquals("no trading command at the abort", 0, OutcomeFeed.trading(r));
+        OutcomeFeed.oneRelease(r, "the aborted amend", 1, (1L << 2) | 2, ReleaseScope.UP_TO, 4);
         assertEquals(1, r.orders.orders().openCount(1));
     }
 
@@ -294,8 +297,9 @@ public class AmendTest {
         // the late AMEND outcome finds no live order: counted no-op
         r.markNow();
         s.outcome(1, 1, 1, KIND_AMEND, APPLIED, NEW_LEG, LEG);
-        assertEquals(1, r.orders.staleOutcomeCount());
-        assertEquals("nothing emitted for a stale outcome", 0, r.events().size());
+        assertEquals("the outcome after the ME's own terminal names the ended leg: redundant", 1, r.orders.redundantOutcomeCount());
+        assertEquals(0, r.orders.staleOutcomeCount());
+        assertEquals("nothing emitted for a late outcome", 0, r.events().size());
     }
 
     // A second amend while one is pending is rejected AMEND_PENDING with no top-up
@@ -311,7 +315,7 @@ public class AmendTest {
         final Account a = s.acct(1);
         assertEquals("no second top-up", 200 * ONE, a.holdRemaining(1));
         assertEquals(200 * ONE, a.locked(USD));
-        assertEquals("no second dispatch", 2, r.engine.getDispatchSeq());
+        assertEquals("no second dispatch (create, UP_TO release, the first amend)", 3, r.engine.getDispatchSeq());
         final CoreOrder o = s.order(1);
         assertEquals(1, o.attempt);
         assertEquals("the first window stands", 2 * ONE, o.pendingQuantity);
@@ -453,7 +457,7 @@ public class AmendTest {
         assertEquals(LEG, o.currentLegId);
         assertEquals(1, o.attempt);
         assertEquals("hold untouched", 200 * ONE, s.acct(1).holdRemaining(1));
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals("create, UP_TO release, the amend: the deadline mints nothing", 3, r.engine.getDispatchSeq());
         r.markNow();
         r.sweep();
         assertEquals("a sweep before the next deadline does not fire", 1, r.orders.replaceSlowCount());

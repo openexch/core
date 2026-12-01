@@ -323,6 +323,40 @@ public class FeedCursorTest {
         m.assertLatch("ledger refusal", FeedHaltReason.SETTLE_REFUSED, 4, 4, 4, 1L);
     }
 
+    /**
+     * A trade whose notional (price x quantity) does not fit a long is refused NOTIONAL_OVERFLOW by the ledger's settle
+     * before anything moves, on a 61 and on a 62 entry alike, and latches SETTLE_REFUSED at the entry.
+     */
+    @Test
+    public void aTradeWhoseNotionalOverflowsIsRefusedOnEitherTemplateAndLatches() {
+        final long px = Long.MAX_VALUE / 2;
+        final long qty = 10 * ONE;
+        assertFalse("precondition: the notional does not fit", com.openexchange.core.domain.FixedPoint.multiplyFits(px, qty));
+        for (final int template : new int[] {61, 62}) {
+            final V3Rig r = book();
+            final long c = r.cursor();
+            final long buyerUsd = r.total(1, V3Rig.USD);
+            final long sellerBtc = r.total(2, V3Rig.BTC);
+            r.mark();
+            final boolean applied = r.engine.onMeTradeEntry(template, r.egress + 1, c + 1, 1, 1, 202, 2, 101, 1, px, qty,
+                    false, r.now, 2, 1, EPOCH, r.now);
+            final String what = "template " + template;
+            assertFalse(what + ": refused", applied);
+            final CoreEngineEvent.SettleRejected sr = r.first(CoreEngineEvent.SettleRejected.class);
+            assertEquals(what, SettleRejectReason.NOTIONAL_OVERFLOW, sr.reason());
+            assertEquals(what + ": the detail is the price", px, sr.detail());
+            assertEquals(what + ": journalPosition = journalSeq", c + 1, sr.journalPosition());
+            assertEquals(what + ": nothing settled", 0, r.count(CoreEngineEvent.Settled.class));
+            assertEquals(what + ": no balance line", 0, r.count(CoreEngineEvent.Balance.class));
+            assertEquals(what + ": high-water unchanged", 0L, r.engine.getLastAppliedTradeId());
+            assertEquals(what + ": cursor unchanged", c, r.cursor());
+            assertEquals(buyerUsd, r.total(1, V3Rig.USD));
+            assertEquals(sellerBtc, r.total(2, V3Rig.BTC));
+            r.assertLatch(what, FeedHaltReason.SETTLE_REFUSED, c + 1, c + 1, c + 1, 1L);
+            r.assertGloballyHalted(what);
+        }
+    }
+
     @Test
     public void appliedEntriesAdvanceConsumePositionDuplicatesDoNot() {
         final V3Rig r = book();

@@ -7,6 +7,7 @@ import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.OrderStatus;
+import com.openexchange.core.domain.ReleaseScope;
 import com.openexchange.core.domain.commands.AmendOrderCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import org.junit.Test;
@@ -56,13 +57,16 @@ public class PendingDispatchAndQuarantineTest {
         return r;
     }
 
-    /** {@link #fourCreates()} then order 1 acked and cancelled: pending = creates 2, 3, 4 (seqs 2..4) + cancel (seq 5). */
+    /**
+     * {@link #fourCreates()} then order 1 acked and cancelled: pending = creates 2, 3, 4 (seqs 2..4), the UP_TO release of
+     * order 1's resolved create (seq 5) and the cancel (seq 6).
+     */
     private static OrderRig threeCreatesAndACancel() {
         final OrderRig r = fourCreates();
         ack(r, 1, LEG_A);
         assertEquals("precondition: the CREATE outcome learned the leg (3.3)", LEG_A, live(r, 1).currentLegId);
         r.cancel(1, 1);
-        assertEquals("precondition: the cancel of the resting leg was minted as dispatch 5", 5, r.engine.getDispatchSeq());
+        assertEquals("precondition: the cancel of the resting leg was minted as dispatch 6", 6, r.engine.getDispatchSeq());
         return r;
     }
 
@@ -101,9 +105,9 @@ public class PendingDispatchAndQuarantineTest {
         final OrderRig r = threeCreatesAndACancel();
         r.markNow();
         r.orders.applyRequestPendingDispatch(0xC0, 0L, 1024);
-        assertEquals("4 DISPATCHREPLY frames + PENDINGEND, got " + r.events(), 5, r.events().size());
+        assertEquals("5 DISPATCHREPLY frames + PENDINGEND, got " + r.events(), 6, r.events().size());
         final List<CoreEngineEvent.MeDispatchReply> p = replies(r);
-        assertEquals("ordered by dispatchSeq", List.of(2L, 3L, 4L, 5L), seqs(r));
+        assertEquals("ordered by dispatchSeq", List.of(2L, 3L, 4L, 5L, 6L), seqs(r));
         final Map<Long, String> minted = mintedFrames(r);
         for (final CoreEngineEvent.MeDispatchReply d : p) {
             assertEquals("the reply is the original frame, field for field", minted.get(d.dispatchSeq()), d.render());
@@ -125,7 +129,12 @@ public class PendingDispatchAndQuarantineTest {
             assertEquals(0, d.oldOrderId());
             assertEquals(OrderEngine.TIF_GTC, d.timeInForce());
         }
-        final CoreEngineEvent.MeDispatchReply c = p.get(3);
+        final CoreEngineEvent.MeDispatchReply rel = p.get(3);
+        assertEquals("the UP_TO release of order 1 is in flight until the ME answers it", DispatchKind.RELEASE_ID, rel.kind());
+        assertEquals(1, rel.commandIdHigh());
+        assertEquals("floor = attempt 0 CREATE", 0, rel.commandIdLow());
+        assertEquals(ReleaseScope.UP_TO, rel.releaseScope());
+        final CoreEngineEvent.MeDispatchReply c = p.get(4);
         assertEquals(DispatchKind.CANCEL, c.kind());
         assertEquals(1, c.commandIdHigh());
         assertEquals((1L << 2) | 1, c.commandIdLow());
@@ -134,11 +143,11 @@ public class PendingDispatchAndQuarantineTest {
         assertEquals(0, c.quantity());
         final CoreEngineEvent.PendingDispatchEnd end = r.first(CoreEngineEvent.PendingDispatchEnd.class);
         assertEquals(0xC0, end.correlationId());
-        assertEquals(4, end.count());
+        assertEquals(5, end.count());
         assertEquals("head = the engine's dispatchSeq", r.engine.getDispatchSeq(), end.headDispatchSeq());
-        assertEquals(5, end.headDispatchSeq());
+        assertEquals(6, end.headDispatchSeq());
         assertTrue("PENDINGEND is the last frame", r.events().get(r.events().size() - 1) instanceof CoreEngineEvent.PendingDispatchEnd);
-        assertEquals("a query mutates nothing", 5, r.engine.getDispatchSeq());
+        assertEquals("a query mutates nothing", 6, r.engine.getDispatchSeq());
         assertEquals(4, r.orders.orders().size());
     }
 
@@ -192,11 +201,20 @@ public class PendingDispatchAndQuarantineTest {
         assertNull("precondition: a refused create left the store (3.3)", r.orders.orders().get(3));
         r.markNow();
         r.orders.applyRequestPendingDispatch(0xC6, 0L, 1024);
-        assertEquals("only the unresolved creates 1 and 4 are replayed", List.of(1L, 4L), seqs(r));
+        // order 2's resolved create minted its UP_TO release (5), order 3's terminal its ORDER release (6): those are in
+        // flight until the ME answers them; the resolved creates 2 and 3 are not
+        final List<Long> trading = new ArrayList<>();
+        final List<Long> releases = new ArrayList<>();
+        for (final CoreEngineEvent.MeDispatchReply d : replies(r)) {
+            (d.kind() == DispatchKind.RELEASE_ID ? releases : trading).add(d.dispatchSeq());
+        }
+        assertEquals("only the unresolved creates 1 and 4 are replayed", List.of(1L, 4L), trading);
+        assertEquals("the two release mints of orders 2 and 3", List.of(5L, 6L), releases);
+        assertEquals("ascending dispatchSeq", List.of(1L, 4L, 5L, 6L), seqs(r));
         final CoreEngineEvent.PendingDispatchEnd end = r.first(CoreEngineEvent.PendingDispatchEnd.class);
-        assertEquals(2, end.count());
-        assertEquals(4, end.headDispatchSeq());
-        assertEquals(3, r.events().size());
+        assertEquals(4, end.count());
+        assertEquals(6, end.headDispatchSeq());
+        assertEquals(5, r.events().size());
     }
 
     @Test
@@ -275,7 +293,8 @@ public class PendingDispatchAndQuarantineTest {
         assertEquals(100 * ONE, o.price);
         assertEquals(OrderStatus.NEW.code(), o.status);
         assertEquals("no top-up", 100 * ONE, r.engine.account(1).locked(USD));
-        assertEquals("no ME command minted for a quarantined order", 1, r.engine.getDispatchSeq());
+        assertEquals("no ME command minted for a quarantined order (the create and its UP_TO release came before)", 2,
+                r.engine.getDispatchSeq());
     }
 
     @Test
@@ -299,7 +318,7 @@ public class PendingDispatchAndQuarantineTest {
         assertTrue(o.has(CoreOrder.F_CANCEL_PENDING));
         assertEquals("no cancel minted for a quarantined order", 0, r.count(CoreEngineEvent.MeDispatch.class));
         assertFalse(o.has(CoreOrder.F_DISPATCH_PENDING));
-        assertEquals(1, r.engine.getDispatchSeq());
+        assertEquals("the create and its UP_TO release, nothing after", 2, r.engine.getDispatchSeq());
         assertEquals(0, o.attempt);
         assertEquals("the GTD entry popped once", 0, gtdDeadlines(r));
         assertEquals("the hold stays: money truth comes from the ME", 100 * ONE, r.engine.account(1).locked(USD));
@@ -327,6 +346,7 @@ public class PendingDispatchAndQuarantineTest {
         assertEquals("precondition: the legs rest (3.3)", LEG_A, live(r, 1).currentLegId);
         r.orders.applyQuarantine(0x57, 1L, r.now);
         assertTrue("precondition: quarantined (3.5)", live(r, 1).has(CoreOrder.F_QUARANTINED));
+        final int quarantinedAt = r.sink.events().size();
         r.markNow();
         trade(r, 1, 1, 2, LEG_B, 2, 1, LEG_A, 1, 100 * ONE, ONE, false); // taker = order 2 SELL, maker = order 1 BUY
         assertEquals("the trade settles", 1, r.count(CoreEngineEvent.Settled.class));
@@ -349,6 +369,12 @@ public class PendingDispatchAndQuarantineTest {
         assertNull(r.orders.orders().get(1));
         assertEquals("the residual hold is released by the terminal", 0, r.engine.account(1).locked(USD));
         assertEquals(900 * ONE, r.engine.account(1).available(USD));
-        assertEquals("no ME command was ever minted after the quarantine", 2, r.engine.getDispatchSeq());
+        // after the quarantine only the release rule mints: the ORDER releases of order 2 (filled) and order 1 (ended)
+        final List<CoreEngineEvent.MeDispatch> after = r.sink.events().subList(quarantinedAt, r.sink.events().size()).stream()
+                .filter(e -> e instanceof CoreEngineEvent.MeDispatch).map(e -> (CoreEngineEvent.MeDispatch) e).toList();
+        assertEquals("no trading ME command was ever minted after the quarantine, got " + after, 0,
+                after.stream().filter(d -> d.kind() != DispatchKind.RELEASE_ID).count());
+        assertEquals("the two ORDER releases, got " + after, List.of(2L, 1L), after.stream().map(CoreEngineEvent.MeDispatch::commandIdHigh).toList());
+        assertTrue(after.stream().allMatch(d -> d.releaseScope() == ReleaseScope.ORDER));
     }
 }

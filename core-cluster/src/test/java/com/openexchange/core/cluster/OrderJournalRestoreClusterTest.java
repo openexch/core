@@ -82,6 +82,7 @@ public class OrderJournalRestoreClusterTest {
 
         void open() throws InterruptedException {
             s.admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024));
+            s.rig.bindMe(s.m);
             s.admin.offer(enc.buf, enc.gateOpen(0x73L));
             s.rig.await(() -> s.admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 30_000,
                     () -> "the ADMIN OPEN must be accepted; frames " + s.admin.in.frames);

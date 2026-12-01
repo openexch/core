@@ -146,7 +146,7 @@ public class RequestOriginEgressClusterTest {
     }
 
     @Test
-    public void requestScopedEgressReachesOnlyTheOriginSession() {
+    public void requestScopedEgressReachesOnlyTheOriginSession() throws Exception {
         final File tmp = new File(System.getProperty("java.io.tmpdir"),
                 "core-request-origin-" + PORT_BASE);
         IoUtil.delete(tmp, true);
@@ -185,6 +185,9 @@ public class RequestOriginEgressClusterTest {
                     cfg.archiveContext(),
                     cfg.consensusModuleContext());
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
+            // the behaviour-4 genesis: nothing moves money before it
+            CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 
             clientA = connect(egressA, aeronDir, hosts);
             clientB = connect(egressB, aeronDir, hosts);
@@ -230,7 +233,7 @@ public class RequestOriginEgressClusterTest {
             assertEquals(0, egressB.depositAcks.get());
 
             // ---- (c) A's hold: HoldAck to A only, the hold's BalanceUpdate to both ----
-            offer(a, encodeHold(7777L, 7777L, USER_A, Asset.USD.id(), FixedPoint.fromDouble(25.0)));
+            offer(a, encodeHold(7777L, -7777L, USER_A, Asset.USD.id(), FixedPoint.fromDouble(25.0))); // external hold
             pumpUntil(() -> egressA.holdAcks.get() >= 1
                             && egressA.balanceUpdateEntries.get() >= 3
                             && egressB.balanceUpdateEntries.get() >= 4,

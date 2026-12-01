@@ -92,7 +92,7 @@ final class CoreFeedClient implements AutoCloseable, EgressListener {
                 .credentialsSupplier(requireCredentials().supplier())
                 .aeronDirectoryName(aeronDirectoryName)
                 // mtu MUST match the core cluster ingress (TransportConfig.mtuLength(), default 8192)
-                // and every other core client (see MoneyLoadGenerator's 8k). At the default 1408 a full
+                // and every other core client (8k). At the default 1408 a full
                 // v5 SettleBatch (~4.4KB, 64 trades) fragments and the cluster ingress never takes the
                 // fragmented frame, so the bridge's keepalives — sharing this publication — cannot land
                 // either and the session times out (-4). Single trades and terminals stay under 1408,

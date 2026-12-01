@@ -19,7 +19,8 @@ import java.util.Random;
  * <p>The builder drives its own {@link FrameReplica} while it writes: a fake ME reads that replica's state (pending
  * dispatches with their attempt and kind, learned legs, remaining quantities, hold remaining) to answer every
  * dispatch with a well-formed outcome, journal trade or terminal, so the story stays coherent (fills hit live legs,
- * outcomes name the pending attempt). Coverage: CoreConfig adopt / duplicate / v2 switch / stale; gates; risk
+ * outcomes name the pending attempt). Coverage: the behaviour-4 genesis (ADOPT, DUPLICATE, the ME's FRESH record binding
+ * the epoch), a later ACCEPT and a STALE CoreConfig; gates; risk
  * config; breaker; registered GATEWAY and FORWARDER sessions plus unauthorised traffic; deposits and withdrawals
  * with requestIds (replay and mismatch); CreateOrder of every type and TIF; cancel; amend (and its replay); ticks
  * (stale, one-sided, triggering); outcomes APPLIED / REJECTED / terminal-first; single and batched trades with a
@@ -44,24 +45,51 @@ final class CoreFrameStory {
         }
     }
 
+    /**
+     * The story boots the behaviour-4 genesis (CoreConfig ADOPT at behaviour 4 with genesisId {@link #GENESIS}, then the
+     * ME FRESH EngineConfig at journalSeq 1 binds the epoch); every ME-sourced frame carries the bound epoch and a dense
+     * journalSeq, and two feed beats join the story: a lost 67 delivered after its successor (GAP latch, redelivery,
+     * reach-clear, ADMIN OPEN) and a poisoned 67 skipped by FeedLatchClear 76 (then ADMIN OPEN).
+     */
     static List<Step> build(final long seed, final int frames) {
-        return build(seed, frames, false);
+        return new CoreFrameStory(seed).run(frames);
     }
 
     /**
-     * {@code v3} boots behaviour 3 (CoreConfig 1 -> 2 -> 3 with genesisId {@link #GENESIS}, then
-     * the ME FRESH EngineConfig at journalSeq 1 binds the epoch), every ME-sourced frame carries the bound epoch and a dense
-     * journalSeq, and two v3 beats join the story: a lost 67 delivered after its successor (GAP latch, redelivery,
-     * reach-clear, ADMIN OPEN) and a poisoned 67 skipped by FeedLatchClear 76 (then ADMIN OPEN). The v1/v2 story
-     * ({@code v3 = false}) is byte-identical to.
+     * {@link #build}, then one MeJournalTradeBatch 62 of {@code entries} dense trades between one live crossing pair (each
+     * entry its own tradeId and the exactly-next journalSeq): a well-formed frame that does work and is longer than an MTU.
      */
-    static List<Step> build(final long seed, final int frames, final boolean v3) {
-        return new CoreFrameStory(seed, v3).run(frames);
+    static List<Step> buildWithTradeBatch(final long seed, final int frames, final int entries) {
+        final CoreFrameStory b = new CoreFrameStory(seed);
+        b.run(frames);
+        b.tradeBatchTail(entries);
+        return b.steps;
+    }
+
+    /**
+     * The story's setup, then {@code orders} rounds of: a GTD LIMIT BUY (user 2, market 1, below the bid) acked by the ME
+     * whose deadline passes 100 ms later, a deposit, the sweep that expires it (the core mints its cancel) and the ME's
+     * CANCELLED terminal. Between a deadline and its sweep an old TimerEvent applied again would expire the order early:
+     * the witness of a missing TIMER gate.
+     */
+    static List<Step> buildGtdExpiries(final int orders) {
+        final CoreFrameStory b = new CoreFrameStory(0x6D7L);
+        b.setup();
+        for (int i = 0; i < orders; i++) {
+            b.advance(10);
+            final CoreOrder o = b.acked(b.enc.create(b.corr++, 2, 0, 0x5EEDL, b.request++, 1, 0, 0, 3,
+                    b.mid[1] - 4 * b.step(1), ONE, 0, 0, 0, 0, b.now + 50));
+            b.advance(100);
+            b.frame(b.enc.deposit(b.corr++, 3, 0, ONE, 0xD0L, b.request++));
+            b.sweep();
+            b.frame(b.enc.terminal(++b.egress, o.currentLegId, o.userId, o.marketId, 3, b.now, o.orderId, b.js()));
+        }
+        return b.steps;
     }
 
     static final long GENESIS = 0x5EEDL;
-    /** The v3 story's deliberate ingress drops (the poisoned 67 of beat B). */
-    static final int V3_DELIBERATE_DROPS = 1;
+    /** The story's deliberate ingress drops (the poisoned 67 of beat B). */
+    static final int DELIBERATE_DROPS = 1;
 
     private final Random rnd;
     private final FrameReplica model = new FrameReplica();
@@ -83,16 +111,12 @@ final class CoreFrameStory {
     private CoreFrameEncoders.Trade lastTrade;
     private int scheduled;
 
-    private final boolean v3;
     private long jseq;
 
-    private CoreFrameStory(final long seed, final boolean v3) {
+    private CoreFrameStory(final long seed) {
         this.rnd = new Random(seed);
-        this.v3 = v3;
-        if (v3) {
-            enc.meEpoch = GENESIS;
-            enc.genesisId = GENESIS;
-        }
+        enc.meEpoch = GENESIS;
+        enc.genesisId = GENESIS;
         for (int m = 1; m <= 5; m++) {
             mid0[m] = mid[m] = 100L * m * ONE;
         }
@@ -130,9 +154,9 @@ final class CoreFrameStory {
         now += ms;
     }
 
-    /** The next journalSeq of the fake ME (v3), 0 in the v1/v2 story. */
+    /** The next journalSeq of the fake ME. */
     private long js() {
-        return v3 ? ++jseq : 0L;
+        return ++jseq;
     }
 
     // ---------------------------------------------------------------- the story
@@ -180,14 +204,10 @@ final class CoreFrameStory {
     }
 
     private void setup() {
-        frame(enc.coreConfig(corr++, 1, 1, 1, 1, 1_000_000_000_000_000L, 0)); // ADOPT
-        frame(enc.coreConfig(corr++, 1, 1, 1, 1, 1_000_000_000_000_000L, 0)); // DUPLICATE
-        if (v3) {
-            // Switch to 3 while GLOBAL is SUSPENDED, then the FRESH record binds the epoch (the gate opens after it)
-            frame(enc.coreConfig(corr++, 2, 2, 1, 1, 1_000_000_000_000_000L, 0));
-            frame(enc.coreConfig(corr++, 3, 3, 1, 1, 1_000_000_000_000_000L, 0));
-            frame(enc.meEngineConfig(++egress, js(), GENESIS, 1, 0));
-        }
+        frame(enc.coreConfig(corr++, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // ADOPT (the behaviour-4 genesis)
+        frame(enc.coreConfig(corr++, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // DUPLICATE
+        // GLOBAL is SUSPENDED (genesis) until the FRESH record binds the epoch; the gate opens after it
+        frame(enc.meEngineConfig(++egress, js(), GENESIS, 1, 0));
         frame(enc.gate(corr++, 0, true));
         for (int m = 1; m <= 5; m++) {
             frame(enc.riskConfig(corr++, 1, m, 200, 40, 2_000));
@@ -214,9 +234,9 @@ final class CoreFrameStory {
 
     /**
      * One well-formed frame of each v7 feed template (66, 67 with one release
-     * entry, 68, 76), the corpus rows the adversarial fuzzer derives hostile frames from. They are not story steps: at the
-     * story's behaviour 1/2 they are unserved (counted), and the story's replica-equivalence and parity rigs pin a
-     * drop-free log; the fuzzer judges every mutant in a sandbox restored from the replica's image.
+     * entry, 68, 76), the corpus rows the adversarial fuzzer derives hostile frames from. They are not story steps (the
+     * story carries its own 67/68/76 at the right journalSeq); the fuzzer judges every mutant in a sandbox restored from
+     * the replica's image.
      */
     static List<byte[]> v7FeedFrames() {
         final CoreFrameEncoders enc = new CoreFrameEncoders();
@@ -237,8 +257,8 @@ final class CoreFrameStory {
             case 3 -> create(6, 2, false);
             case 4 -> create(3, 2, false);                  // SELL or BUY stop on market 2
             case 5 -> { tick(2, -6); tick(2, 12); staleTick(2); } // a big move each way (the stop fires), then a stale copy
-            case 6 -> frame(enc.coreConfig(corr++, 2, 2, 1, 1, 1_000_000_000_000_000L, 0)); // v2 switch
-            case 7 -> frame(enc.coreConfig(corr++, 1, 1, 1, 1, 1_000_000_000_000_000L, 0)); // STALE
+            case 6 -> frame(enc.coreConfig(corr++, 2, 4, 1, 1, 1_000_000_000_000_000L, 0)); // ACCEPT (same behaviour)
+            case 7 -> frame(enc.coreConfig(corr++, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // STALE
             case 8 -> quarantine(false);
             case 9 -> quarantine(true);                     // unknown order: REJECTED
             case 10 -> frame(enc.riskConfig(corr++, 2, 2, 150, 40, 2_500));
@@ -249,17 +269,14 @@ final class CoreFrameStory {
             case 15 -> create(0, 4, false);                 // GATE_CLOSED
             case 16 -> frame(enc.gate(corr++, 4, true));
             case 17 -> { create(5, 1, false); tick(1, 3); tick(1, -8); }
-            case 18 -> lostAndRedelivered();                // v3 only
-            case 19 -> poisonedAndSkipped();                // v3 only
+            case 18 -> lostAndRedelivered();
+            case 19 -> poisonedAndSkipped();
             default -> { }
         }
     }
 
-    /** v3 beat A: entry j+2 arrives before j+1 (GAP latch), then j+1 and j+2 again (reach-clear), a BUMP, ADMIN OPEN. */
+    /** Feed beat A: entry j+2 arrives before j+1 (GAP latch), then j+1 and j+2 again (reach-clear), a BUMP, ADMIN OPEN. */
     private void lostAndRedelivered() {
-        if (!v3) {
-            return;
-        }
         final byte[] lost = enc.meCommandRelease(++egress, ++jseq, GENESIS, 1);
         final byte[] next = enc.meCommandRelease(++egress, ++jseq, GENESIS, 2);
         frame(next);
@@ -269,18 +286,18 @@ final class CoreFrameStory {
         frame(enc.gate(corr++, 0, true));
     }
 
-    /** v3 beat B: a 67 with a poisoned scope at the exactly-next journalSeq (SOURCE_SCHEMA skip s), the 76 skip, ADMIN OPEN. */
+    /**
+     * Feed beat B: a 67 with a poisoned scope at the exactly-next journalSeq (SOURCE_SCHEMA skip s), the 76 skip, then the
+     * ADMIN OPEN naming BRIDGE_HALT (the 76 left a halt holder that only such an OPEN releases).
+     */
     private void poisonedAndSkipped() {
-        if (!v3) {
-            return;
-        }
         final long s = ++jseq;
         final byte[] bad = enc.meCommandRelease(++egress, s, GENESIS, 3);
         bad[CoreFrameEncoders.HEADER + com.openexchange.core.infrastructure.generated.MeCommandReleaseEncoder.BLOCK_LENGTH + 4
                 + com.openexchange.core.infrastructure.generated.MeCommandReleaseEncoder.ReleasesEncoder.scopeEncodingOffset()] = 9;
         frame(bad);
         frame(enc.feedLatchClear(corr++, 3, s));
-        frame(enc.gate(corr++, 0, true));
+        frame(enc.gate(corr++, 0, true, com.openexchange.core.infrastructure.generated.GateReason.BRIDGE_HALT));
     }
 
     // ---------------------------------------------------------------- order entry
@@ -415,8 +432,8 @@ final class CoreFrameStory {
                     frame(b); // re-delivery: a counted no-op
                 }
             } else if (p < 95) {
-                // REJECTED by the ME; under v3 the ME names the refused leg (result <= 1 carries orderId > 0)
-                frame(outcome(o, cmdLow, kind, 0L, v3 ? ++legSeq : 0L, 3, 1));
+                // REJECTED by the ME, which names the refused leg (result <= 1 carries orderId > 0)
+                frame(outcome(o, cmdLow, kind, 0L, ++legSeq, 3, 1));
             } else {
                 frame(enc.terminal(++egress, ++legSeq, o.userId, o.marketId, 4, now, o.orderId, js())); // terminal first (G9)
             }
@@ -429,9 +446,9 @@ final class CoreFrameStory {
                 frame(outcome(o, cmdLow, kind, o.currentLegId, o.currentLegId, 2, 1)); // refused: flag kept
             }
         } else {
-            // an amend REJECTED names the old leg under v3 (result <= 1 carries orderId > 0; A6)
+            // an amend REJECTED names the old leg (result <= 1 carries orderId > 0; A6)
             frame(p < 80 ? outcome(o, cmdLow, kind, o.oldLegId, ++legSeq, 0, 0)
-                    : outcome(o, cmdLow, kind, o.oldLegId, v3 ? o.oldLegId : 0L, 2, 1));
+                    : outcome(o, cmdLow, kind, o.oldLegId, o.oldLegId, 2, 1));
         }
     }
 
@@ -486,6 +503,45 @@ final class CoreFrameStory {
                 frame(enc.terminal(++egress, leg, o.userId, o.marketId, 3, now, oms, js())); // ME cancels the market remainder
             }
         }
+    }
+
+    /**
+     * A resting BUY (user 2) and a crossing SELL (user 6, who holds market 1's base asset) of {@code entries} x 0.1 at
+     * market 1's mid, both acked by the ME, then one 62 of {@code entries} fills of 0.1 between their legs.
+     */
+    private void tradeBatchTail(final int entries) {
+        advance(1);
+        final int m = 1;
+        final long qty = entries * ONE / 10;
+        final CoreOrder buy = acked(enc.create(corr++, 2, 0, 0x5EEDL, request++, m, 0, 0, 0, mid[m], qty, 0, 0, 0, 0, 0));
+        final CoreOrder sell = acked(enc.create(corr++, 6, 0, 0x5EEDL, request++, m, 1, 0, 0, mid[m], qty, 0, 0, 0, 0, 0));
+        final List<CoreFrameEncoders.Trade> batch = new ArrayList<>(entries);
+        for (int i = 0; i < entries; i++) {
+            batch.add(new CoreFrameEncoders.Trade(++egress, ++tradeId, m, sell.currentLegId, sell.userId, buy.currentLegId,
+                    buy.userId, mid[m], ONE / 10, false, now, sell.orderId, buy.orderId, js()));
+        }
+        frame(enc.tradeBatch(batch));
+    }
+
+    /** Dispatch a create, then the ME's APPLIED outcome for it; the acked order (strict: it must exist with a leg). */
+    private CoreOrder acked(final byte[] create) {
+        final long before = newestOrderId();
+        frame(create);
+        final CoreOrder o = model.engine.orders().orders().get(newestOrderId());
+        if (o == null || o.orderId == before || !o.has(CoreOrder.F_DISPATCH_PENDING) || o.pendingKind != CoreOrder.PK_CREATE) {
+            throw new IllegalStateException("the tail create was not admitted: " + model.rendered(model.eventCount() - 1));
+        }
+        frame(outcome(o, (long) o.attempt << 2, 0, 0L, ++legSeq, 0, 0));
+        if (o.currentLegId == 0) {
+            throw new IllegalStateException("the tail create was not acked: " + o);
+        }
+        return o;
+    }
+
+    private long newestOrderId() {
+        final long[] newest = {0L};
+        model.engine.orders().orders().forEachByOrderId(o -> newest[0] = Math.max(newest[0], o.orderId));
+        return newest[0];
     }
 
     private CoreFrameEncoders.Trade pickTrade(final int m) {

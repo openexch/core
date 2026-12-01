@@ -51,10 +51,9 @@ import java.util.function.LongConsumer;
  *
  * <p>It owns the two engine-global scalars that are not per-account state:</p>
  * <ul>
- *   <li>{@code lastAppliedTradeId} — a monotonic high-water mark for settlement idempotency. The
- *       matching engine's tradeId is globally monotonic and gap-free on the recorded stream, so a
- *       {@code Settle} whose {@code tradeId <= lastAppliedTradeId} has already been applied and is a
- *       no-op (cheaper and exactly correct versus an unbounded processed-set).</li>
+ *   <li>{@code lastAppliedTradeId}: the last applied tradeId. The matching engine's tradeId is dense on
+ *       the journal, so the trade apply admits exactly {@code lastAppliedTradeId + 1} and refuses a
+ *       duplicate or a gap (TRADE_GAP).</li>
  *   <li>{@code consumePosition} — how far into the matching engine's recorded trade stream this state
  *       reflects. Snapshotted atomically with balances so recovery has no skew. Inert until Phase 1.</li>
  *   <li>{@code journalSeq}: the money journal's dense sequence (last assigned; 0 = nothing journaled).
@@ -71,7 +70,6 @@ public final class CoreEngine {
     public static final int CMD_WITHDRAW = 1;
     public static final int CMD_HOLD = 2;
     public static final int CMD_RELEASE = 3;
-    public static final int CMD_SETTLE = 4;
     public static final int CMD_INIT_HIGH_WATER = 5;
     public static final int CMD_SET_MONEY_JOURNAL = 6;
 
@@ -85,8 +83,6 @@ public final class CoreEngine {
     private long consumePosition = 0L;
     /** Settle legs that could not draw fully from their hold (SettleFault emitted). Alarm target. */
     private long settleFaultCount = 0L;
-    /** Feed terminal releases suppressed on omsManagedRelease holds (iceberg/stop parents). */
-    private long suppressedFeedReleaseCount = 0L;
     /** Holds exhausted by a settle (remaining hit 0) and reaped at settle time — never tombstoned. */
     private long exhaustedHoldsReaped = 0L;
     /** Feed settles refused before any mutation (SettleRejected emitted). Alarm target. */
@@ -190,12 +186,16 @@ public final class CoreEngine {
      */
     public void applyCommand(int type, Object command, long timestamp) {
         observeLogTime(timestamp);
+        // Every money command needs a recorded CoreConfig; arming the money journal moves nothing and is allowed
+        // before it (the genesis arms the journal first)
+        if (type != CMD_SET_MONEY_JOURNAL && type != CMD_INIT_HIGH_WATER && refuseUnconfigured()) {
+            return;
+        }
         switch (type) {
             case CMD_DEPOSIT:         applyDeposit((DepositCommand) command, timestamp); break;
             case CMD_WITHDRAW:        applyWithdraw((WithdrawCommand) command, timestamp); break;
             case CMD_HOLD:            applyHold((HoldCommand) command); break;
             case CMD_RELEASE:         applyRelease((ReleaseCommand) command); break;
-            case CMD_SETTLE:          applySettle((SettleCommand) command, timestamp); break;
             case CMD_INIT_HIGH_WATER: applyInitHighWater((InitTradeHighWaterCommand) command); break;
             case CMD_SET_MONEY_JOURNAL: applySetMoneyJournal((SetMoneyJournalCommand) command); break;
             default: throw new IllegalArgumentException("unknown command type " + type);
@@ -309,8 +309,8 @@ public final class CoreEngine {
         if (!validAsset(c.getAssetId())) {
             return; // never a throw, never an account
         }
-        if (behaviorV3() && c.getOrderId() >= 1) {
-            // Under v3 the core owns every orderId >= 1; the engine guard for every caller (no reply)
+        if (c.getOrderId() >= 1) {
+            // The core owns every orderId >= 1; the engine guard for every caller (no reply)
             coreOrderHoldRefusedCount++;
             return;
         }
@@ -334,7 +334,7 @@ public final class CoreEngine {
         if (a == null) {
             return; // unknown user: nothing held
         }
-        if (behaviorV3() && c.getOrderId() >= 1) {
+        if (c.getOrderId() >= 1) {
             // A core order's hold has ONE release owner, terminalize, live or
             // dead; the engine guard for every caller (no reply, nothing moves)
             coreOrderReleaseRefusedCount++;
@@ -344,19 +344,8 @@ public final class CoreEngine {
         if (assetId < 0) {
             return; // no such hold: idempotent no-op (already released / never held)
         }
-        if (c.isFromFeed() && a.isOmsManagedRelease(c.getOrderId())) {
-            // Iceberg/stop PARENT hold: slices share the parent's omsOrderId, so a slice FILLED on
-            // the feed must not release the parent's residual. The OMS owns this hold's terminal
-            // (state listener releases at the PARENT's terminal; the reconciler is the backstop).
-            suppressedFeedReleaseCount++;
-            return;
-        }
         a.release(c.getOrderId(), c.getAmount());
         sink.onBalanceUpdate(c.getUserId(), assetId, a.available(assetId), a.locked(assetId));
-    }
-
-    private void applySettle(SettleCommand c, long timestamp) {
-        settle(c, timestamp);
     }
 
     /**
@@ -364,14 +353,15 @@ public final class CoreEngine {
      * non-positive price or quantity, notional overflow, bad party): a {@code SettleRejected} is emitted,
      * nothing moves, and the caller must NOT advance the journal cursor past it. Every one of these
      * used to be a throw out of the apply path, which would have latched this replica and, on replay,
-     * every replica. A duplicate (tradeId at or below the high-water) is an idempotent no-op and returns
-     * {@code true}: it was consumed, just not applied again.
+     * every replica. Reached only from the order engine's trade apply, which admits exactly
+     * {@code lastAppliedTradeId + 1} (a duplicate or a gap is refused there, TRADE_GAP), so the tradeId is
+     * always new here. Refused with no reply before the genesis CoreConfig.
      */
     public boolean settle(SettleCommand c, long timestamp) {
-        observeLogTime(timestamp);
-        if (c.getTradeId() <= lastAppliedTradeId) {
-            return true; // already applied (monotonic, gap-free): idempotent no-op, journals nothing
+        if (refuseUnconfigured()) {
+            return false;
         }
+        observeLogTime(timestamp);
         final Market m = marketOrNull(c.getMarketId());
         if (m == null) {
             return refuseSettle(c, SettleRejectReason.UNKNOWN_MARKET, c.getMarketId());
@@ -522,30 +512,12 @@ public final class CoreEngine {
     }
 
     /**
-     * Cutover primer: seed the settlement high-water and consume position, but <b>only on a virgin
-     * ledger</b> (no accounts, {@code lastAppliedTradeId == 0}, {@code consumePosition == 0}). On any
-     * non-virgin ledger this is a strict no-op — it must never rewrite the high-water of a running
-     * ledger and silently drop or replay settlements. Emits no egress (it is a primer, not a money
-     * event); both the accept and the refusal are logged at WARN with the values, since a cutover is a
-     * rare, operationally-significant action worth an audit line.
+     * InitTradeHighWater: always refused. The primer seeded the settlement high-water of the legacy settle path; it would
+     * break the dense tradeId the feed cursor relies on (3.4), and that path is gone. Emits no egress; the refusal is
+     * logged at WARN with the values, the audit line a rare operator action deserves.
      */
     private void applyInitHighWater(InitTradeHighWaterCommand c) {
-        boolean virgin = lastAppliedTradeId == 0L && consumePosition == 0L && accounts.isEmpty();
-        if (behaviorV3()) {
-            // The primer would break the dense tradeId the v3 cursor relies on (3.4)
-            LOG.warn("InitTradeHighWater REFUSED (behaviour v3): requested tradeId=%d consumePosition=%d",
-                    c.getTradeId(), c.getConsumePosition());
-            return;
-        }
-        if (!virgin) {
-            LOG.warn("InitTradeHighWater REFUSED (ledger not virgin): requested tradeId=%d consumePosition=%d; "
-                            + "current lastAppliedTradeId=%d consumePosition=%d accountCount=%d",
-                    c.getTradeId(), c.getConsumePosition(), lastAppliedTradeId, consumePosition, accounts.size());
-            return; // strict no-op — mutate nothing
-        }
-        lastAppliedTradeId = c.getTradeId();
-        consumePosition = c.getConsumePosition();
-        LOG.warn("InitTradeHighWater ACCEPTED (virgin ledger primed): lastAppliedTradeId=%d consumePosition=%d",
+        LOG.warn("InitTradeHighWater REFUSED: requested tradeId=%d consumePosition=%d (the primer is not served)",
                 c.getTradeId(), c.getConsumePosition());
     }
 
@@ -578,7 +550,7 @@ public final class CoreEngine {
      * through the sink. Read-only; deterministic on every replica (egress is leader-gated downstream).
      */
     public void reportFeedPosition(long correlationId) {
-        // The v7 tail is the FeedState (all zero under v1/v2: the initial 0, 0, FALSE, NONE)
+        // The v7 tail is the FeedState (all zero before the bind: the initial 0, 0, FALSE, NONE)
         sink.onFeedPositionReport(correlationId, consumePosition, lastAppliedTradeId, journalEnabled, feed.boundMeEpoch(),
                 feed.lastAppliedJournalSeq(), feed.latched(), feed.haltReason()); // the lane-halt table's reported latch
     }
@@ -586,11 +558,6 @@ public final class CoreEngine {
     /** Settle legs that faulted (drew from available / left an uncovered residue) since boot. */
     public long getSettleFaultCount() {
         return settleFaultCount;
-    }
-
-    /** Feed terminal releases suppressed on omsManagedRelease holds since boot. */
-    public long getSuppressedFeedReleaseCount() {
-        return suppressedFeedReleaseCount;
     }
 
     /** Holds exhausted by a settle (drawn to remaining=0) and reaped at settle time since boot. */
@@ -794,6 +761,61 @@ public final class CoreEngine {
         this.dispatchSeq = value;
     }
 
+    /** ADOPTs refused because the ledger was not virgin. Node-local. */
+    private long adoptOnNonVirginRefusedCount;
+
+    public long adoptOnNonVirginRefusedCount() {
+        return adoptOnNonVirginRefusedCount;
+    }
+
+    /**
+     * Why this ledger is not virgin, or null when it is. Virgin is what a log with no recorded CoreConfig can leave
+     * behind: before the genesis every money and order command is refused, so no account, hold, order, request,
+     * user or market risk record, event, dispatch, feed or limits record exists and every replicated counter is at its
+     * initial value. What is allowed before the genesis stays out of it: sessions, the money journal arm flag (not
+     * journalSeq) and the log time.
+     */
+    public String virginBreach() {
+        if (!accounts.isEmpty()) {
+            return accounts.size() + " account(s), first user " + accounts.keySet().iterator().next();
+        }
+        if (lastAppliedTradeId != 0L) {
+            return "lastAppliedTradeId " + lastAppliedTradeId;
+        }
+        if (consumePosition != 0L) {
+            return "consumePosition " + consumePosition;
+        }
+        if (journalSeq != 0L) {
+            return "journalSeq " + journalSeq;
+        }
+        if (nextOrderId != 0L) {
+            return "nextOrderId " + nextOrderId;
+        }
+        if (eventSeq != 0L) {
+            return "eventSeq " + eventSeq;
+        }
+        if (dispatchSeq != 0L) {
+            return "dispatchSeq " + dispatchSeq;
+        }
+        if (feed.boundMeEpoch() != 0L || feed.lastAppliedJournalSeq() != 0L || feed.latched() || !feed.haltTableEmpty()) {
+            return "feed state (boundMeEpoch " + feed.boundMeEpoch() + ", lastAppliedJournalSeq " + feed.lastAppliedJournalSeq()
+                    + ", latched " + feed.latched() + ", halt table empty " + feed.haltTableEmpty() + ")";
+        }
+        final OrderEntryGate genesisGate = new OrderEntryGate();
+        for (int m = 0; m <= OrderEntryGate.MARKETS; m++) {
+            if (gate.state(m) != genesisGate.state(m) || gate.reason(m) != genesisGate.reason(m)
+                    || gate.reasons(m) != genesisGate.reasons(m)) {
+                return "gate " + m + " " + gate.state(m) + "/" + gate.reason(m) + " reasons 0x"
+                        + Integer.toHexString(gate.reasons(m)) + " (genesis " + genesisGate.state(m) + "/"
+                        + genesisGate.reason(m) + ")";
+            }
+        }
+        if (limits.version() != 0L) {
+            return "limits record version " + limits.version();
+        }
+        return orders.virginBreach();
+    }
+
     /**
      * The structural invariants a restored ledger must satisfy before this node serves (layout page §3):
      * no negative balance, and for every (account, asset) {@code locked == Σ remaining} over that asset's
@@ -831,9 +853,8 @@ public final class CoreEngine {
             throw new IllegalStateException("restored ledger fails its invariants: " + breach[0]);
         }
         // The gate reason sets and the feed state
-        final boolean v3 = behaviorV3();
         for (int m = 0; m <= OrderEntryGate.MARKETS; m++) {
-            final String g = gate.restoreBreach(m, v3);
+            final String g = gate.restoreBreach(m);
             if (g != null) {
                 throw new IllegalStateException("restored gates fail their invariants: " + g);
             }
@@ -842,43 +863,47 @@ public final class CoreEngine {
         if (f != null) {
             throw new IllegalStateException("restored feed state fails its invariants: " + f);
         }
-        if (!v3 && (feed.boundMeEpoch() != 0 || feed.lastAppliedJournalSeq() != 0 || feed.latched())) {
-            throw new IllegalStateException("restored feed state is not empty below behaviour 3");
+        if (!configured() && (feed.boundMeEpoch() != 0 || feed.lastAppliedJournalSeq() != 0 || feed.latched())) {
+            throw new IllegalStateException("restored feed state is not empty before any CoreConfig");
         }
-        if (v3 && feed.boundMeEpoch() == 0 && gate.state(OrderEntryGate.GLOBAL) != GateState.SUSPENDED) {
-            throw new IllegalStateException("restored v3 core is unbound with GLOBAL " + gate.state(OrderEntryGate.GLOBAL));
+        // Nothing moves before the genesis, so an image with no CoreConfig must be virgin: money or orders in one
+        // (sections 8, 10, 11 and 12 stripped from a live image, say) would otherwise restore and be adopted on top
+        if (!configured()) {
+            final String dirty = virginBreach();
+            if (dirty != null) {
+                throw new IllegalStateException("restored image records no CoreConfig but is not virgin: " + dirty);
+            }
+        }
+        if (feed.boundMeEpoch() == 0 && gate.state(OrderEntryGate.GLOBAL) != GateState.SUSPENDED) {
+            throw new IllegalStateException("restored core is unbound with GLOBAL " + gate.state(OrderEntryGate.GLOBAL));
         }
         // Every latch adds BRIDGE_HALT on GLOBAL; ADMIN OPEN is refused while latched
         final boolean bridgeHaltBit = (gate.reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.BRIDGE_HALT.code())) != 0;
-        if (v3 && feed.latched() && !bridgeHaltBit) {
-            throw new IllegalStateException("restored v3 core is latched " + feed.haltReason() + " without BRIDGE_HALT on GLOBAL");
+        if (feed.latched() && !bridgeHaltBit) {
+            throw new IllegalStateException("restored core is latched " + feed.haltReason() + " without BRIDGE_HALT on GLOBAL");
         }
         // The lane-halt table, the overflow record and the holder set agree with the gate bit
-        if (!v3 && !feed.haltTableEmpty()) {
-            throw new IllegalStateException("restored lane-halt table is not empty below behaviour 3");
+        if (!configured() && !feed.haltTableEmpty()) {
+            throw new IllegalStateException("restored lane-halt table is not empty before any CoreConfig");
         }
-        if (v3) {
-            final String h = feed.haltBreach(bridgeHaltBit);
-            if (h != null) {
-                throw new IllegalStateException("restored lane-halt table fails its invariants: " + h);
-            }
+        final String h = feed.haltBreach(bridgeHaltBit);
+        if (h != null) {
+            throw new IllegalStateException("restored lane-halt table fails its invariants: " + h);
         }
         // EPOCH_MISMATCH is raised only against a bound epoch (D1 row 3, a non-stale 66)
         if (feed.latchReason() == FeedHaltReason.EPOCH_MISMATCH && feed.boundMeEpoch() == 0) {
             throw new IllegalStateException("restored EPOCH_MISMATCH latch on an unbound feed");
         }
-        // (every behaviour; d under v3) and 5.2 rules 1-7 (v3), each with its live rule (5.0)
-        final String o = orders.orderRestoreBreach(v3);
+        // 5.1 and 5.2 rules 1-7, each with its live rule (5.0)
+        final String o = orders.orderRestoreBreach();
         if (o != null) {
             throw new IllegalStateException("restored orders fail their invariants: " + o);
         }
-        if (v3) {
-            final String l = orders.meLinkRestoreBreach();
-            if (l != null) {
-                throw new IllegalStateException("restored ME link (section 11) fails its invariants: " + l);
-            }
-            orders.countRestoreDiagnostics();
+        final String l = orders.meLinkRestoreBreach();
+        if (l != null) {
+            throw new IllegalStateException("restored ME link (section 11) fails its invariants: " + l);
         }
+        orders.countRestoreDiagnostics();
         orders.rebuildDerived();
     }
 
@@ -923,7 +948,7 @@ public final class CoreEngine {
 
     /**
      * The behaviour version of the recorded CoreConfig, 0 while none is recorded (the capability token
-     * {@code recorded_behavior=}; {@code coreConfig().behaviorVersion()} reads 1 then, the behaviour the engine runs).
+     * {@code recorded_behavior=}); no behaviour runs then and every money and order command is refused.
      */
     public long recordedBehaviorVersion() {
         final com.openexchange.core.domain.commands.CoreConfigCommand recorded = coreConfig.recorded();
@@ -950,12 +975,21 @@ public final class CoreEngine {
     /** CoreConfig (70), ADMIN class: contract section 3, then the node-local cross-check (section 4). */
     public void applyCoreConfig(com.openexchange.core.domain.commands.CoreConfigCommand c, long timestamp) {
         observeLogTime(timestamp);
-        // One O(holds) walk inside the switching apply only (review 2 NOTE-E kept: one boolean into decide)
-        final boolean foreignCoreHold = c.behaviorVersion == 3 && coreConfig.behaviorVersion() == 2 && foreignHoldInCoreRange();
-        final var decision = coreConfig.decide(c, gate.state(OrderEntryGate.GLOBAL) == GateState.OPEN, feedVirgin(),
-                foreignCoreHold);
-        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID) {
+        var decision = coreConfig.decide(c);
+        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT) {
+            // A genesis installs its behaviour on an empty ledger only: anything a money or order command leaves behind
+            // here came from somewhere other than this log (a doctored or foreign image), so it is never adopted
+            final String dirty = virginBreach();
+            if (dirty != null) {
+                adoptOnNonVirginRefusedCount++;
+                LOG.warn("CoreConfig REJECTED INVALID: configVersion=%d: ADOPT on a non-virgin ledger: %s", c.configVersion, dirty);
+                decision = com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID;
+            }
+        } else if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID) {
             String why = com.openexchange.core.application.engine.config.CoreConfigStateMachine.invalidReason(c);
+            if (why == null) {
+                why = coreConfig.adoptRefusedReason(c);
+            }
             if (why == null) {
                 why = coreConfig.ceilingLoweredReason(c);
             }
@@ -964,15 +998,6 @@ public final class CoreEngine {
             }
         }
         final long version = coreConfig.apply(decision, c);
-        // The step to 3 converts the gate to its reason set. The step from 3 to 4 changes no state at all: the set is
-        // already in place and the new behaviour only reorders the create path's requestId lookup.
-        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.SWITCH
-                && c.behaviorVersion == 3) {
-            gate.convertToReasonSet(); // Same apply as the switch, no egress
-            if ((gate.reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.BRIDGE_HALT.code())) != 0) {
-                feed.holdAwaitingOpen(); // A kept BRIDGE_HALT bit always has a holder (an ADMIN-set one)
-            }
-        }
         final AdminResult result;
         switch (decision) {
             case ADOPT: result = AdminResult.ADOPTED; break;
@@ -999,13 +1024,16 @@ public final class CoreEngine {
     }
 
     /**
-     * CoreLimitsSet (77), ADMIN class, every behaviour. A structurally invalid record is REJECTED INVALID; an equal
+     * CoreLimitsSet (77), ADMIN class; refused with no reply before the genesis CoreConfig. A structurally invalid record is REJECTED INVALID; an equal
      * version with equal values is DUPLICATE; a version at or below the recorded one is STALE; otherwise the record is
      * taken at this log position: the TTL for requests remembered from now on, the cap at once (nothing is evicted), and
      * the ring is resized keeping its newest events. Reply AdminAck then ConfigApplied{LIMITS, market 0}.
      */
     public void applyCoreLimitsSet(final long correlationId, final long configVersion, final long requestTtlMs,
                                    final int requestPerUserCap, final int orderEventRingCapacity, final long timestamp) {
+        if (refuseUnconfigured()) {
+            return;
+        }
         observeLogTime(timestamp);
         final var decision = limits.decide(configVersion, requestTtlMs, requestPerUserCap, orderEventRingCapacity);
         switch (decision) {
@@ -1091,28 +1119,6 @@ public final class CoreEngine {
         @Override public int assetScale(final int index) { return coreConfig.recorded().assets[index].scale(); }
     }
 
-    /**
-     * Switch precondition: some account holds a hold with {@code orderId >= 1} that is not the hold of a live
-     * core order of that same account (a TOOL/ADMIN hold written under v1/v2 in what becomes the core's id space).
-     */
-    private boolean foreignHoldInCoreRange() {
-        final boolean[] found = {false};
-        forEachAccount(acc -> {
-            if (found[0]) {
-                return;
-            }
-            acc.forEachHold((orderId, assetId, remaining, oms) -> {
-                if (orderId >= 1) {
-                    final var o = orders.orders().get(orderId);
-                    if (o == null || o.userId != acc.userId()) {
-                        found[0] = true;
-                    }
-                }
-            });
-        });
-        return found[0];
-    }
-
     /** Section 4: a node whose compiled truth differs from the declared config must not serve (never a reject). */
     public void crossCheckConfigOrFail(String context) {
         final String mismatch = coreConfig.crossCheck();
@@ -1148,8 +1154,11 @@ public final class CoreEngine {
 
     /** An internal gate transition (no AdminAck): MeCommandOutcome CAPACITY, bridge halt, apply fault. */
     public void suspendGateInternally(int marketId, GateReason reason) {
-        // v3 (D4): add the bit, AdmissionState only when it is new; v1/v2: the overwrite
-        if (behaviorV3() ? gate.addReason(marketId, reason) : gate.set(marketId, GateState.SUSPENDED, reason)) {
+        if (refuseUnconfigured()) {
+            return;
+        }
+        // D4: add the bit, AdmissionState only when it is new
+        if (gate.addReason(marketId, reason)) {
             emitAdmission(marketId, false);
         }
     }
@@ -1190,7 +1199,7 @@ public final class CoreEngine {
                                                               int channelMask, boolean resumable, int readerKind,
                                                               long identity, long sourceEpoch, long timestamp) {
         observeLogTime(timestamp);
-        if (behaviorV3() && feed.boundMeEpoch() != 0 && sourceEpoch != 0 && sourceEpoch != feed.boundMeEpoch()) {
+        if (feed.boundMeEpoch() != 0 && sourceEpoch != 0 && sourceEpoch != feed.boundMeEpoch()) {
             // A FORWARDER/BRIDGE declaring another ME epoch after the bind; the registry is not called
             final SessionAuthority a = sessions.get(sessionId);
             if (a != null && (a.sessionClass() == SessionClass.FORWARDER || a.sessionClass() == SessionClass.BRIDGE)) {
@@ -1200,10 +1209,9 @@ public final class CoreEngine {
                 return refused;
             }
         }
-        // One live BRIDGE session per identity under behaviour 3 only (a v1/v2 log replays as
-        // recorded; below v3 there is no lane-halt table for two holders to share)
+        // One live BRIDGE session per identity
         final SessionRegistry.Registration r = sessions.register(sessionId, assertedClass, channelMask, resumable,
-                readerKind, identity, sourceEpoch, behaviorV3());
+                readerKind, identity, sourceEpoch);
         sink.onAdminAck(correlationId, 80, r.result(), r.reason().code(), 0L);
         if (r.result() != AdminResult.REJECTED) {
             emitAdmission(OrderEntryGate.GLOBAL, true);
@@ -1211,12 +1219,12 @@ public final class CoreEngine {
         return r;
     }
 
-    // ---- behaviour v3, the ME feed ----
+    // ---- the ME feed ----
 
     private final FeedState feed = new FeedState();
-    /** v5 money templates refused under v3 (7.2 row 3). Node-local. */
+    /** The legacy settle templates (Settle 5, TerminalRelease 6, SettleBatch 33), refused (7.2 row 3). Node-local. */
     private long v5MoneyRefusedCount;
-    /** Hold 3 / Release 4 naming {@code orderId >= 1} under v3, refused (demuxer step or engine guard). */
+    /** Hold 3 / Release 4 naming {@code orderId >= 1}, refused (demuxer step or engine guard). */
     private long coreOrderHoldRefusedCount;
     private long coreOrderReleaseRefusedCount;
 
@@ -1230,7 +1238,7 @@ public final class CoreEngine {
     private static final int MIN_WIRE = 12;
     private static final int MAX_WIRE = 65534;
 
-    /** The replicated feed view of behaviour v3 (all zero under v1/v2). */
+    /** The replicated feed view (all zero before the bind). */
     public FeedState feed() {
         return feed;
     }
@@ -1242,9 +1250,32 @@ public final class CoreEngine {
         return metricsView;
     }
 
-    /** {@code coreConfig().behaviorVersion() >= 3}: every rule is active only then (section 0). */
-    public boolean behaviorV3() {
-        return coreConfig.behaviorVersion() >= 3;
+    /**
+     * A CoreConfig is recorded (behaviour 4, the only one this build runs). Before it no behaviour runs: the demuxer
+     * refuses every money and order command, and the engine's own entry points refuse them too (nothing moves).
+     */
+    public boolean configured() {
+        return coreConfig.configured();
+    }
+
+    /** Money and order commands refused because no CoreConfig is recorded yet. Node-local. */
+    private long unconfiguredRefusedCount;
+
+    public long unconfiguredRefusedCount() {
+        return unconfiguredRefusedCount;
+    }
+
+    /**
+     * The engine-side belt of the no-config rule: true (and counted) when no CoreConfig is recorded, so the caller
+     * returns before anything moves. The demuxer refuses these commands earlier with a reply; this guard covers every
+     * other caller of the engine.
+     */
+    public boolean refuseUnconfigured() {
+        if (coreConfig.configured()) {
+            return false;
+        }
+        unconfiguredRefusedCount++;
+        return true;
     }
 
     public long v5MoneyRefusedCount() {
@@ -1259,7 +1290,7 @@ public final class CoreEngine {
         return coreOrderReleaseRefusedCount;
     }
 
-    /** The demuxer's 7.2 row 3 step: a v5 money template refused under v3, for every authority. */
+    /** The demuxer's 7.2 row 3 step: a legacy settle template refused, for every authority. */
     public void refuseV5Money(final int templateId, final long correlationId, final long userId, final int classCode) {
         v5MoneyRefusedCount++;
         rejectUnauthorised(templateId, correlationId, userId, CoreRejectReason.UNAUTHORIZED_CLASS, classCode);
@@ -1267,7 +1298,7 @@ public final class CoreEngine {
 
     /**
      * The demuxer's step for Hold 3 / Release 4 from TOOL or ADMIN (the trusted path included) naming
-     * {@code orderId >= 1} under v3: counted and refused with the ORIGIN {@code OrderReject{UNAUTHORIZED_CLASS}}; nothing
+     * {@code orderId >= 1}: counted and refused with the ORIGIN {@code OrderReject{UNAUTHORIZED_CLASS}}; nothing
      * applies.
      */
     public void refuseCoreOrderMoney(final int templateId, final long correlationId, final long userId, final int classCode) {
@@ -1304,10 +1335,8 @@ public final class CoreEngine {
     private boolean onMeTradeEntryCaused(int templateId, long egressSeq, long journalSeq, long tradeId, int marketId, long takerLegId,
                                   long takerUserId, long makerLegId, long makerUserId, long price, long quantity, boolean takerIsBuy,
                                   long meTimestamp, long takerOmsOrderId, long makerOmsOrderId, long meEpoch, long timestamp) {
-        if (!behaviorV3()) {
-            orders.applyTrade(egressSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId, price, quantity,
-                    takerIsBuy, meTimestamp, takerOmsOrderId, makerOmsOrderId, meEpoch, timestamp);
-            return true;
+        if (refuseUnconfigured()) {
+            return false;
         }
         observeLogTime(timestamp);
         final long digest = tradeDigest(egressSeq, journalSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId,
@@ -1329,7 +1358,7 @@ public final class CoreEngine {
         return true;
     }
 
-    /** MeJournalTerminal 63. Under v1/v2 the apply (meReason unused). */
+    /** MeJournalTerminal 63. */
     public boolean onMeTerminal(long egressSeq, long journalSeq, long legId, long userId, int marketId, int statusCode,
                                 int meRejectReason, long meTimestamp, long omsOrderId, long meEpoch, long timestamp) {
         orders.meCause().record(meEpoch, journalSeq, egressSeq, meTimestamp);
@@ -1343,9 +1372,8 @@ public final class CoreEngine {
 
     private boolean onMeTerminalCaused(long egressSeq, long journalSeq, long legId, long userId, int marketId, int statusCode,
                                 int meRejectReason, long meTimestamp, long omsOrderId, long meEpoch, long timestamp) {
-        if (!behaviorV3()) {
-            orders.applyTerminal(egressSeq, legId, userId, marketId, statusCode, meTimestamp, omsOrderId, meEpoch, timestamp);
-            return true;
+        if (refuseUnconfigured()) {
+            return false;
         }
         observeLogTime(timestamp);
         final long digest = terminalDigest(egressSeq, journalSeq, legId, userId, marketId, statusCode, meRejectReason, meTimestamp,
@@ -1364,8 +1392,7 @@ public final class CoreEngine {
     private final MeReleaseView s7Release = new MeReleaseView();
 
     /**
-     * MeCommandOutcome 64, the signature: under v1/v2 the apply ({@code oldCancelled} unused); under v3
-     * the view form with the section 2 defaults for the 64 tail.
+     * MeCommandOutcome 64, the signature: the view form with the section 2 defaults for the 64 tail.
      */
     public boolean onMeOutcome(long egressSeq, long journalSeq, long commandIdHigh, long commandIdLow, long userId,
                                long omsOrderId, long oldOrderId, long price, long quantity, long budget, int marketId,
@@ -1385,19 +1412,13 @@ public final class CoreEngine {
                                long omsOrderId, long oldOrderId, long price, long quantity, long budget, int marketId,
                                int commandKind, int result, long legId, int reason, boolean oldCancelled, long meTimestamp,
                                long meEpoch, long timestamp) {
-        if (!behaviorV3()) {
-            orders.applyOutcome(egressSeq, commandIdHigh, commandIdLow, userId, omsOrderId, oldOrderId, price, quantity, budget,
-                    marketId, commandKind, result, legId, reason, meTimestamp, meEpoch, timestamp);
-            return true;
-        }
         return onMeOutcome(orders.outcomeWithDefaults(s7Outcome, egressSeq, journalSeq, commandIdHigh, commandIdLow, userId,
                 omsOrderId, oldOrderId, price, quantity, budget, marketId, commandKind, result, legId, reason, oldCancelled,
                 meTimestamp, meEpoch), timestamp);
     }
 
     /**
-     * MeCommandOutcome 64 with every field: under v3 D1 admission with the widened digest (3.10 item 2),
-     * then the tables; under v1/v2 the apply of the fields it knows.
+     * MeCommandOutcome 64 with every field: D1 admission with the widened digest (3.10 item 2), then the tables.
      */
     public boolean onMeOutcome(final MeOutcomeView v, final long timestamp) {
         orders.meCause().record(v.meEpoch, v.journalSeq, v.egressSeq, v.meTimestamp);
@@ -1409,11 +1430,8 @@ public final class CoreEngine {
     }
 
     private boolean onMeOutcomeViewCaused(final MeOutcomeView v, final long timestamp) {
-        if (!behaviorV3()) {
-            orders.applyOutcome(v.egressSeq, v.commandIdHigh, v.commandIdLow, v.userId, v.omsOrderId, v.oldOrderId, v.price,
-                    v.quantity, v.budget, v.marketId, v.commandKind, v.result, v.orderId, v.reason, v.meTimestamp, v.meEpoch,
-                    timestamp);
-            return true;
+        if (refuseUnconfigured()) {
+            return false;
         }
         observeLogTime(timestamp);
         final long digest = outcomeDigest(v);
@@ -1440,10 +1458,10 @@ public final class CoreEngine {
         return onMeRelease(v, timestamp);
     }
 
-    /** MeCommandRelease 67, v3 only: D1 with the widened digest, then the content against the backlog. */
+    /** MeCommandRelease 67: D1 with the widened digest, then the content against the backlog. */
     public boolean onMeRelease(final MeReleaseView v, final long timestamp) {
-        if (!behaviorV3()) {
-            return false; // not served below v3 (the demuxer counts it unhandled)
+        if (refuseUnconfigured()) {
+            return false;
         }
         observeLogTime(timestamp);
         final long digest = releaseDigest(v);
@@ -1457,14 +1475,14 @@ public final class CoreEngine {
     }
 
     /**
-     * MeEngineConfig 68, v3 only (D2 row 1 and 4.2): the FRESH record at journalSeq 1 binds the epoch (trust on first use),
+     * MeEngineConfig 68 (D2 row 1 and 4.2): the FRESH record at journalSeq 1 binds the epoch (trust on first use),
      * is applied and committed, then every FORWARDER/BRIDGE registration with a foreign sourceEpoch is revoked (10.2);
      * later records must be valid BUMPs.
      */
     public boolean onMeEngineConfig(long egressSeq, long journalSeq, long meEpoch, long configVersion, long behaviorVersion,
                                     long ledgerCapacity, int maxWireVersion, ConfigDecision decision, long timestamp,
                                     LongConsumer revokedSession) {
-        if (!behaviorV3()) {
+        if (refuseUnconfigured()) {
             return false;
         }
         observeLogTime(timestamp);
@@ -1499,11 +1517,11 @@ public final class CoreEngine {
     }
 
     /**
-     * 5.4: a feed frame that passed the header, bounds and class gates but failed a value range, v3 only. Returns true
+     * 5.4: a feed frame that passed the header, bounds and class gates but failed a value range. Returns true
      * when the frame latched (rows 1 and 2): a 62 batch stops there. {@code rawTradeId} is diagnostic only.
      */
     public boolean onFeedPoison(int templateId, long journalSeq, long meEpoch, long rawTradeId, long timestamp) {
-        if (!behaviorV3()) {
+        if (refuseUnconfigured()) {
             return false;
         }
         // no observeLogTime: a frame that failed its value ranges is decode poison, it leaves no trace but the latch (5.4)
@@ -1522,12 +1540,12 @@ public final class CoreEngine {
     }
 
     /**
-     * FeedHalt 66 (D3a), BRIDGE, v3 only. A GAP writes or replaces its {@code bridgeIdentity}'s lane-halt record
+     * FeedHalt 66 (D3a), BRIDGE. A GAP writes or replaces its {@code bridgeIdentity}'s lane-halt record
      * (4R.1 rule 2); every other reason uses the single latch slot.
      */
     public void applyFeedHalt(long sessionId, long correlationId, FeedHaltReason reason, long meEpochSeen,
                               long expectedJournalSeq, long seenJournalSeq, long bridgeIdentity, long timestamp) {
-        if (!behaviorV3()) {
+        if (refuseUnconfigured()) {
             return;
         }
         observeLogTime(timestamp);
@@ -1589,11 +1607,11 @@ public final class CoreEngine {
     }
 
     /**
-     * FeedLatchClear 76 (D3b, total), ADMIN, v3 only. {@code 76 {GAP, 0}} clears the whole lane-halt table and the overflow
+     * FeedLatchClear 76 (D3b, total), ADMIN. {@code 76 {GAP, 0}} clears the whole lane-halt table and the overflow
      * record and leaves the BRIDGE_HALT bit to the operator's OPEN.
      */
     public void applyFeedLatchClear(long correlationId, FeedHaltReason reason, long journalSeq, long timestamp) {
-        if (!behaviorV3()) {
+        if (refuseUnconfigured()) {
             return;
         }
         observeLogTime(timestamp);
@@ -1651,9 +1669,9 @@ public final class CoreEngine {
         }
     }
 
-    /** D4 internal clear of one engine-owned bit (ME_CAPACITY auto-clear). Only under v3. */
+    /** D4 internal clear of one engine-owned bit (ME_CAPACITY auto-clear). */
     public void clearGateInternally(int marketId, GateReason reason) {
-        if (behaviorV3() && gate.clearReason(marketId, reason)) {
+        if (gate.clearReason(marketId, reason)) {
             emitAdmission(marketId, false);
         }
     }
@@ -1996,12 +2014,6 @@ public final class CoreEngine {
         return x == 0 ? 1 : x;
     }
 
-    /** Feed-virgin (7.1): nothing the feed rules did can have moved money or minted an ME command. */
-    private boolean feedVirgin() {
-        return lastAppliedTradeId == 0L && consumePosition == 0L && dispatchSeq == 0L;
-    }
-
-
     /** OrderEntryGate (ADMIN, replicated): set one gate; DUPLICATE when unchanged; broadcast the new state. */
     public void applyOrderEntryGate(long correlationId, int marketId, GateState state, GateReason reason, long timestamp) {
         observeLogTime(timestamp);
@@ -2009,19 +2021,10 @@ public final class CoreEngine {
             sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_MARKET.code(), 0L);
             return;
         }
-        if (behaviorV3()) {
-            applyOrderEntryGateV3(correlationId, marketId, state, reason);
+        if (refuseUnconfigured()) {
             return;
         }
-        final boolean changed = gate.set(marketId, state, reason);
-        sink.onAdminAck(correlationId, 73, changed ? AdminResult.ACCEPTED : AdminResult.DUPLICATE, 0, 0L);
-        if (changed) {
-            emitAdmission(marketId, false);
-        }
-    }
-
-    /** D4 under v3: ADMIN sets only ADMIN-owned bits; OPEN clears every bit once the two refusals pass. */
-    private void applyOrderEntryGateV3(final long correlationId, final int marketId, final GateState state, final GateReason reason) {
+        // D4: ADMIN sets only ADMIN-owned bits; OPEN clears every bit once the two refusals pass
         final boolean changed;
         if (state == GateState.SUSPENDED) {
             if (!OrderEntryGate.adminOwned(reason)) {

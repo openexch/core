@@ -36,6 +36,7 @@ public class CoreLogApplierEntryContractTest {
     private static List<LogStep> fundLog() {
         final CoreFrameEncoders enc = new CoreFrameEncoders();
         final List<LogStep> log = new ArrayList<>(SessionedLog.from(List.of()));
+        log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0, enc.coreConfig(9, 1, 4, 1, 1, 1_000_000_000_000_000L, 0))); // genesis
         log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0, enc.deposit(1, 7, 0, 1_000 * CoreFrameStory.ONE, 0xD0L, 1)));
         log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0 + 1, enc.withdraw(2, 7, 0, 400 * CoreFrameStory.ONE, 0xD0L, 2)));
         return SessionedLog.renumber(log);
@@ -109,7 +110,7 @@ public class CoreLogApplierEntryContractTest {
                     return null;
                 }));
         final List<LogStep> log = fundLog();
-        drive(applier, log.subList(0, log.size() - 2)); // sessions only
+        drive(applier, log.subList(0, log.size() - 2)); // sessions and the genesis only
         final CoreFrameEncoders enc = new CoreFrameEncoders();
         final byte[] tooMuch = enc.withdraw(3, 7, 0, 1L, 0xD0L, 3); // no balance: rejected, the sink throws
         assertSame(injected, assertThrows(IllegalStateException.class, () -> applier.onSessionMessage(ADMIN, 4_096,
@@ -163,6 +164,7 @@ public class CoreLogApplierEntryContractTest {
         // A CRC-valid image that lies about the ledger (locked != sum of holds), as SnapshotEnvelopeAdoptionTest builds it.
         final com.openexchange.core.application.engine.CoreEngine source = new com.openexchange.core.application.engine.CoreEngine();
         source.setEventSink(new SnapshotEnvelopeAdoptionTest.NoopSink());
+        com.openexchange.core.determinism.V3Genesis.adopt(source, 9);
         final com.openexchange.core.domain.commands.DepositCommand d = new com.openexchange.core.domain.commands.DepositCommand();
         d.reset();
         d.setUserId(7);
@@ -171,7 +173,7 @@ public class CoreLogApplierEntryContractTest {
         source.applyCommand(com.openexchange.core.application.engine.CoreEngine.CMD_DEPOSIT, d, 10);
         final com.openexchange.core.domain.commands.HoldCommand h = new com.openexchange.core.domain.commands.HoldCommand();
         h.reset();
-        h.setOrderId(1);
+        h.setOrderId(-1); // an external hold: the core owns every orderId >= 1
         h.setUserId(7);
         h.setAssetId(0);
         h.setAmount(400);

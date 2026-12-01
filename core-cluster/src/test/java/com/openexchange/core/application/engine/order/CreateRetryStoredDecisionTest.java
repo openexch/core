@@ -3,7 +3,6 @@ package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.determinism.CoreEngineEvent;
-import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Account;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.GateReason;
@@ -28,24 +27,18 @@ import static org.junit.Assert.fail;
  * lookup runs before the market, shape, time-in-force, flags, expiry, gate and tick/lot/band checks, so a create that
  * was accepted and is retried after the gate closed, or after its GTD deadline passed, is answered with the stored
  * acceptance (an ack marked duplicate, the same orderId) and a stored reject replays as that reject. Nothing is created
- * twice: one order record, one hold, one dispatch. Under behaviour 3 the lookup keeps its old place, which is what the
- * control rows show (they must fail with the named text).
+ * twice: one order record, one hold, one dispatch. The control rows send the same payload under a fresh requestId at the
+ * same point and see it refused (GATE_CLOSED, EXPIRED), so the stored decision is what answers each retry.
  */
 public class CreateRetryStoredDecisionTest {
 
-    private static final int LATEST = 4;
     private static final int MARKET = 1;
     private static final long PRICE = 100 * ONE;
 
-    /** Genesis ladder to {@code behavior}, the feed bound, GLOBAL opened by ADMIN, user 1 funded. */
-    static OrderRig rigAt(final int behavior) {
+    /** The genesis (behaviour 4), the feed bound, GLOBAL opened by ADMIN, user 1 funded. */
+    static OrderRig rig() {
         final OrderRig r = new OrderRig();
-        r.engine.coreConfig().setSupportedBehaviorVersions(1, 2, 3, 4);
-        for (long v = 1; v <= behavior; v++) {
-            r.engine.applyCoreConfig(V3Genesis.config(v, v), r.now);
-        }
-        assertEquals("precondition: the recorded behaviour", behavior, r.engine.coreConfig().behaviorVersion());
-        assertTrue("precondition: the feed binds", V3Genesis.bind(r.engine, 1L, r.now));
+        assertEquals("precondition: the recorded behaviour", 4L, r.engine.coreConfig().behaviorVersion());
         r.engine.applyOrderEntryGate(1L, OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN, r.now);
         assertEquals("precondition: GLOBAL is open", GateState.OPEN, r.engine.gate().state(OrderEntryGate.GLOBAL));
         r.deposit(1, USD, 100_000 * ONE);
@@ -86,12 +79,16 @@ public class CreateRetryStoredDecisionTest {
 
     // ---------------------------------------------------------------- the gate closes between offer and retry
 
-    private static void retryAfterAdminGateClosed(final int behavior) {
-        final OrderRig r = rigAt(behavior);
+    private static void retryAfterAdminGateClosed(final boolean control) {
+        final OrderRig r = rig();
         final CreateOrderCommand c = r.limit(1, MARKET, 0, PRICE, ONE);
         final CoreEngineEvent.OrderAck first = accept(r, c);
         r.engine.applyOrderEntryGate(2L, OrderEntryGate.GLOBAL, GateState.SUSPENDED, GateReason.ADMIN, r.now);
         assertEquals("precondition: GLOBAL is suspended", GateState.SUSPENDED, r.engine.gate().state(OrderEntryGate.GLOBAL));
+        if (control) {
+            freshRequestIdIsRefused(r, c, CoreRejectReason.GATE_CLOSED);
+            return;
+        }
         r.markNow();
         r.create(c);
         assertStoredAcceptance(r, first, "retry answered {} for a stored acceptance");
@@ -100,22 +97,26 @@ public class CreateRetryStoredDecisionTest {
 
     @Test
     public void retryAfterTheAdminGateClosedReturnsTheStoredAcceptance() {
-        retryAfterAdminGateClosed(LATEST);
+        retryAfterAdminGateClosed(false);
     }
 
     @Test
-    public void controlBehaviour3AnswersGateClosedAfterTheAdminGate() {
-        expectFailure(() -> retryAfterAdminGateClosed(3), "retry answered GATE_CLOSED for a stored acceptance");
+    public void controlAFreshRequestIdAfterTheAdminGateIsGateClosed() {
+        retryAfterAdminGateClosed(true);
     }
 
-    private static void retryAfterBridgeHalt(final int behavior) {
-        final OrderRig r = rigAt(behavior);
+    private static void retryAfterBridgeHalt(final boolean control) {
+        final OrderRig r = rig();
         final CreateOrderCommand c = r.limit(1, MARKET, 0, PRICE, ONE);
         final CoreEngineEvent.OrderAck first = accept(r, c);
         r.engine.suspendGateInternally(OrderEntryGate.GLOBAL, GateReason.BRIDGE_HALT);
         assertEquals("precondition: GLOBAL is suspended", GateState.SUSPENDED, r.engine.gate().state(OrderEntryGate.GLOBAL));
         assertTrue("precondition: the BRIDGE_HALT bit is set",
                 (r.engine.gate().reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.BRIDGE_HALT.code())) != 0);
+        if (control) {
+            freshRequestIdIsRefused(r, c, CoreRejectReason.GATE_CLOSED);
+            return;
+        }
         r.markNow();
         r.create(c);
         assertStoredAcceptance(r, first, "retry answered {} for a stored acceptance");
@@ -124,18 +125,18 @@ public class CreateRetryStoredDecisionTest {
 
     @Test
     public void retryAfterABridgeHaltReturnsTheStoredAcceptance() {
-        retryAfterBridgeHalt(LATEST);
+        retryAfterBridgeHalt(false);
     }
 
     @Test
-    public void controlBehaviour3AnswersGateClosedAfterABridgeHalt() {
-        expectFailure(() -> retryAfterBridgeHalt(3), "retry answered GATE_CLOSED for a stored acceptance");
+    public void controlAFreshRequestIdAfterABridgeHaltIsGateClosed() {
+        retryAfterBridgeHalt(true);
     }
 
     // ---------------------------------------------------------------- the GTD deadline passes between offer and retry
 
-    private static void retryAfterGtdDeadline(final int behavior, final boolean sweep) {
-        final OrderRig r = rigAt(behavior);
+    private static void retryAfterGtdDeadline(final boolean control, final boolean sweep) {
+        final OrderRig r = rig();
         final CreateOrderCommand c = r.limit(1, MARKET, 0, PRICE, ONE);
         c.timeInForce = 3; // GTD
         c.expiresAtMs = r.now + 1_000;
@@ -143,6 +144,10 @@ public class CreateRetryStoredDecisionTest {
         r.advance(2_000);
         if (sweep) {
             r.sweep(); // the deadline fires as it would in the cluster; the order waits for the engine's terminal
+        }
+        if (control) {
+            freshRequestIdIsRefused(r, c, CoreRejectReason.EXPIRED);
+            return;
         }
         r.markNow();
         r.create(c);
@@ -154,29 +159,33 @@ public class CreateRetryStoredDecisionTest {
 
     @Test
     public void retryAfterTheGtdDeadlineReturnsTheStoredAcceptance() {
-        retryAfterGtdDeadline(LATEST, false);
+        retryAfterGtdDeadline(false, false);
     }
 
     @Test
     public void retryAfterTheGtdDeadlineFiredReturnsTheStoredAcceptance() {
-        retryAfterGtdDeadline(LATEST, true);
+        retryAfterGtdDeadline(false, true);
     }
 
     @Test
-    public void controlBehaviour3AnswersExpiredAfterTheGtdDeadline() {
-        expectFailure(() -> retryAfterGtdDeadline(3, false), "retry answered EXPIRED for a stored acceptance");
+    public void controlAFreshRequestIdAfterTheGtdDeadlineIsExpired() {
+        retryAfterGtdDeadline(true, false);
     }
 
     // ---------------------------------------------------------------- a stored reject retried after the gate closed
 
-    private static void storedRejectAfterGateClosed(final int behavior) {
-        final OrderRig r = rigAt(behavior);
+    private static void storedRejectAfterGateClosed(final boolean control) {
+        final OrderRig r = rig();
         final CreateOrderCommand c = r.limit(1, MARKET, 0, PRICE, 2_000 * ONE); // 200 000 USD against 100 000
         r.markNow();
         r.create(c);
         assertEquals("precondition: the first offer is refused for funds", CoreRejectReason.INSUFFICIENT_FUNDS, r.reject().reason());
         assertNotNull("precondition: the reject is stored", r.orders.requests().get(1, c.requestIdHigh, c.requestIdLow));
         r.engine.applyOrderEntryGate(2L, OrderEntryGate.GLOBAL, GateState.SUSPENDED, GateReason.ADMIN, r.now);
+        if (control) {
+            freshRequestIdIsRefused(r, c, CoreRejectReason.GATE_CLOSED);
+            return;
+        }
         r.markNow();
         r.create(c);
         final CoreRejectReason reason = r.reject().reason();
@@ -187,19 +196,19 @@ public class CreateRetryStoredDecisionTest {
 
     @Test
     public void aStoredRejectReplaysAfterTheGateClosed() {
-        storedRejectAfterGateClosed(LATEST);
+        storedRejectAfterGateClosed(false);
     }
 
     @Test
-    public void controlBehaviour3AnswersGateClosedForAStoredReject() {
-        expectFailure(() -> storedRejectAfterGateClosed(3), "retry answered GATE_CLOSED for a stored reject");
+    public void controlAFreshRequestIdAfterAStoredRejectIsGateClosed() {
+        storedRejectAfterGateClosed(true);
     }
 
     // ---------------------------------------------------------------- nothing else moved
 
     @Test
     public void aFirstCreateUnderAClosedGateIsStillGateClosedAndStoresNothing() {
-        final OrderRig r = rigAt(LATEST);
+        final OrderRig r = rig();
         r.engine.applyOrderEntryGate(2L, OrderEntryGate.GLOBAL, GateState.SUSPENDED, GateReason.ADMIN, r.now);
         final CreateOrderCommand c = r.limit(1, MARKET, 0, PRICE, ONE);
         final long requestSeq = r.orders.requests().nextRequestSeq();
@@ -217,7 +226,7 @@ public class CreateRetryStoredDecisionTest {
 
     @Test
     public void aZeroRequestIdIsStillMissingRequestId() {
-        final OrderRig r = rigAt(LATEST);
+        final OrderRig r = rig();
         final CreateOrderCommand c = r.limit(1, MARKET, 0, PRICE, ONE);
         c.requestIdHigh = 0;
         c.requestIdLow = 0;
@@ -233,7 +242,7 @@ public class CreateRetryStoredDecisionTest {
 
     @Test
     public void aDifferentPayloadUnderAStoredIdIsAMismatchEvenWhenTheNewPayloadIsMalformed() {
-        final OrderRig r = rigAt(LATEST);
+        final OrderRig r = rig();
         final CreateOrderCommand c = r.limit(1, MARKET, 0, PRICE, ONE);
         final CoreEngineEvent.OrderAck first = accept(r, c);
         c.quantity = 2 * ONE;
@@ -250,7 +259,7 @@ public class CreateRetryStoredDecisionTest {
     @Test
     public void aMissIsCheckedInTheOldOrder() {
         // an id the table has never seen falls through to the same checks in the same order as before
-        final OrderRig r = rigAt(LATEST);
+        final OrderRig r = rig();
         final CreateOrderCommand unknownMarket = r.limit(1, 99, 0, PRICE, ONE);
         r.markNow();
         r.create(unknownMarket);
@@ -266,7 +275,7 @@ public class CreateRetryStoredDecisionTest {
 
     @Test
     public void theDuplicateAckCarriesTheLiveStatus() {
-        final OrderRig r = rigAt(LATEST);
+        final OrderRig r = rig();
         final CreateOrderCommand c = r.limit(1, MARKET, 0, PRICE, ONE);
         final CoreEngineEvent.OrderAck first = accept(r, c);
         r.engine.applyOrderEntryGate(2L, OrderEntryGate.GLOBAL, GateState.SUSPENDED, GateReason.ADMIN, r.now);
@@ -277,15 +286,21 @@ public class CreateRetryStoredDecisionTest {
         assertEquals(first.holdAmount(), again.holdAmount());
     }
 
-    private static void expectFailure(final Runnable body, final String text) {
-        try {
-            body.run();
-        } catch (final AssertionError expected) {
-            assertTrue("the control must fail with '" + text + "', got: " + expected.getMessage(),
-                    expected.getMessage() != null && expected.getMessage().contains(text));
-            return;
-        }
-        fail("the control did not fail: behaviour 3 answered the stored decision, so the rule under test is not what "
-                + "decides this row");
+    /**
+     * The control of a row: the same payload under a requestId the table has never seen is refused with {@code reason}
+     * and creates nothing, so it is the stored decision (looked up first) that answers the retry, not a check that
+     * would pass anyway.
+     */
+    private static void freshRequestIdIsRefused(final OrderRig r, final CreateOrderCommand c, final CoreRejectReason reason) {
+        final int records = r.orders.orders().size();
+        final int holds = r.engine.account(1).holdCount();
+        final long dispatchSeq = r.engine.getDispatchSeq();
+        c.requestIdLow += 1_000_000L;
+        r.markNow();
+        r.create(c);
+        assertEquals("a fresh requestId meets the check the stored decision skips", reason, r.reject().reason());
+        assertEquals("no record", records, r.orders.orders().size());
+        assertEquals("no hold", holds, r.engine.account(1).holdCount());
+        assertEquals("no dispatch", dispatchSeq, r.engine.getDispatchSeq());
     }
 }

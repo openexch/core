@@ -85,21 +85,34 @@ public class ApplierSubscribeNoStateTest {
         return true;
     }
 
-    /** An applier with the prefix sessions open and registered and one deposit applied (a non-trivial image). */
+    /**
+     * An applier with the prefix sessions open and registered, the behaviour-4 genesis CoreConfig and one deposit applied
+     * (a non-trivial image: before the genesis the deposit would be refused and the image empty).
+     */
     private static ApplierArm seeded() {
         final ApplierArm arm = new ApplierArm();
         for (final LogStep s : setupLog()) {
             arm.apply(s);
         }
+        assertEquals("fixture: the genesis is recorded", 4L, arm.engine().recordedBehaviorVersion());
+        assertEquals("fixture: the deposit applied", 50 * CoreFrameStory.ONE, arm.engine().account(3).available(0));
         arm.engine().setLogPosition(SENTINEL);
         return arm;
     }
 
     private static List<LogStep> setupLog() {
-        final List<LogStep> prefix = new java.util.ArrayList<>(SessionedLog.from(List.of()));
+        final List<LogStep> prefix = genesisLog(MessageHeaderDecoder.SCHEMA_VERSION);
         prefix.add(SessionedLog.message(SessionedLog.sessionOf(SessionClass.ADMIN), CoreFrameStory.T0,
                 new CoreFrameEncoders().deposit(1, 3, 0, 50 * CoreFrameStory.ONE, 0xD0L, 1)));
         return SessionedLog.renumber(prefix);
+    }
+
+    /** The prefix sessions, then the genesis CoreConfig (ADOPT at behaviour 4) recording wire ceiling {@code ceiling}. */
+    private static List<LogStep> genesisLog(final int ceiling) {
+        final List<LogStep> prefix = new java.util.ArrayList<>(SessionedLog.from(List.of()));
+        prefix.add(SessionedLog.message(SessionedLog.sessionOf(SessionClass.ADMIN), CoreFrameStory.T0,
+                new WireVersionFrames().coreConfig(CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION, 9_100L, 1, 4, ceiling)));
+        return prefix;
     }
 
     private record State(byte[] image, long logPosition, long calls, String counters, String sessions) { }
@@ -136,7 +149,8 @@ public class ApplierSubscribeNoStateTest {
         final Object[][] cases = {
                 {"version below the jar floor", 1, 0, subscribe(0, t, sc, CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION - 1, BLOCK),
                         HEADER + BLOCK},
-                {"version above the jar top", 1, 0, subscribe(0, t, sc, v + 1, BLOCK), HEADER + BLOCK},
+                // the genesis recorded the ceiling at the jar top, so a version above it is dropped above the ceiling
+                {"version above the jar top", 0, 0, subscribe(0, t, sc, v + 1, BLOCK), HEADER + BLOCK},
                 {"foreign schemaId", 1, 0, subscribe(0, t, sc + 1, v, BLOCK), HEADER + BLOCK},
                 {"blockLength < BLOCK_LENGTH", 0, 1, subscribe(0, t, sc, v, BLOCK - 1), HEADER + BLOCK},
                 {"frame shorter than header + BLOCK_LENGTH", 0, 1, subscribe(0, t, sc, v, BLOCK), HEADER + BLOCK - 1},
@@ -147,12 +161,15 @@ public class ApplierSubscribeNoStateTest {
             final State before = state(arm);
             final long schema = arm.demuxer().schemaRejectCount();
             final long decode = arm.demuxer().decodeRejectCount();
+            final long above = arm.demuxer().aboveCeilingDropCount();
             position += 32;
             assertTrue((String) c[0], arm.applier.onSessionMessage(REGISTERED, position, CoreFrameStory.T0 + 5,
                     (UnsafeBuffer) c[3], 0, (Integer) c[4]));
             assertEquals(c[0] + ": the position IS stamped", position, arm.engine().getLogPosition());
             assertEquals(c[0] + ": schema rejects", schema + (Integer) c[1], arm.demuxer().schemaRejectCount());
             assertEquals(c[0] + ": decode rejects", decode + (Integer) c[2], arm.demuxer().decodeRejectCount());
+            assertEquals(c[0] + ": above-ceiling drops", above + ("version above the jar top".equals(c[0]) ? 1 : 0),
+                    arm.demuxer().aboveCeilingDropCount());
             assertArrayEquals(c[0] + ": image", before.image(), arm.image());
             assertEquals(c[0] + ": no event", before.calls(), arm.sink.calls);
             assertEquals(c[0] + ": sessions", before.sessions(), arm.engine().sessions().sessionIds().toString());
@@ -208,13 +225,13 @@ public class ApplierSubscribeNoStateTest {
         assertEquals("counters", before.counters(), after.counters());
     }
 
-    /** {@link #seeded()} with a CoreConfig recording {@code ceiling} applied after the deposit. */
+    /**
+     * The prefix sessions and a genesis CoreConfig recording {@code ceiling} (the ceiling only rises, so it is the
+     * genesis that records it); the recorded config is the non-trivial image.
+     */
     private static ApplierArm seededWithCeiling(final int ceiling) {
-        final List<LogStep> log = new java.util.ArrayList<>(setupLog());
-        log.add(SessionedLog.message(SessionedLog.sessionOf(SessionClass.ADMIN), CoreFrameStory.T0 + 1,
-                new WireVersionFrames().coreConfig(CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION, 9_100L, 1, 1, ceiling)));
         final ApplierArm arm = new ApplierArm();
-        for (final LogStep s : SessionedLog.renumber(log)) {
+        for (final LogStep s : SessionedLog.renumber(genesisLog(ceiling))) {
             arm.apply(s);
         }
         assertEquals("fixture: the ceiling is recorded", (long) ceiling, arm.engine().coreConfig().recordedMaxWireVersion());

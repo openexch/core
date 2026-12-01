@@ -9,6 +9,7 @@ import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.OrderStatus;
+import com.openexchange.core.domain.ReleaseScope;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import org.junit.Test;
 
@@ -66,7 +67,8 @@ public class OutcomeEdgeCasesTest {
         ack(r, 1, LEG_A);
         r.cancel(1, 1);
         final CoreOrder o = live(r, 1);
-        assertEquals("precondition (3.3): the cancel of the resting leg is dispatch 2", 2, o.pendingDispatchSeq);
+        assertEquals("precondition (3.3): the cancel of the resting leg is dispatch 3 (2 is the create's UP_TO release)", 3,
+                o.pendingDispatchSeq);
         r.markNow();
         outcome(r, 1, 1, KIND_CANCEL, CONFLICT, LEG_A, LEG_A);
         assertEquals("CONFLICT: one QUARANTINED event and nothing else, got " + r.events(), 1, r.events().size());
@@ -83,11 +85,11 @@ public class OutcomeEdgeCasesTest {
         assertEquals(1, r.orders.conflictCount());
         assertEquals("the hold is untouched", 200 * ONE, r.engine.account(1).locked(USD));
         assertEquals("the fence is not tripped", GateState.OPEN, r.engine.gate().state(OrderEntryGate.GLOBAL));
-        assertEquals(2, r.engine.getDispatchSeq());
+        assertEquals(3, r.engine.getDispatchSeq());
         r.markNow();
         r.cancel(1, 1);
         assertEquals(CoreRejectReason.NOT_OPEN, r.reject().reason());
-        assertEquals("nothing minted after the quarantine", 2, r.engine.getDispatchSeq());
+        assertEquals("nothing minted after the quarantine", 3, r.engine.getDispatchSeq());
         r.markNow();
         terminal(r, 1, LEG_A, ME_CANCELLED);
         assertEquals("the ME's terminal still settles the order", OrderStatus.CANCELLED, event(r, 1, EventKind.CANCELLED).status());
@@ -98,13 +100,17 @@ public class OutcomeEdgeCasesTest {
         final OrderRig r2 = s.r;
         s.amend(1, 1, PRICE, 2 * ONE);
         final CoreOrder a = s.order(1);
-        assertEquals("precondition (3.4): the AMEND is dispatch 2", 2, a.pendingDispatchSeq);
+        assertEquals("precondition (3.4): the AMEND is dispatch 3 (2 is the create's UP_TO release)", 3, a.pendingDispatchSeq);
         final long deadline = s.replaceDeadlineOf(1);
         r2.markNow();
         s.outcome(1, 1, 1, KIND_AMEND, CAPACITY, 0L, LEG);
         assertEquals("ME capacity closes the GLOBAL gate", GateState.SUSPENDED, r2.engine.gate().state(OrderEntryGate.GLOBAL));
         assertEquals(GateReason.ME_CAPACITY, r2.engine.gate().reason(OrderEntryGate.GLOBAL));
-        final CoreEngineEvent.AdmissionState st = r2.only(CoreEngineEvent.AdmissionState.class);
+        assertEquals("the fault (CAPACITY while the gate was open) then the gate transition, got " + r2.events(), 2,
+                r2.events().size());
+        assertEquals(com.openexchange.core.domain.OrderFaultKind.ME_CAPACITY_WHILE_OPEN,
+                r2.first(CoreEngineEvent.OrderFault.class).kind());
+        final CoreEngineEvent.AdmissionState st = r2.first(CoreEngineEvent.AdmissionState.class);
         assertEquals(OrderEntryGate.GLOBAL, st.marketId());
         assertEquals(GateState.SUSPENDED, st.gateState());
         assertEquals(GateReason.ME_CAPACITY, st.gateReason());
@@ -112,7 +118,7 @@ public class OutcomeEdgeCasesTest {
         assertTrue("the AMEND stays pending", a.has(CoreOrder.F_DISPATCH_PENDING));
         assertTrue("REPLACE_PENDING kept", a.has(CoreOrder.F_REPLACE_PENDING));
         assertEquals(CoreOrder.PK_AMEND, a.pendingKind);
-        assertEquals("pendingDispatchSeq unchanged", 2, a.pendingDispatchSeq);
+        assertEquals("pendingDispatchSeq unchanged", 3, a.pendingDispatchSeq);
         assertEquals(1, a.attempt);
         assertEquals(OrderStatus.PENDING_REPLACE.code(), a.status);
         assertEquals(PRICE, a.pendingPrice);
@@ -126,9 +132,9 @@ public class OutcomeEdgeCasesTest {
         assertEquals(0, r2.orders.staleOutcomeCount());
         r2.markNow();
         r2.orders.applyRequestPendingDispatch(0xCB, 0L, 1024);
-        final CoreEngineEvent.MeDispatchReply d = r2.first(CoreEngineEvent.MeDispatchReply.class);
+        final CoreEngineEvent.MeDispatchReply d = OutcomeFeed.tradingReplies(r2).get(0);
         assertEquals("the resync re-offers the AMEND", DispatchKind.AMEND, d.kind());
-        assertEquals(2, d.dispatchSeq());
+        assertEquals(3, d.dispatchSeq());
         assertEquals((1L << 2) | 2, d.commandIdLow());
         assertEquals(LEG, d.oldOrderId());
         assertEquals(PRICE, d.price());
@@ -144,11 +150,12 @@ public class OutcomeEdgeCasesTest {
             final String c = "result " + results[i] + ": ";
             final AmendSupport s = AmendSupport.base();
             final OrderRig r = s.r;
-            s.amend(1, 1, PRICE, 2 * ONE); // +100 top-up, AMEND = dispatch 2
+            s.amend(1, 1, PRICE, 2 * ONE); // +100 top-up, AMEND = dispatch 3
             assertEquals(c + "precondition (3.4): top-up locked", 200 * ONE, s.acct(1).locked(USD));
             r.markNow();
             s.outcome(1, 1, 1, KIND_AMEND, results[i], 0L, LEG);
-            assertEquals(c + "the top-up release then REPLACED, got " + r.events(), 2, r.events().size());
+            assertEquals(c + "the top-up release, REPLACED, the UP_TO release of attempt 1, got " + r.events(), 3, r.events().size());
+            OutcomeFeed.oneRelease(r, c + "the aborted amend", 1, (1L << 2) | 2, ReleaseScope.UP_TO, 4);
             assertEquals(c, 1, r.count(CoreEngineEvent.Balance.class));
             final CoreEngineEvent.OrderEvent ev = event(r, 1, EventKind.REPLACED);
             assertEquals(c + "abort reason", reasons[i], ev.reason());
@@ -175,7 +182,7 @@ public class OutcomeEdgeCasesTest {
             assertEquals(c, 900 * ONE, s.acct(1).available(USD));
             assertEquals(c, 100 * ONE, s.acct(1).holdRemaining(1));
             assertEquals(c, 0, s.replaceDeadlines());
-            assertEquals(c + "no retry", 2, r.engine.getDispatchSeq());
+            assertEquals(c + "no retry: the UP_TO release is the last mint", 4, r.engine.getDispatchSeq());
             assertEquals(c, 0, r.orders.staleOutcomeCount());
         }
     }
@@ -194,8 +201,10 @@ public class OutcomeEdgeCasesTest {
         assertEquals(1, r.engine.getDispatchSeq());
         r.markNow();
         ack(r, 1, LEG_A);
-        assertEquals("ACK_NEW only: no cancel minted for a quarantined order (3.3), got " + r.events(), 1, r.events().size());
-        final CoreEngineEvent.OrderEvent ev = r.only(CoreEngineEvent.OrderEvent.class);
+        assertEquals("ACK_NEW and the UP_TO release only: no cancel minted for a quarantined order (3.3), got " + r.events(), 2,
+                r.events().size());
+        OutcomeFeed.oneRelease(r, "the resolved create", 1, 0L, ReleaseScope.UP_TO, 2);
+        final CoreEngineEvent.OrderEvent ev = r.first(CoreEngineEvent.OrderEvent.class);
         assertEquals(EventKind.ACK_NEW, ev.kind());
         assertEquals(OrderStatus.NEW, ev.status());
         assertEquals(LEG_A, ev.meOrderId());
@@ -207,8 +216,8 @@ public class OutcomeEdgeCasesTest {
         assertEquals(CoreOrder.PK_NONE, o.pendingKind);
         assertTrue("the user's intent stays recorded", o.has(CoreOrder.F_CANCEL_PENDING));
         assertTrue(o.has(CoreOrder.F_QUARANTINED));
-        assertEquals("dispatchSeq unchanged", 1, r.engine.getDispatchSeq());
-        assertEquals(0, r.count(CoreEngineEvent.MeDispatch.class));
+        assertEquals("no trading command: only the UP_TO release", 2, r.engine.getDispatchSeq());
+        assertEquals(0, OutcomeFeed.trading(r));
         assertEquals(200 * ONE, r.engine.account(1).locked(USD));
 
         final OrderRig r2 = OrderRig.open();
@@ -222,15 +231,16 @@ public class OutcomeEdgeCasesTest {
         assertTrue("precondition (3.5): quarantined", o2.has(CoreOrder.F_QUARANTINED));
         r2.markNow();
         ack(r2, 1, LEG_A);
-        assertEquals("IOC quarantined: ACK_NEW only, got " + r2.events(), 1, r2.events().size());
-        assertEquals(EventKind.ACK_NEW, r2.only(CoreEngineEvent.OrderEvent.class).kind());
+        assertEquals("IOC quarantined: ACK_NEW and the UP_TO release only, got " + r2.events(), 2, r2.events().size());
+        OutcomeFeed.oneRelease(r2, "the resolved create", 1, 0L, ReleaseScope.UP_TO, 2);
+        assertEquals(EventKind.ACK_NEW, r2.first(CoreEngineEvent.OrderEvent.class).kind());
         assertEquals(LEG_A, o2.currentLegId);
         assertEquals(OrderStatus.NEW.code(), o2.status);
-        assertFalse("the IOC emulation is skipped entirely: no flag, no mint", o2.has(CoreOrder.F_CANCEL_PENDING));
+        assertFalse("no cancel for an IOC: no flag, no mint", o2.has(CoreOrder.F_CANCEL_PENDING));
         assertFalse(o2.has(CoreOrder.F_DISPATCH_PENDING));
         assertEquals(0, o2.attempt);
-        assertEquals("dispatchSeq unchanged", 1, r2.engine.getDispatchSeq());
-        assertEquals(0, r2.count(CoreEngineEvent.MeDispatch.class));
+        assertEquals("no trading command: only the UP_TO release", 2, r2.engine.getDispatchSeq());
+        assertEquals(0, OutcomeFeed.trading(r2));
         assertEquals(200 * ONE, r2.engine.account(1).locked(USD));
     }
 
@@ -245,19 +255,20 @@ public class OutcomeEdgeCasesTest {
         assertEquals("APPLIED: REPLACED then the cancel's DISPATCHED (3.8 #9), got " + e, List.of(EventKind.REPLACED, EventKind.DISPATCHED), kinds(e));
         assertEquals(CoreRejectReason.NONE, e.get(0).reason());
         assertEquals(NEW_LEG, e.get(0).meOrderId());
-        assertEquals("exactly one cancel", 1, r.count(CoreEngineEvent.MeDispatch.class));
-        final CoreEngineEvent.MeDispatch d = r.first(CoreEngineEvent.MeDispatch.class);
+        assertEquals("exactly one cancel", 1, OutcomeFeed.trading(r));
+        final CoreEngineEvent.MeDispatch d = OutcomeFeed.firstTrading(r);
         assertEquals(DispatchKind.CANCEL, d.kind());
         assertEquals("the cancel names the NEW leg", NEW_LEG, d.oldOrderId());
         assertEquals((2L << 2) | 1, d.commandIdLow());
-        assertEquals(3, d.dispatchSeq());
+        assertEquals("create 1, UP_TO 2, amend 3, the cancel 4", 4, d.dispatchSeq());
+        OutcomeFeed.oneRelease(r, "the resolved amend", 1, (1L << 2) | 2, ReleaseScope.UP_TO, 5);
         CoreOrder o = s.order(1);
         assertEquals(NEW_LEG, o.currentLegId);
         assertTrue(o.has(CoreOrder.F_CANCEL_PENDING));
         assertTrue(o.has(CoreOrder.F_EXPIRY_REQUESTED));
         assertTrue(o.has(CoreOrder.F_DISPATCH_PENDING));
         assertEquals(CoreOrder.PK_CANCEL, o.pendingKind);
-        assertEquals(3, o.pendingDispatchSeq);
+        assertEquals(4, o.pendingDispatchSeq);
         assertEquals(2, o.attempt);
         assertFalse(o.has(CoreOrder.F_REPLACE_PENDING));
         assertEquals(2 * ONE, o.quantity);
@@ -268,7 +279,8 @@ public class OutcomeEdgeCasesTest {
         assertNull(r.orders.orders().get(1));
         assertEquals(0, s.acct(1).locked(USD));
         assertEquals(1_000 * ONE, s.acct(1).available(USD));
-        assertEquals(3, r.engine.getDispatchSeq());
+        assertEquals("no trading command after the cancel", 0, OutcomeFeed.trading(r));
+        OutcomeFeed.oneRelease(r, "the terminal", 1, (2L << 2) | 3, ReleaseScope.ORDER, 6);
 
         final AmendSupport s2 = gtdExpiredInsideTheWindow();
         final OrderRig r2 = s2.r;
@@ -279,17 +291,18 @@ public class OutcomeEdgeCasesTest {
         assertEquals(CoreRejectReason.ME_REJECTED, e2.get(0).reason());
         assertEquals(1, r2.count(CoreEngineEvent.Balance.class));
         assertEquals("the top-up came back", 100 * ONE, s2.acct(1).locked(USD));
-        final CoreEngineEvent.MeDispatch d2 = r2.first(CoreEngineEvent.MeDispatch.class);
+        final CoreEngineEvent.MeDispatch d2 = OutcomeFeed.firstTrading(r2);
         assertEquals(DispatchKind.CANCEL, d2.kind());
         assertEquals("the cancel names the OLD leg", LEG, d2.oldOrderId());
         assertEquals((2L << 2) | 1, d2.commandIdLow());
-        assertEquals(3, d2.dispatchSeq());
+        assertEquals(4, d2.dispatchSeq());
+        OutcomeFeed.oneRelease(r2, "the aborted amend", 1, (1L << 2) | 2, ReleaseScope.UP_TO, 5);
         o = s2.order(1);
         assertEquals(LEG, o.currentLegId);
         assertEquals(ONE, o.quantity);
         assertTrue(o.has(CoreOrder.F_CANCEL_PENDING));
         assertTrue(o.has(CoreOrder.F_EXPIRY_REQUESTED));
-        assertEquals(3, o.pendingDispatchSeq);
+        assertEquals(4, o.pendingDispatchSeq);
         r2.markNow();
         s2.terminal(LEG, 1, 1, ME_CANCELLED);
         assertEquals(OrderStatus.EXPIRED, event(r2, 1, EventKind.EXPIRED).status());
@@ -303,9 +316,9 @@ public class OutcomeEdgeCasesTest {
     public void fillsInsideTheWindowReachingTheNewQuantityTerminalizeFilledAtResolution() {
         final AmendSupport s = AmendSupport.base();
         final OrderRig r = s.r;
-        s.sellSide();                  // order 2 = dispatch 2
+        s.sellSide();                  // order 2 = dispatch 3 (2 and 4 are the UP_TO releases of the creates)
         s.fillBase(60_000_000L);       // trade 1: 0.6 at 100
-        s.amend(1, 1, 0, 80_000_000L); // total 0.8: legQty 0.2, delta = 100 x 0.2 - 100 x 0.4 = -20; AMEND = dispatch 3
+        s.amend(1, 1, 0, 80_000_000L); // total 0.8: legQty 0.2, delta = 100 x 0.2 - 100 x 0.4 = -20; AMEND = dispatch 5
         CoreOrder o = s.order(1);
         assertEquals("precondition (3.4)", -20 * ONE, o.pendingHoldDelta);
         s.fillBase(20_000_000L);       // trade 2 inside the window, on the old leg
@@ -315,7 +328,7 @@ public class OutcomeEdgeCasesTest {
         assertEquals("3.8 #7: a fill inside the window keeps PENDING_REPLACE", OrderStatus.PENDING_REPLACE.code(), o.status);
         assertEquals(20 * ONE, s.acct(1).holdRemaining(1));
         final long seqBefore = r.engine.getDispatchSeq();
-        assertEquals("precondition: create 1, create 2, amend", 3, seqBefore);
+        assertEquals("precondition: create 1, create 2, their UP_TO releases, amend", 5, seqBefore);
         r.markNow();
         s.outcome(1, 1, 1, KIND_AMEND, APPLIED, NEW_LEG, LEG);
         final List<CoreEngineEvent.OrderEvent> e = eventsOf(r, 1);
@@ -342,8 +355,9 @@ public class OutcomeEdgeCasesTest {
         assertEquals(80_000_000L, s.acct(1).available(BTC));
         assertFalse(s.acct(1).hasHold(1));
         assertEquals(0, s.replaceDeadlines());
-        assertEquals("no cancel minted for a filled order", 0, r.count(CoreEngineEvent.MeDispatch.class));
-        assertEquals(seqBefore, r.engine.getDispatchSeq());
+        assertEquals("no cancel minted for a filled order", 0, OutcomeFeed.trading(r));
+        OutcomeFeed.oneRelease(r, "the filled order", 1, (1L << 2) | 3, ReleaseScope.ORDER, seqBefore + 1);
+        assertEquals("the ORDER release is the only mint", seqBefore + 1, r.engine.getDispatchSeq());
         new FeedRig(r).assertLockedEqualsHolds(1);
         final CoreOrder sell = s.order(2);
         assertNotNull(sell);
@@ -361,9 +375,9 @@ public class OutcomeEdgeCasesTest {
     public void cancelFlaggedInsideTheWindowIsMintedWhenANewLegTradeClosesIt() {
         final AmendSupport s = baseWithWideSell();
         final OrderRig r = s.r;
-        s.amend(1, 1, PRICE, 2 * ONE); // AMEND = dispatch 3
+        s.amend(1, 1, PRICE, 2 * ONE); // AMEND = dispatch 5
         final long seqBefore = r.engine.getDispatchSeq();
-        assertEquals("precondition: create 1, create 2, amend", 3, seqBefore);
+        assertEquals("precondition: create 1, create 2, their UP_TO releases, amend", 5, seqBefore);
         r.cancel(1, 1);
         final CoreOrder o = s.order(1);
         assertTrue("3.8 #13: cancel while REPLACE_PENDING is a flag", o.has(CoreOrder.F_CANCEL_PENDING));
@@ -374,8 +388,8 @@ public class OutcomeEdgeCasesTest {
         assertEquals("REPLACED, FILL, then the flagged cancel's DISPATCHED (3.8 #1 + #13), got " + e,
                 List.of(EventKind.REPLACED, EventKind.FILL, EventKind.DISPATCHED), kinds(e));
         assertEquals("the window closed, so the flagged cancel is minted on the then-current leg (3.8 #9/#13)",
-                1, r.count(CoreEngineEvent.MeDispatch.class));
-        final CoreEngineEvent.MeDispatch d = r.first(CoreEngineEvent.MeDispatch.class);
+                1, OutcomeFeed.trading(r));
+        final CoreEngineEvent.MeDispatch d = OutcomeFeed.firstTrading(r);
         assertEquals(DispatchKind.CANCEL, d.kind());
         assertEquals(NEW_LEG, d.oldOrderId());
         assertEquals((2L << 2) | 1, d.commandIdLow());

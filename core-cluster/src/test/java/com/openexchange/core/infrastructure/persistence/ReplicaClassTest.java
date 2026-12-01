@@ -2,7 +2,6 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.auth.CoreSessionClasses;
 import com.openexchange.cluster.auth.ClusterPrincipal;
 import com.openexchange.core.determinism.CoreEngineEvent;
@@ -44,7 +43,7 @@ public class ReplicaClassTest {
     private static final class Rig {
         final CoreEngine engine = new CoreEngine();
         final RecordingCoreSink sink = new RecordingCoreSink();
-        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[2048]);
         final MessageHeaderEncoder header = new MessageHeaderEncoder();
         final List<Long> rejectedSessions = new ArrayList<>();

@@ -16,26 +16,17 @@
              Build-Sha manifest entry for why this is never guessed. -->
         <buildSha>unknown</buildSha>
     </properties>
-    <name>Core Money-Path Load Generator</name>
+    <name>Core Order Load Generator</name>
     <description>
-        Benchmark driver for the full money-critical hot path with no OMS in the loop:
-        core Hold -> HoldAck -> ME order -> trade -> settlement journal -> bridge -> core settle.
-        Mimics the OMS's synchronous fail-closed hold gate; all published latencies are
-        measured on this process's clock (single-clock rule) from the SCHEDULED send time
-        (coordinated-omission safe). Lives in the core repo because this is the one place
-        that may depend on both wire vocabularies (match-common + core-common), mirroring
-        core-bridge.
+        Order load generator for the core alone: one authenticated GATEWAY session places resting
+        orders and then drives CreateOrder/CancelOrder on an open-loop timeline. All published latencies
+        are measured on this process's clock from the SCHEDULED send time (coordinated-omission safe).
     </description>
 
     <dependencies>
         <dependency>
             <groupId>com.openexchange.core</groupId>
             <artifactId>core-common</artifactId>
-        </dependency>
-        <!-- ME cluster wire codecs (CreateOrder, OrderStatusBatch, TradeExecutionBatch). -->
-        <dependency>
-            <groupId>com.match</groupId>
-            <artifactId>match-common</artifactId>
         </dependency>
         <!-- The cluster port arithmetic: one copy, shared with the engines and OMS. -->
         <dependency>
@@ -72,11 +63,11 @@
                         <configuration>
                             <!-- The runnable jar at its published path; the module's own artifact stays the plain jar, so
                                  core-cluster's tests can use the order generator's Session without the shaded copies of
-                                 core-common, Aeron and match-common on their classpath. -->
+                                 core-common and Aeron on their classpath. -->
                             <outputFile>${project.build.directory}/core-loadgen.jar</outputFile>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
-                                    <mainClass>com.openexchange.core.loadgen.MoneyLoadGenerator</mainClass>
+                                    <mainClass>com.openexchange.core.loadgen.CoreOrderLoadGenerator</mainClass>
                                     <manifestEntries>
                                         <Add-Opens>java.base/jdk.internal.misc java.base/sun.nio.ch java.base/java.nio</Add-Opens>
                                         <!-- Stamped so a published result names the exact

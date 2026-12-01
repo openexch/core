@@ -27,7 +27,7 @@ v1 is six repositories:
 | `core-cluster` | the engine: domain model, deterministic engine, Aeron cluster service. Entry point `com.openexchange.core.Main` | `core-cluster/target/core-cluster.jar` |
 | `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump) and `set-money-journal on\|off`. The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
 | `core-projector` | follows the money journal (an Aeron Archive recording) and projects every money movement into PostgreSQL, resumable from the PostgreSQL high-water mark. Entry point `com.openexchange.core.projector.ProjectorMain` | `core-projector/target/core-projector.jar` |
-| `core-loadgen` | money-path benchmark driver: hold, ME order, trade, settlement journal, bridge, settle, with latencies measured from the scheduled send time. Entry point `com.openexchange.core.loadgen.MoneyLoadGenerator`; the order load generator `com.openexchange.core.loadgen.CoreOrderLoadGenerator` (see Order load generator) | `core-loadgen/target/core-loadgen.jar` |
+| `core-loadgen` | the order load generator `com.openexchange.core.loadgen.CoreOrderLoadGenerator` (see Order load generator), with latencies measured from the scheduled send time | `core-loadgen/target/core-loadgen.jar` |
 
 SBE schema ids are unique across the repos: `sbe-schema-ids.txt` lists every id in use (the same file in core, match, cluster-tools, gateway and tools), and `SbeSchemaIdRegistryTest` (core-common) fails when an id is listed twice or a schema file here is missing from the list or disagrees with its line. A new schema takes a free id in that file, in every repo, first.
 
@@ -326,10 +326,10 @@ HTTP endpoints: each engine member serves `/health`, `/ready` and `/metrics` on 
 
 ## Order load generator
 
-`CoreOrderLoadGenerator` drives the core alone through one authenticated GATEWAY session (`CORE_AUTH_CREDENTIAL`): a ramp places `--open-orders` resting LIMIT GTC orders over `--users` and `--markets`, then a steady open-loop phase sends `--rate` slots per second for `--duration` seconds, a slot being one CreateOrder plus one CancelOrder of the oldest open order (`--mix create-only` sends the create alone). It ships in the same jar as a second main class:
+`CoreOrderLoadGenerator` drives the core alone through one authenticated GATEWAY session (`CORE_AUTH_CREDENTIAL`): a ramp places `--open-orders` resting LIMIT GTC orders over `--users` and `--markets`, then a steady open-loop phase sends `--rate` slots per second for `--duration` seconds, a slot being one CreateOrder plus one CancelOrder of the oldest open order (`--mix create-only` sends the create alone). It is the jar's main class:
 
 ```
-java -cp core-loadgen/target/core-loadgen.jar com.openexchange.core.loadgen.CoreOrderLoadGenerator \
+java -jar core-loadgen/target/core-loadgen.jar \
   --core-hosts 10.0.0.1,10.0.0.2,10.0.0.3 --core-port-base 9300 --rate 1000 --duration 60 --out results
 ```
 

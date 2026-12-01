@@ -27,19 +27,30 @@ public class TradeBatchWideBlockFenceTest {
 
     private static final long ONE = 100_000_000L;
 
-    /** Two trades whose price and quantity low bytes are 0x00, so a misplaced bool check reads valid bytes. */
+    /**
+     * Two trades whose price and quantity low bytes are 0x00, so a misplaced bool check reads valid bytes; journalSeq 2
+     * and 3 of the bound epoch (the exactly-next entries after the FRESH bind).
+     */
     private static byte[] canonicalBatch() {
         return new CoreFrameEncoders().tradeBatch(List.of(
-                new CoreFrameEncoders.Trade(1, 1, 1, 101, 1, 202, 2, 100 * ONE, 256L * 1_000_000L, true, 1, 1, 2),
-                new CoreFrameEncoders.Trade(2, 2, 1, 101, 1, 202, 2, 100 * ONE, 256L * 1_000_000L, true, 1, 1, 2)));
+                new CoreFrameEncoders.Trade(1, 1, 1, 101, 1, 202, 2, 100 * ONE, 256L * 1_000_000L, true, 1, 1, 2, 2),
+                new CoreFrameEncoders.Trade(2, 2, 1, 101, 1, 202, 2, 100 * ONE, 256L * 1_000_000L, true, 1, 1, 2, 3)));
     }
 
     private static int u16(final byte[] b, final int at) {
         return (b[at] & 0xFF) | (b[at + 1] & 0xFF) << 8;
     }
 
-    private static FrameReplica dispatched(final byte[] frame) {
+    /** A replica past the behaviour-4 genesis and the ME's FRESH bind. */
+    private static FrameReplica booted() {
         final FrameReplica r = new FrameReplica();
+        com.openexchange.core.determinism.V3Genesis.boot(r.engine, 1_000L);
+        return r;
+    }
+
+    /** {@link #booted}, then {@code frame}. */
+    private static FrameReplica dispatched(final byte[] frame) {
+        final FrameReplica r = booted();
         r.dispatchRaw(new UnsafeBuffer(frame), 0, frame.length, 0, 1_000L);
         return r;
     }
@@ -58,7 +69,13 @@ public class TradeBatchWideBlockFenceTest {
         assertEquals("invalid takerIsBuy bytes 7 and 9 must be a decode reject; frame " + hex + " applied as " + r.rendered(0),
                 1, r.demuxer.decodeRejectCount());
         assertEquals("no trade of a poisoned batch is applied", 0, r.engine.getLastAppliedTradeId());
-        assertTrue("nothing is emitted", r.rendered(0).isEmpty());
+        assertEquals("the cursor did not move", 1L, r.engine.feed().lastAppliedJournalSeq());
+        final List<String> emitted = r.rendered(booted().eventCount());
+        for (final String e : emitted) {
+            // the poisoned exactly-next entry latches the feed (5.4); nothing else is emitted
+            assertTrue("only the latch is emitted: " + emitted, e.startsWith("ADMISSION") || e.startsWith("FEEDLATCH")
+                    || e.startsWith("ORDERFAULT kind=FEED_HALT"));
+        }
     }
 
     @Test

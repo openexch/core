@@ -22,11 +22,7 @@ import com.openexchange.core.infrastructure.generated.RequestPendingDispatchDeco
 import com.openexchange.core.infrastructure.generated.RiskConfigSetDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawDecoder;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
-import org.junit.runners.Parameterized.Parameters;
 
-import java.util.Collection;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -40,41 +36,33 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Harness B4 test 3 (the ECR pattern at the FRAME level): two independent replicas
- * ({@link FrameReplica}: CoreEngine + SettlementProjector + CoreSbeDemuxer + RecordingCoreSink) fed the same
+ * ({@link FrameReplica}: CoreEngine + CoreSbeDemuxer + RecordingCoreSink) fed the same
  * ~300 ENCODED frames of a coherent lifecycle story ({@link CoreFrameStory}, production encoders, advancing log time)
  * must render identical event streams and serialize byte-identical v4 + envelope images after every 25 frames; and a
  * third replica restored from replica 1's image at ANY cut and fed the rest must converge to replica 1's final bytes
  * and to replica 1's events after the cut. This covers what the typed DSL runner skips: the frame gate, the decoders,
  * the session-class checks and the per-session authority that rides the snapshot.
  */
-@RunWith(Parameterized.class)
 public class ReplicaFrameEquivalenceTest {
 
     private static final long SEED = 42L;
     private static final int FRAMES = 300;
     private static final int CHECK_EVERY = 25;
 
-    /** The same three checks on the behaviour-3 story (journalSeq cursor, latches, 76, 67/68). */
-    @Parameters(name = "v3 {0}")
-    public static Collection<Object[]> modes() {
-        return List.of(new Object[] {false}, new Object[] {true});
-    }
-
-    private final boolean v3;
+    /** The behaviour-4 story (journalSeq cursor, latches, 76, 67/68). */
     private final List<CoreFrameStory.Step> story;
 
-    public ReplicaFrameEquivalenceTest(final boolean v3) {
-        this.v3 = v3;
+    public ReplicaFrameEquivalenceTest() {
         final long t0 = System.nanoTime();
-        this.story = CoreFrameStory.build(SEED, FRAMES, v3);
-        System.out.println("[FRAME-EQ] story seed=" + SEED + " v3=" + v3 + " steps=" + story.size() + " frames="
+        this.story = CoreFrameStory.build(SEED, FRAMES);
+        System.out.println("[FRAME-EQ] story seed=" + SEED + " steps=" + story.size() + " frames="
                 + story.stream().filter(s -> s.kind() == CoreFrameStory.Kind.FRAME).count()
                 + " buildMs=" + (System.nanoTime() - t0) / 1_000_000);
     }
 
-    /** The story's deliberate ingress drops: none at v1/v2, the poisoned 67 of the v3 beat. */
-    private long expectedDrops() {
-        return v3 ? CoreFrameStory.V3_DELIBERATE_DROPS : 0;
+    /** The story's deliberate ingress drops: the poisoned 67 of feed beat B. */
+    private static long expectedDrops() {
+        return CoreFrameStory.DELIBERATE_DROPS;
     }
 
     private String where(final int i) {
@@ -201,28 +189,25 @@ public class ReplicaFrameEquivalenceTest {
                 EventKind.SLICE_SUBMITTED, EventKind.QUARANTINED}) {
             assertTrue("lifecycle path " + k + " reached: " + kinds, kinds.getOrDefault(k, 0) > 0);
         }
-        assertTrue("CoreConfig adopt, duplicate, stale and the v2 switch (and the v3 switch)", cfg.adoptedCount() == 1
-                && cfg.duplicateCount() >= 1 && cfg.staleCount() >= 1 && cfg.switchCount() == (v3 ? 2 : 1));
+        assertTrue("CoreConfig adopt, duplicate, stale and a later ACCEPT at the same behaviour (no switch)",
+                cfg.adoptedCount() == 1 && cfg.duplicateCount() >= 1 && cfg.staleCount() >= 1 && cfg.acceptedCount() == 1
+                        && cfg.switchCount() == 0);
         assertTrue("unauthorised traffic is refused by class/scope/registration", r.engine.getUnauthorisedCount() >= 1);
         assertTrue("stale ticks and stale terminals appear", o.staleTicks() > 0 && o.staleTerminalCount() > 0);
         assertEquals(expectedDrops(), r.dropTotal());
         assertEquals(0, r.demuxer.applyErrorCount());
         final var f = r.engine.feed();
-        System.out.println("[FRAME-EQ] feed v3=" + v3 + " bound=" + f.boundMeEpoch() + " cursor=" + f.lastAppliedJournalSeq()
+        System.out.println("[FRAME-EQ] feed bound=" + f.boundMeEpoch() + " cursor=" + f.lastAppliedJournalSeq()
                 + " latch=" + f.latchReason() + " gaps=" + f.gapCount() + " autoClears=" + f.latchAutoClearCount() + " clears="
                 + f.latchClearCount() + " unservedReleases=" + f.unservedReleaseCount() + " dups61=" + f.duplicateCount(61)
                 + " dups62=" + f.duplicateCount(62) + " dups64=" + f.duplicateCount(64) + " legRegressions=" + o.legRegressionCount());
-        if (v3) {
-            assertEquals("behaviour 3", 3L, cfg.behaviorVersion());
-            assertEquals("bound on the FRESH record", CoreFrameStory.GENESIS, f.boundMeEpoch());
-            assertEquals("no latch left at the end of the story", com.openexchange.core.domain.FeedHaltReason.NONE, f.latchReason());
-            assertTrue("the lost 67 latched GAP and its redelivery reach-cleared it", f.gapCount() >= 1 && f.latchAutoClearCount() >= 1);
-            assertEquals("the poisoned 67 was skipped by one 76", 1L, f.latchClearCount());
-            assertTrue("re-delivered 62 entries and outcomes are cursor DUPLICATEs", f.duplicateCount(62) + f.duplicateCount(64) > 0);
-            assertTrue("the cursor carried the whole story", f.lastAppliedJournalSeq() > 100);
-            assertEquals("the story's re-deliveries are verbatim: no belt mismatch", 0L, f.duplicateMismatchCount());
-        } else {
-            assertEquals("v1/v2: the feed state stays empty", 0L, f.lastAppliedJournalSeq());
-        }
+        assertEquals("behaviour 4", 4L, cfg.behaviorVersion());
+        assertEquals("bound on the FRESH record", CoreFrameStory.GENESIS, f.boundMeEpoch());
+        assertEquals("no latch left at the end of the story", com.openexchange.core.domain.FeedHaltReason.NONE, f.latchReason());
+        assertTrue("the lost 67 latched GAP and its redelivery reach-cleared it", f.gapCount() >= 1 && f.latchAutoClearCount() >= 1);
+        assertEquals("the poisoned 67 was skipped by one 76", 1L, f.latchClearCount());
+        assertTrue("re-delivered 62 entries and outcomes are cursor DUPLICATEs", f.duplicateCount(62) + f.duplicateCount(64) > 0);
+        assertTrue("the cursor carried the whole story", f.lastAppliedJournalSeq() > 100);
+        assertEquals("the story's re-deliveries are verbatim: no belt mismatch", 0L, f.duplicateMismatchCount());
     }
 }

@@ -2,7 +2,6 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.determinism.RecordingCoreSink;
 import org.agrona.ExpandableArrayBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -43,7 +42,7 @@ public class MixedJarWireDeterminismTest {
             engine.setEventSink(new RecordingCoreSink());
             engine.coreConfig().setSupportedMaxWireVersion(jarMax);
             engine.setConfigFailFast(() -> stops.add(engine.coreConfig().crossCheck()));
-            demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine), jarMax);
+            demuxer = new CoreSbeDemuxer(engine, jarMax);
         }
 
         void apply(final byte[] frame, final long ts) {
@@ -71,7 +70,7 @@ public class MixedJarWireDeterminismTest {
     public void beforeTheRaiseTheJarsAgreeByteForByteAndAtTheRaiseTheEarlierJarStops() throws Exception {
         final WireVersionFrames f = new WireVersionFrames();
         final List<byte[]> beforeRaise = new ArrayList<>();
-        beforeRaise.add(f.coreConfig(11, 1, 1, 1, 11));
+        beforeRaise.add(f.coreConfig(11, 1, 1, 4, 11));
         long corr = 100;
         for (int i = 0; i < 6; i++) {
             final long user = 1 + (i % 3);
@@ -80,7 +79,7 @@ public class MixedJarWireDeterminismTest {
             beforeRaise.add(f.withdraw(11, corr++, user, 0, ONE));
             beforeRaise.add(f.withdraw(12, corr++, user, 0, 5 * ONE)); // too early, too
         }
-        beforeRaise.add(f.coreConfig(12, corr++, 2, 1, 12)); // a raise encoded above the ceiling: dropped by both
+        beforeRaise.add(f.coreConfig(12, corr++, 2, 4, 12)); // a raise encoded above the ceiling: dropped by both
 
         final Member atThis = new Member(11);
         final Member atNext = new Member(12);
@@ -98,7 +97,7 @@ public class MixedJarWireDeterminismTest {
         assertEquals(List.of(), atThis.stops);
 
         // the raise, encoded at v11
-        final byte[] raise = f.coreConfig(11, corr++, 2, 1, 12);
+        final byte[] raise = f.coreConfig(11, corr++, 2, 4, 12);
         atThis.apply(raise, ts);
         atNext.apply(raise, ts);
         ts++;

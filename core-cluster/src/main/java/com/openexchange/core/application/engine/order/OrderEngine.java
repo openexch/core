@@ -143,7 +143,7 @@ public final class OrderEngine {
     private long legRegressionCount;
     private long oldCancelledIgnoredCount;
     /**
-     * The ME reason code of the feed entry being applied (255 = none). Set by the 63/64 v3 entry, consumed once
+     * The ME reason code of the feed entry being applied (255 = none). Set by the 63/64 entry, consumed once
      * by {@link #terminalize} or {@link #abortReplace} in that apply, reset in a finally. Transient, never replicated.
      */
     private int pendingMeReason = NOT_ME_SOURCED;
@@ -221,6 +221,9 @@ public final class OrderEngine {
     // ---------------------------------------------------------------- CreateOrder
 
     public void applyCreate(final CreateOrderCommand c, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
         createBody(c, timestamp);
         endApply();
     }
@@ -232,11 +235,10 @@ public final class OrderEngine {
 
         // Behaviour 4: a retried create always gets its stored decision. With a requestId and a real user the lookup
         // runs first, before the market, shape, time-in-force, flags, expiry, gate and tick/lot/band checks: a hit answers
-        // exactly as the later lookup would (mismatch, stored reject, or the duplicate ack) and a miss falls through to the
-        // checks below in their order. Below behaviour 4 the lookup keeps its old place (step 0b), so a log recorded there
-        // replays as recorded.
-        final boolean lookupFirst = v4() && c.userId > 0 && (c.requestIdHigh != 0 || c.requestIdLow != 0);
-        if (lookupFirst && replayStoredCreate(sink, c, now)) {
+        // with the stored decision (mismatch, stored reject, or the duplicate ack) and a miss falls through to the checks
+        // below in their order. A create that reaches the checks without a requestId or a real user is refused by them
+        // (INVALID, MISSING_REQUEST_ID) before anything is recorded, so this is the only lookup.
+        if (c.userId > 0 && (c.requestIdHigh != 0 || c.requestIdLow != 0) && replayStoredCreate(sink, c, now)) {
             return;
         }
 
@@ -265,8 +267,7 @@ public final class OrderEngine {
             reject(sink, c, CoreRejectReason.INVALID, c.orderType, now, false);
             return;
         }
-        if (v3() ? unsupportedTifV3(c.orderType, c.timeInForce)
-                : (c.timeInForce == TIF_FOK || (c.orderType >= TYPE_STOP_LOSS && c.timeInForce == TIF_IOC))) {
+        if (unsupportedTif(c.orderType, c.timeInForce)) {
             reject(sink, c, CoreRejectReason.UNSUPPORTED_TIF, c.timeInForce, now, false);
             return;
         }
@@ -291,18 +292,14 @@ public final class OrderEngine {
             reject(sink, c, CoreRejectReason.GATE_CLOSED, c.marketId, now, false);
             return;
         }
-        // 0a. behaviour v2: tick, lot and price band from the recorded CoreConfig; structural
+        // 0a. tick, lot and price band from the recorded CoreConfig; structural
         final CoreRejectReason shape = behaviourShape(c.marketId, c.price, c.stopPrice, c.quantity);
         if (shape != null) {
             reject(sink, c, shape, c.price, now, false);
             return;
         }
 
-        // 0b. requestId: a replay returns the stored decision and consumes nothing (behaviour 4 already looked, and
-        //     nothing between there and here records a request)
-        if (!lookupFirst && replayStoredCreate(sink, c, now)) {
-            return;
-        }
+        // 0b. the per-user request cap (the requestId lookup ran first)
         if (requests.countFor(c.userId) >= ledger.limits().requestPerUserCap()) {
             reject(sink, c, CoreRejectReason.TOO_MANY_PENDING_REQUESTS, requests.countFor(c.userId), now, false);
             return;
@@ -550,10 +547,10 @@ public final class OrderEngine {
     }
 
     /**
-     * Admission table under v3: IOC native on LIMIT and MARKET, FOK native on LIMIT only, every other IOC/FOK
-     * cell UNSUPPORTED_TIF (LIMIT_MAKER IOC is new; stops, trailing and iceberg keep GTC/GTD only).
+     * Admission table: IOC native on LIMIT and MARKET, FOK native on LIMIT only, every other IOC/FOK cell
+     * UNSUPPORTED_TIF (stops, trailing and iceberg keep GTC/GTD only).
      */
-    private static boolean unsupportedTifV3(final int orderType, final int tif) {
+    private static boolean unsupportedTif(final int orderType, final int tif) {
         if (tif == TIF_FOK) {
             return orderType != TYPE_LIMIT;
         }
@@ -563,17 +560,13 @@ public final class OrderEngine {
         return false;
     }
 
-    // ---------------------------------------------------------------- behaviour v2 admission shape
+    // ---------------------------------------------------------------- admission shape
 
     /**
-     * Behaviour v2: with a recorded CoreConfig, a priced order must sit on the tick and inside
-     * [minPrice, maxPrice], a stop price on the tick, a quantity on the lot (lotSize > 0). v1 checks nothing. One field
-     * read on the hot path; the strategy is the version itself.
+     * A priced order must sit on the tick and inside [minPrice, maxPrice] of the recorded CoreConfig, a stop price on
+     * the tick, a quantity on the lot (lotSize > 0).
      */
     private CoreRejectReason behaviourShape(final int marketId, final long price, final long stopPrice, final long quantity) {
-        if (ledger.coreConfig().behaviorVersion() < 2) {
-            return null;
-        }
         final com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef d = ledger.coreConfig().market(marketId);
         if (d == null) {
             return null;
@@ -654,20 +647,16 @@ public final class OrderEngine {
         o.set(CoreOrder.F_DISPATCH_PENDING);
         index.add(dispatchSeq, o.orderId, PendingDispatchIndex.TAG_TRADING);
         final long idLow = ((long) o.attempt << 2) | kind.code();
-        final boolean v3 = v3();
         sink.onMeDispatch(dispatchSeq, o.orderId, idLow, kind, o.userId, o.orderId, oldLegId, o.marketId,
-                meOrderType(o), o.side, price, quantity, budget, wireTif(o, kind, v3), ReleaseScope.UP_TO,
-                kind == DispatchKind.AMEND && v3 ? o.pendingExpectedOldRemaining : 0L);
+                meOrderType(o), o.side, price, quantity, budget, wireTif(o, kind), ReleaseScope.UP_TO,
+                kind == DispatchKind.AMEND ? o.pendingExpectedOldRemaining : 0L);
     }
 
     /**
-     * The wire timeInForce, mint and reply alike. Under v3 a CREATE carries GTC 0, IOC 1, FOK 2 (GTD 0) and
-     * every other kind 0; under v1/v2 the record's code on every kind (the base bytes).
+     * The wire timeInForce, mint and reply alike: a CREATE carries GTC 0, IOC 1, FOK 2 (GTD 0) and every other
+     * kind 0.
      */
-    private static int wireTif(final CoreOrder o, final DispatchKind kind, final boolean v3) {
-        if (!v3) {
-            return o.timeInForce;
-        }
+    private static int wireTif(final CoreOrder o, final DispatchKind kind) {
         if (kind != DispatchKind.CREATE) {
             return 0;
         }
@@ -770,16 +759,6 @@ public final class OrderEngine {
         return r;
     }
 
-    /** The v3 rules read the recorded behaviour, one field read per apply. */
-    private boolean v3() {
-        return ledger.coreConfig().behaviorVersion() >= 3;
-    }
-
-    /** Behaviour 4: the create path looks its requestId up first. */
-    private boolean v4() {
-        return ledger.coreConfig().behaviorVersion() >= 4;
-    }
-
     /**
      * Money schema 11: one fill's quote term joins {@code cumQuoteQty}. The term is the ledger's own
      * ({@code FixedPoint.multiply(price, fillQty)}, truncated to 10^-8; it fits, the settle refused a trade whose full
@@ -797,9 +776,9 @@ public final class OrderEngine {
         }
     }
 
-    /** 12.2: under v3 a leg may be installed only when it is newer than every leg the order has had. */
+    /** 12.2: a leg may be installed only when it is newer than every leg the order has had. */
     private boolean beltRefuses(final CoreOrder o, final long legId) {
-        return v3() && legId <= Math.max(o.currentLegId, o.oldLegId);
+        return legId <= Math.max(o.currentLegId, o.oldLegId);
     }
 
     private void fault(final OrderFaultKind kind, final CoreOrder o, final long tradeId, final long amount) {
@@ -818,8 +797,7 @@ public final class OrderEngine {
      */
     private void terminalize(final CoreOrder o, final int statusCode, final EventKind kind, final CoreRejectReason reason,
                              final long lastPrice, final long lastQty, final long tradeId, final long now) {
-        final boolean v3 = v3();
-        if (v3 && o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_CREATE) {
+        if (o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_CREATE) {
             terminalWithPendingCreateCount++; // (R1 as an assertion): must stay 0; M11 still runs
         }
         if (o.has(CoreOrder.F_QUARANTINED)) {
@@ -845,18 +823,16 @@ public final class OrderEngine {
         if (statusCode == ST_CANCELLED || statusCode == ST_EXPIRED) {
             cancelledCount++;
         }
-        if (v3) {
-            // After the terminal OrderEvent, before the record leaves; one ORDER release for every terminal (an
-            // armed cancel or expiry included, attempt 0), unless F_ME_RELEASED (rule 2: the floor of the order is unknown)
-            // Review Q1 option (d): M11 is skipped only when the dying apply is the 64 that set or kept the flag (Table A rows
-            // 7 and 8): the ME may hold a tombstone of h there, which would make the ORDER an unjournaled NOOP. Any other
-            // death of a flagged order follows a journal event naming its live leg (or ending its pending command): no
-            // tombstone can exist while a leg of h rests (LEG_LIVE, B0), so the ORDER is APPLIED or LEG_LIVE.
-            if (o.has(CoreOrder.F_ME_RELEASED) && skipOrderRelease) {
-                releaseSkippedCount++;
-            } else {
-                mintRelease(o.orderId, ((long) o.attempt << 2) | 3, ReleaseBacklog.SCOPE_ORDER, o);
-            }
+        // After the terminal OrderEvent, before the record leaves; one ORDER release for every terminal (an
+        // armed cancel or expiry included, attempt 0), unless F_ME_RELEASED (rule 2: the floor of the order is unknown)
+        // Review Q1 option (d): M11 is skipped only when the dying apply is the 64 that set or kept the flag (Table A rows
+        // 7 and 8): the ME may hold a tombstone of h there, which would make the ORDER an unjournaled NOOP. Any other
+        // death of a flagged order follows a journal event naming its live leg (or ending its pending command): no
+        // tombstone can exist while a leg of h rests (LEG_LIVE, B0), so the ORDER is APPLIED or LEG_LIVE.
+        if (o.has(CoreOrder.F_ME_RELEASED) && skipOrderRelease) {
+            releaseSkippedCount++;
+        } else {
+            mintRelease(o.orderId, ((long) o.attempt << 2) | 3, ReleaseBacklog.SCOPE_ORDER, o);
         }
         orders.remove(o);
     }
@@ -955,6 +931,9 @@ public final class OrderEngine {
     // ---------------------------------------------------------------- CancelOrder
 
     public void applyCancel(final CancelOrderCommand c, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
         cancelBody(c, timestamp);
         endApply();
     }
@@ -1040,6 +1019,9 @@ public final class OrderEngine {
     // ---------------------------------------------------------------- admin: risk config, breaker, tick
 
     public void applyRiskConfigSet(final RiskConfigSetCommand c, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
         ledger.observeLogTime(timestamp);
         final CoreEventSink sink = ledger.eventSink();
         if (c.marketId < 1 || c.marketId > MARKETS) {
@@ -1069,6 +1051,9 @@ public final class OrderEngine {
     }
 
     public void applyCircuitBreaker(final long correlationId, final int marketId, final boolean trip, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
         ledger.observeLogTime(timestamp);
         final CoreEventSink sink = ledger.eventSink();
         if (marketId < 1 || marketId > MARKETS) {
@@ -1096,17 +1081,15 @@ public final class OrderEngine {
     private void tickBody(final int marketId, final long bookVersion, final long bestBid, final long bestAsk,
                           final long lastTradePrice, final long lastTradeId, final long meEpoch, final long timestamp) {
         ledger.observeLogTime(timestamp);
-        if (v3()) {
-            // A tick counts only from the bound ME epoch; nothing is live before the bind
-            final long bound = ledger.feed().boundMeEpoch();
-            if (bound == 0) {
-                ledger.feed().countTickUnbound();
-                return;
-            }
-            if (meEpoch != bound) {
-                ledger.feed().countTickEpochDrop();
-                return;
-            }
+        // A tick counts only from the bound ME epoch; nothing is live before the bind
+        final long bound = ledger.feed().boundMeEpoch();
+        if (bound == 0) {
+            ledger.feed().countTickUnbound();
+            return;
+        }
+        if (meEpoch != bound) {
+            ledger.feed().countTickEpochDrop();
+            return;
         }
         if (marketId < 1 || marketId > MARKETS) {
             invalidTickCount++; // An unknown market is part of the validation, counted like the rest
@@ -1248,28 +1231,8 @@ public final class OrderEngine {
 
     // ---------------------------------------------------------------- feed (bridge) events
 
-    /** MeJournalTrade (61) / one entry of MeJournalTradeBatch (62). Contract §3.1. */
-    public void applyTrade(final long egressSeq, final long tradeId, final int marketId, final long takerLegId,
-                           final long takerUserId, final long makerLegId, final long makerUserId, final long price,
-                           final long quantity, final boolean takerIsBuy, final long meTimestamp, final long takerOmsOrderId,
-                           final long makerOmsOrderId, final long meEpoch, final long timestamp) {
-        ledger.observeLogTime(timestamp);
-        final long last = ledger.getLastAppliedTradeId();
-        if (tradeId <= last) {
-            return; // already applied: byte-level no-op
-        }
-        if (tradeId != last + 1) {
-            tradeGapCount++;
-            ledger.eventSink().onSettleRejected(tradeId, marketId, egressSeq, SettleRejectReason.TRADE_GAP, last + 1);
-            return;
-        }
-        tradeBody(egressSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId, price, quantity, takerIsBuy,
-                takerOmsOrderId, makerOmsOrderId, timestamp);
-        endApply();
-    }
-
     /**
-     * One exactly-next 61 or 62 entry under behaviour v3. The tradeId must be {@code lastAppliedTradeId + 1}
+     * One exactly-next 61 or 62 entry (MeJournalTrade, one entry of MeJournalTradeBatch; contract 3.1). The tradeId must be {@code lastAppliedTradeId + 1}
      * (an exactly-next entry can never have been applied already, so {@code tradeId <= last} is refused loudly too), and
      * every SettleRejected carries {@code journalPosition = journalSeq}. Returns false on a refusal (nothing mutated).
      */
@@ -1330,7 +1293,7 @@ public final class OrderEngine {
         if (o == null) {
             return;
         }
-        if (legId <= 0 && v3()) {
+        if (legId <= 0) {
             // The leg-0 engine guard for every caller; the trade's money already stands
             legZeroRefusedCount++;
             fault(OrderFaultKind.SETTLE, o, tradeId, quantity);
@@ -1465,18 +1428,15 @@ public final class OrderEngine {
         emitEvent(o, EventKind.SLICE_SUBMITTED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
 
-    /** What a create ACK triggers once the leg is known: the cancel asked for meanwhile (C8b) or the IOC cancel (C13). */
+    /** What a create ACK triggers once the leg is known: the cancel asked for meanwhile (C8b). */
     private void afterAck(final CoreOrder o, final long now) {
         if (o.has(CoreOrder.F_QUARANTINED) || o.has(CoreOrder.F_DISPATCH_PENDING)) {
             return;
         }
-        if (v3() && (o.has(CoreOrder.F_IOC) || o.has(CoreOrder.F_FOK) || meOrderType(o) == TYPE_MARKET)) {
+        if (o.has(CoreOrder.F_IOC) || o.has(CoreOrder.F_FOK) || meOrderType(o) == TYPE_MARKET) {
             return; // The ME ends such an order inside its create; a cancel would only meet UNKNOWN_LEG
         }
         if (o.has(CoreOrder.F_CANCEL_PENDING)) {
-            mintCancel(o, now);
-        } else if (o.has(CoreOrder.F_IOC) && o.remainingQty > 0) {
-            o.set(CoreOrder.F_CANCEL_PENDING);
             mintCancel(o, now);
         }
     }
@@ -1493,13 +1453,13 @@ public final class OrderEngine {
     }
 
     /**
-     * MeJournalTerminal (63) with the ME reject code. Under v3 the code reaches the terminal event this entry
-     * makes (D9b); under v1/v2 it is ignored (the signature below is this with no code).
+     * MeJournalTerminal (63) with the ME reject code: the code reaches the terminal event this entry makes (D9b). The
+     * signature below is this with no code.
      */
     public void applyTerminal(final long egressSeq, final long legId, final long userId, final int marketId, final int statusCode,
                               final long meTimestamp, final long omsOrderId, final long meEpoch, final long timestamp,
                               final int meReason) {
-        pendingMeReason = v3() ? meReason : NOT_ME_SOURCED;
+        pendingMeReason = meReason;
         try {
             applyTerminal(egressSeq, legId, userId, marketId, statusCode, meTimestamp, omsOrderId, meEpoch, timestamp);
         } finally {
@@ -1508,23 +1468,16 @@ public final class OrderEngine {
     }
 
     /**
-     * MeCommandOutcome (64) with {@code oldCancelled} (D9a) and, on result 1, the ME reason code (D9b). Both
-     * are v3 only; under v1/v2 this is the apply.
+     * MeCommandOutcome (64) with {@code oldCancelled} (D9a): every caller reaches the tables, the 64 tail takes the
+     * section 2 defaults.
      */
     public void applyOutcome(final long egressSeq, final long commandIdHigh, final long commandIdLow, final long userId,
                              final long omsOrderId, final long oldOrderId, final long price, final long quantity, final long budget,
                              final int marketId, final int commandKind, final int result, final long legId, final int reason,
                              final long meTimestamp, final long meEpoch, final long timestamp, final boolean oldCancelled) {
-        if (v3()) {
-            // Every caller under v3 reaches the tables; the 64 tail takes the section 2 defaults
-            applyOutcomeV3(outcomeWithDefaults(defaultOutcome, egressSeq, 0L, commandIdHigh, commandIdLow, userId, omsOrderId,
-                    oldOrderId, price, quantity, budget, marketId, commandKind, result, legId, reason, oldCancelled, meTimestamp,
-                    meEpoch), timestamp);
-            return;
-        }
-        outcome(egressSeq, commandIdHigh, commandIdLow, userId, omsOrderId, oldOrderId, price, quantity, budget, marketId,
-                commandKind, result, legId, reason, meTimestamp, meEpoch, timestamp, false);
-        endApply();
+        applyOutcomeV3(outcomeWithDefaults(defaultOutcome, egressSeq, 0L, commandIdHigh, commandIdLow, userId, omsOrderId,
+                oldOrderId, price, quantity, budget, marketId, commandKind, result, legId, reason, oldCancelled, meTimestamp,
+                meEpoch), timestamp);
     }
 
     public long legRegressionCount() { return legRegressionCount; }
@@ -1545,8 +1498,7 @@ public final class OrderEngine {
             staleTerminalCount++;
             return;
         }
-        final boolean v3 = v3();
-        if (v3 && legId <= 0) {
+        if (legId <= 0) {
             // A terminal naming leg 0 changes nothing (the R1 hole: it would terminalize a pending CREATE)
             legZeroRefusedCount++;
             staleTerminalCount++;
@@ -1581,8 +1533,8 @@ public final class OrderEngine {
             o.currentLegId = legId;
             clearPending(o);
             implicitAckCount++;
-            // An IOC/FOK leg the ME killed (CANCELLED) never rested: no ACK_NEW under v3
-            if (statusCode != ST_REJECTED && !(v3 && statusCode == ST_CANCELLED && iocOrFok(o))) {
+            // An IOC/FOK leg the ME killed (CANCELLED) never rested: no ACK_NEW
+            if (statusCode != ST_REJECTED && !(statusCode == ST_CANCELLED && iocOrFok(o))) {
                 if (o.status == ST_PENDING_NEW) {
                     o.status = (byte) ST_NEW;
                 }
@@ -1625,7 +1577,7 @@ public final class OrderEngine {
                 terminalize(o, ST_FILLED, EventKind.FILL, CoreRejectReason.NONE, o.lastPrice, 0L, 0L, now);
                 break;
             case ST_CANCELLED:
-                if (o.has(CoreOrder.F_EXPIRY_REQUESTED) || (v3 && iocOrFok(o))) {
+                if (o.has(CoreOrder.F_EXPIRY_REQUESTED) || iocOrFok(o)) {
                     // An IOC/FOK leg the ME cancelled (reasons 12, 13, 14, 7 in meReason) ends EXPIRED
                     terminalize(o, ST_EXPIRED, EventKind.EXPIRED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
                 } else {
@@ -1653,102 +1605,6 @@ public final class OrderEngine {
                 commandKind, result, legId, reason, meTimestamp, meEpoch, timestamp, false);
     }
 
-    private void outcome(final long egressSeq, final long commandIdHigh, final long commandIdLow, final long userId,
-                         final long omsOrderId, final long oldOrderId, final long price, final long quantity, final long budget,
-                         final int marketId, final int commandKind, final int result, final long legId, final int reason,
-                         final long meTimestamp, final long meEpoch, final long timestamp, final boolean oldCancelled) {
-        ledger.observeLogTime(timestamp);
-        final long now = ledger.getLastLogTime();
-        final CoreOrder o = orders.get(commandIdHigh);
-        if (o == null || !o.has(CoreOrder.F_DISPATCH_PENDING)
-                || commandIdLow != (((long) o.attempt << 2) | kindCodeOf(o.pendingKind))) {
-            if (o != null && legId != 0 && legId == o.currentLegId && result == RESULT_APPLIED) {
-                redundantOutcomeCount++; // the leg was already learned (implicit ack by trade) or delivered twice
-            } else {
-                staleOutcomeCount++;
-            }
-            return;
-        }
-        final int pending = o.pendingKind;
-        if (oldCancelled && pending != CoreOrder.PK_AMEND) {
-            oldCancelledIgnoredCount++; // D9a: only an AMEND can cancel an old leg
-        }
-        if (result == RESULT_APPLIED && pending != CoreOrder.PK_CANCEL && beltRefuses(o, legId)) {
-            // Sites 5 (CREATE APPLIED) and 6 (AMEND APPLIED): the pending command is left as it is
-            legRegressionCount++;
-            staleOutcomeCount++;
-            return;
-        }
-        switch (result) {
-            case RESULT_APPLIED:
-                if (pending == CoreOrder.PK_CREATE) {
-                    o.currentLegId = legId;
-                    clearPending(o);
-                    if (o.status == ST_PENDING_NEW) {
-                        o.status = (byte) ST_NEW;
-                    }
-                    o.updatedAtMs = now;
-                    emitEvent(o, EventKind.ACK_NEW, CoreRejectReason.NONE, 0L, 0L, 0L, now);
-                    afterAck(o, now); // C8b cancel asked for meanwhile, or C13 IOC: one cancel
-                } else if (pending == CoreOrder.PK_CANCEL) {
-                    clearPending(o);
-                    if (o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
-                        terminalize(o, ST_EXPIRED, EventKind.EXPIRED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
-                    } else {
-                        terminalize(o, ST_CANCELLED, EventKind.CANCELLED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
-                    }
-                } else {
-                    clearPending(o);
-                    resolveReplace(o, legId, now);
-                    afterWindow(o, now);
-                }
-                break;
-            case RESULT_REJECTED:
-            case RESULT_UNKNOWN_LEG:
-            case RESULT_NOT_OWNER:
-            case RESULT_UNKNOWN_MARKET: {
-                final CoreRejectReason why = result == RESULT_REJECTED ? CoreRejectReason.ME_REJECTED
-                        : result == RESULT_UNKNOWN_LEG ? CoreRejectReason.ME_UNKNOWN_LEG
-                        : result == RESULT_NOT_OWNER ? CoreRejectReason.NOT_OWNER : CoreRejectReason.UNKNOWN_MARKET;
-                if (pending == CoreOrder.PK_CREATE) {
-                    clearPending(o);
-                    terminalize(o, ST_REJECTED, EventKind.REJECTED, why, 0L, 0L, 0L, now);
-                } else if (pending == CoreOrder.PK_AMEND && result == RESULT_REJECTED && oldCancelled) {
-                    // The ME cancelled the old leg and placed nothing. The order ends REJECTED
-                    // with its true filledQty; terminalize releases the whole residual (top-up, hidden remainder included)
-                    clearPending(o);
-                    terminalize(o, ST_REJECTED, EventKind.REJECTED, CoreRejectReason.ME_REJECTED, 0L, 0L, 0L, now);
-                } else if (pending == CoreOrder.PK_CANCEL) {
-                    clearPending(o); // the leg is gone or refused: the journal terminal settles it; the flag stays
-                    cancelRefusedCount++;
-                } else {
-                    clearPending(o);
-                    abortReplace(o, why, now);
-                    afterWindow(o, now);
-                }
-                break;
-            }
-            case RESULT_CONFLICT:
-                clearPending(o);
-                if (!o.has(CoreOrder.F_QUARANTINED)) {
-                    quarantinedLive++;
-                }
-                o.set(CoreOrder.F_QUARANTINED);
-                o.rejectReason = (byte) CoreRejectReason.ME_CONFLICT.code();
-                o.updatedAtMs = now;
-                conflictCount++;
-                emitEvent(o, EventKind.QUARANTINED, CoreRejectReason.ME_CONFLICT, 0L, 0L, 0L, now);
-                break;
-            case RESULT_CAPACITY:
-                // the ME command ledger is full: close order entry, keep the dispatch pending for the resync (2.6)
-                ledger.suspendGateInternally(OrderEntryGate.GLOBAL, GateReason.ME_CAPACITY);
-                break;
-            default:
-                staleOutcomeCount++;
-                break;
-        }
-    }
-
     // ================================================================ releases, Tables A-D, the 67, capacity
 
     private static boolean iocOrFok(final CoreOrder o) {
@@ -1757,9 +1613,6 @@ public final class OrderEngine {
 
     /** Record the UP_TO of a resolution site (floor captured now, before clearPending); flushed by endApply. */
     private void deferUpTo(final CoreOrder o, final int kindCode) {
-        if (!v3()) {
-            return;
-        }
         if (deferredCount == DEFERRED_LIMIT) {
             throw new IllegalStateException("release rule: a fifth deferred UP_TO in one apply (order " + o.orderId + ")");
         }
@@ -1769,7 +1622,7 @@ public final class OrderEngine {
     }
 
     /**
-     * The end of every mutating public apply: under v3 the deferred UP_TO releases (recording order; only for
+     * The end of every mutating public apply: the deferred UP_TO releases (recording order; only for
      * an order still live and without {@code F_ME_RELEASED}), then the capacity rule of 3.5; on every behaviour the
      * maintained gauges of the index (1.6). A refused apply recorded nothing, so it flushes nothing.
      */
@@ -1784,9 +1637,7 @@ public final class OrderEngine {
                 }
             }
         }
-        if (v3()) {
-            capacityRule();
-        }
+        capacityRule();
         refreshGauges();
     }
 
@@ -1972,7 +1823,7 @@ public final class OrderEngine {
     }
 
     /**
-     * MeCommandOutcome 64 under behaviour v3: step 0 (link check and clamp), the v1/v2 match, the monotonicity belt, then Tables
+     * MeCommandOutcome 64: step 0 (link check and clamp), the outcome match, the monotonicity belt, then Tables
      * A (pending CREATE), B (pending CANCEL), C (pending AMEND) or D (unmatched). The engine guard for every caller.
      */
     public void applyOutcomeV3(final MeOutcomeView v, final long timestamp) {
@@ -2266,7 +2117,7 @@ public final class OrderEngine {
     }
 
     /**
-     * MeCommandRelease 67 content under behaviour v3: the root link check and clamp, then each group entry in
+     * MeCommandRelease 67 content: the root link check and clamp, then each group entry in
      * order against the backlog, first matching row of C1-C6. Releases nothing from any hold.
      */
     public void applyReleaseV3(final MeReleaseView v, final long timestamp) {
@@ -2322,7 +2173,7 @@ public final class OrderEngine {
     }
 
     /**
-     * Section 2 defaults for the signatures and every caller under v3: orderType and side from the
+     * Section 2 defaults for the signatures and every caller: orderType and side from the
      * matched record (0 when none), appliedPosition = egressSeq, status 0 / 4 / -1 by result, timeInForce and
      * expectedOldRemaining as the matched pending dispatch was minted (0 when none), ledgerSize = meLedgerSize (the bound
      * meLedgerCapacity for a CAPACITY result), ledgerCapacity = meLedgerCapacity, behaviorVersion =
@@ -2362,8 +2213,8 @@ public final class OrderEngine {
             if (o.has(CoreOrder.F_DISPATCH_PENDING) && commandIdLow == (((long) o.attempt << 2) | kindCodeOf(o.pendingKind))) {
                 final DispatchKind kind = o.pendingKind == CoreOrder.PK_CANCEL ? DispatchKind.CANCEL
                         : o.pendingKind == CoreOrder.PK_AMEND ? DispatchKind.AMEND : DispatchKind.CREATE;
-                v.timeInForce = wireTif(o, kind, v3());
-                v.expectedOldRemaining = kind == DispatchKind.AMEND && v3() ? o.pendingExpectedOldRemaining : 0L;
+                v.timeInForce = wireTif(o, kind);
+                v.expectedOldRemaining = kind == DispatchKind.AMEND ? o.pendingExpectedOldRemaining : 0L;
             }
         }
         v.ledgerCapacity = ledger.feed().meLedgerCapacity();
@@ -2430,13 +2281,13 @@ public final class OrderEngine {
     /**
      * On every restored record (5.0: each with its live rule); null when they hold, else the first breach.
      */
-    public String orderRestoreBreach(final boolean v3) {
+    public String orderRestoreBreach() {
         final String[] breach = new String[1];
         orders.forEachByOrderId(o -> {
             if (breach[0] != null) {
                 return;
             }
-            if (v3 && (o.userId < 1 || o.marketId < 1 || o.marketId > MARKETS || o.side < 0 || o.side > 1 || o.orderType < 0
+            if ((o.userId < 1 || o.marketId < 1 || o.marketId > MARKETS || o.side < 0 || o.side > 1 || o.orderType < 0
                     || o.orderType > 6 || o.timeInForce < 0 || o.timeInForce > 3 || o.attempt < 0 || o.currentLegId < 0
                     || o.oldLegId < 0 || o.orderId < 1)) {
                 // review Q4: the identity M11 copies into an ORDER entry, range-checked as admission (applyCreate) checks it,
@@ -2455,7 +2306,7 @@ public final class OrderEngine {
             } else if (o.hasPendingClientOrderId() && o.pendingClientOrderIdHigh == o.clientOrderIdHigh
                     && o.pendingClientOrderIdLow == o.clientOrderIdLow) {
                 breach[0] = "order " + o.orderId + " has a pending clientOrderId equal to its own";
-            } else if (v3 && o.has(CoreOrder.F_REPLACE_PENDING) && (o.pendingLegQty < 1 || o.pendingExpectedOldRemaining < 1
+            } else if (o.has(CoreOrder.F_REPLACE_PENDING) && (o.pendingLegQty < 1 || o.pendingExpectedOldRemaining < 1
                     || o.pendingExpectedOldRemaining != o.quantity - o.pendingQuantity + o.pendingLegQty)) {
                 breach[0] = "order " + o.orderId + " has an amend reference that breaks 3.7 (leg " + o.pendingLegQty + ", eor "
                         + o.pendingExpectedOldRemaining + ", qty " + o.quantity + ", pendingQty " + o.pendingQuantity + ")";
@@ -2583,6 +2434,9 @@ public final class OrderEngine {
 
     /** AmendOrder (52). Contract §3.4 (lifecycle B7). */
     public void applyAmend(final AmendOrderCommand c, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
         amendBody(c, timestamp);
         endApply();
     }
@@ -2628,8 +2482,8 @@ public final class OrderEngine {
         if (o.isTerminal() || o.has(CoreOrder.F_QUARANTINED) || o.has(CoreOrder.F_CANCEL_PENDING)
                 || (o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_CREATE)
                 || (o.orderType != TYPE_LIMIT && o.orderType != TYPE_LIMIT_MAKER)
-                || (o.remainingQty == 0 && v3())    // Defensive NOT_OPEN (structurally unreachable)
-                || (v3() && (o.has(CoreOrder.F_IOC) || o.has(CoreOrder.F_FOK)))) {
+                || o.remainingQty == 0    // Defensive NOT_OPEN (structurally unreachable)
+                || o.has(CoreOrder.F_IOC) || o.has(CoreOrder.F_FOK)) {
             // (coordinator 2026-10-27): the native ME never rests an IOC/FOK, so an amend of one has no
             // meaning; admitting it let the ME's kill terminal be taken for the replace's old-leg cancel and strand the hold
             rejectAmend(sink, c, CoreRejectReason.NOT_OPEN, c.orderId, now, false);
@@ -2776,6 +2630,9 @@ public final class OrderEngine {
 
     /** QuarantineOrder (74). Contract §3.5 (lifecycle C14). */
     public void applyQuarantine(final long correlationId, final long orderId, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
         ledger.observeLogTime(timestamp);
         final long now = ledger.getLastLogTime();
         final CoreEventSink sink = ledger.eventSink();
@@ -2879,7 +2736,6 @@ public final class OrderEngine {
             return;
         }
         final int max = Math.min(maxEntries, PENDING_DISPATCH_CAP);
-        final boolean v3 = v3();
         int count = 0;
         long visited = 0;
         for (int slot = index.firstSlotAfter(fromDispatchSeq); slot < index.end() && count < max; slot = index.nextSlot(slot)) {
@@ -2896,7 +2752,7 @@ public final class OrderEngine {
                         throw new IllegalStateException("pending-dispatch index names seq " + seq + " for order " + h
                                 + " but the record says " + (o == null ? "dead" : String.valueOf(o.pendingDispatchSeq)));
                     }
-                    replyTrading(sink, o, v3);
+                    replyTrading(sink, o);
                     break;
                 }
                 case PendingDispatchIndex.TAG_RELEASE: {
@@ -2919,7 +2775,7 @@ public final class OrderEngine {
     }
 
     /** The reply of one trading dispatch, computed from the record exactly as it was minted (3.6, 3.7, 3.8). */
-    private void replyTrading(final CoreEventSink sink, final CoreOrder o, final boolean v3) {
+    private void replyTrading(final CoreEventSink sink, final CoreOrder o) {
         final DispatchKind kind;
         long oldLeg = 0L, price = 0L, qty = 0L, budget = 0L, eor = 0L;
         switch (o.pendingKind) {
@@ -2932,7 +2788,7 @@ public final class OrderEngine {
                 oldLeg = o.oldLegId;
                 price = o.pendingPrice;
                 qty = o.pendingLegQty; // The minted quantity, never recomputed from fills inside the window
-                eor = v3 ? o.pendingExpectedOldRemaining : 0L;
+                eor = o.pendingExpectedOldRemaining;
                 break;
             default:
                 kind = DispatchKind.CREATE;
@@ -2942,7 +2798,7 @@ public final class OrderEngine {
                 break;
         }
         sink.onMeDispatchReply(o.pendingDispatchSeq, o.orderId, ((long) o.attempt << 2) | kind.code(), kind, o.userId, o.orderId,
-                oldLeg, o.marketId, meOrderType(o), o.side, price, qty, budget, wireTif(o, kind, v3), ReleaseScope.UP_TO, eor);
+                oldLeg, o.marketId, meOrderType(o), o.side, price, qty, budget, wireTif(o, kind), ReleaseScope.UP_TO, eor);
     }
 
     private static ReleaseScope scopeOf(final int scope) {
@@ -3006,6 +2862,40 @@ public final class OrderEngine {
     // ---------------------------------------------------------------- reads
 
     public OrderStore orders() { return orders; }
+
+    /**
+     * The order side of {@link CoreEngine#virginBreach}: why this engine holds something only a money or order command
+     * can leave behind, or null.
+     */
+    public String virginBreach() {
+        if (orders.size() != 0) {
+            return orders.size() + " order(s)";
+        }
+        if (requests.size() != 0 || requests.nextRequestSeq() != 1L) {
+            return requests.size() + " remembered request(s), nextRequestSeq " + requests.nextRequestSeq();
+        }
+        if (!users.isEmpty()) {
+            return users.size() + " user risk record(s)";
+        }
+        for (int m = 0; m < markets.length; m++) {
+            final MarketRisk r = markets[m];
+            final MarketRisk g = new MarketRisk(m);
+            if (r.configVersion != 0L || r.breakerTripped || r.lastTradePrice != 0L || r.lastTradeId != 0L || r.bestBid != 0L
+                    || r.bestAsk != 0L || r.bookVersion != 0L || r.lastTickTs != 0L
+                    || !r.sameConfig(g.minQuantity, g.maxQuantity, g.minNotional, g.maxNotional, g.priceCollarBps,
+                            g.maxOrdersPerSec, g.maxOrdersPerMin, g.maxOpenOrders, g.maxPositionPerMarket, g.marketBuySlippageBps)) {
+                return "market " + m + " risk state (configVersion " + r.configVersion + ", breaker " + r.breakerTripped
+                        + ", bookVersion " + r.bookVersion + ", lastTradeId " + r.lastTradeId + ")";
+            }
+        }
+        if (eventRing.count() != 0) {
+            return eventRing.count() + " order event(s) in the replay ring";
+        }
+        if (backlog.size() != 0 || meLedgerSize != 0L || capacityHigh) {
+            return "ME link (backlog " + backlog.size() + ", ledgerSize " + meLedgerSize + ", capacityHigh " + capacityHigh + ")";
+        }
+        return null;
+    }
     public RequestTable requests() { return requests; }
     public MarketRisk market(final int marketId) { return markets[marketId]; }
     public UserRisk user(final long userId) { return users.get(userId); }

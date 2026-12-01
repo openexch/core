@@ -4,14 +4,15 @@ package com.openexchange.core.infrastructure.persistence;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.application.engine.order.CoreOrder;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.RecordingCoreSink;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.OrderFaultKind;
+import com.openexchange.core.domain.FeedHaltReason;
 import com.openexchange.core.domain.OrderStatus;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import com.openexchange.core.domain.commands.DepositCommand;
@@ -55,12 +56,14 @@ public class MeJournalBatchDemuxerTest {
     private static final long LEG_BUY = 101L;
     private static final long LEG_SELL = 202L;
 
-    /** Engine + projector + demuxer + recording sink, with the order gate open and a crossed BUY/SELL pair. */
+    /**
+     * Engine + demuxer + recording sink past the behaviour-4 genesis and the ME's FRESH bind (journalSeq 1), with the order
+     * gate open and a crossed BUY/SELL pair. Trade {@code t} rides journalSeq {@code t + 1} of the bound epoch.
+     */
     private static final class Rig {
         final CoreEngine engine = new CoreEngine();
         final RecordingCoreSink sink = new RecordingCoreSink();
-        final SettlementProjector projector = new SettlementProjector(engine);
-        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine, projector);
+        final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[8192]);
         final MessageHeaderEncoder header = new MessageHeaderEncoder();
         private long nextRequest = 1;
@@ -68,7 +71,8 @@ public class MeJournalBatchDemuxerTest {
 
         Rig() {
             engine.setEventSink(sink);
-            engine.gate().set(OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN);
+            V3Genesis.boot(engine, TS);
+            engine.gate().clearAll(OrderEntryGate.GLOBAL);
         }
 
         void deposit(final long user, final int asset, final long amount) {
@@ -109,7 +113,7 @@ public class MeJournalBatchDemuxerTest {
                     .egressSeq(1_000 + tradeId).tradeId(tradeId).marketId(MKT)
                     .takerOrderId(LEG_SELL).takerUserId(2).makerOrderId(LEG_BUY).makerUserId(1)
                     .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestamp(TS)
-                    .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(1).journalSeq(tradeId); // v7: decoded, not consumed
+                    .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(tradeId + 1);
             return HEADER + e.encodedLength();
         }
 
@@ -122,7 +126,7 @@ public class MeJournalBatchDemuxerTest {
                 g.next().egressSeq(1_000 + id).tradeId(id).marketId(MKT)
                         .takerOrderId(LEG_SELL).takerUserId(2).makerOrderId(LEG_BUY).makerUserId(1)
                         .price(PX).quantity(qty).takerIsBuy(BoolFlag.FALSE).meTimestamp(TS)
-                        .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(1).journalSeq(id); // v7: decoded, not consumed
+                        .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(id + 1);
             }
             return HEADER + e.encodedLength();
         }
@@ -246,35 +250,37 @@ public class MeJournalBatchDemuxerTest {
         assertEquals(0, r.engine.orders().orderFaultCount());
     }
 
-    // K5 at the 62 boundary: an invalid enum byte in the SECOND entry refuses the whole batch before entry 0 is applied
+    // K5 at the 62 boundary (3.5): the batch is judged entry by entry. The well-formed exactly-next entry 0 applies; an
+    // invalid enum byte in the SECOND entry is a decode reject that latches the feed at that entry, and neither it nor
+    // entry 2 applies
     @Test
-    public void poisonInTheSecondEntryOfATradeBatchRefusesTheWholeBatchBeforeAnyEntryApplies() {
+    public void poisonInTheSecondEntryOfATradeBatchStopsTheBatchAtThatEntry() {
         final Rig r = crossedPair(3 * ONE);
         final int len = r.tradeBatch(3, 1, ONE);
         r.buf.putByte(Rig.batchTakerIsBuyOffset(1), (byte) 7);
         r.dispatch(len);
         assertEquals("a decode reject", 1, r.demuxer.decodeRejectCount());
         assertEquals("not an apply failure", 0, r.demuxer.applyErrorCount());
-        assertEquals("entry 0 must NOT have been applied", 0, r.engine.getLastAppliedTradeId());
-        assertEquals(0, r.count(CoreEngineEvent.Settled.class));
-        assertEquals("nothing emitted at all, got " + r.events(), 0, r.events().size());
+        assertEquals("entry 0 applied, entries 1 and 2 did not", 1, r.engine.getLastAppliedTradeId());
+        assertEquals(List.of(1L), r.settledTradeIds());
+        assertEquals("the cursor stops before the poisoned entry", 2L, r.engine.feed().lastAppliedJournalSeq());
+        assertEquals("the poisoned entry latched the feed", FeedHaltReason.SOURCE_SCHEMA, r.engine.feed().latchReason());
+        assertEquals(3L, r.engine.feed().latchSeenSeq());
         final CoreOrder o1 = r.engine.orders().orders().get(1);
         assertNotNull(o1);
-        assertEquals(0L, o1.filledQty);
-        assertEquals(3 * ONE, o1.remainingQty);
-        assertEquals(OrderStatus.NEW.code(), o1.status);
-        assertEquals("money untouched", 300 * ONE, r.engine.account(1).locked(USD));
+        assertEquals("one fill only", ONE, o1.filledQty);
+        assertEquals(2 * ONE, o1.remainingQty);
+        assertEquals(OrderStatus.PARTIALLY_FILLED.code(), o1.status);
+        assertEquals("money moved for entry 0 only", 200 * ONE, r.engine.account(1).locked(USD));
         assertEquals(700 * ONE, r.engine.account(1).available(USD));
-        assertEquals(3 * ONE, r.engine.account(2).locked(BTC));
-        assertEquals(0L, r.engine.orders().user(1).position[MKT]);
-        // the healthy engine continues: the clean batch applies in full
-        r.dispatch(r.tradeBatch(3, 1, ONE));
-        assertEquals(3, r.engine.getLastAppliedTradeId());
-        assertEquals(3, r.count(CoreEngineEvent.Settled.class));
-        assertEquals(1, r.demuxer.decodeRejectCount());
+        assertEquals(2 * ONE, r.engine.account(2).locked(BTC));
+        assertEquals(100 * ONE, r.engine.account(2).available(USD));
+        assertEquals(ONE, r.engine.orders().user(1).position[MKT]);
+        r.engine.verifyRestoredInvariants();
     }
 
-    // K5 at the 61 boundary: an invalid takerIsBuy byte on a single trade is a decode reject, never a throw or a half-apply
+    // K5 at the 61 boundary: an invalid takerIsBuy byte on a single trade is a decode reject, never a throw or a half-apply;
+    // at the exactly-next journalSeq it latches the feed (5.4) and nothing of the trade applies
     @Test
     public void singleTradeWithAnInvalidTakerIsBuyByteIsADecodeReject() {
         final Rig r = crossedPair(ONE);
@@ -285,15 +291,21 @@ public class MeJournalBatchDemuxerTest {
         assertEquals(0, r.demuxer.applyErrorCount());
         assertEquals(0, r.engine.getLastAppliedTradeId());
         assertEquals(0, r.count(CoreEngineEvent.Settled.class));
-        assertEquals("nothing emitted, got " + r.events(), 0, r.events().size());
+        assertEquals(1L, r.engine.feed().lastAppliedJournalSeq());
+        assertEquals(FeedHaltReason.SOURCE_SCHEMA, r.engine.feed().latchReason());
+        for (final CoreEngineEvent e : r.events()) {
+            assertTrue("only the latch is emitted, got " + r.events(), e instanceof CoreEngineEvent.AdmissionState
+                    || e instanceof CoreEngineEvent.FeedLatch || e instanceof CoreEngineEvent.OrderFault);
+        }
         assertEquals(0L, r.engine.orders().orders().get(1).filledQty);
         assertEquals(100 * ONE, r.engine.account(1).locked(USD));
-        // the healthy engine continues: the clean frame applies
-        r.dispatch(r.trade(1, ONE));
-        assertEquals(1, r.engine.getLastAppliedTradeId());
-        assertEquals(List.of(1L), r.settledTradeIds());
-        assertNull("1 x 1 fills order 1 completely", r.engine.orders().orders().get(1));
-        assertEquals(1, r.demuxer.decodeRejectCount());
+        // control: the clean frame on a twin rig applies
+        final Rig clean = crossedPair(ONE);
+        clean.dispatch(clean.trade(1, ONE));
+        assertEquals(1, clean.engine.getLastAppliedTradeId());
+        assertEquals(List.of(1L), clean.settledTradeIds());
+        assertNull("1 x 1 fills order 1 completely", clean.engine.orders().orders().get(1));
+        assertEquals(0, clean.demuxer.decodeRejectCount());
     }
 
     // contract section 4: OrderFault (113) on CH_CONTROL, BROADCAST, field for field

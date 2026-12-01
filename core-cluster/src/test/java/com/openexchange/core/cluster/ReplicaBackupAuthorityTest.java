@@ -137,7 +137,7 @@ public class ReplicaBackupAuthorityTest {
             replicaClient.offer(enc.buf, enc.deposit(0x7D1L, 4242, CoreRestoreRig.usd(), ShadowClusterRig.ONE));
             final UnsafeBuffer hold = new UnsafeBuffer(new byte[128]);
             final HoldEncoder h = new HoldEncoder().wrapAndApplyHeader(hold, 0, new MessageHeaderEncoder())
-                    .correlationId(0x7D2L).orderId(0x7D2L).userId(4242).assetId(CoreRestoreRig.usd())
+                    .correlationId(0x7D2L).orderId(-0x7D2L).userId(4242).assetId(CoreRestoreRig.usd())
                     .amount(ShadowClusterRig.ONE).omsManagedRelease(BoolFlag.FALSE);
             replicaClient.offer(hold, MessageHeaderEncoder.ENCODED_LENGTH + h.encodedLength());
             final UnsafeBuffer reg = new UnsafeBuffer(new byte[128]);

@@ -4,7 +4,6 @@ package com.openexchange.core.infrastructure.persistence;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.feed.FeedState;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
-import com.openexchange.core.application.projection.SettlementProjector;
 import com.openexchange.core.auth.CoreSessionClasses;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.RecordingCoreSink;
@@ -24,7 +23,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A real behaviour-3 core in process (the production {@link CoreEngine} + {@link SettlementProjector}
+ * A real behaviour-4 core in process (the production {@link CoreEngine}
  * + {@link CoreSbeDemuxer} + a {@link RecordingCoreSink}, no Aeron), driven entry by entry as the clustered service
  * drives it: the log position is set, then the session's {@code dispatch}. Feed frames always go through a registered
  * BRIDGE session (class mask, registration-first and the lane table run as in production); the trusted dispatch is never
@@ -116,7 +115,7 @@ public final class CoreApplyRunner implements AutoCloseable {
     private CoreApplyRunner() {
         engine.setConfigFailFast(() -> configFailFast++);
         engine.setEventSink(sink);
-        demuxer = new CoreSbeDemuxer(engine, new SettlementProjector(engine));
+        demuxer = new CoreSbeDemuxer(engine);
     }
 
     /** A bare core (no session, no config): {@code apply} replays a complete core log onto it. */
@@ -125,18 +124,18 @@ public final class CoreApplyRunner implements AutoCloseable {
     }
 
     /**
-     * Fresh core; behaviour 3 is reached by CoreConfig 1 -> 2 -> 3 FRAMES on an ADMIN session (the production supported
-     * set is {1, 2, 3}; no seam), GLOBAL stays SUSPENDED until the bind. Users 1..users get {@code depositEach}
+     * Fresh core; the genesis CoreConfig FRAME (behaviour 4, configVersion 3, correlationId 3: the numbering of the
+     * 1 -> 2 -> 3 ladder it replaces, so every later request keeps its id) on an ADMIN session, GLOBAL stays SUSPENDED
+     * until the bind. Users 1..users get {@code depositEach}
      * of every asset through a TREASURY session.
      */
     public static CoreApplyRunner boot(final Genesis g) {
         final CoreApplyRunner r = new CoreApplyRunner();
         r.openSession(ADMIN_SESSION, SessionClass.ADMIN, 1L, g.t0());
-        for (long v = 1; v <= 3; v++) {
-            r.apply(ADMIN_SESSION, r.enc.coreConfig(r.corr++, v, v, g.genesisId()), g.t0());
-        }
-        if (r.engine.coreConfig().behaviorVersion() != 3 || r.engine.coreConfig().recorded().genesisId != g.genesisId()) {
-            throw new IllegalStateException("CoreApplyRunner.boot: behaviour 3 with genesisId " + g.genesisId() + " not recorded");
+        r.corr += 2;
+        r.apply(ADMIN_SESSION, r.enc.coreConfig(r.corr++, 3L, 4L, g.genesisId()), g.t0());
+        if (r.engine.coreConfig().behaviorVersion() != 4 || r.engine.coreConfig().recorded().genesisId != g.genesisId()) {
+            throw new IllegalStateException("CoreApplyRunner.boot: behaviour 4 with genesisId " + g.genesisId() + " not recorded");
         }
         r.openSession(TREASURY_SESSION, SessionClass.TREASURY, 9L, g.t0());
         for (int u = 1; u <= g.users(); u++) {

@@ -807,6 +807,7 @@ final class ShadowClusterRig implements AutoCloseable {
         admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 200, SMALL_EVENT_RING));
         await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > 0, OP_TIMEOUT_MS,
                 () -> "the limits record must be ACCEPTED; frames " + admin.in.frames);
+        bindMe(host);
         admin.offer(enc.buf, enc.gateOpen(0x73L));
         await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, OP_TIMEOUT_MS,
                 () -> "the ADMIN OPEN must be ACCEPTED; frames " + admin.in.frames);
@@ -900,12 +901,24 @@ final class ShadowClusterRig implements AutoCloseable {
     /** The nonce {@link #adopt} ADOPTs: {@link #GENESIS} unless a re-genesis test sets another. */
     long adoptGenesis = GENESIS;
 
-    /** ADMIN CoreConfig version 1: the ADOPT of the genesis nonce (A7); the producer of 11.0 needs it. */
+    /** ADMIN CoreConfig version 1 at behaviour 4: the ADOPT of the genesis nonce (A7); nothing moves money before it. */
     void adopt(final Client admin) {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
         admin.offer(buf, encodeAdopt(buf, adoptGenesis));
         await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0, OP_TIMEOUT_MS,
                 () -> "the CoreConfig ADOPT must be acked ADOPTED; frames " + admin.in.frames);
+    }
+
+    /**
+     * The behaviour-4 bind after {@link #adopt}: a registered BRIDGE session through {@code host} sends the ME's FRESH
+     * 68 for {@link #adoptGenesis} and waits for the feed report naming the bound epoch (GLOBAL opens only on a bound
+     * epoch). The session stays open and is returned: a BRIDGE identity is exclusive, so a later ME entry rides it.
+     */
+    Client bindMe(final Member host) throws InterruptedException {
+        final Client bridge = connect(SessionClass.BRIDGE, host);
+        CoreRestoreRig.register(bridge.session, SessionClass.BRIDGE, true, false, sessions());
+        CoreRestoreRig.bindMe(bridge.session, adoptGenesis, sessions());
+        return bridge;
     }
 
     /** The ADOPT frame of {@link #adopt} (also offered by the external-driver test's own client). */
