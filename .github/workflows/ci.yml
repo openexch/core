@@ -8,6 +8,8 @@ on:
   # The heavy harness (100k cluster restore, 1M sizing, 30k-line splice, long replica tests) runs nightly.
   schedule:
     - cron: '17 2 * * *'
+  # GitHub may drop a scheduled run; the nightly jobs can also be started by hand.
+  workflow_dispatch:
 
 # PR runs supersede each other: only the latest push to a branch is interesting.
 # Push and tag runs NEVER cancel each other, which is why they are grouped by sha
@@ -294,7 +296,7 @@ jobs:
 
   # Nightly harness: flagged tests that are too slow for the PR gate. Only on the schedule.
   nightly-harness:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -355,7 +357,7 @@ jobs:
   # sweep) and the rig's deposit identity under a leader kill. A job of its own so each nightly job stays under its
   # timeout.
   nightly-shadow:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
