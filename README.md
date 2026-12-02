@@ -337,7 +337,7 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 | `CLUSTER_REPLICA_SLOT` | `3` | port slot; must not collide with a member on the same host |
 | `CLUSTER_REPLICA_ADDRESS` | `localhost` (only when every member is local) | address the members reach the replica on |
 | `BASE_DIR` | `./core-replica<slot>` | the replica's archive: log copy and shadows. Keep it on disk |
-| `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + slot x CLUSTER_PORT_STRIDE + 6` | `/health`, `/ready`, `/metrics`; optional, a disagreeing value refuses the boot |
+| `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + slot x CLUSTER_PORT_STRIDE + 6` | `/health`, `/ready`, `/metrics`, `/activity`; optional, a disagreeing value refuses the boot |
 | `REPLICA_BACKUP_SOURCE` | `FOLLOWER` | `FOLLOWER`, `LEADER` or `ANY`; `FOLLOWER` needs two or more members |
 | `REPLICA_BACKUP_QUERY_INTERVAL_MS` | `60000` | how often the backup queries a member |
 | `REPLICA_BACKUP_COOLDOWN_MS` | `12000` | wait after a backup reset |
@@ -357,6 +357,8 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 | `SHADOW_REBOOTSTRAP_MAX_CONSECUTIVE`, `SHADOW_REBOOTSTRAP_WINDOW_MS` | `3`, `3600000` | the loop guard: more re-bootstraps than this inside the window refuse with exit 1 (1..100; 60000..604800000) |
 | `SHADOW_REBOOTSTRAP_KEEP` | `2` | moved-aside `cluster.rebootstrap-*` dirs kept (1..100) |
 | `SHADOW_REBOOTSTRAP_NOT_TAKEN_LOG_MS` | `60000` | at most one `re-bootstrap not taken` line per interval (1000..86400000) |
+| `REPLICA_ACTIVITY_CAPACITY` | `1024` | events the activity feed keeps in memory, served newest first on `GET /activity` (16..65536) |
+| `REPLICA_ACTIVITY_APPLIED_SAMPLE_MS` | `10000` | at most one `APPLIED` activity event per interval while the log moves (1000..3600000) |
 | `REPLICA_DRIVER_DIR_ACTIVE_MS` | `10000` | embedded driver only: an existing `AERON_DIR` whose driver heartbeat is at most this old belongs to a live driver, and the replica refuses to start instead of taking over an aeronmd (2000..600000); a crashed driver's directory counts as stale only after this long |
 | `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS`, `TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS` | `5000`, `10000` | embedded driver only: the members' client liveness and publication unblock timeouts, with the same ranges and the same rule (unblock above liveness), apply to the replica's driver too |
 
