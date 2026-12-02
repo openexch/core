@@ -159,6 +159,7 @@ com.openexchange.core.cluster.ReplicaWipePullBootstrapUnderLoadTest	110.80
 com.openexchange.core.cluster.RequestOriginEgressClusterTest	1.45
 com.openexchange.core.cluster.RestoreAfterJournalPurgeClusterTest	22.78
 com.openexchange.core.cluster.RetentionAuthorityClusterTest	4.96
+com.openexchange.core.cluster.RunningMemberImageProbeClusterTest	45.00
 com.openexchange.core.cluster.SessionEgressQueueOversizeTest	0.04
 com.openexchange.core.cluster.SessionEgressQueueTest	0.13
 com.openexchange.core.cluster.ShadowClusterRigDepositIdentityTest	4.22

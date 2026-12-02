@@ -16,7 +16,13 @@ public final class ServiceProbe {
     private ServiceProbe() {
     }
 
-    /** The service's snapshot bytes exactly as {@code onTakeSnapshot} would write them (kit envelope + v5 payload). */
+    /**
+     * The service's snapshot bytes exactly as {@code onTakeSnapshot} would write them (kit envelope + payload), encoded
+     * on the calling thread: only for an engine no other thread is applying to (a unit
+     * test's own apply, a hook already on the service thread). A RUNNING member's image is
+     * {@link #imageOnServiceThread}: the encode is not a pure read (shared scratch lists, cached map iterators, the
+     * order event ring's first-touch chunk), so encoding from a test thread can write into the live engine.
+     */
     public static byte[] image(final CoreClusteredService service) {
         final ExpandableArrayBuffer buffer = new ExpandableArrayBuffer(64 * 1024);
         final int n = CoreClusteredService.encodeSnapshot(service.engine(), buffer, new SnapshotEnvelope());
@@ -33,6 +39,16 @@ public final class ServiceProbe {
         } catch (final ReflectiveOperationException e) {
             throw new AssertionError("cannot read CoreClusteredService." + name, e);
         }
+    }
+
+    /**
+     * A running member's image, encoded on its service thread between callbacks ({@link ServiceThreadProbes}: the
+     * member's container must have been launched with {@link ServiceThreadProbes#wrap}), so the encode never races the
+     * apply. Throws when the service thread has not run it within {@code timeoutMs} (a member that is not cycling:
+     * killed, stopped, or failed).
+     */
+    public static byte[] imageOnServiceThread(final CoreClusteredService service, final long timeoutMs) {
+        return ServiceThreadProbes.run(service, () -> image(service), timeoutMs);
     }
 
     /** The service's {@code cluster.logPosition()}: in {@code onTakeSnapshot} the position of the SNAPSHOT action. */
