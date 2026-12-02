@@ -25,7 +25,8 @@ import static java.lang.Integer.parseInt;
  * Core cluster node bootstrap. Wires a media driver (embedded by default) + archive +
  * consensus module + {@link CoreClusteredService} container on core-isolated ports/dirs. Config is
  * env-var-first: {@code CLUSTER_PORT_BASE} (default {@value InfrastructureConstants#CLUSTER_PORT_BASE}),
- * {@code CLUSTER_NODE}, {@code CLUSTER_ADDRESSES} (default localhost → single node), {@code BASE_DIR}.
+ * {@code CLUSTER_NODE} and {@code CLUSTER_ADDRESSES} (both required, read once by {@link ClusterMembership}),
+ * {@code BASE_DIR}.
  * Idle mode defaults to BACKOFF (see {@code TransportConfig}) so the core does not busy-spin on a shared
  * box.
  */
@@ -80,10 +81,9 @@ public final class AeronCluster {
 
     private static void run(final EngineLifecycle lifecycle) {
         final int portBase = getBasePort();
-        final int nodeId = getClusterNode();
-        final String hosts = getClusterAddresses();
-
-        final List<String> hostAddresses = List.of(hosts.split(","));
+        final ClusterMembership membership = ClusterMembership.fromEnvironment();
+        final int nodeId = membership.nodeId();
+        final List<String> hostAddresses = membership.hosts();
         // guard row 1 (D1): the 3.5 settings are parsed under the boot guard FIRST, so a bad value is refused with
         // the "CORE BOOT GUARD: " prefix and exit 1 before the service, the journal runtime or any Aeron component
         // exists. The service takes the parsed settings; it never re-reads the environment.
@@ -401,22 +401,6 @@ public final class AeronCluster {
     /** {@link StatePaths#looksEphemeral}: the tmpfs startup warning's predicate (kept here for its callers). */
     static boolean pathLooksEphemeral(final String path) {
         return StatePaths.looksEphemeral(path);
-    }
-
-    private static String getClusterAddresses() {
-        String clusterAddresses = System.getenv("CLUSTER_ADDRESSES");
-        if (null == clusterAddresses || clusterAddresses.isEmpty()) {
-            clusterAddresses = System.getProperty("cluster.addresses", "localhost");
-        }
-        return clusterAddresses;
-    }
-
-    private static int getClusterNode() {
-        String clusterNode = System.getenv("CLUSTER_NODE");
-        if (null == clusterNode || clusterNode.isEmpty()) {
-            clusterNode = System.getProperty("node.id", "0");
-        }
-        return parseInt(clusterNode);
     }
 
     private static int getBasePort() {

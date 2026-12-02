@@ -72,8 +72,8 @@ The main engine settings:
 
 | variable | default | meaning |
 |---|---|---|
-| `CLUSTER_NODE` | `0` | this member's id |
-| `CLUSTER_ADDRESSES` | `localhost` | comma-separated member hosts, in member-id order |
+| `CLUSTER_NODE` | required | this member's id: an index into `CLUSTER_ADDRESSES` |
+| `CLUSTER_ADDRESSES` | required | comma-separated member hosts, in member-id order, no empty entry |
 | `CLUSTER_PORT_BASE` | `9300` | base of the member's port range |
 | `CLUSTER_PORT_STRIDE` | `0` | per-member port offset; set `100` when several members share one host (read by cluster-kit) |
 | `BASE_DIR` | `./core-node<id>` | cluster and archive state, the durable ledger. A path under `/tmp` or `/dev/shm` logs a warning at startup |

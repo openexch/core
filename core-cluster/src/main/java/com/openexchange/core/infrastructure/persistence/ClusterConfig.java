@@ -223,6 +223,7 @@ public final class ClusterConfig {
             // The probe port follows the member ports' rule; a CORE_NODE_PORT that disagrees refuses the boot here,
             // before any Aeron component exists.
             engineService.nodeEndpointPort(nodeEndpointPort(memberId, portBase));
+            engineService.memberId(memberId);
             engineService.readinessConsensus(consensusModuleContext);
             engineService.sessionAuthorisation(authorisation);
             engineService.clusterTimeUnit(timeUnit);

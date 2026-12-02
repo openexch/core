@@ -40,6 +40,14 @@ public class NodePortAndConsensusTermTest {
         assertEquals("the port create hands the service", 9306, two.nodeEndpointPort());
     }
 
+    /** create hands the service its member id with the port: the service reports it and never reads CLUSTER_NODE. */
+    @Test
+    public void createHandsTheServiceItsMemberId() {
+        final CoreClusteredService s = new CoreClusteredService();
+        ClusterConfig.create(2, HOSTS, 9300, s);
+        assertEquals("core_member_id is the id create was given", 2, s.memberId());
+    }
+
     /** Co-located members (stride 100) get distinct probe ports, one stride apart, from create. */
     @Test
     public void aSharedHostStrideGivesEachMemberItsOwnProbePort() {

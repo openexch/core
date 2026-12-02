@@ -1261,26 +1261,27 @@ public final class CoreClusteredService implements ClusteredService {
     }
 
     /**
+     * This member's id, handed by {@code ClusterConfig.create} from the launcher's {@link ClusterMembership} (the
+     * cluster's own {@code memberId()} is still -1 early in onStart). The service never reads the environment for it.
+     */
+    void memberId(final int memberId) {
+        nodeMetrics.setMemberId(memberId);
+    }
+
+    /** The member id this service reports ({@code core_member_id}); -1 until a cluster config hands one. */
+    int memberId() {
+        return nodeMetrics.memberId();
+    }
+
+    /**
      * The probe endpoint, on the port {@code ClusterConfig.create} computed from the port base, the member id and the
      * stride (the same port on every host at the default stride), because the member id is still -1 this early (see
      * {@code allocateEgressCounters}) and a probe on the wrong port reads as a dead node.
      */
     private void startNodeEndpoint() {
         try {
-            // cluster.memberId() is -1 this early in onStart, so read the id the way AeronCluster does.
-            // Empty env is treated as unset.
-            String nodeStr = System.getenv("CLUSTER_NODE");
-            if (nodeStr == null || nodeStr.isEmpty()) {
-                nodeStr = System.getProperty("node.id", "0");
-            }
-            int nodeId;
-            try {
-                nodeId = Integer.parseInt(nodeStr.trim());
-            } catch (NumberFormatException nfe) {
-                nodeId = 0;
-            }
-            nodeMetrics.setMemberId(nodeId);
-            // The port ClusterConfig.create computed and checked (base + node x stride + the kit's endpoint offset).
+            // The member id came with the port from ClusterConfig.create (memberId(int)). The port ClusterConfig.create
+            // computed and checked (base + node x stride + the kit's endpoint offset).
             final int port = nodeEndpointPort;
             if (port <= 0) {
                 System.err.println("NODE CRITICAL: no probe port was set (ClusterConfig.create sets it); the probe"
