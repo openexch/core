@@ -61,9 +61,10 @@ The feed harness jar used by cluster-tools' compatibility tests is built with `m
 
 ## Configuration
 
-Every setting is read from the environment first, then from a JVM system property, else a default. The sources of truth are:
+Every setting is read from the environment first, then from a JVM system property. Most then fall back to a default; a setting marked required (for example `CLUSTER_NODE` and `CLUSTER_ADDRESSES`) has none, and a missing or malformed one refuses the boot with exit 78. The sources of truth are:
 
-- `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/AeronCluster.java`: cluster membership and state directory.
+- `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/ClusterMembership.java`: cluster membership (`CLUSTER_NODE`, `CLUSTER_ADDRESSES`; an environment value and a property that disagree are refused).
+- `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/AeronCluster.java`: port base and state directory.
 - `core-cluster/src/main/java/com/openexchange/core/infrastructure/TransportConfig.java`: media driver and transport.
 - `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/SnapshotModeSettings.java`: snapshot stub and restore settings, each with its default and allowed range.
 - `core-bridge/.../BridgeConfig.java` for the client tools and `core-projector/.../ProjectorConfig.java` for the projector.
@@ -72,8 +73,8 @@ The main engine settings:
 
 | variable | default | meaning |
 |---|---|---|
-| `CLUSTER_NODE` | `0` | this member's id |
-| `CLUSTER_ADDRESSES` | `localhost` | comma-separated member hosts, in member-id order |
+| `CLUSTER_NODE` | required | this member's id: an index into `CLUSTER_ADDRESSES` |
+| `CLUSTER_ADDRESSES` | required | comma-separated member hosts, in member-id order, no empty entry |
 | `CLUSTER_PORT_BASE` | `9300` | base of the member's port range |
 | `CLUSTER_PORT_STRIDE` | `0` | per-member port offset; set `100` when several members share one host (read by cluster-kit) |
 | `BASE_DIR` | `./core-node<id>` | cluster and archive state, the durable ledger. A path under `/tmp` or `/dev/shm` logs a warning at startup |
@@ -147,7 +148,7 @@ The pruner and the cluster watchdogs come from cluster-kit; the core arms them o
 
 Settings renamed from earlier releases (for example `ASSETS_ROLE` to `CORE_ROLE`, `AE_AUTH_CREDENTIAL` to `CORE_AUTH_CREDENTIAL`, `BRIDGE_AE_PORT_BASE` to `BRIDGE_CORE_PORT_BASE`, `RCS_MODE` to `SNAPSHOT_MODE`) are refused: a process that still sees an old name, as a variable, property or flag, exits 1 and names the new one. The table is `core-common/src/main/java/com/openexchange/core/config/RetiredSettings.java`.
 
-Ports are `CLUSTER_PORT_BASE + node id * CLUSTER_PORT_STRIDE + offset`, with offsets 1 archive control, 2 client ingress, 3 member, 4 log, 5 catchup transfer. With the defaults, clients connect to port 9302.
+Ports are `CLUSTER_PORT_BASE + node id * CLUSTER_PORT_STRIDE + offset`, with offsets 1 archive control, 2 client ingress, 3 member, 4 log, 5 catchup transfer. With the default port base (9300), clients connect to port 9302.
 
 #### A copy off the cluster's hosts (`RETENTION_OFFBOX`)
 

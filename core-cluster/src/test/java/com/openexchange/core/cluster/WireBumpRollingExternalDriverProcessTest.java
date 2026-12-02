@@ -131,7 +131,8 @@ public class WireBumpRollingExternalDriverProcessTest {
         c.adopt();
         c.deposits(50);
         awaitMetric(nodes, "core_max_wire_version", 11);
-        awaitMetric(nodes, "core_supported_min_wire_version", 10);
+        awaitMetric(nodes, "core_supported_min_wire_version",
+                com.openexchange.core.infrastructure.persistence.CoreMemberCompat.wireFloor());
         awaitMetric(nodes, "core_supported_max_wire_version", 11);
 
         // members 0 and 1 roll to the next jar; member 2 is left on the earlier one

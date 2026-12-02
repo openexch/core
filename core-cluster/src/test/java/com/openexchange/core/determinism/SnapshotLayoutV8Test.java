@@ -21,7 +21,7 @@ import static org.junit.Assert.fail;
  * window after {@code pendingExpectedOldRemaining}), section 8 carries the recorded wire ceiling after the genesis id,
  * the limits record is section 13 and the order-event ring is section 14 with 192-byte money-schema v11 OrderEvent
  * records, both mandatory on every behaviour. v7 and v6 images are refused (the cut is a clean genesis). A ceiling
- * outside [10, 65534] is refused by the same rule as a config command. A ring section that disagrees with the limits
+ * outside [11, 65534] is refused by the same rule as a config command. A ring section that disagrees with the limits
  * record, with the image's eventSeq or with its own records is refused, never half restored.
  */
 public class SnapshotLayoutV8Test {
@@ -220,12 +220,12 @@ public class SnapshotLayoutV8Test {
     public void aCeilingOutsideTheRangeIsRefused() {
         final byte[] image = image(story());
         final int at = section(image, BalanceSnapshotCodec.SECTION_CORE_CONFIG)[0] + CEILING_IN_SECTION_8;
-        for (final long bad : new long[] {9L, 65_535L, 0L, -1L}) {
+        for (final long bad : new long[] {9L, 10L, 65_535L, 0L, -1L}) {
             final byte[] copy = image.clone();
             new UnsafeBuffer(copy).putLong(at, bad);
-            assertRefused(copy, "balance snapshot CORE_CONFIG: maxWireVersion=" + bad + " must be in [10, 65534]");
+            assertRefused(copy, "balance snapshot CORE_CONFIG: maxWireVersion=" + bad + " must be in [11, 65534]");
         }
-        for (final long good : new long[] {10L, 65_534L}) {
+        for (final long good : new long[] {11L, 65_534L}) {
             final byte[] copy = image.clone();
             new UnsafeBuffer(copy).putLong(at, good);
             final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);

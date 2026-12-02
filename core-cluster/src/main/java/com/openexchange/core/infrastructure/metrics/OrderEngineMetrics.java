@@ -139,6 +139,8 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .counter("core_late_apply_on_dead_order_total", "APPLIED outcomes for an order the core had ended (U5, U5b)",
                  v::lateApplyOnDeadOrder)
          .counter("core_leg_zero_refused_total", "Fills or terminals naming leg 0 refused by the engine guard", v::legZeroRefused)
+         .counter("core_fill_unknown_order_total", "Trade sides naming no live core order (settled, nothing filled)",
+                 v::fillUnknownOrder)
          .counter("core_terminal_with_pending_create_total", "Terminals with a pending CREATE (R1 assertion, must stay 0)",
                  v::terminalWithPendingCreate)
          .counter("core_order_hold_refused_total", "TOOL/ADMIN Hold 3 naming a core orderId refused under v3",

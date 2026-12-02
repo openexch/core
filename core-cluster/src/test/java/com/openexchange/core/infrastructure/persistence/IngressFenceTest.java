@@ -189,19 +189,22 @@ public class IngressFenceTest {
         assertEquals(1, r.engine.accountCount());
     }
 
-    /** The jar floor is in the range: a v10 frame (the previous version, its v10 block) is accepted and applied. */
+    /**
+     * The jar floor is this jar's version (money schema 11, the only genesis schema): a well-formed frame of the previous
+     * version (v10, the same deposit block) is below the floor, a schema drop that changes nothing.
+     */
     @Test
-    public void aFrameOfThePreviousVersionIsAccepted() {
+    public void aFrameOfThePreviousVersionIsBelowTheFloor() {
         final Rig r = new Rig();
         final int previous = CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION - 1;
-        assertEquals("fixture: the previous version is the jar floor", CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION, previous);
+        assertEquals("fixture: the floor is this jar's version", CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION,
+                CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION);
         final int len = r.deposit(1, 0, 100);
         r.buf.putShort(6, (short) previous, ByteOrder.LITTLE_ENDIAN);
         r.dispatch(len);
-        assertEquals(0, r.demuxer.schemaRejectCount());
+        assertEquals(1, r.demuxer.schemaRejectCount());
         assertEquals(0, r.demuxer.decodeRejectCount());
-        assertEquals("the v" + previous + " deposit applies", 1, r.engine.accountCount());
-        assertEquals(100L, r.engine.account(1).available(0));
+        assertEquals("the v" + previous + " deposit is not applied", 0, r.engine.accountCount());
     }
 
     // ---- RED-F5: invalid enum bytes are poison, never a throw ----

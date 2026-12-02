@@ -537,18 +537,7 @@ public final class ReplicaSettings {
     }
 
     private List<String> hosts() {
-        final String v = raw(Key.CLUSTER_ADDRESSES);
-        if (v == null) {
-            throw new IllegalArgumentException("CLUSTER_ADDRESSES is required (one host per member)");
-        }
-        final List<String> out = new ArrayList<>();
-        for (final String h : v.split(",", -1)) {
-            if (h.isBlank()) {
-                throw new IllegalArgumentException("CLUSTER_ADDRESSES has an empty entry: '" + v + "'");
-            }
-            out.add(h.trim());
-        }
-        return List.copyOf(out);
+        return com.openexchange.core.infrastructure.persistence.ClusterMembership.parseHosts(raw(Key.CLUSTER_ADDRESSES));
     }
 
     private static boolean local(final String host) {

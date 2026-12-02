@@ -47,9 +47,10 @@ groups:
           or increase(core_late_apply_on_dead_order_total[5m]) > 0
           or increase(core_terminal_with_pending_create_total[5m]) > 0
           or increase(core_leg_zero_refused_total[5m]) > 0
+          or increase(core_fill_unknown_order_total[5m]) > 0
         labels: {severity: page}
         annotations:
-          summary: "The ME told the core something a correct ME never says (LEG_LIVE, INVALID, RELEASED early, amend mismatch, link mismatch, late apply, leg 0)"
+          summary: "The ME told the core something a correct ME never says (LEG_LIVE, INVALID, RELEASED early, amend mismatch, link mismatch, late apply, leg 0, a fill on an unknown order)"
 
       - alert: MeCapacityWhileOpen
         expr: increase(core_me_capacity_while_open_total[5m]) > 0

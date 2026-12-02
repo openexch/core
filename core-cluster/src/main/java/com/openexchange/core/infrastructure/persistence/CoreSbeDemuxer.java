@@ -100,12 +100,12 @@ public final class CoreSbeDemuxer {
     static final int EXPECTED_SCHEMA_ID = MessageHeaderDecoder.SCHEMA_ID;
     static final int EXPECTED_SCHEMA_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
     /**
-     * The floor of the jar range: the first money-schema version that carries the wire ceiling. It is a jar constant,
-     * so two jars with different floors would apply and drop the same frame: it changes only together with a member
-     * compatibility generation change, which means a clean genesis. A literal on purpose, never derived from the
-     * generated version.
+     * The floor of the jar range: money schema 11, the only schema a genesis records (member compatibility g2.0). It is a
+     * jar constant, so two jars with different floors would apply and drop the same frame: it changes only together with
+     * a member compatibility generation change, which means a clean genesis. A literal on purpose, never derived from
+     * the generated version.
      */
-    static final int MIN_SUPPORTED_SCHEMA_VERSION = 10;
+    static final int MIN_SUPPORTED_SCHEMA_VERSION = 11;
 
     private static final int HEADER = MessageHeaderDecoder.ENCODED_LENGTH;
     private static final int GROUP_HEADER = 4;
@@ -115,8 +115,6 @@ public final class CoreSbeDemuxer {
     private static final int MARKETS_GROUP = 10;
     private static final int ASSETS_GROUP = 11;
     private static final int RELEASES_GROUP = 20;
-    /** Loud-log the first reject of each kind, then one in every REJECT_LOG_INTERVAL. */
-    private static final long REJECT_LOG_INTERVAL = 1000L;
 
     private final CoreEngine engine;
     private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
@@ -840,11 +838,9 @@ public final class CoreSbeDemuxer {
         c.requestIdLow = amendOrderDecoder.requestIdLow();
         c.newPrice = amendOrderDecoder.newPrice();
         c.newQuantity = amendOrderDecoder.newQuantity();
-        // v11: a frame below v11 has no newClientOrderId (the decoder would return the null value): it keeps the id
-        if (amendOrderDecoder.actingVersion() >= AmendOrderDecoder.newClientOrderIdHighSinceVersion()) {
-            c.newClientOrderIdHigh = amendOrderDecoder.newClientOrderIdHigh();
-            c.newClientOrderIdLow = amendOrderDecoder.newClientOrderIdLow();
-        }
+        // newClientOrderId is a v11 field and the jar floor is 11, so every admitted AmendOrder carries it
+        c.newClientOrderIdHigh = amendOrderDecoder.newClientOrderIdHigh();
+        c.newClientOrderIdLow = amendOrderDecoder.newClientOrderIdLow();
         applying = true;
         engine.orders().applyAmend(c, timestamp);
     }
@@ -1534,7 +1530,7 @@ public final class CoreSbeDemuxer {
     }
 
     private static boolean shouldLogReject(final long tally) {
-        return tally == 1 || tally % REJECT_LOG_INTERVAL == 0;
+        return com.openexchange.core.infrastructure.Logger.sampled(tally); // the first of each kind, then one in 1000
     }
 
     private void rejectFrameBounds() {

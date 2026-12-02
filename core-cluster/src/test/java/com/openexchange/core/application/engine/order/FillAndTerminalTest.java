@@ -350,4 +350,63 @@ public class FillAndTerminalTest {
         assertEquals(0, r.orders.orders().openCount(1));
         assertEquals("no replace deadline survives the record", 0, f.deadlines(DeadlineIndex.KIND_REPLACE, -1));
     }
+    /**
+     * A trade naming an order the core does not hold (here: ended by an ME CANCELLED, then traded again) is not a
+     * legitimate ME stream: the ME journal orders a leg's terminal after its last trade. The money of the trade stands
+     * (settle is unchanged), the known side fills, and the unknown side is a counted, logged fault on the metrics
+     * surface instead of a silent return.
+     */
+    @Test
+    public void aFillNamingAnUnknownOrderIsCountedOnTheMetricsSurface() {
+        final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 10 * ONE, 100 * ONE, 10 * ONE);
+        final OrderRig r = f.r;
+        f.sellHits(1, 100 * ONE, 5 * ONE);
+        f.terminal(1, 1, LEG1, FeedRig.ME_CANCELLED);
+        assertNull("precondition: order 1 has ended", r.orders.orders().get(1));
+        assertEquals(0L, fillUnknownOrderSeries(r));
+        r.markNow();
+        f.sellHits(2, 100 * ONE, ONE); // order 2 takes against the ended order 1
+        assertEquals("the money of the trade stands", 2L, r.engine.getLastAppliedTradeId());
+        assertEquals(1, r.count(CoreEngineEvent.Settled.class));
+        assertTrue("no event for the unknown order", f.orderEvents(1).isEmpty());
+        assertEquals("the known side fills", 1, f.orderEvents(2).size());
+        assertEquals("the unknown side is counted", 1L, fillUnknownOrderSeries(r));
+    }
+
+    /** The counter is exact; the line is sampled like the demuxer's per-frame drops: the first, then one in a thousand. */
+    @Test
+    public void theUnknownOrderFillIsCountedExactlyAndLoggedFirstThenOneInAThousand() {
+        final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 10 * ONE, 100 * ONE, 10 * ONE);
+        final OrderRig r = f.r;
+        final java.io.PrintStream err = System.err;
+        final java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        System.setErr(new java.io.PrintStream(captured, true));
+        try {
+            for (long t = 1; t <= 501; t++) { // two unknown sides per trade: 1,002 occurrences
+                f.trade(t, 98, LEG1, 1, 99, LEG2, 2, 100 * ONE, ONE / 1_000, false);
+            }
+        } finally {
+            System.setErr(err);
+        }
+        assertEquals("every trade settled", 501L, r.engine.getLastAppliedTradeId());
+        assertEquals("the counter is exact", 1_002L, fillUnknownOrderSeries(r));
+        final String log = captured.toString();
+        assertTrue(log, log.contains("FILL ON UNKNOWN ORDER: tradeId=1 omsOrderId=98 legId=" + LEG1));
+        assertTrue(log, log.contains("fillUnknownOrders=1\n") || log.contains("fillUnknownOrders=1" + System.lineSeparator()));
+        assertTrue(log, log.contains("tradeId=500 omsOrderId=99"));
+        assertEquals("first, then one in every thousand", 2, log.split("FILL ON UNKNOWN ORDER", -1).length - 1);
+    }
+
+    private static long fillUnknownOrderSeries(final OrderRig r) {
+        final String body = new com.openexchange.core.infrastructure.metrics.CoreMetricsBody(
+                new com.openexchange.core.infrastructure.metrics.CoreNodeMetrics())
+                .include(com.openexchange.core.infrastructure.metrics.OrderEngineMetrics.of(r.engine.metricsView()))
+                .render();
+        for (final String line : body.split("\n")) {
+            if (line.startsWith("core_fill_unknown_order_total ")) {
+                return Long.parseLong(line.substring(line.indexOf(' ') + 1).trim());
+            }
+        }
+        throw new AssertionError("core_fill_unknown_order_total is not registered");
+    }
 }
