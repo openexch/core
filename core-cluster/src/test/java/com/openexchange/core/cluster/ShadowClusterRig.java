@@ -11,6 +11,7 @@ import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
+import com.openexchange.core.infrastructure.persistence.ServiceThreadProbes;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer;
 import com.openexchange.cluster.ClusterPorts;
 import com.openexchange.cluster.testkit.RecordedLog;
@@ -61,6 +62,8 @@ final class ShadowClusterRig implements AutoCloseable {
 
     static final int MEMBERS = 3;
     static final long ONE = FixedPoint.fromDouble(1.0);
+    /** How long a running member's service thread may take to encode an image for a test probe. */
+    static final long IMAGE_PROBE_MS = 10_000;
     static final long OP_TIMEOUT_MS = 60_000;
     /**
      * The rigs' convention (fast elections after a leader kill, the production value); a test without leader kills
@@ -486,7 +489,10 @@ final class ShadowClusterRig implements AutoCloseable {
         if (m.beforeContainer != null) {
             m.beforeContainer.accept(m);
         }
-        m.container = ClusteredServiceContainer.launch(m.cfg.clusteredServiceContext());
+        // the container runs the service through the probe wrapper: a test encodes a running member's image on its
+        // service thread (ServiceProbe.imageOnServiceThread), never on its own
+        m.container = ClusteredServiceContainer.launch(m.cfg.clusteredServiceContext()
+                .clusteredService(ServiceThreadProbes.wrap(m.service)));
         m.killed = false;
         m.starts++;
     }
@@ -500,6 +506,7 @@ final class ShadowClusterRig implements AutoCloseable {
         m.closeProducerClients();
         CloseHelper.quietClose(m.container);
         CloseHelper.quietClose(m.driver);
+        ServiceThreadProbes.forget(m.service);
     }
 
     void restart(final Member m) {
@@ -520,6 +527,7 @@ final class ShadowClusterRig implements AutoCloseable {
             m.closeProducerClients();
             CloseHelper.quietClose(m.container);
             CloseHelper.quietClose(m.driver);
+            ServiceThreadProbes.forget(m.service);
         }
         System.setOut(originalOut);
         System.setErr(originalErr);
@@ -1202,8 +1210,11 @@ final class ShadowClusterRig implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------- oracles
 
     /**
-     * Polls until the two members' snapshot images are byte equal on two consecutive reads (the images are read from the
-     * test thread while the service threads may still apply; equality at rest is what is asserted).
+     * Polls until the two members' snapshot images are byte equal on two consecutive reads. Each image is encoded on
+     * its member's service thread between applies ({@link ServiceProbe#imageOnServiceThread}): an encode from this
+     * thread can write into the live engine (the order event ring's first-touch chunk replaced the one the apply had
+     * just written: a member's first ring record read as zeros for good). The two members still apply independently,
+     * so equality at rest is what is asserted.
      */
     void awaitImagesEqual(final Member a, final Member b, final long timeoutMs) {
         awaitImagesEqual(a, b, timeoutMs, bytes -> bytes);
@@ -1217,8 +1228,8 @@ final class ShadowClusterRig implements AutoCloseable {
         final int[] stable = {0};
         await(() -> {
             try {
-                final byte[] ia = tamperA.apply(ServiceProbe.image(a.service));
-                final byte[] ib = ServiceProbe.image(b.service);
+                final byte[] ia = tamperA.apply(ServiceProbe.imageOnServiceThread(a.service, ShadowClusterRig.IMAGE_PROBE_MS));
+                final byte[] ib = ServiceProbe.imageOnServiceThread(b.service, ShadowClusterRig.IMAGE_PROBE_MS);
                 last[0] = ia;
                 last[1] = ib;
                 if (Arrays.equals(ia, ib)) {
@@ -1232,6 +1243,69 @@ final class ShadowClusterRig implements AutoCloseable {
             return false;
         }, timeoutMs, () -> "member " + a.id + " and member " + b.id + " images never became equal (sizes "
                 + (last[0] == null ? -1 : last[0].length) + " vs " + (last[1] == null ? -1 : last[1].length)
-                + (race[0] == null ? "" : ", last read error " + race[0]) + ")");
+                + (race[0] == null ? "" : ", last read error " + race[0]) + ")"
+                + (last[0] == null || last[1] == null ? "" : ": " + imageDiff(last[0], last[1])));
+    }
+
+    private static final String[] IMAGE_HEADER_FIELDS = {"layoutTag", "lastAppliedTradeId", "consumePosition",
+            "journalSeq", "lastLogTime", "nextOrderId", "eventSeq", "dispatchSeq"};
+
+    /**
+     * Where two enveloped v8 images differ: the payload header fields by name (a vs b), then each section whose
+     * bytes differ, with its first differing offset inside the section. Diagnostic text for a failed equality.
+     */
+    static String imageDiff(final byte[] a, final byte[] b) {
+        final StringBuilder out = new StringBuilder();
+        final java.nio.ByteBuffer ba = java.nio.ByteBuffer.wrap(a).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        final java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        final int base = com.openexchange.cluster.SnapshotEnvelope.payloadOffset();
+        try {
+            for (int i = 0; i < IMAGE_HEADER_FIELDS.length; i++) {
+                final long va = ba.getLong(base + 8 * i);
+                final long vb = bb.getLong(base + 8 * i);
+                if (va != vb) {
+                    out.append(IMAGE_HEADER_FIELDS[i]).append(' ').append(va).append(" vs ").append(vb).append("; ");
+                }
+            }
+            int pa = base + 8 * IMAGE_HEADER_FIELDS.length;
+            if (a[pa] != b[pa]) {
+                out.append("flags ").append(a[pa]).append(" vs ").append(b[pa]).append("; ");
+            }
+            pa += 1;
+            final int count = ba.getInt(pa);
+            pa += 4;
+            int pb = pa;
+            for (int s = 0; s < count && pa + 6 <= a.length && pb + 6 <= b.length; s++) {
+                final short ida = ba.getShort(pa);
+                final int la = ba.getInt(pa + 2);
+                final short idb = bb.getShort(pb);
+                final int lb = bb.getInt(pb + 2);
+                if (ida != idb || la != lb) {
+                    out.append("section ").append(ida).append('/').append(idb).append(" length ").append(la)
+                            .append(" vs ").append(lb).append("; ");
+                } else {
+                    for (int k = 0; k < la; k++) {
+                        if (a[pa + 6 + k] != b[pb + 6 + k]) {
+                            out.append("section ").append(ida).append(" (").append(la).append(" B) first differs at +")
+                                    .append(k).append("; ");
+                            break;
+                        }
+                    }
+                }
+                pa += 6 + la;
+                pb += 6 + lb;
+            }
+        } catch (final RuntimeException torn) {
+            out.append("unparsed: ").append(torn);
+        }
+        try {
+            final java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("image-diff-");
+            java.nio.file.Files.write(dir.resolve("a.bin"), a);
+            java.nio.file.Files.write(dir.resolve("b.bin"), b);
+            out.append("images in ").append(dir);
+        } catch (final java.io.IOException e) {
+            out.append("images not written: ").append(e);
+        }
+        return out.length() == 0 ? "no difference found" : out.toString();
     }
 }

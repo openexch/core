@@ -140,7 +140,7 @@ public class TailAcrossTermKeepsTimerIdsTest {
             assertTrue(r.halts.toString(), r.halts.isEmpty());
             System.out.println("[restore-dryrun] restarted survivor " + r.id + " readyMs=" + readyMs + " leadershipTermId after the FULL-path restore="
                     + ServiceProbe.leadershipTermId(r.service) + " (T+1=" + (termT + 1) + "; -1 is the pre-existing hole N2); image "
-                    + ServiceProbe.image(r.service).length + " B; lines " + rig.tee.lines);
+                    + ServiceProbe.imageOnServiceThread(r.service, ShadowClusterRig.IMAGE_PROBE_MS).length + " B; lines " + rig.tee.lines);
             assertTrue("ready within the budget, took " + readyMs, readyMs <= RestoreDrillDryRun.READY_BUDGET_MS);
             RestoreDrillDryRun.pathLine(rig.tee, "TAIL", "11.11");
         }

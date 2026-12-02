@@ -112,7 +112,7 @@ public class SkipWindowSnapshotTest {
             assertTrue("f's RecordingLog holds a NEW valid snapshot group at P_x (the invalidated one was recording "
                     + secondRecordingId + "): " + dump(rig.snapshots(f)), newGroupAtPx);
             System.out.println("[restore-dryrun] readyMs=" + readyMs + " snapshot line at P_x inside the window (" + pCm + ", " + pS
-                    + "); image==leader image (" + ServiceProbe.image(f.service).length + " B); lines " + rig.tee.lines);
+                    + "); image==leader image (" + ServiceProbe.imageOnServiceThread(f.service, ShadowClusterRig.IMAGE_PROBE_MS).length + " B); lines " + rig.tee.lines);
             assertTrue("ready within the budget, took " + readyMs, readyMs <= RestoreDrillDryRun.READY_BUDGET_MS);
             RestoreDrillDryRun.pathLine(rig.tee, "SKIP", "11.4");
         }
