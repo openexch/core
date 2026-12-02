@@ -350,4 +350,39 @@ public class FillAndTerminalTest {
         assertEquals(0, r.orders.orders().openCount(1));
         assertEquals("no replace deadline survives the record", 0, f.deadlines(DeadlineIndex.KIND_REPLACE, -1));
     }
+    /**
+     * A trade naming an order the core does not hold (here: ended by an ME CANCELLED, then traded again) is not a
+     * legitimate ME stream: the ME journal orders a leg's terminal after its last trade. The money of the trade stands
+     * (settle is unchanged), the known side fills, and the unknown side is a counted, logged fault on the metrics
+     * surface instead of a silent return.
+     */
+    @Test
+    public void aFillNamingAnUnknownOrderIsCountedOnTheMetricsSurface() {
+        final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 10 * ONE, 100 * ONE, 10 * ONE);
+        final OrderRig r = f.r;
+        f.sellHits(1, 100 * ONE, 5 * ONE);
+        f.terminal(1, 1, LEG1, FeedRig.ME_CANCELLED);
+        assertNull("precondition: order 1 has ended", r.orders.orders().get(1));
+        assertEquals(0L, fillUnknownOrderSeries(r));
+        r.markNow();
+        f.sellHits(2, 100 * ONE, ONE); // order 2 takes against the ended order 1
+        assertEquals("the money of the trade stands", 2L, r.engine.getLastAppliedTradeId());
+        assertEquals(1, r.count(CoreEngineEvent.Settled.class));
+        assertTrue("no event for the unknown order", f.orderEvents(1).isEmpty());
+        assertEquals("the known side fills", 1, f.orderEvents(2).size());
+        assertEquals("the unknown side is counted", 1L, fillUnknownOrderSeries(r));
+    }
+
+    private static long fillUnknownOrderSeries(final OrderRig r) {
+        final String body = new com.openexchange.core.infrastructure.metrics.CoreMetricsBody(
+                new com.openexchange.core.infrastructure.metrics.CoreNodeMetrics())
+                .include(com.openexchange.core.infrastructure.metrics.OrderEngineMetrics.of(r.engine.metricsView()))
+                .render();
+        for (final String line : body.split("\n")) {
+            if (line.startsWith("core_fill_unknown_order_total ")) {
+                return Long.parseLong(line.substring(line.indexOf(' ') + 1).trim());
+            }
+        }
+        throw new AssertionError("core_fill_unknown_order_total is not registered");
+    }
 }

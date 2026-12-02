@@ -80,6 +80,7 @@ public final class CoreMetricsView {
     public long meLedgerSizeClamped() { return o().meLedgerSizeClampedCount(); }
     public long lateApplyOnDeadOrder() { return o().lateApplyOnDeadOrderCount(); }
     public long legZeroRefused() { return o().legZeroRefusedCount(); }
+    public long fillUnknownOrder() { return o().fillUnknownOrderCount(); }
     public long terminalWithPendingCreate() { return o().terminalWithPendingCreateCount(); }
     public long coreOrderHoldRefused() { return engine.coreOrderHoldRefusedCount(); }
     public long coreOrderReleaseRefused() { return engine.coreOrderReleaseRefusedCount(); }

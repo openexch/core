@@ -27,6 +27,7 @@ import com.openexchange.core.domain.commands.AmendOrderCommand;
 import com.openexchange.core.domain.commands.CancelOrderCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import com.openexchange.core.domain.commands.RiskConfigSetCommand;
+import com.openexchange.core.infrastructure.Logger;
 import org.agrona.collections.Long2ObjectHashMap;
 
 import java.util.Arrays;
@@ -43,6 +44,8 @@ import java.util.function.Consumer;
  * INVALID, FOK is refused UNSUPPORTED_TIF (critic D3), IOC is accepted with its flag and emulated at ACK_NEW.</p>
  */
 public final class OrderEngine {
+
+    private static final Logger LOG = Logger.getLogger(OrderEngine.class);
 
     public static final int SIDE_BUY = 0;
     public static final int SIDE_SELL = 1;
@@ -203,6 +206,7 @@ public final class OrderEngine {
     private long meLedgerSizeClampedCount;
     private long lateApplyOnDeadOrderCount;
     private long legZeroRefusedCount;
+    private long fillUnknownOrderCount;
     private long terminalWithPendingCreateCount;
     private long restoreCapacityBitWithoutHighCount;
     private long pendingReplyVisited;
@@ -1311,7 +1315,7 @@ public final class OrderEngine {
             markets[marketId].lastTradeId = tradeId; // The collar reference follows settled trades
             markets[marketId].lastTradePrice = price;
         }
-        // 2. the two core orders (either may be a legacy hold the core does not own)
+        // 2. the two core orders; a side naming no live core order is a counted fault (applyFill)
         applyFill(takerOmsOrderId, takerLegId, takerUserId, price, quantity, tradeId, now);
         applyFill(makerOmsOrderId, makerLegId, makerUserId, price, quantity, tradeId, now);
         return true;
@@ -1321,6 +1325,13 @@ public final class OrderEngine {
                            final long tradeId, final long now) {
         final CoreOrder o = orders.get(omsOrderId);
         if (o == null) {
+            // Not a legitimate ME stream: every order the ME trades was dispatched by this core, and the journal orders
+            // a leg's terminal after its last trade (a replayed trade never gets here, TRADE_GAP). The trade's money
+            // already stands; nothing of an order changes. Counted and logged on every member alike (log inputs only).
+            fillUnknownOrderCount++;
+            LOG.error("FILL ON UNKNOWN ORDER: tradeId=%d omsOrderId=%d legId=%d userId=%d quantity=%d logPosition=%d"
+                    + " (the trade settled; no core order to fill)", tradeId, omsOrderId, legId, userId, quantity,
+                    ledger.getLogPosition());
             return;
         }
         if (legId <= 0) {
@@ -2448,6 +2459,7 @@ public final class OrderEngine {
     public long meLedgerSizeClampedCount() { return meLedgerSizeClampedCount; }
     public long lateApplyOnDeadOrderCount() { return lateApplyOnDeadOrderCount; }
     public long legZeroRefusedCount() { return legZeroRefusedCount; }
+    public long fillUnknownOrderCount() { return fillUnknownOrderCount; }
     public long terminalWithPendingCreateCount() { return terminalWithPendingCreateCount; }
     public long restoreCapacityBitWithoutHighCount() { return restoreCapacityBitWithoutHighCount; }
     /** Index slots the last RequestPendingDispatch reply visited (test hook, G7). */
