@@ -20,7 +20,6 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -516,10 +515,8 @@ public class OrderJournalDriverLossProcessTest {
         return d;
     }
 
-    private static int freePort() throws IOException {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
+    private static int freePort() {
+        return com.openexchange.core.TestPorts.port();
     }
 
     private static void deleteTree(final Path root) throws IOException {

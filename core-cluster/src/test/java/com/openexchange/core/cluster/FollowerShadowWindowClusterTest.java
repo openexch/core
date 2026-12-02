@@ -36,7 +36,7 @@ import static org.junit.Assume.assumeTrue;
  */
 public class FollowerShadowWindowClusterTest {
 
-    private static final int PORT_BASE = 63400;
+    private static final int PORT_BASE = 23400;
     private static final long SERIALIZE_MS = 2_000;
     /** Deposits per 10 ms tick: the steady ingress (the measured rate is printed). */
     private static final int PER_TICK = Integer.getInteger("core.window.perTick", 28);

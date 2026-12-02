@@ -23,7 +23,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class RunningMemberImageProbeClusterTest {
 
-    private static final int PORT_BASE = 56600;
+    private static final int PORT_BASE = 16600;
 
     @Test(timeout = 600_000)
     public void aProbeEncodingARestartedMemberDuringItsReplayLeavesItsImageEqualToTheLeaders() throws Exception {

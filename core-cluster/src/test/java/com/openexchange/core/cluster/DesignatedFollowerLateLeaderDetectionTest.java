@@ -22,7 +22,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class DesignatedFollowerLateLeaderDetectionTest {
 
-    private static final int PORT_BASE = 64200;
+    private static final int PORT_BASE = 24200;
     private static final long SERIALIZE_MS = 2_000;
 
     @Test

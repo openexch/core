@@ -29,7 +29,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class ShadowProducerCrashSweepTest {
 
-    private static final int PORT_BASE = 63000;
+    private static final int PORT_BASE = 23000;
 
     @Test
     public void aCrashedWriteOfThisProducerIsSweptAndItsSeqNeverReused() throws Exception {

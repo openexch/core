@@ -42,7 +42,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: maven
+
+      # The Maven repository the CI workflow's compile job saved for these pom files (restored, never saved here).
+      - name: Restore the Maven repository
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-repo-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-repo-${{ runner.os }}-
 
       - name: Build the harness jar (twice, the second after clean)
         run: |

@@ -13,7 +13,6 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.net.HttpURLConnection;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -327,9 +326,8 @@ public class EmbeddedDriverDirProcessTest {
         return Files.exists(cnc) ? (Long)Files.getAttribute(cnc, "unix:ino") : -1;
     }
 
-    private static int freePort() throws IOException {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
+    /** A port base (stride 0) whose member ports are all free: see {@link com.openexchange.core.TestPorts#base}. */
+    private static int freePort() {
+        return com.openexchange.core.TestPorts.base();
     }
 }

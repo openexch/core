@@ -540,10 +540,38 @@ final class ProjectorProcesses implements AutoCloseable {
         }
     }
 
-    static int freePort() throws IOException {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
+    /**
+     * The next port of [10000, 11000) that is free for TCP and UDP now. Below Linux's ephemeral range
+     * (32768-60999) on purpose: a port the OS hands out for {@code new ServerSocket(0)} is an ephemeral one, so between
+     * the probe and the later bind (the source's archive control channel, the projector's metrics port) any outgoing
+     * socket on the host could take it. Nothing hands out ports in this window, so the port found free stays free.
+     * Test classes run one at a time, each in its own JVM, so each walks the window from its start.
+     */
+    static synchronized int freePort() {
+        while (nextPort < 11_000) {
+            final int p = nextPort++;
+            if (bindable(p)) {
+                return p;
+            }
         }
+        throw new IllegalStateException("no free test port left in [10000, 11000)");
+    }
+
+    private static int nextPort = 10_000;
+
+    private static boolean bindable(final int port) {
+        try (ServerSocket tcp = new ServerSocket()) {
+            tcp.setReuseAddress(false);
+            tcp.bind(new java.net.InetSocketAddress(port));
+        } catch (final IOException e) {
+            return false;
+        }
+        try (java.net.DatagramSocket udp = new java.net.DatagramSocket(null)) {
+            udp.bind(new java.net.InetSocketAddress(port));
+        } catch (final IOException e) {
+            return false;
+        }
+        return true;
     }
 
     static void deleteTree(final Path root) throws IOException {

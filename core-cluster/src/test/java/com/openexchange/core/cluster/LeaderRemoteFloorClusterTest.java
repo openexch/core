@@ -42,7 +42,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class LeaderRemoteFloorClusterTest {
 
-    private static final int PORT_BASE = 53000;
+    private static final int PORT_BASE = 13000;
     private static final long PERIOD_MS = 1000;
     private static int nextProducerId = 800;
 

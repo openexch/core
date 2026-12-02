@@ -38,7 +38,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class ShadowProducerRoleTest {
 
-    private static final int PORT_BASE = 61000;
+    private static final int PORT_BASE = 21000;
 
     static int members() {
         final int n = Integer.getInteger("core.producer.members", 2);

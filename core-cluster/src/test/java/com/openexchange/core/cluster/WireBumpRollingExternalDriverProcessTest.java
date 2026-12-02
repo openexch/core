@@ -16,7 +16,6 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
@@ -53,10 +52,8 @@ public class WireBumpRollingExternalDriverProcessTest {
         ClusterPorts.resetStrideForTest();
     }
 
-    private static int freePort() throws IOException {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
+    private static int freePort() {
+        return com.openexchange.core.TestPorts.port();
     }
 
     /** Full cluster snapshots, so the state hash gauge has a value. */

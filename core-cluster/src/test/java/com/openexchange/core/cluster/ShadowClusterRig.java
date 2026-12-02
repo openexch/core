@@ -403,7 +403,7 @@ final class ShadowClusterRig implements AutoCloseable {
      */
     ShadowClusterRig(final int portBase, final String name, final int members, final String logTermLength,
                      final int segmentLength) {
-        this.portBase = portBase;
+        this.portBase = com.openexchange.core.TestPorts.requireRigBase(portBase);
         final List<String> h = new ArrayList<>();
         for (int i = 0; i < members; i++) {
             h.add("localhost");

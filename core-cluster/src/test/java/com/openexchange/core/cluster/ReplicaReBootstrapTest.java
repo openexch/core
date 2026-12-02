@@ -54,11 +54,11 @@ import static org.junit.Assert.assertTrue;
  */
 public class ReplicaReBootstrapTest {
 
-    private static final int PORT_BASE = 50400;
-    /** One rig per negative control: 53000, 53600, 54200 (members, the replica at slot 3). */
-    private static final int PORT_BASE_NC = 53000;
-    private static final int PORT_BASE_STORM = 54800;
-    private static final int PORT_BASE_LOST_MOVE = 56000;
+    private static final int PORT_BASE = 30400;
+    /** One rig per negative control: 13000, 13600, 14200 (members, the replica at slot 3). */
+    private static final int PORT_BASE_NC = 13000;
+    private static final int PORT_BASE_STORM = 14800;
+    private static final int PORT_BASE_LOST_MOVE = 16000;
     private static final int SEGMENT = 64 * 1024;
     private static final long CYCLE_MS = 300_000;
 
