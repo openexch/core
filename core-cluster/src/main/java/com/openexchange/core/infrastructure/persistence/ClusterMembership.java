@@ -20,6 +20,28 @@ public final class ClusterMembership {
     public static final String ADDRESSES_ENV = "CLUSTER_ADDRESSES";
     public static final String ADDRESSES_PROPERTY = "cluster.addresses";
 
+    /**
+     * A refused membership setting: exit 78 ({@code EngineLifecycle.EXIT_CONFIG}), which the units never restart (a
+     * restart cannot fix a setting). An {@link IllegalArgumentException}, so a caller that refuses any bad setting the
+     * same way (the replica's boot guard) still does.
+     */
+    public static final class Refused extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        Refused(final String text) {
+            super(text);
+        }
+
+        public int exitCode() {
+            return com.openexchange.cluster.EngineLifecycle.EXIT_CONFIG;
+        }
+
+        /** The one line a refused member prints. */
+        public String line() {
+            return "[CLUSTER-MEMBERSHIP] REFUSED " + getMessage();
+        }
+    }
+
     private final int nodeId;
     private final List<String> hosts;
 
@@ -38,19 +60,19 @@ public final class ClusterMembership {
         final List<String> hosts = parseHosts(one(env, properties, ADDRESSES_ENV, ADDRESSES_PROPERTY));
         final String node = one(env, properties, NODE_ENV, NODE_PROPERTY);
         if (node == null) {
-            throw new IllegalArgumentException(NODE_ENV + " is required (this member's id)");
+            throw new Refused(NODE_ENV + " is required (this member's id)");
         }
         final int id;
         try {
             id = Integer.parseInt(node);
         } catch (final NumberFormatException e) {
-            throw new IllegalArgumentException(NODE_ENV + " '" + node + "' is not a member id (a non-negative integer)");
+            throw new Refused(NODE_ENV + " '" + node + "' is not a member id (a non-negative integer)");
         }
         if (id < 0) {
-            throw new IllegalArgumentException(NODE_ENV + " '" + node + "' is not a member id (a non-negative integer)");
+            throw new Refused(NODE_ENV + " '" + node + "' is not a member id (a non-negative integer)");
         }
         if (id >= hosts.size()) {
-            throw new IllegalArgumentException(NODE_ENV + " " + id + " names no member: " + ADDRESSES_ENV + " lists "
+            throw new Refused(NODE_ENV + " " + id + " names no member: " + ADDRESSES_ENV + " lists "
                     + hosts.size() + (hosts.size() == 1 ? " host" : " hosts"));
         }
         return new ClusterMembership(id, hosts);
@@ -62,12 +84,12 @@ public final class ClusterMembership {
      */
     public static List<String> parseHosts(final String value) {
         if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException(ADDRESSES_ENV + " is required (one host per member)");
+            throw new Refused(ADDRESSES_ENV + " is required (one host per member)");
         }
         final List<String> out = new ArrayList<>();
         for (final String h : value.split(",", -1)) {
             if (h.isBlank()) {
-                throw new IllegalArgumentException(ADDRESSES_ENV + " has an empty entry: '" + value + "'");
+                throw new Refused(ADDRESSES_ENV + " has an empty entry: '" + value + "'");
             }
             out.add(h.trim());
         }
@@ -80,7 +102,7 @@ public final class ClusterMembership {
         final String e = trimmed(env.apply(envName));
         final String p = trimmed(properties.apply(propertyName));
         if (e != null && p != null && !e.equals(p)) {
-            throw new IllegalArgumentException(envName + "='" + e + "' and -D" + propertyName + "='" + p
+            throw new Refused(envName + "='" + e + "' and -D" + propertyName + "='" + p
                     + "' disagree; set one");
         }
         return e != null ? e : p;

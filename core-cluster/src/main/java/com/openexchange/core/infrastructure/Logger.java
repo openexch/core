@@ -30,6 +30,17 @@ public final class Logger {
         System.err.println("[ERROR] " + name + " - " + fmt(format, args));
     }
 
+    /** The sampling interval of a per-event fault line: the first, then one in every thousand. */
+    public static final long SAMPLE_INTERVAL = 1000L;
+
+    /**
+     * The one limiter for a fault line that can fire per frame or per trade: log occurrence {@code tally} (1-based) when
+     * it is the first or a multiple of {@link #SAMPLE_INTERVAL}. The counter stays exact; only the line is sampled.
+     */
+    public static boolean sampled(final long tally) {
+        return tally == 1 || tally % SAMPLE_INTERVAL == 0;
+    }
+
     private static String fmt(String format, Object... args) {
         return args.length == 0 ? format : String.format(format, args);
     }

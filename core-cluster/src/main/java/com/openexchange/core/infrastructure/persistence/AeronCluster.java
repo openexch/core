@@ -68,6 +68,9 @@ public final class AeronCluster {
                 // and manual step. Nothing on disk was changed. The first recorded stop wins, so startupFailed below
                 // prints the trace and keeps 78.
                 lifecycle.fatal(refused.exitCode(), refused.line());
+            } else if (t instanceof ClusterMembership.Refused refused) {
+                // CLUSTER_NODE / CLUSTER_ADDRESSES missing, ambiguous or malformed: exit 78, never restarted
+                lifecycle.fatal(refused.exitCode(), refused.line());
             } else if (t instanceof com.openexchange.cluster.time.ClusterTimeUnitSetting.Refused refused) {
                 // CLUSTER_TIME_UNIT absent, misspelled or unsupported, or -Daeron.cluster.clock set: exit 78, which
                 // the units never restart; the recovery is to set it to the profile's unit.

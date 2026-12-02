@@ -373,6 +373,30 @@ public class FillAndTerminalTest {
         assertEquals("the unknown side is counted", 1L, fillUnknownOrderSeries(r));
     }
 
+    /** The counter is exact; the line is sampled like the demuxer's per-frame drops: the first, then one in a thousand. */
+    @Test
+    public void theUnknownOrderFillIsCountedExactlyAndLoggedFirstThenOneInAThousand() {
+        final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 10 * ONE, 100 * ONE, 10 * ONE);
+        final OrderRig r = f.r;
+        final java.io.PrintStream err = System.err;
+        final java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        System.setErr(new java.io.PrintStream(captured, true));
+        try {
+            for (long t = 1; t <= 501; t++) { // two unknown sides per trade: 1,002 occurrences
+                f.trade(t, 98, LEG1, 1, 99, LEG2, 2, 100 * ONE, ONE / 1_000, false);
+            }
+        } finally {
+            System.setErr(err);
+        }
+        assertEquals("every trade settled", 501L, r.engine.getLastAppliedTradeId());
+        assertEquals("the counter is exact", 1_002L, fillUnknownOrderSeries(r));
+        final String log = captured.toString();
+        assertTrue(log, log.contains("FILL ON UNKNOWN ORDER: tradeId=1 omsOrderId=98 legId=" + LEG1));
+        assertTrue(log, log.contains("fillUnknownOrders=1\n") || log.contains("fillUnknownOrders=1" + System.lineSeparator()));
+        assertTrue(log, log.contains("tradeId=500 omsOrderId=99"));
+        assertEquals("first, then one in every thousand", 2, log.split("FILL ON UNKNOWN ORDER", -1).length - 1);
+    }
+
     private static long fillUnknownOrderSeries(final OrderRig r) {
         final String body = new com.openexchange.core.infrastructure.metrics.CoreMetricsBody(
                 new com.openexchange.core.infrastructure.metrics.CoreNodeMetrics())

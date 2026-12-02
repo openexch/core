@@ -115,8 +115,6 @@ public final class CoreSbeDemuxer {
     private static final int MARKETS_GROUP = 10;
     private static final int ASSETS_GROUP = 11;
     private static final int RELEASES_GROUP = 20;
-    /** Loud-log the first reject of each kind, then one in every REJECT_LOG_INTERVAL. */
-    private static final long REJECT_LOG_INTERVAL = 1000L;
 
     private final CoreEngine engine;
     private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
@@ -840,11 +838,9 @@ public final class CoreSbeDemuxer {
         c.requestIdLow = amendOrderDecoder.requestIdLow();
         c.newPrice = amendOrderDecoder.newPrice();
         c.newQuantity = amendOrderDecoder.newQuantity();
-        // v11: a frame below v11 has no newClientOrderId (the decoder would return the null value): it keeps the id
-        if (amendOrderDecoder.actingVersion() >= AmendOrderDecoder.newClientOrderIdHighSinceVersion()) {
-            c.newClientOrderIdHigh = amendOrderDecoder.newClientOrderIdHigh();
-            c.newClientOrderIdLow = amendOrderDecoder.newClientOrderIdLow();
-        }
+        // newClientOrderId is a v11 field and the jar floor is 11, so every admitted AmendOrder carries it
+        c.newClientOrderIdHigh = amendOrderDecoder.newClientOrderIdHigh();
+        c.newClientOrderIdLow = amendOrderDecoder.newClientOrderIdLow();
         applying = true;
         engine.orders().applyAmend(c, timestamp);
     }
@@ -1534,7 +1530,7 @@ public final class CoreSbeDemuxer {
     }
 
     private static boolean shouldLogReject(final long tally) {
-        return tally == 1 || tally % REJECT_LOG_INTERVAL == 0;
+        return com.openexchange.core.infrastructure.Logger.sampled(tally); // the first of each kind, then one in 1000
     }
 
     private void rejectFrameBounds() {

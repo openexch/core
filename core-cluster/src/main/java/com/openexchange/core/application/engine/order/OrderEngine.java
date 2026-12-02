@@ -1327,11 +1327,14 @@ public final class OrderEngine {
         if (o == null) {
             // Not a legitimate ME stream: every order the ME trades was dispatched by this core, and the journal orders
             // a leg's terminal after its last trade (a replayed trade never gets here, TRADE_GAP). The trade's money
-            // already stands; nothing of an order changes. Counted and logged on every member alike (log inputs only).
-            fillUnknownOrderCount++;
-            LOG.error("FILL ON UNKNOWN ORDER: tradeId=%d omsOrderId=%d legId=%d userId=%d quantity=%d logPosition=%d"
-                    + " (the trade settled; no core order to fill)", tradeId, omsOrderId, legId, userId, quantity,
-                    ledger.getLogPosition());
+            // already stands; nothing of an order changes. Counted exactly; the line is sampled like the demuxer's drops
+            // (the first, then one in a thousand). Both read log inputs only, so every member agrees.
+            final long n = ++fillUnknownOrderCount;
+            if (Logger.sampled(n)) {
+                LOG.error("FILL ON UNKNOWN ORDER: tradeId=%d omsOrderId=%d legId=%d userId=%d quantity=%d logPosition=%d"
+                        + " (the trade settled; no core order to fill); fillUnknownOrders=%d", tradeId, omsOrderId, legId,
+                        userId, quantity, ledger.getLogPosition(), n);
+            }
             return;
         }
         if (legId <= 0) {
