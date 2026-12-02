@@ -173,6 +173,38 @@ public class OffBoxRetentionExternalDriverProcessTest {
             throw new IllegalStateException("no such follower");
         }
 
+        /** The member's own pruner and retention lines: what a "says why" wait that timed out is read against. */
+        String pruneLines(final Node n) throws java.io.IOException {
+            final StringBuilder sb = new StringBuilder();
+            for (final String line : n.log().split("\n")) {
+                if (line.contains("[PRUNE]") || line.contains("[RETENTION]") || line.contains("disconnected")) {
+                    sb.append('\n').append(line);
+                }
+            }
+            return sb.toString();
+        }
+
+        /**
+         * Each of {@code targets} says why it holds: the line of a purge pass on an ABSENT watermark. A pass runs only
+         * on a caught-up member, and a follower may still be catching up when the load stops: a follower that falls
+         * more than this test's 64k log receive window behind is overrun (the leader's log publication keeps the
+         * fastest follower's pace), its log image stalls until it times out, and it rejoins and catches up some 10 s
+         * later. So this waits, bounded; the no-purge rule is checked on every poll meanwhile.
+         */
+        void awaitSaysWhy(final Node... targets) throws Exception {
+            final long deadline = System.currentTimeMillis() + WAIT_MS;
+            for (final Node n : targets) {
+                while (!n.log().contains("off-box watermark ABSENT")) {
+                    assertNoMemberPastItsWatermark();
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new AssertionError("member " + n.nodeId + " never said why it holds: " + state()
+                                + pruneLines(n));
+                    }
+                    Thread.sleep(200);
+                }
+            }
+        }
+
         String state() {
             final StringBuilder sb = new StringBuilder();
             for (final Node n : nodes) {
@@ -204,9 +236,9 @@ public class OffBoxRetentionExternalDriverProcessTest {
         // 1. no watermark anywhere: snapshots pile up and nobody purges anything
         s.loadUntilSnapshotsReach(base(3));
         s.pump(12_000);
+        s.awaitSaysWhy(s.nodes.toArray(new Node[0]));
         for (final Node n : s.nodes) {
             assertEquals("member " + n.nodeId + " holds its whole log with no watermark", 0, s.logStart(n));
-            assertTrue("member " + n.nodeId + " says why it holds", n.log().contains("off-box watermark ABSENT"));
         }
 
         // 2. X on every member: each purges to the segment below X and no further
@@ -243,8 +275,8 @@ public class OffBoxRetentionExternalDriverProcessTest {
         s.set(at(6), leader, f);
         s.awaitLogStart(base(6), leader, f);
         s.pump(8_000);
+        s.awaitSaysWhy(g);
         assertEquals("restarted with the file gone: nothing purged", base(4), s.logStart(g));
-        assertTrue("the restarted member says why it holds", g.log().contains("off-box watermark ABSENT"));
         // and it recovers when the archiver sends the watermark again
         s.set(at(6), g);
         s.awaitLogStart(base(6), g);
