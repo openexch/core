@@ -454,24 +454,26 @@ public class MoneySchemaV11LayoutTest {
                 .correlationId(1).userId(1).assetId(0).amount(1).requestIdHigh(0).requestIdLow(0).encodedLength();
         buf.putShort(6, (short) 6, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        // the same well-formed deposit under a v7, a v8 and a v9 header, and a version this build has not heard of (12)
+        // the same well-formed deposit under a v7, a v8, a v9 and a v10 header, and a version this build has not heard of (12)
         buf.putShort(6, (short) 7, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
         buf.putShort(6, (short) 8, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
         buf.putShort(6, (short) 9, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
+        buf.putShort(6, (short) 10, ByteOrder.LITTLE_ENDIAN);
+        demuxer.dispatchTrusted(buf, 0, len, 1L);
         buf.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        // v6..v9 are below the jar floor (8 schema drops); v12 meets the genesis' recorded ceiling 11 first, which decides
-        // before the jar range (an above-ceiling drop)
-        assertEquals(8, demuxer.schemaRejectCount());
+        // v6..v10 are below the jar floor 11 (9 schema drops); v12 meets the genesis' recorded ceiling 11 first, which
+        // decides before the jar range (an above-ceiling drop)
+        assertEquals(9, demuxer.schemaRejectCount());
         assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals("nothing of a refused frame was applied", 0, engine.accountCount());
         // and under its own version it is applied
-        buf.putShort(6, (short) 10, ByteOrder.LITTLE_ENDIAN);
+        buf.putShort(6, (short) 11, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        assertEquals(8, demuxer.schemaRejectCount());
+        assertEquals(9, demuxer.schemaRejectCount());
         assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals(1, engine.accountCount());
         engine.account(1).available(0);

@@ -100,12 +100,12 @@ public final class CoreSbeDemuxer {
     static final int EXPECTED_SCHEMA_ID = MessageHeaderDecoder.SCHEMA_ID;
     static final int EXPECTED_SCHEMA_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
     /**
-     * The floor of the jar range: the first money-schema version that carries the wire ceiling. It is a jar constant,
-     * so two jars with different floors would apply and drop the same frame: it changes only together with a member
-     * compatibility generation change, which means a clean genesis. A literal on purpose, never derived from the
-     * generated version.
+     * The floor of the jar range: money schema 11, the only schema a genesis records (member compatibility g2.0). It is a
+     * jar constant, so two jars with different floors would apply and drop the same frame: it changes only together with
+     * a member compatibility generation change, which means a clean genesis. A literal on purpose, never derived from
+     * the generated version.
      */
-    static final int MIN_SUPPORTED_SCHEMA_VERSION = 10;
+    static final int MIN_SUPPORTED_SCHEMA_VERSION = 11;
 
     private static final int HEADER = MessageHeaderDecoder.ENCODED_LENGTH;
     private static final int GROUP_HEADER = 4;

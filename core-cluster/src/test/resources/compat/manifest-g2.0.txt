@@ -1,5 +1,5 @@
 format=member-compat-manifest/1
-wire_floor=10
+wire_floor=11
 wire_top=11
 behaviors=4
 layout=8 since_behavior=4
