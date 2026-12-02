@@ -156,7 +156,7 @@ public class WireBumpRollingClusterTest {
                     String first = null;
                     final StringBuilder all = new StringBuilder();
                     for (final Member m : rig.live()) {
-                        final String h = sha256(ServiceProbe.image(m.service));
+                        final String h = sha256(ServiceProbe.imageOnServiceThread(m.service, ShadowClusterRig.IMAGE_PROBE_MS));
                         all.append("member ").append(m.id).append('=').append(h, 0, 12).append(' ');
                         if (first == null) {
                             first = h;

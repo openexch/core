@@ -162,8 +162,8 @@ public class ShadowRestore100kClusterTest {
         final long deadline = System.currentTimeMillis() + 120_000;
         while (true) {
             final long p1 = m.service.engine().getLogPosition();
-            final byte[] a = ServiceProbe.image(m.service);
-            final byte[] b = ServiceProbe.image(m.service);
+            final byte[] a = ServiceProbe.imageOnServiceThread(m.service, ShadowClusterRig.IMAGE_PROBE_MS);
+            final byte[] b = ServiceProbe.imageOnServiceThread(m.service, ShadowClusterRig.IMAGE_PROBE_MS);
             final long p2 = m.service.engine().getLogPosition();
             if (p1 == p2 && p1 > 0 && Arrays.equals(a, b)) {
                 final RecordedLog now = rig.captureCommitted(m);

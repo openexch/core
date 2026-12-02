@@ -135,7 +135,7 @@ public class StubSnapshotLeaderPauseClusterTest {
             final Member[] ms = loaded(rig, false);
             rig.forgetAll(); // at rest: the image read below is the image the snapshot wrote
             rig.pumpMs(500);
-            final long full = ServiceProbe.image(ms[0].service).length;
+            final long full = ServiceProbe.imageOnServiceThread(ms[0].service, ShadowClusterRig.IMAGE_PROBE_MS).length;
             rig.tee.clear();
             final long pCm = rig.snapshotAll();
             final List<Taken> lines = taken(rig, pCm);

@@ -63,8 +63,11 @@
         <!-- The test JVM heap; the dev-box-only 1M equivalence variant raises it (make nightly-million). -->
         <surefire.heap>2g</surefire.heap>
         <!-- Per test-class fork (reuseForks=false): a hung fork is killed after this many seconds and the module
-             fails with "There was a timeout in the fork". The slowest class today is about 13 minutes
-             (ReplicaAlignmentTrustTest, nightly); raise it with -Dsurefire.fork.timeout.seconds, 0 waits forever. -->
+             fails with "There was a timeout in the fork"; under the ci-diagnostics profile core-cluster prints the
+             class and a thread dump just before. The slowest classes today are nightly:
+             ReplicaReGenesisStandbyWindowTest (about 5 to 23 minutes, by its window-A attempts),
+             ReplicaReGenesisMatrixTest and ReplicaAlignmentTrustTest (about 13 to 16 minutes). A class that needs
+             longer is split, not given more; raise it locally with -Dsurefire.fork.timeout.seconds, 0 waits forever. -->
         <surefire.fork.timeout.seconds>1800</surefire.fork.timeout.seconds>
         <!-- Extra test-JVM options of the ci-diagnostics profile (empty otherwise). -->
         <surefire.diagnostics></surefire.diagnostics>

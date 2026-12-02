@@ -105,15 +105,14 @@ final class StubStory implements AutoCloseable {
         final byte[][] last = new byte[1][];
         rig.await(() -> {
             try {
-                final byte[] a = ServiceProbe.image(m.service);
+                final byte[] a = ServiceProbe.imageOnServiceThread(m.service, ShadowClusterRig.IMAGE_PROBE_MS);
                 rig.pumpMs(200);
-                final byte[] b = ServiceProbe.image(m.service);
+                final byte[] b = ServiceProbe.imageOnServiceThread(m.service, ShadowClusterRig.IMAGE_PROBE_MS);
                 last[0] = b;
                 return Arrays.equals(a, b);
-            } catch (final IllegalStateException sessionsStillClosing) {
-                // The probe reads the engine from the test thread. While the service thread is still closing
-                // the forgotten sessions, the session map's iterator can observe a removal and throw. That is
-                // "not at rest yet", so read again.
+            } catch (final IllegalStateException notEncoded) {
+                // The service thread did not encode the image within the probe bound (busy closing the forgotten
+                // sessions): not at rest yet, read again.
                 return false;
             }
         }, 30_000, "the image never came to rest");
@@ -140,7 +139,11 @@ final class StubStory implements AutoCloseable {
     void awaitImage(final byte[] expected, final String why) {
         final byte[][] last = new byte[1][];
         rig.await(() -> {
-            last[0] = ServiceProbe.image(m.service);
+            try {
+                last[0] = ServiceProbe.imageOnServiceThread(m.service, ShadowClusterRig.IMAGE_PROBE_MS);
+            } catch (final IllegalStateException notEncoded) {
+                return false; // the restored member's service thread is not cycling yet: read again
+            }
             return Arrays.equals(expected, last[0]);
         }, 30_000, () -> why + ": final image differs from baseline (sizes " + expected.length + " vs "
                 + (last[0] == null ? -1 : last[0].length) + ")");

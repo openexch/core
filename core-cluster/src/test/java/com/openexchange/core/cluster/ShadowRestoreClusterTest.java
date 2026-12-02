@@ -69,7 +69,7 @@ public class ShadowRestoreClusterTest {
             final long pCm = rig.snapshotAll();
             tool.deposits(80);
             rig.awaitImagesEqual(f, leader, 60_000);
-            final byte[] image = ServiceProbe.image(f.service);
+            final byte[] image = ServiceProbe.imageOnServiceThread(f.service, ShadowClusterRig.IMAGE_PROBE_MS);
             System.out.println("[restore-dryrun] P_cm=" + pCm + " engine image " + image.length + " B; snapshot lines: "
                     + rig.tee.all("[SNAPSHOT] accounts="));
 
@@ -118,7 +118,7 @@ public class ShadowRestoreClusterTest {
         rig.awaitImagesEqual(f, leader, 60_000);
         assertTrue(f.halts.toString(), f.halts.isEmpty());
         System.out.println("[restore-dryrun] " + label + " restart #" + f.starts + " readyMs=" + readyMs + " (budget "
-                + RestoreDrillDryRun.READY_BUDGET_MS + ") image==leader image (" + ServiceProbe.image(f.service).length + " B); "
+                + RestoreDrillDryRun.READY_BUDGET_MS + ") image==leader image (" + ServiceProbe.imageOnServiceThread(f.service, ShadowClusterRig.IMAGE_PROBE_MS).length + " B); "
                 + "restore lines: " + rig.tee.lines);
         assertTrue(label + ": ready within the budget, took " + readyMs, readyMs <= RestoreDrillDryRun.READY_BUDGET_MS);
         RestoreDrillDryRun.pathLine(rig.tee, expectedPath, label);
