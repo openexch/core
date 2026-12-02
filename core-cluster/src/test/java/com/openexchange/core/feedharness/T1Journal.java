@@ -355,7 +355,7 @@ public final class T1Journal {
             return "OK loaded " + journal.size() + (dense ? " dense" : " by position");
         }
 
-        static final List<String> CORRUPT_MODES = List.of("schema3", "version2", "block", "length", "head0", "oversize", "poison",
+        static final List<String> CORRUPT_MODES = List.of("schema3", "version1", "block", "length", "head0", "oversize", "poison",
                 "none");
 
         /**
@@ -412,7 +412,7 @@ public final class T1Journal {
                 case "schema3" -> {
                     return schema3Trade();
                 }
-                case "version2" -> c[6] = 2;
+                case "version1" -> c[6] = 1;
                 case "block" -> c[0] = (byte) (c[0] + 1);
                 case "length" -> {
                     return java.util.Arrays.copyOf(r, r.length + 1);
@@ -434,20 +434,19 @@ public final class T1Journal {
             return c;
         }
 
-        /** A schema 3 v1 JournalTrade (the frozen bridge's wire). */
+        /**
+         * A schema 3 v1 JournalTrade (the frozen bridge's wire). The bytes are a literal: match-common no longer carries the
+         * schema 3 codecs (retired at match 41e3bce). They are what match-common 1.0.20261113185451.g3e7d357's
+         * JournalTradeEncoder wrote for egressSeq 1000, tradeId 42, market 1, taker 11/200, maker 22/100, price 6e12,
+         * quantity 1e8, takerIsBuy TRUE, timestamp 1752100000123, takerOms 2, makerOms 1.
+         */
         static byte[] schema3Trade() {
-            final UnsafeBuffer b = new UnsafeBuffer(new byte[256]);
-            final com.match.infrastructure.journal.generated.JournalTradeEncoder e =
-                    new com.match.infrastructure.journal.generated.JournalTradeEncoder();
-            e.wrapAndApplyHeader(b, 0, new com.match.infrastructure.journal.generated.MessageHeaderEncoder())
-                    .egressSeq(1000L).tradeId(42L).marketId(1).takerOrderId(11L).takerUserId(200L).makerOrderId(22L)
-                    .makerUserId(100L).price(6_000_000_000_000L).quantity(100_000_000L)
-                    .takerIsBuy(com.match.infrastructure.journal.generated.BooleanType.TRUE).timestamp(1_752_100_000_123L)
-                    .takerOmsOrderId(2L).makerOmsOrderId(1L);
-            final byte[] out = new byte[8 + e.encodedLength()];
-            b.getBytes(0, out);
-            return out;
+            return java.util.HexFormat.of().parseHex(SCHEMA3_TRADE_HEX);
         }
+
+        static final String SCHEMA3_TRADE_HEX = "5d00010003000100e8030000000000002a00000000000000010000000b00000000000000"
+                + "c800000000000000160000000000000064000000000000000060defb7405000000e1f50500000000017b514cf197010000"
+                + "02000000000000000100000000000000";
 
         private String writeVerb(final String[] a) {
             final long from = Long.parseLong(a[2]);

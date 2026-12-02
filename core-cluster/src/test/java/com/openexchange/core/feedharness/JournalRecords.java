@@ -12,7 +12,7 @@ import org.agrona.concurrent.UnsafeBuffer;
 import java.nio.ByteOrder;
 
 /**
- * Schema 4 journal records (schemaId 4, version 1) built with match-common's generated encoders from a zeroed
+ * Schema 4 journal records (schemaId 4, version 2) built with match-common's generated encoders from a zeroed
  * buffer, every enum byte written raw at its encoding offset (so any 0..255 is representable, as an ME bug could write
  * it). The input side of every scripted, random and story journal.
  */
@@ -38,7 +38,7 @@ public final class JournalRecords {
         zero();
         final TradeEncoder e = new TradeEncoder().wrapAndApplyHeader(buf, 0, header).journalSeq(js).meEpoch(epoch)
                 .egressSeq(egress).tradeId(tradeId).marketId(market).takerOrderId(takerLeg).takerUserId(takerUser)
-                .makerOrderId(makerLeg).makerUserId(makerUser).price(price).quantity(qty).timestamp(ts)
+                .makerOrderId(makerLeg).makerUserId(makerUser).price(price).quantity(qty).clusterTimeUs(ts)
                 .takerOmsOrderId(takerOms).makerOmsOrderId(makerOms);
         buf.putByte(HEADER + TradeEncoder.takerIsBuyEncodingOffset(), (byte) takerIsBuyRaw);
         return out(e.encodedLength());
@@ -48,7 +48,7 @@ public final class JournalRecords {
                            int rejectReasonRaw) {
         zero();
         final TerminalEncoder e = new TerminalEncoder().wrapAndApplyHeader(buf, 0, header).journalSeq(js).meEpoch(epoch)
-                .egressSeq(egress).orderId(leg).userId(user).marketId(market).timestamp(ts).omsOrderId(oms);
+                .egressSeq(egress).orderId(leg).userId(user).marketId(market).clusterTimeUs(ts).omsOrderId(oms);
         buf.putByte(HEADER + TerminalEncoder.statusEncodingOffset(), (byte) statusRaw);
         buf.putByte(HEADER + TerminalEncoder.rejectReasonEncodingOffset(), (byte) rejectReasonRaw);
         return out(e.encodedLength());
@@ -62,7 +62,7 @@ public final class JournalRecords {
         final CommandOutcomeEncoder e = new CommandOutcomeEncoder().wrapAndApplyHeader(buf, 0, header).journalSeq(js)
                 .meEpoch(epoch).egressSeq(egress).commandIdHigh(cmdHigh).commandIdLow(cmdLow).userId(user).omsOrderId(oms)
                 .oldOrderId(old).price(price).quantity(qty).budget(budget).marketId(market).commandKind((short) kind)
-                .orderType((short) type).orderSide((short) side).appliedPosition(applied).timestamp(ts).orderId(leg)
+                .orderType((short) type).orderSide((short) side).appliedPosition(applied).clusterTimeUs(ts).orderId(leg)
                 .status(status).reason(reason).oldCancelled((short) oldCancelled).result(result).timeInForce((short) tif)
                 .expectedOldRemaining(expectedOldRemaining).ledgerSize(ledgerSize).ledgerCapacity(ledgerCapacity)
                 .behaviorVersion(behavior);

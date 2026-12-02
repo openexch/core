@@ -16,8 +16,8 @@ import java.util.Map;
  */
 public final class ScriptedRecords {
 
-    /** sha256 of the fixtures' {@code SHA256SUMS} at match 421226c (pin). */
-    public static final String FIXTURE_SUMS_SHA256 = "127739bfb6c0b5da5d0e8cf5b5b52706e8c58ce075d8bad33ca25e696f3da5c4";
+    /** sha256 of the fixtures' {@code SHA256SUMS} at match 738c837 (schema 4 version 2; pin). */
+    public static final String FIXTURE_SUMS_SHA256 = "5de0bf611f9fe14ff62e0b100a11d1b1b887f237c0cc2a71e2ae330c580d605f";
     /** The meEpoch every fixture carries ({@code MeJournalFixtureDump.G}). */
     public static final long FIXTURE_EPOCH = 0x1234_5678_9ABC_DEF1L;
     /** The fixtures in producer order (config FRESH seq 1 .. release seq 6). */
