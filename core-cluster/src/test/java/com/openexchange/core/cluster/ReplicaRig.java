@@ -281,10 +281,22 @@ final class ReplicaRig implements AutoCloseable {
      * {@code {first, last}}: ids are allocated in log order and this session is the only creator while it waits.
      */
     long[] orders(final int users, final int n, final long expiresAtUs) {
-        final List<Session> all = rig.sessions();
         final int acks0 = gw.in.acks;
         final int rejects0 = gw.in.rejects;
-        final int target = acks0 + rejects0 + n;
+        send(users, n, expiresAtUs);
+        if (gw.in.rejects != rejects0 || gw.in.acks - acks0 != n) {
+            throw new AssertionError("every GTD create must be accepted: " + (gw.in.acks - acks0) + " acks and "
+                    + (gw.in.rejects - rejects0) + " rejects for " + n + " creates expiring at " + expiresAtUs
+                    + " us (first reject on the session: " + gw.in.firstReject + ")");
+        }
+        final long last = gw.in.lastAckOrderId;
+        return new long[] {last - n + 1, last};
+    }
+
+    /** {@code n} GATEWAY GTD limit orders, each answered (an ack or a reject). */
+    private void send(final int users, final int n, final long expiresAtUs) {
+        final List<Session> all = rig.sessions();
+        final int target = gw.in.acks + gw.in.rejects + n;
         for (int i = 0; i < n; i++) {
             final long user = 1 + (nextOrder % users);
             final boolean buy = nextOrder % 2 == 0;
@@ -295,13 +307,6 @@ final class ReplicaRig implements AutoCloseable {
             nextOrder++;
         }
         rig.await(() -> gw.in.acks + gw.in.rejects >= target, 120_000, "every GTD create must be answered");
-        if (gw.in.rejects != rejects0 || gw.in.acks - acks0 != n) {
-            throw new AssertionError("every GTD create must be accepted: " + (gw.in.acks - acks0) + " acks and "
-                    + (gw.in.rejects - rejects0) + " rejects for " + n + " creates expiring at " + expiresAtUs
-                    + " us (first reject on the session: " + gw.in.firstReject + ")");
-        }
-        final long last = gw.in.lastAckOrderId;
-        return new long[] {last - n + 1, last};
     }
 
     /**
@@ -415,11 +420,15 @@ final class ReplicaRig implements AutoCloseable {
         CoreRestoreRig.register(bridge.session, SessionClass.BRIDGE, true, false, all);
     }
 
-    /** Light traffic: deposits plus orders. */
+    /**
+     * Light traffic: deposits plus orders. Filler: the loops that grow a history with it outrun the per-user rate
+     * limit (1000 orders a minute), so its creates must be answered but may be refused; the batches a test relies on
+     * go through {@link #orders(int, int, long)}, which refuses any reject.
+     */
     void traffic(final int deposits, final int orders) {
         tool.deposits(deposits);
         if (orders > 0) {
-            orders(4, orders);
+            send(4, orders, expiresAt);
         }
     }
 
