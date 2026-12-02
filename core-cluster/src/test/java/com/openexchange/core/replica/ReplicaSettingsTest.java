@@ -700,6 +700,9 @@ public class ReplicaSettingsTest {
                 {"SHADOW_REBOOTSTRAP_KEEP", "1", "100", "SHADOW_REBOOTSTRAP_KEEP must be 1..100: "},
                 {"SHADOW_REBOOTSTRAP_NOT_TAKEN_LOG_MS", "1000", "86400000",
                         "SHADOW_REBOOTSTRAP_NOT_TAKEN_LOG_MS must be 1000..86400000 ms: "},
+                {"REPLICA_ACTIVITY_CAPACITY", "16", "65536", "REPLICA_ACTIVITY_CAPACITY must be 16..65536 events: "},
+                {"REPLICA_ACTIVITY_APPLIED_SAMPLE_MS", "1000", "3600000",
+                        "REPLICA_ACTIVITY_APPLIED_SAMPLE_MS must be 1000..3600000 ms: "},
         };
         for (final String[] r : rows) {
             final ReplicaSettings.Key key = ReplicaSettings.Key.valueOf(r[0]);
@@ -718,6 +721,10 @@ public class ReplicaSettingsTest {
         assertEquals(3_600_000L, d.config().rebootstrapWindowMs());
         assertEquals(2, d.config().rebootstrapKeep());
         assertEquals(60_000L, d.config().rebootstrapNotTakenLogMs());
+        assertEquals(1_024, d.config().activityCapacity());
+        assertEquals(10_000L, d.config().activityAppliedSampleMs());
+        assertEquals(64, with("REPLICA_ACTIVITY_CAPACITY", "64").config().activityCapacity());
+        assertEquals(5_000L, with("REPLICA_ACTIVITY_APPLIED_SAMPLE_MS", "5000").config().activityAppliedSampleMs());
         assertEquals(false, d.config().pullSettings().enabled());
         assertEquals("an empty source list is a warning on a replica, never a CRITICAL line", List.of(),
                 d.pullWarnings());

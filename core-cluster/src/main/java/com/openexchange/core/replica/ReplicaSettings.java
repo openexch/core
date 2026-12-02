@@ -151,7 +151,11 @@ public final class ReplicaSettings {
         /** Moved-aside {@code cluster.rebootstrap-*} dirs kept. */
         SHADOW_REBOOTSTRAP_KEEP("shadow.rebootstrap.keep"),
         /** At most one {@code re-bootstrap not taken} line per interval. */
-        SHADOW_REBOOTSTRAP_NOT_TAKEN_LOG_MS("shadow.rebootstrap.not.taken.log.ms");
+        SHADOW_REBOOTSTRAP_NOT_TAKEN_LOG_MS("shadow.rebootstrap.not.taken.log.ms"),
+        /** Events the activity feed ({@code GET /activity}) keeps in memory. */
+        REPLICA_ACTIVITY_CAPACITY("replica.activity.capacity"),
+        /** At most one "applied" activity event per interval while the log moves. */
+        REPLICA_ACTIVITY_APPLIED_SAMPLE_MS("replica.activity.applied.sample.ms");
 
         private final String property;
 
@@ -416,6 +420,12 @@ public final class ReplicaSettings {
                 ReplicaConfig::rebootstrapKeepRefusal);
         checked(Key.SHADOW_REBOOTSTRAP_NOT_TAKEN_LOG_MS, ReplicaConfig.DEFAULT_REBOOTSTRAP_NOT_TAKEN_LOG_MS,
                 ReplicaConfig::rebootstrapNotTakenLogRefusal);
+
+        // the activity feed: the kit's ranges and refusal texts
+        checked(Key.REPLICA_ACTIVITY_CAPACITY, ReplicaConfig.DEFAULT_ACTIVITY_CAPACITY,
+                ReplicaConfig::activityCapacityRefusal);
+        checked(Key.REPLICA_ACTIVITY_APPLIED_SAMPLE_MS, ReplicaConfig.DEFAULT_ACTIVITY_APPLIED_SAMPLE_MS,
+                ReplicaConfig::activityAppliedSampleRefusal);
 
         // the shared shadow keys and the SHADOW_PULL_* rows (the member table, the kit's one pull parser); the kit
         // refuses a source list that names this replica's own archive endpoint
@@ -748,6 +758,8 @@ public final class ReplicaSettings {
                 .rebootstrapWindowMs(numeric(Key.SHADOW_REBOOTSTRAP_WINDOW_MS))
                 .rebootstrapKeep(intOf(Key.SHADOW_REBOOTSTRAP_KEEP))
                 .rebootstrapNotTakenLogMs(numeric(Key.SHADOW_REBOOTSTRAP_NOT_TAKEN_LOG_MS))
+                .activityCapacity(intOf(Key.REPLICA_ACTIVITY_CAPACITY))
+                .activityAppliedSampleMs(numeric(Key.REPLICA_ACTIVITY_APPLIED_SAMPLE_MS))
                 // the replica archive's durability settings (ARCHIVE_FILE_SYNC_LEVEL and the three host-restart keys)
                 // and the followed log's cluster time unit (CLUSTER_TIME_UNIT): required, no default; a missing or
                 // malformed value refuses the start with exit 78 (CoreShadowReplicaMain)
