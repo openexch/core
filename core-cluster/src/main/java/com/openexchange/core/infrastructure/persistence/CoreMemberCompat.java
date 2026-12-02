@@ -16,7 +16,7 @@ import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 public final class CoreMemberCompat {
 
     /**
-     * g2.0: money schema 11 (the wire floor and top), order journal 2 and snapshot layout v8 (a clean genesis). g1.1 was
+     * g2.0: money schema 12 (the wire floor and top), order journal 2 and snapshot layout v9 (a clean genesis). g1.1 was
      * the first build after the member-compat genesis.
      */
     public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(2, 0);

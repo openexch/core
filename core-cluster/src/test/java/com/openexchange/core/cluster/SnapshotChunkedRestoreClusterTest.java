@@ -4,15 +4,14 @@ package com.openexchange.core.cluster;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndDecoder;
-import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder;
+import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
 import io.aeron.archive.client.AeronArchive;
@@ -58,16 +57,16 @@ public class SnapshotChunkedRestoreClusterTest {
     private static final int MAX_MESSAGE_LENGTH = SNAPSHOT_TERM_LENGTH / 8;
     private static final int PORT_BASE = 19500; // disjoint from boot smoke (19300) and cadence (19400)
     private static final int USERS = 1500;
-    private static final int HOLDS = 500;        // users 1..HOLDS carry one hold each
+    private static final int WITHDRAWALS = 500;  // users 1..WITHDRAWALS withdraw once each
     private static final long FILLER_USER = 1L;  // in range, so the expected entry count stays USERS
     private static final long TIMEOUT_MS = 90_000;
-    private static final long HOLD_AMOUNT = FixedPoint.fromDouble(0.5);
+    private static final long WITHDRAW_AMOUNT = FixedPoint.fromDouble(0.5);
     private static final long UNIT = FixedPoint.fromDouble(1.0);
 
     private final UnsafeBuffer ingress = new UnsafeBuffer(new byte[256]);
     private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
     private final DepositEncoder depositEnc = new DepositEncoder();
-    private final HoldEncoder holdEnc = new HoldEncoder();
+    private final WithdrawEncoder withdrawEnc = new WithdrawEncoder();
     private final RequestBalanceSnapshotEncoder balanceReqEnc = new RequestBalanceSnapshotEncoder();
     private final RequestHoldSnapshotEncoder holdReqEnc = new RequestHoldSnapshotEncoder();
 
@@ -157,13 +156,14 @@ public class SnapshotChunkedRestoreClusterTest {
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
             client = connect(hosts, aeronDir, replies);
 
-            // Fund USERS accounts and hold on the first HOLDS of them (external holds, negative orderIds). correlationId 0 = no ack frame
-            // needed; the state is read back over the wire at the end, through the same log.
+            // Fund USERS accounts and withdraw from the first WITHDRAWALS of them. correlationId 0 = no ack frame needed;
+            // the state is read back over the wire at the end, through the same log. The holds of a chunked image are
+            // core orders' own (CoreChunkedRestore100kClusterTest); this ledger has none.
             for (long user = 1; user <= USERS; user++) {
                 deposit(client, user, UNIT * user, 0L);
             }
-            for (long user = 1; user <= HOLDS; user++) {
-                hold(client, -user, user, HOLD_AMOUNT, (user & 1) == 1); // external: the core owns orderIds >= 1
+            for (long user = 1; user <= WITHDRAWALS; user++) {
+                withdraw(client, user, WITHDRAW_AMOUNT);
             }
 
             int fillerDeposits = 0;
@@ -251,9 +251,9 @@ public class SnapshotChunkedRestoreClusterTest {
 
             request(client, 43L, false);
             awaitReply(client, replies, 43L, false);
-            assertEquals("outstanding holds after restart", HOLDS, replies.holdEntries);
+            assertEquals("no hold before or after the restart", 0, replies.holdEntries);
 
-            // FILLER_USER (=1): deposited 1 + fillerDeposits units, holds 0.5, now deposits 1 more.
+            // FILLER_USER (=1): deposited 1 + fillerDeposits units, withdrew 0.5, now deposits 1 more.
             deposit(client, FILLER_USER, UNIT, 44L);
             final long ackDeadline = System.currentTimeMillis() + 20_000;
             while (replies.depositAckCorrelation != 44L) {
@@ -264,8 +264,8 @@ public class SnapshotChunkedRestoreClusterTest {
                     Thread.sleep(1);
                 }
             }
-            final long expectedAvailable = UNIT * (1 + fillerDeposits + 1) - HOLD_AMOUNT;
-            assertEquals("user 1 available after restart = snapshot balance + log tail + new deposit - hold",
+            final long expectedAvailable = UNIT * (1 + fillerDeposits + 1) - WITHDRAW_AMOUNT;
+            assertEquals("user 1 available after restart = snapshot balance + log tail + new deposit - withdrawal",
                     expectedAvailable, replies.depositAckNewAvailable);
             System.out.println("[TEST] restored over a chunked snapshot: " + replies.balanceEntries
                     + " balances, " + replies.holdEntries + " holds, user 1 available "
@@ -339,12 +339,10 @@ public class SnapshotChunkedRestoreClusterTest {
         offer(client, MessageHeaderEncoder.ENCODED_LENGTH + depositEnc.encodedLength());
     }
 
-    private void hold(final AeronCluster client, final long orderId, final long user, final long amount,
-                      final boolean omsManagedRelease) {
-        holdEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
-                .correlationId(0L).orderId(orderId).userId(user).assetId(Asset.USD.id()).amount(amount)
-                .omsManagedRelease(omsManagedRelease ? BoolFlag.TRUE : BoolFlag.FALSE);
-        offer(client, MessageHeaderEncoder.ENCODED_LENGTH + holdEnc.encodedLength());
+    private void withdraw(final AeronCluster client, final long user, final long amount) {
+        withdrawEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
+                .correlationId(0L).userId(user).assetId(Asset.USD.id()).amount(amount).requestIdHigh(0).requestIdLow(0);
+        offer(client, MessageHeaderEncoder.ENCODED_LENGTH + withdrawEnc.encodedLength());
     }
 
     private void request(final AeronCluster client, final long correlationId, final boolean balances) {

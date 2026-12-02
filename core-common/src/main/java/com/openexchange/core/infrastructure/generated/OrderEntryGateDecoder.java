@@ -5,7 +5,7 @@ import org.agrona.DirectBuffer;
 
 
 /**
- * Replicated, snapshotted admission gate (marketId 0 = global). SUSPENDED: CreateOrder/AmendOrder/trigger children/iceberg refills are rejected GATE_CLOSED; CancelOrder, Deposit, Withdraw, MeJournal*, Settle and queries continue. Genesis = SUSPENDED/GENESIS until an ADMIN OPEN is logged.
+ * Replicated, snapshotted admission gate (marketId 0 = global). SUSPENDED: CreateOrder/AmendOrder/trigger children/iceberg refills are rejected GATE_CLOSED; CancelOrder, Deposit, Withdraw, MeJournal* and queries continue. Genesis = SUSPENDED/GENESIS until an ADMIN OPEN is logged.
  */
 @SuppressWarnings("all")
 public final class OrderEntryGateDecoder
@@ -13,8 +13,8 @@ public final class OrderEntryGateDecoder
     public static final int BLOCK_LENGTH = 14;
     public static final int TEMPLATE_ID = 73;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 11;
-    public static final String SEMANTIC_VERSION = "0.11";
+    public static final int SCHEMA_VERSION = 12;
+    public static final String SEMANTIC_VERSION = "0.12";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final OrderEntryGateDecoder parentMessage = this;

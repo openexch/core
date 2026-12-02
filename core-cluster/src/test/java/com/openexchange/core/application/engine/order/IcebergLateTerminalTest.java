@@ -3,16 +3,8 @@ package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.application.engine.feed.V3Rig;
 import com.openexchange.core.determinism.CoreEngineEvent;
-import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.OrderFaultKind;
-import com.openexchange.core.infrastructure.generated.BoolFlag;
-import com.openexchange.core.infrastructure.generated.EgressChannelsEncoder;
-import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
-import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
-import com.openexchange.core.infrastructure.generated.ReleaseEncoder;
-import com.openexchange.core.infrastructure.generated.SessionClass;
-import com.openexchange.core.infrastructure.generated.TerminalReleaseEncoder;
 import org.junit.Test;
 
 import static com.openexchange.core.application.engine.feed.V3Rig.BTC;
@@ -25,7 +17,8 @@ import static org.junit.Assert.assertTrue;
 /**
  * (H1, R-B2-3): a late duplicate terminal can never release a live iceberg slice. Layer 1 is the cursor
  * (a re-delivered entry is a DUPLICATE), layer 2 the leg-monotonicity belt at the six install sites (an exactly-next entry
- * naming an older leg installs nothing), layer 3 the v5 release paths.
+ * naming an older leg installs nothing). The v5 release paths (TerminalRelease 6, Release 4) are gone from money schema
+ * 12.
  */
 public class IcebergLateTerminalTest {
 
@@ -183,64 +176,5 @@ public class IcebergLateTerminalTest {
         assertEquals(505L, o.currentLegId);
         assertEquals(stale + 1, w.engine.orders().staleTerminalCount());
         assertEquals("no event", 0, w.count(CoreEngineEvent.OrderEvent.class));
-    }
-
-    // ---------------------------------------------------------------- layer 3: the v5 release paths
-
-    private static int register(final V3Rig r) {
-        final RegisterSessionEncoder e = new RegisterSessionEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
-                .correlationId(8_001).sessionClass(SessionClass.BRIDGE).readerKind((short) 0).resumable(BoolFlag.TRUE).identity(0)
-                .sourceEpoch(0);
-        final EgressChannelsEncoder ch = e.channels().clear();
-        ch.acks(true);
-        return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
-    }
-
-    private static int terminalRelease(final V3Rig r, final long order, final long user) {
-        final TerminalReleaseEncoder e = new TerminalReleaseEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
-                .journalPosition(9_999).orderId(order).userId(user).meTimestampUs(r.now);
-        return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
-    }
-
-    private static int release(final V3Rig r, final long order, final long user) {
-        final ReleaseEncoder e = new ReleaseEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
-                .orderId(order).userId(user).amount(-1L);
-        return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
-    }
-
-    @Test
-    public void v5ReleaseCannotStripALiveIceberg() {
-        final V3Rig r = V3Rig.open();
-        h1(r);
-        final long locked = r.locked(2, BTC);
-        assertEquals("fixture: the iceberg holds its 1 BTC remainder", ONE, locked);
-        final long bridge = r.openSession(31, SessionClass.BRIDGE);
-        r.dispatch(bridge, register(r));
-        final long tool = r.openSession(32, SessionClass.TOOL);
-        final long admin = r.openSession(33, SessionClass.ADMIN);
-        // TerminalRelease 6 from BRIDGE and TOOL: refused (7.2 row 3)
-        for (final long session : new long[] {bridge, tool}) {
-            r.mark();
-            r.dispatch(session, terminalRelease(r, 1, 2));
-            assertEquals(CoreRejectReason.UNAUTHORIZED_CLASS, r.first(CoreEngineEvent.OrderReject.class).reason());
-            assertEquals(locked, r.locked(2, BTC));
-        }
-        // Release 4 from TOOL, ADMIN and the trusted path naming the live core order: refused loudly (this supersedes
-        // the earlier counted no-op): OrderReject{UNAUTHORIZED_CLASS}, the hold untouched as before
-        long refused = 0;
-        for (final long session : new long[] {tool, admin, -1L}) {
-            r.mark();
-            if (session < 0) {
-                r.dispatchTrusted(release(r, 1, 2));
-            } else {
-                r.dispatch(session, release(r, 1, 2));
-            }
-            assertEquals(CoreRejectReason.UNAUTHORIZED_CLASS, r.first(CoreEngineEvent.OrderReject.class).reason());
-            assertEquals(4, r.first(CoreEngineEvent.OrderReject.class).refTemplateId());
-            assertEquals("no balance moved", 0, r.count(CoreEngineEvent.Balance.class));
-            assertEquals(locked, r.locked(2, BTC));
-            assertEquals(++refused, r.engine.coreOrderReleaseRefusedCount());
-        }
-        assertNotNull(r.order(1));
     }
 }

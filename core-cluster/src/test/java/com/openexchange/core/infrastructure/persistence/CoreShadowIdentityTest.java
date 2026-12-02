@@ -59,7 +59,7 @@ public class CoreShadowIdentityTest {
             final Arm arm = new Arm().genesis();
             final ShadowIdentitySource id = CoreShadowRig.identityOf(arm.applier);
             assertEquals("fresh engine", 0L, id.genesisId());
-            assertEquals("the v8 layout", 8, id.payloadLayoutHint());
+            assertEquals("the v9 layout", 9, id.payloadLayoutHint());
             final List<LogFrame> frames = log.frames().frames();
             long previous = -1;
             boolean refusedBeforeAdopt = false;

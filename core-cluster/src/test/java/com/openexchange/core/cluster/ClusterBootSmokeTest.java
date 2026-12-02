@@ -8,11 +8,10 @@ import com.openexchange.core.infrastructure.persistence.ClusterConfig;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldAckBatchDecoder;
-import com.openexchange.core.infrastructure.generated.HoldAckDecoder;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
+import com.openexchange.core.infrastructure.generated.WithdrawAckDecoder;
+import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
 import io.aeron.cluster.ClusteredMediaDriver;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import io.aeron.cluster.client.AeronCluster;
@@ -37,7 +36,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Boots a real single-node, embedded-driver, <b>backoff-idle</b> core cluster in-process on
- * isolated ports/dirs, connects an Aeron cluster client, submits DEPOSIT + HOLD as SBE ingress over the
+ * isolated ports/dirs, connects an Aeron cluster client, submits DEPOSIT + WITHDRAW as SBE ingress over the
  * wire, and verifies the SBE egress. This is the first proof that the whole node actually runs — the
  * {@code CoreClusteredService} → demuxer → engine → publisher path works end-to-end through real
  * consensus + archive, not just in-process against a plain engine.
@@ -49,17 +48,16 @@ public class ClusterBootSmokeTest {
 
     private static final int PORT_BASE = 19300; // disjoint from ME (9000-9299) and reserved core (9300)
     private static final long USER = 4242L;
-    private static final long HOLD_CORR = 0xC0FFEEL; // client correlationId echoed on the HoldAck
+    private static final long WITHDRAW_CORR = 0xC0FFEEL; // client correlationId echoed on the WithdrawAck
 
     /** Captures decoded egress messages on the client's poll thread. */
     private static final class CapturingEgress implements EgressListener {
-        final AtomicInteger holdAcks = new AtomicInteger();
-        final AtomicLong lastHoldAckCorr = new AtomicLong(-1);
+        final AtomicInteger withdrawAcks = new AtomicInteger();
+        final AtomicLong lastWithdrawAckCorr = new AtomicLong(-1);
         final AtomicLong lastLocked = new AtomicLong(-1);
         final AtomicLong lastAvail = new AtomicLong(-1);
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
-        private final HoldAckDecoder holdAck = new HoldAckDecoder();
-        private final HoldAckBatchDecoder holdAckBatch = new HoldAckBatchDecoder();
+        private final WithdrawAckDecoder withdrawAck = new WithdrawAckDecoder();
         private final BalanceUpdateDecoder balance = new BalanceUpdateDecoder();
         private final BalanceUpdateBatchDecoder balanceBatch = new BalanceUpdateBatchDecoder();
 
@@ -71,19 +69,10 @@ public class ClusterBootSmokeTest {
             }
             header.wrap(buffer, offset);
             switch (header.templateId()) {
-                case HoldAckDecoder.TEMPLATE_ID:
-                    // v2 HoldAck: correlationId is the first field, ahead of orderId.
-                    holdAck.wrapAndApplyHeader(buffer, offset, header);
-                    lastHoldAckCorr.set(holdAck.correlationId());
-                    holdAcks.incrementAndGet();
-                    break;
-                case HoldAckBatchDecoder.TEMPLATE_ID:
-                    // v5: live egress coalesces HoldAcks into batch frames (a lone ack is a batch of 1).
-                    holdAckBatch.wrapAndApplyHeader(buffer, offset, header);
-                    for (final HoldAckBatchDecoder.AcksDecoder a : holdAckBatch.acks()) {
-                        lastHoldAckCorr.set(a.correlationId());
-                        holdAcks.incrementAndGet();
-                    }
+                case WithdrawAckDecoder.TEMPLATE_ID:
+                    withdrawAck.wrapAndApplyHeader(buffer, offset, header);
+                    lastWithdrawAckCorr.set(withdrawAck.correlationId());
+                    withdrawAcks.incrementAndGet();
                     break;
                 case BalanceUpdateDecoder.TEMPLATE_ID:
                     balance.wrapAndApplyHeader(buffer, offset, header);
@@ -91,7 +80,7 @@ public class ClusterBootSmokeTest {
                     lastLocked.set(balance.locked());
                     break;
                 case BalanceUpdateBatchDecoder.TEMPLATE_ID:
-                    // v5: same, for the BalanceUpdate stream.
+                    // v5: live egress coalesces BalanceUpdates into batch frames (a lone update is a batch of 1).
                     balanceBatch.wrapAndApplyHeader(buffer, offset, header);
                     for (final BalanceUpdateBatchDecoder.UpdatesDecoder u : balanceBatch.updates()) {
                         lastAvail.set(u.available());
@@ -154,26 +143,26 @@ public class ClusterBootSmokeTest {
                             hosts, PORT_BASE, ClusterConfig.CLIENT_FACING_PORT_OFFSET))
                     .messageTimeoutNs(TimeUnit.SECONDS.toNanos(10)));
 
-            // DEPOSIT 1000 USD, then HOLD 600 USD for order 1 (carrying a correlationId to echo).
+            // DEPOSIT 1000 USD, then WITHDRAW 600 USD (carrying a correlationId to echo).
             offer(client, encodeDeposit(USER, Asset.USD.id(), FixedPoint.fromDouble(1000.0)));
-            offer(client, encodeHold(HOLD_CORR, -1L, USER, Asset.USD.id(), FixedPoint.fromDouble(600.0))); // external hold
+            offer(client, encodeWithdraw(WITHDRAW_CORR, USER, Asset.USD.id(), FixedPoint.fromDouble(600.0)));
 
-            // Poll egress until we've seen the HoldAck + the post-hold BalanceUpdate (locked=600), or time out.
-            final long expectLocked = FixedPoint.fromDouble(600.0);
+            // Poll egress until we've seen the WithdrawAck + the post-withdraw BalanceUpdate (available=400), or time out.
+            final long expectAvail = FixedPoint.fromDouble(400.0);
             final long deadline = System.currentTimeMillis() + 15_000;
             final BackoffIdleStrategy idle = new BackoffIdleStrategy();
             while (System.currentTimeMillis() < deadline) {
                 int work = client.pollEgress();
-                if (egress.holdAcks.get() >= 1 && egress.lastLocked.get() == expectLocked) {
+                if (egress.withdrawAcks.get() >= 1 && egress.lastAvail.get() == expectAvail) {
                     break;
                 }
                 idle.idle(work);
             }
 
-            assertTrue("expected a HoldAck egress", egress.holdAcks.get() >= 1);
-            assertEquals("HoldAck echoes the request correlationId", HOLD_CORR, egress.lastHoldAckCorr.get());
-            assertEquals("post-hold locked balance", expectLocked, egress.lastLocked.get());
-            assertEquals("post-hold available balance", FixedPoint.fromDouble(400.0), egress.lastAvail.get());
+            assertTrue("expected a WithdrawAck egress", egress.withdrawAcks.get() >= 1);
+            assertEquals("WithdrawAck echoes the request correlationId", WITHDRAW_CORR, egress.lastWithdrawAckCorr.get());
+            assertEquals("post-withdraw available balance", expectAvail, egress.lastAvail.get());
+            assertEquals("post-withdraw locked balance", 0L, egress.lastLocked.get());
 
             // Egress now leaves through a queue drained at the end of each onSessionMessage, with a
             // fixed-id cluster timer as the idle-path belt: if a consumer unblocks after the last
@@ -203,7 +192,7 @@ public class ClusterBootSmokeTest {
     private final UnsafeBuffer ingress = new UnsafeBuffer(new byte[256]);
     private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
     private final DepositEncoder depositEnc = new DepositEncoder();
-    private final HoldEncoder holdEnc = new HoldEncoder();
+    private final WithdrawEncoder withdrawEnc = new WithdrawEncoder();
 
     private int encodeDeposit(long userId, int assetId, long amount) {
         depositEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
@@ -211,10 +200,11 @@ public class ClusterBootSmokeTest {
         return MessageHeaderEncoder.ENCODED_LENGTH + depositEnc.encodedLength();
     }
 
-    private int encodeHold(long correlationId, long orderId, long userId, int assetId, long amount) {
-        holdEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
-                .correlationId(correlationId).orderId(orderId).userId(userId).assetId(assetId).amount(amount);
-        return MessageHeaderEncoder.ENCODED_LENGTH + holdEnc.encodedLength();
+    private int encodeWithdraw(long correlationId, long userId, int assetId, long amount) {
+        withdrawEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
+                .correlationId(correlationId).userId(userId).assetId(assetId).amount(amount).requestIdHigh(0)
+                .requestIdLow(0);
+        return MessageHeaderEncoder.ENCODED_LENGTH + withdrawEnc.encodedLength();
     }
 
     private void offer(AeronCluster client, int length) {

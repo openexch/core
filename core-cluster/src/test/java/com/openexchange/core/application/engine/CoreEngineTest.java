@@ -8,7 +8,6 @@ import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.commands.DepositCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
-import com.openexchange.core.domain.commands.InitTradeHighWaterCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
 import org.junit.Test;
 
@@ -16,8 +15,7 @@ import static org.junit.Assert.assertEquals;
 
 /**
  * Engine-level tests for the v2 behaviour that the wire/golden suites do not isolate: the deposit and
- * withdraw acks (with the correlationId echo), the refused {@code InitTradeHighWater} primer, and the read-only
- * snapshot queries, on an engine past its behaviour-4 genesis. Uses the in-process {@link RecordingCoreSink} so
+ * withdraw acks (with the correlationId echo) and the read-only snapshot queries, on an engine past its behaviour-4 genesis. Uses the in-process {@link RecordingCoreSink} so
  * the exact emitted event stream (order + values) is asserted.
  */
 public class CoreEngineTest {
@@ -77,7 +75,7 @@ public class CoreEngineTest {
     /**
      * A deposit that would take an account's total (available + locked) past Long.MAX_VALUE is refused BALANCE_OVERFLOW
      * before anything moves, and a held amount counts toward that total (the old corpus scenario deposit_overflow_rejected,
-     * past the genesis with the ledger's own hold external).
+     * past the genesis; the hold is a core order's own).
      */
     @Test
     public void aDepositPastTheAccountsHeadroomIsRefusedBalanceOverflow() {
@@ -85,46 +83,17 @@ public class CoreEngineTest {
         final long big = FixedPoint.fromDouble(92233720368.0);
         deposit(0L, 1, USD, big);
         deposit(0L, 1, USD, big);
-        final com.openexchange.core.domain.commands.HoldCommand h = new com.openexchange.core.domain.commands.HoldCommand();
-        h.reset();
-        h.setOrderId(-1);
-        h.setUserId(1);
-        h.setAssetId(USD);
-        h.setAmount(FixedPoint.fromDouble(1000.0));
-        engine.applyCommand(CoreEngine.CMD_HOLD, h, TS);
-        deposit(0L, 1, USD, FixedPoint.fromDouble(1.0)); // the held amount still counts: over by the headroom
-        final com.openexchange.core.domain.commands.ReleaseCommand r = new com.openexchange.core.domain.commands.ReleaseCommand();
-        r.reset();
-        r.setOrderId(-1);
-        r.setUserId(1);
-        r.setAmount(-1);
-        engine.applyCommand(CoreEngine.CMD_RELEASE, r, TS);
         assertEquals(""
                 + "DEPOSITACK corr=0 u=1 asset=0 amt=9223372036800000000 newAvail=9223372036800000000\n"
                 + "BALANCE u=1 asset=0 avail=9223372036800000000 locked=0\n"
-                + "DEPOSITREJECT corr=0 u=1 asset=0 amt=9223372036800000000 reason=BALANCE_OVERFLOW\n"
-                + "HOLDACK corr=0 order=-1 u=1 asset=0 amt=100000000000\n"
-                + "BALANCE u=1 asset=0 avail=9223371936800000000 locked=100000000000\n"
-                + "DEPOSITREJECT corr=0 u=1 asset=0 amt=100000000 reason=BALANCE_OVERFLOW\n"
-                + "BALANCE u=1 asset=0 avail=9223372036800000000 locked=0\n", sink.render());
-        assertEquals("nothing moved past the first deposit", big, engine.account(1).available(USD));
-    }
-
-    // ---- InitTradeHighWater cutover primer ----
-
-    @Test
-    public void initHighWaterIsRefusedOnAVirginLedgerAndAfterADeposit() {
-        // behaviour 4 serves no cutover primer: the trade high-water comes from the ME feed only
-        newEngine();
-        final long consumed = engine.getConsumePosition(); // the genesis bind's feed position
-        initHighWater(500L, 12345L);
-        assertEquals("refused on a virgin ledger: high-water untouched", 0L, engine.getLastAppliedTradeId());
-        assertEquals("refused: consumePosition untouched", consumed, engine.getConsumePosition());
-        assertEquals("a refused primer emits no egress", "", sink.render());
-        deposit(0L, 100, USD, FixedPoint.fromDouble(1.0));
-        initHighWater(999L, 88888L);
-        assertEquals("refused after a deposit: high-water untouched", 0L, engine.getLastAppliedTradeId());
-        assertEquals("refused: consumePosition untouched", consumed, engine.getConsumePosition());
+                + "DEPOSITREJECT corr=0 u=1 asset=0 amt=9223372036800000000 reason=BALANCE_OVERFLOW\n", sink.render());
+        order(1, 0, FixedPoint.fromDouble(1000.0), FixedPoint.fromDouble(1.0)); // BUY 1 @ 1000: holds 1000 USD
+        assertEquals(FixedPoint.fromDouble(1000.0), engine.account(1).locked(USD));
+        sink.reset();
+        deposit(0L, 1, USD, FixedPoint.fromDouble(1.0)); // the held amount still counts: over by the headroom
+        assertEquals("DEPOSITREJECT corr=0 u=1 asset=0 amt=100000000 reason=BALANCE_OVERFLOW\n", sink.render());
+        assertEquals("nothing moved past the first deposit", big,
+                engine.account(1).available(USD) + engine.account(1).locked(USD));
     }
 
     // ---- snapshot queries ----
@@ -208,12 +177,5 @@ public class CoreEngineTest {
         c.requestIdHigh = 0xC0DEL;
         c.requestIdLow = nextRequest++;
         engine.orders().applyCreate(c, TS);
-    }
-
-    private void initHighWater(long tradeId, long consumePosition) {
-        InitTradeHighWaterCommand c = new InitTradeHighWaterCommand();
-        c.setTradeId(tradeId);
-        c.setConsumePosition(consumePosition);
-        engine.applyCommand(CoreEngine.CMD_INIT_HIGH_WATER, c, TS);
     }
 }

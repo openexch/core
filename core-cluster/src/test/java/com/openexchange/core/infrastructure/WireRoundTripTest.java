@@ -11,9 +11,6 @@ import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldAckDecoder;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
-import com.openexchange.core.infrastructure.generated.HoldRejectDecoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
@@ -65,8 +62,6 @@ public class WireRoundTripTest {
         private final BalanceUpdateDecoder balance = new BalanceUpdateDecoder();
         private final DepositAckDecoder depositAck = new DepositAckDecoder();
         private final WithdrawAckDecoder withdrawAck = new WithdrawAckDecoder();
-        private final HoldAckDecoder holdAck = new HoldAckDecoder();
-        private final HoldRejectDecoder holdReject = new HoldRejectDecoder();
         private final WithdrawRejectDecoder withdrawReject = new WithdrawRejectDecoder();
         private final SettlementAppliedDecoder settled = new SettlementAppliedDecoder();
         private final BalanceSnapshotEndDecoder balSnapEnd = new BalanceSnapshotEndDecoder();
@@ -97,18 +92,6 @@ public class WireRoundTripTest {
                     lines.add(String.format("WITHDRAWACK corr=%d u=%d asset=%d amt=%d newAvail=%d",
                             withdrawAck.correlationId(), withdrawAck.userId(), withdrawAck.assetId(),
                             withdrawAck.amount(), withdrawAck.newAvailable()));
-                    break;
-                case HoldAckDecoder.TEMPLATE_ID:
-                    holdAck.wrapAndApplyHeader(buffer, offset, header);
-                    lines.add(String.format("HOLDACK corr=%d order=%d u=%d asset=%d amt=%d",
-                            holdAck.correlationId(), holdAck.orderId(), holdAck.userId(),
-                            holdAck.assetId(), holdAck.amount()));
-                    break;
-                case HoldRejectDecoder.TEMPLATE_ID:
-                    holdReject.wrapAndApplyHeader(buffer, offset, header);
-                    lines.add(String.format("HOLDREJECT corr=%d order=%d u=%d asset=%d amt=%d reason=%s",
-                            holdReject.correlationId(), holdReject.orderId(), holdReject.userId(),
-                            holdReject.assetId(), holdReject.amount(), holdReject.reason().name()));
                     break;
                 case WithdrawRejectDecoder.TEMPLATE_ID:
                     withdrawReject.wrapAndApplyHeader(buffer, offset, header);
@@ -153,7 +136,6 @@ public class WireRoundTripTest {
     private final MessageHeaderEncoder header = new MessageHeaderEncoder();
     private final DepositEncoder depositEncoder = new DepositEncoder();
     private final WithdrawEncoder withdrawEncoder = new WithdrawEncoder();
-    private final HoldEncoder holdEncoder = new HoldEncoder();
     private final CreateOrderEncoder createEncoder = new CreateOrderEncoder();
     private final MeJournalTradeEncoder tradeEncoder = new MeJournalTradeEncoder();
     private final MeJournalTerminalEncoder terminalEncoder = new MeJournalTerminalEncoder();
@@ -200,8 +182,8 @@ public class WireRoundTripTest {
 
     /**
      * Deposit, order hold and trade settlement through the wire. Under behaviour 4 a settlement is two core orders (their
-     * holds taken at the create) and the ME's MeJournalTrade (61) between their legs; the legacy Settle 5 is refused
-     * (LegacyMoneyRefusalTest). Same money and the same balance/settlement egress as the behaviour-1 Settle produced.
+     * holds taken at the create) and the ME's MeJournalTrade (61) between their legs. Same money and the same
+     * balance/settlement egress as the behaviour-1 Settle produced.
      */
     @Test
     public void depositHoldSettleRoundTripThroughTheWire() {
@@ -251,8 +233,7 @@ public class WireRoundTripTest {
     /**
      * The feed path under behaviour 4: each applied journal entry (MeJournalTrade 61, MeJournalTerminal 63) advances the
      * journal cursor and the consume position (its egressSeq) with the money; a redelivered entry moves neither; the
-     * QueryFeedPosition answer carries cursor, settlement high-water and the bound epoch. The legacy Settle 5 /
-     * TerminalRelease 6 feed is refused (LegacyMoneyRefusalTest).
+     * QueryFeedPosition answer carries cursor, settlement high-water and the bound epoch.
      */
     @Test
     public void feedPathAdvancesConsumePositionAndAnswersFeedQuery() {
@@ -314,7 +295,7 @@ public class WireRoundTripTest {
         assertEquals(expected, egress.lines);
     }
 
-    /** External holds (negative orderIds: the core owns orderIds >= 1) answer the hold snapshot like any hold. */
+    /** The holds two core orders take at their create answer the hold snapshot. */
     @Test
     public void snapshotQueriesRoundTrip() {
         CapturingEgress egress = new CapturingEgress();
@@ -324,13 +305,12 @@ public class WireRoundTripTest {
         deposit(demuxer, 0, 100, Asset.USD.id(), FixedPoint.fromDouble(1000.0));
         deposit(demuxer, 0, 200, Asset.BTC.id(), FixedPoint.fromDouble(2.0));
         egress.lines.clear();
-        hold(demuxer, 21, -1, 100, Asset.USD.id(), FixedPoint.fromDouble(600.0));
-        hold(demuxer, 22, -2, 200, Asset.BTC.id(), FixedPoint.fromDouble(0.5));
+        // order 1: user 100 buys 0.01 BTC at 60000 (holds 600 USD); order 2: user 200 sells 0.5 BTC (holds 0.5 BTC)
+        limit(demuxer, 21, 100, Side.BUY, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(0.01), 1);
+        limit(demuxer, 22, 200, Side.SELL, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(0.5), 2);
         assertEquals(List.of(
-                "HOLDACK corr=21 order=-1 u=100 asset=0 amt=60000000000",
                 "BALANCE u=100 asset=0 avail=40000000000 locked=60000000000",
-                "HOLDACK corr=22 order=-2 u=200 asset=1 amt=50000000",
-                "BALANCE u=200 asset=1 avail=150000000 locked=50000000"), egress.lines);
+                "BALANCE u=200 asset=1 avail=150000000 locked=50000000"), moneyLines(egress));
         egress.lines.clear(); // drop the setup egress; assert only the query answers
 
         requestBalanceSnapshot(demuxer, 777);
@@ -342,8 +322,8 @@ public class WireRoundTripTest {
                 "BALANCE u=200 asset=1 avail=150000000 locked=50000000",
                 "BALSNAPEND corr=777 count=2",
                 // holds streamed userId-ascending then orderId-ascending
-                "HOLDSNAPENTRY order=-1 u=100 asset=0 remaining=60000000000",
-                "HOLDSNAPENTRY order=-2 u=200 asset=1 remaining=50000000",
+                "HOLDSNAPENTRY order=1 u=100 asset=0 remaining=60000000000",
+                "HOLDSNAPENTRY order=2 u=200 asset=1 remaining=50000000",
                 "HOLDSNAPEND corr=888 count=2");
         assertEquals(expected, egress.lines);
     }
@@ -360,12 +340,6 @@ public class WireRoundTripTest {
         withdrawEncoder.wrapAndApplyHeader(ingress, 0, header)
                 .correlationId(corr).userId(userId).assetId(assetId).amount(amount).requestIdHigh(0).requestIdLow(0);
         demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + withdrawEncoder.encodedLength(), 1000L);
-    }
-
-    private void hold(CoreSbeDemuxer demuxer, long corr, long orderId, long userId, int assetId, long amount) {
-        holdEncoder.wrapAndApplyHeader(ingress, 0, header)
-                .correlationId(corr).orderId(orderId).userId(userId).assetId(assetId).amount(amount);
-        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + holdEncoder.encodedLength(), 1000L);
     }
 
     /** A GTC LIMIT CreateOrder (12) on market 1; the core takes its hold in the create apply. */
@@ -429,10 +403,6 @@ public class WireRoundTripTest {
         final CapturingEgress egress = new CapturingEgress();
         final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
 
-        p.onHoldAck(1, 2, 3, 0, 100);
-        assertChannel(egress, CoreEventPublisher.CH_ACKS, "HoldAck");
-        p.onHoldReject(1, 2, 3, 0, 100, com.openexchange.core.domain.RejectReason.INSUFFICIENT_FUNDS);
-        assertChannel(egress, CoreEventPublisher.CH_ACKS, "HoldReject");
         p.onDepositAck(1, 2, 0, 100, 100, false);
         assertChannel(egress, CoreEventPublisher.CH_ACKS, "DepositAck");
         p.onWithdrawAck(1, 2, 0, 100, 0, false);
@@ -475,10 +445,6 @@ public class WireRoundTripTest {
         assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "DepositAck");
         p.onWithdrawAck(1, 2, 0, 100, 0, false);
         assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "WithdrawAck");
-        p.onHoldAck(1, 2, 3, 0, 100);
-        assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "HoldAck");
-        p.onHoldReject(1, 2, 3, 0, 100, com.openexchange.core.domain.RejectReason.INSUFFICIENT_FUNDS);
-        assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "HoldReject");
         p.onWithdrawReject(1, 2, 0, 100, com.openexchange.core.domain.RejectReason.INSUFFICIENT_FUNDS);
         assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "WithdrawReject");
         p.onFeedPositionReport(1, 42, 7, true);
@@ -552,7 +518,7 @@ public class WireRoundTripTest {
                 .expectedJournalSeq(3).seenJournalSeq(4).bridgeIdentity(5);
         final var fh = new com.openexchange.core.infrastructure.generated.FeedHaltDecoder().wrapAndApplyHeader(b, 0, hd);
         assertEquals(66, hd.templateId());
-        assertEquals(11, hd.version());
+        assertEquals(12, hd.version());
         assertEquals(List.of(1L, 2L, 3L, 4L, 5L), List.of(fh.correlationId(), fh.meEpochSeen(), fh.expectedJournalSeq(),
                 fh.seenJournalSeq(), fh.bridgeIdentity()));
         assertEquals(com.openexchange.core.infrastructure.generated.FeedHaltReason.SETTLE_REFUSED, fh.reason());

@@ -142,7 +142,7 @@ public class MeLinkSnapshotTest {
         refused(good, "the length rule", (b, s) -> b.putInt(s + 8, 4));
         // rule 7: a hold under an ORDER entry's orderId in B.userId's account (crafted state, written through the account)
         final V3Rig h = rich();
-        h.engine.account(1).hold(2L, V3Rig.USD, 7 * ONE, false);
+        h.engine.account(1).hold(2L, V3Rig.USD, 7 * ONE);
         final byte[] withHold = image(h.engine);
         final IllegalStateException e7 = assertThrows(IllegalStateException.class, () -> ReleaseTestSupport.restore(withHold));
         assertTrue(e7.getMessage(), e7.getMessage().contains("rule 7"));

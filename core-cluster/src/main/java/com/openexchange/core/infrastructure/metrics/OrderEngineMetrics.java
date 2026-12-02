@@ -143,10 +143,6 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
                  v::fillUnknownOrder)
          .counter("core_terminal_with_pending_create_total", "Terminals with a pending CREATE (R1 assertion, must stay 0)",
                  v::terminalWithPendingCreate)
-         .counter("core_order_hold_refused_total", "TOOL/ADMIN Hold 3 naming a core orderId refused under v3",
-                 v::coreOrderHoldRefused)
-         .counter("core_order_release_refused_total", "TOOL/ADMIN Release 4 naming a core orderId refused under v3",
-                 v::coreOrderReleaseRefused)
         // Gauges
          .gauge("core_me_ledger_size", "Last ME command-ledger size the core applied (clamped to the capacity)", v::meLedgerSize)
          .gauge("core_me_ledger_capacity", "Bound ME command-ledger capacity (0 while unbound)", v::meLedgerCapacity)

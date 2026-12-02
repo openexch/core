@@ -521,7 +521,7 @@ public class OrderJournalRecordTest {
 
         private Map<Long, Long> holds() {
             final Map<Long, Long> h = new TreeMap<>();
-            engine.forEachAccount(a -> a.forEachHold((orderId, assetId, remaining, oms) -> h.put(orderId, remaining)));
+            engine.forEachAccount(a -> a.forEachHold((orderId, assetId, remaining) -> h.put(orderId, remaining)));
             return h;
         }
 
@@ -570,7 +570,7 @@ public class OrderJournalRecordTest {
             });
             engine.forEachAccount(acc -> {
                 final long[] legacy = new long[com.openexchange.core.domain.Asset.count()];
-                acc.forEachHold((orderId, assetId, remaining, oms) -> {
+                acc.forEachHold((orderId, assetId, remaining) -> {
                     if (engine.orders().orders().get(orderId) == null && assetId < legacy.length) {
                         legacy[assetId] += remaining;
                     }

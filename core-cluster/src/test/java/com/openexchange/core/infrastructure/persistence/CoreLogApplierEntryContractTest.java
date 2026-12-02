@@ -171,13 +171,7 @@ public class CoreLogApplierEntryContractTest {
         d.setAssetId(0);
         d.setAmount(1_000);
         source.applyCommand(com.openexchange.core.application.engine.CoreEngine.CMD_DEPOSIT, d, 10);
-        final com.openexchange.core.domain.commands.HoldCommand h = new com.openexchange.core.domain.commands.HoldCommand();
-        h.reset();
-        h.setOrderId(-1); // an external hold: the core owns every orderId >= 1
-        h.setUserId(7);
-        h.setAssetId(0);
-        h.setAmount(400);
-        source.applyCommand(com.openexchange.core.application.engine.CoreEngine.CMD_HOLD, h, 11);
+        source.account(7).hold(1L, 0, 400); // a hold on the account: the image carries it like an order's
         final ExpandableArrayBuffer payload = new ExpandableArrayBuffer();
         final int payloadLength = BalanceSnapshotCodec.serialize(source, payload, SnapshotEnvelope.payloadOffset());
         final int lockedOffset = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4 + 8 + 4 + 8;

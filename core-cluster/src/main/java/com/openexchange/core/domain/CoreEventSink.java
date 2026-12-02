@@ -27,12 +27,6 @@ public interface CoreEventSink {
      */
     void onWithdrawAck(long correlationId, long userId, int assetId, long amount, long newAvailable, boolean duplicate);
 
-    /** A hold was accepted: {@code amount} of {@code assetId} moved available -> locked for the user. */
-    void onHoldAck(long correlationId, long orderId, long userId, int assetId, long amount);
-
-    /** A hold was rejected (no state change). */
-    void onHoldReject(long correlationId, long orderId, long userId, int assetId, long amount, RejectReason reason);
-
     /** A user's balance for one asset changed to these new (available, locked) values. */
     void onBalanceUpdate(long userId, int assetId, long available, long locked);
 

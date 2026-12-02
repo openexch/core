@@ -10,9 +10,6 @@ import com.openexchange.core.infrastructure.generated.CoreConfigEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldAckBatchDecoder;
-import com.openexchange.core.infrastructure.generated.HoldAckDecoder;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
@@ -71,8 +68,6 @@ public class CoreDumpDriverModeTest {
     private static final int CORE_PORT_BASE = 24600;
     private static final long USER_A = 700001L;
     private static final long USER_B = 700002L;
-    /** An external hold: negative, since the core owns orderIds >= 1 and refuses a Hold naming one. */
-    private static final long ORDER = -31L;
 
     /** The driver choice as the tool takes it; the ignored-switch build replaces it with embedded. */
     private static final UnaryOperator<CoreDumpDriver> REAL_BUILD = d -> d;
@@ -125,8 +120,6 @@ public class CoreDumpDriverModeTest {
             funding.deposit(USER_A, Asset.BTC.id(), FixedPoint.fromDouble(1.5));
             funding.deposit(USER_B, Asset.USD.id(), FixedPoint.fromDouble(50000.0));
             funding.awaitAtLeast(funding.balanceUpdates, 2, "deposit balance updates");
-            funding.hold(ORDER, USER_B, Asset.USD.id(), FixedPoint.fromDouble(1000.0));
-            funding.awaitAtLeast(funding.holdAcks, 1, "hold ack");
         }
     }
 
@@ -176,7 +169,7 @@ public class CoreDumpDriverModeTest {
         final String external = dumpExternal(ignoreSwitch ? SWITCH_IGNORED : REAL_BUILD);
 
         assertTrue(embedded, embedded.contains("{\"userId\":" + USER_A + ",\"assetId\":" + Asset.BTC.id()));
-        assertTrue(embedded, embedded.contains("{\"orderId\":" + ORDER + ",\"userId\":" + USER_B));
+        assertTrue(embedded, embedded.contains("{\"userId\":" + USER_B + ",\"assetId\":" + Asset.USD.id()));
         assertEquals("the same snapshot in both driver modes", embedded, external);
     }
 
@@ -192,16 +185,13 @@ public class CoreDumpDriverModeTest {
      */
     private static final class FundingClient implements AutoCloseable {
         final AtomicInteger balanceUpdates = new AtomicInteger();
-        final AtomicInteger holdAcks = new AtomicInteger();
         final AtomicInteger adopted = new AtomicInteger();
         private final AdminAckDecoder adminAck = new AdminAckDecoder();
         private final AeronCluster cluster;
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
         private final BalanceUpdateBatchDecoder balanceBatch = new BalanceUpdateBatchDecoder();
-        private final HoldAckBatchDecoder holdAckBatch = new HoldAckBatchDecoder();
         private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
         private final DepositEncoder depositEnc = new DepositEncoder();
-        private final HoldEncoder holdEnc = new HoldEncoder();
         private final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
 
         FundingClient(final String aeronDir, final SessionClass cls, final int keyId, final String secret) {
@@ -225,13 +215,6 @@ public class CoreDumpDriverModeTest {
                 case BalanceUpdateBatchDecoder.TEMPLATE_ID:
                     balanceBatch.wrapAndApplyHeader(buffer, offset, header);
                     balanceUpdates.addAndGet(balanceBatch.updates().count());
-                    break;
-                case HoldAckDecoder.TEMPLATE_ID:
-                    holdAcks.incrementAndGet();
-                    break;
-                case HoldAckBatchDecoder.TEMPLATE_ID:
-                    holdAckBatch.wrapAndApplyHeader(buffer, offset, header);
-                    holdAcks.addAndGet(holdAckBatch.acks().count());
                     break;
                 case AdminAckDecoder.TEMPLATE_ID:
                     adminAck.wrapAndApplyHeader(buffer, offset, header);
@@ -265,12 +248,6 @@ public class CoreDumpDriverModeTest {
             depositEnc.wrapAndApplyHeader(buf, 0, headerEnc)
                     .correlationId(0).userId(userId).assetId(assetId).amount(amount).requestIdHigh(0).requestIdLow(0);
             offer(MessageHeaderEncoder.ENCODED_LENGTH + depositEnc.encodedLength());
-        }
-
-        void hold(final long orderId, final long userId, final int assetId, final long amount) {
-            holdEnc.wrapAndApplyHeader(buf, 0, headerEnc)
-                    .correlationId(0).orderId(orderId).userId(userId).assetId(assetId).amount(amount);
-            offer(MessageHeaderEncoder.ENCODED_LENGTH + holdEnc.encodedLength());
         }
 
         private void offer(final int length) {

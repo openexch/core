@@ -51,17 +51,19 @@ import static org.junit.Assert.assertTrue;
  * block 57 to 59), and moves nothing else. Version 11 appends fill economics and a new clientOrderId on amend:
  * AmendOrder 52 (root 56 to 72), OrderAck 100 (74 to 98), OrderEvent 102 and the entries of 103 and 115 (167 to 192),
  * the OrderSnapshotBatch 106 entry (160 to 168) and its root (0 to 8), one enum (Liquidity) and one OrderFaultKind
- * value, and moves nothing else. A frame below version 10 is refused by the jar range (schema reject, counted).
+ * value, and moves nothing else. Version 12 removes the manual Hold 3 and Release 4 with their replies 10, 11 and 23,
+ * and the legacy settle templates 5, 6, 30 and 33; every remaining template keeps its id, blocks and offsets. A frame
+ * below version 12 is refused by the jar range (schema reject, counted).
  */
-public class MoneySchemaV11LayoutTest {
+public class MoneySchemaV12LayoutTest {
 
     private static final int HEADER = MessageHeaderEncoder.ENCODED_LENGTH;
 
     @Test
     public void schemaIdentity() {
         assertEquals(2, MessageHeaderDecoder.SCHEMA_ID);
-        assertEquals(11, MessageHeaderDecoder.SCHEMA_VERSION);
-        assertEquals("0.11", MessageHeaderDecoder.SEMANTIC_VERSION);
+        assertEquals(12, MessageHeaderDecoder.SCHEMA_VERSION);
+        assertEquals("0.12", MessageHeaderDecoder.SEMANTIC_VERSION);
     }
 
     /** Version 8: the gateway queries 54 to 56, the limits record 77 and the replies 115 to 118. */
@@ -79,7 +81,7 @@ public class MoneySchemaV11LayoutTest {
                 final Class<?> c = Class.forName(g + row[0]);
                 assertEquals(row[0] + " templateId", row[1], c.getField("TEMPLATE_ID").get(null));
                 assertEquals(row[0] + " block length", row[2], c.getField("BLOCK_LENGTH").get(null));
-                assertEquals(row[0] + " is generated from the v11 schema", 11, c.getField("SCHEMA_VERSION").get(null));
+                assertEquals(row[0] + " is generated from the v12 schema", 12, c.getField("SCHEMA_VERSION").get(null));
                 // the ingress templates are in the demuxer's table; the replies are egress and are not
                 assertEquals(row[0] + " in the ingress table", (Integer) row[1] < 100 ? row[2] : (Object) (-1),
                         CoreSbeDemuxerAccess.minimumBlockLength((Integer) row[1]));
@@ -431,8 +433,8 @@ public class MoneySchemaV11LayoutTest {
     }
 
     /**
-     * A v6 to v9 producer's frames are dropped by the jar range (floor 10), counted, never decoded. The engine is past the
-     * behaviour-4 genesis, so the control deposit under v10 applies and "nothing applied" is the version check's doing.
+     * A v6 to v11 producer's frames are dropped by the jar range (floor 12), counted, never decoded. The engine is past the
+     * behaviour-4 genesis, so the control deposit under v12 applies and "nothing applied" is the version check's doing.
      */
     @Test
     public void v6ShapedFramesAreSchemaRejects() {
@@ -454,7 +456,7 @@ public class MoneySchemaV11LayoutTest {
                 .correlationId(1).userId(1).assetId(0).amount(1).requestIdHigh(0).requestIdLow(0).encodedLength();
         buf.putShort(6, (short) 6, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        // the same well-formed deposit under a v7, a v8, a v9 and a v10 header, and a version this build has not heard of (12)
+        // the same well-formed deposit under a v7 to a v11 header, and a version this build has not heard of (13)
         buf.putShort(6, (short) 7, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
         buf.putShort(6, (short) 8, ByteOrder.LITTLE_ENDIAN);
@@ -463,17 +465,19 @@ public class MoneySchemaV11LayoutTest {
         demuxer.dispatchTrusted(buf, 0, len, 1L);
         buf.putShort(6, (short) 10, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
+        buf.putShort(6, (short) 11, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        // v6..v10 are below the jar floor 11 (9 schema drops); v12 meets the genesis' recorded ceiling 11 first, which
+        buf.putShort(6, (short) 13, ByteOrder.LITTLE_ENDIAN);
+        demuxer.dispatchTrusted(buf, 0, len, 1L);
+        // v6..v11 are below the jar floor 12 (10 schema drops); v13 meets the genesis' recorded ceiling 12 first, which
         // decides before the jar range (an above-ceiling drop)
-        assertEquals(9, demuxer.schemaRejectCount());
+        assertEquals(10, demuxer.schemaRejectCount());
         assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals("nothing of a refused frame was applied", 0, engine.accountCount());
         // and under its own version it is applied
-        buf.putShort(6, (short) 11, ByteOrder.LITTLE_ENDIAN);
+        buf.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        assertEquals(9, demuxer.schemaRejectCount());
+        assertEquals(10, demuxer.schemaRejectCount());
         assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals(1, engine.accountCount());
         engine.account(1).available(0);

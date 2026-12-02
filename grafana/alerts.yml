@@ -84,12 +84,6 @@ groups:
         annotations:
           summary: "Commands wait after a CAPACITY outcome for 60s (the forwarder resync re-offers them at the reopen)"
 
-      - alert: CoreOrderMoneyRefused
-        expr: increase(core_order_hold_refused_total[5m]) > 0 or increase(core_order_release_refused_total[5m]) > 0
-        labels: {severity: warning}
-        annotations:
-          summary: "A TOOL/ADMIN Hold or Release named a core orderId under behaviour 3 and was refused"
-
       # core_ticks_unbound_total is exported and NOT alerted: the core registers a forwarder before it
       # binds the ME epoch, so ticks before the bind are counted there legitimately.
       - alert: CoreTickEpochDrops

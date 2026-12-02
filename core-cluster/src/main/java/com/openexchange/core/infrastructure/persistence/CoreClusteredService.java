@@ -50,7 +50,7 @@ import java.util.concurrent.TimeUnit;
  * Under load
  * that is opportunistic batching (each drain sends whatever accumulated, so batches form by
  * themselves) — and since schema v5 the drain also COALESCES consecutive same-type high-rate events
- * into one batch frame (see {@link SessionEgressQueue}), so a SettleBatch worth of ingress leaves as a
+ * into one batch frame (see {@link SessionEgressQueue}), so a MeJournalTradeBatch worth of ingress leaves as a
  * handful of offers instead of hundreds; at low rate the queue holds one command's events and latency
  * is unchanged. A fixed-id
  * cluster timer drains as well, purely as the idle-path liveness belt for "a consumer unblocked but no
@@ -829,9 +829,6 @@ public final class CoreClusteredService implements ClusteredService {
                 .counter("core_engine_unconfigured_refusals_total",
                         "Engine entry points refused because no CoreConfig is recorded yet (the belt behind the ingress refusal; should stay 0)",
                         engine::unconfiguredRefusedCount)
-                .counter("core_legacy_settle_refusals_total",
-                        "Legacy settle templates (Settle 5, TerminalRelease 6, SettleBatch 33) refused for every authority; a sender still speaks them",
-                        engine::v5MoneyRefusedCount)
                 .counter("core_config_adopt_non_virgin_refusals_total",
                         "Genesis CoreConfig ADOPTs refused because the ledger was not virgin; MUST be alerted on",
                         engine::adoptOnNonVirginRefusedCount)

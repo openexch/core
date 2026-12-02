@@ -31,10 +31,6 @@ final class NoopCoreEventSink implements CoreEventSink {
 
     public void onWithdrawAck(long correlationId, long userId, int assetId, long amount, long newAvailable, boolean duplicate) { }
 
-    public void onHoldAck(long correlationId, long orderId, long userId, int assetId, long amount) { }
-
-    public void onHoldReject(long correlationId, long orderId, long userId, int assetId, long amount, RejectReason reason) { }
-
     public void onBalanceUpdate(long userId, int assetId, long available, long locked) { }
 
     public void onSettlementApplied(long tradeId, long buyerUserId, long sellerUserId) { }

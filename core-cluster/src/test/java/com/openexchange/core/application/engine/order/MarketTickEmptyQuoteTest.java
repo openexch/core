@@ -24,7 +24,7 @@ public class MarketTickEmptyQuoteTest {
         for (final long user : new long[] {1, 2}) {
             final var a = t.r.engine.account(user);
             final long[] sum = new long[com.openexchange.core.domain.Asset.count()];
-            a.forEachHold((orderId, assetId, remaining, oms) -> sum[assetId] += remaining);
+            a.forEachHold((orderId, assetId, remaining) -> sum[assetId] += remaining);
             for (int asset = 0; asset < sum.length; asset++) {
                 assertEquals(when + ": locked == sum of holds, user " + user + " asset " + asset, sum[asset], a.locked(asset));
             }

@@ -11,8 +11,6 @@ import com.openexchange.core.infrastructure.generated.CreateOrderDecoder;
 import com.openexchange.core.infrastructure.generated.DepositDecoder;
 import com.openexchange.core.infrastructure.generated.FeedHaltDecoder;
 import com.openexchange.core.infrastructure.generated.FeedLatchClearDecoder;
-import com.openexchange.core.infrastructure.generated.HoldDecoder;
-import com.openexchange.core.infrastructure.generated.InitTradeHighWaterDecoder;
 import com.openexchange.core.infrastructure.generated.MarketTickDecoder;
 import com.openexchange.core.infrastructure.generated.MeCommandOutcomeDecoder;
 import com.openexchange.core.infrastructure.generated.MeCommandReleaseDecoder;
@@ -23,7 +21,6 @@ import com.openexchange.core.infrastructure.generated.MeJournalTradeDecoder;
 import com.openexchange.core.infrastructure.generated.OrderEntryGateDecoder;
 import com.openexchange.core.infrastructure.generated.QuarantineOrderDecoder;
 import com.openexchange.core.infrastructure.generated.QueryFeedPositionDecoder;
-import com.openexchange.core.infrastructure.generated.ReleaseDecoder;
 import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotDecoder;
 import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotDecoder;
 import com.openexchange.core.infrastructure.generated.RequestOrderSnapshotDecoder;
@@ -32,9 +29,6 @@ import com.openexchange.core.infrastructure.generated.RequestRiskConfigDecoder;
 import com.openexchange.core.infrastructure.generated.RiskConfigSetDecoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalDecoder;
-import com.openexchange.core.infrastructure.generated.SettleBatchDecoder;
-import com.openexchange.core.infrastructure.generated.SettleDecoder;
-import com.openexchange.core.infrastructure.generated.TerminalReleaseDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawDecoder;
 
 import java.util.ArrayList;
@@ -82,12 +76,9 @@ final class SessionedLog {
         switch (templateId) {
             case DepositDecoder.TEMPLATE_ID:
             case WithdrawDecoder.TEMPLATE_ID:
-            case HoldDecoder.TEMPLATE_ID:
-            case ReleaseDecoder.TEMPLATE_ID:
             case QueryFeedPositionDecoder.TEMPLATE_ID:
             case RequestBalanceSnapshotDecoder.TEMPLATE_ID:
             case RequestHoldSnapshotDecoder.TEMPLATE_ID:
-            case InitTradeHighWaterDecoder.TEMPLATE_ID:
             case SetMoneyJournalDecoder.TEMPLATE_ID:
             case RequestOrderSnapshotDecoder.TEMPLATE_ID:
             case CoreConfigDecoder.TEMPLATE_ID:
@@ -98,9 +89,6 @@ final class SessionedLog {
             case RequestRiskConfigDecoder.TEMPLATE_ID:
             case FeedLatchClearDecoder.TEMPLATE_ID:
                 return SessionClass.ADMIN;
-            case SettleDecoder.TEMPLATE_ID:
-            case SettleBatchDecoder.TEMPLATE_ID:
-            case TerminalReleaseDecoder.TEMPLATE_ID:
             case MeJournalTradeDecoder.TEMPLATE_ID:
             case MeJournalTradeBatchDecoder.TEMPLATE_ID:
             case MeJournalTerminalDecoder.TEMPLATE_ID:

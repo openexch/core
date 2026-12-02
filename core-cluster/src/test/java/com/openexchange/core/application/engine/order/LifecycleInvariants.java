@@ -78,7 +78,7 @@ final class LifecycleInvariants {
         final long[] total = new long[assets];
         for (final Account a : accounts) {
             final long[] sumHold = new long[assets];
-            a.forEachHold((orderId, assetId, remaining, omsManagedRelease) -> {
+            a.forEachHold((orderId, assetId, remaining) -> {
                 if (remaining < 0) {
                     fail(x, "I3", "hold " + orderId + " of user " + a.userId() + " has negative remaining " + remaining);
                 }

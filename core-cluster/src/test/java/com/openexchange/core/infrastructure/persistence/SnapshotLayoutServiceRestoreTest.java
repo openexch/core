@@ -25,7 +25,7 @@ public class SnapshotLayoutServiceRestoreTest {
 
     private static final long NOW = 1_700_000_000_000L;
 
-    /** An engine on the next build at behaviour 5, the behaviour that adopts v9. */
+    /** An engine on the next build at behaviour 5, the behaviour that adopts v10. */
     private static CoreEngine atBehaviourFive() {
         final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(NoopCoreEventSink.INSTANCE);
@@ -51,9 +51,9 @@ public class SnapshotLayoutServiceRestoreTest {
 
     @Test
     public void anImageInTheWrongLayoutForItsBehaviourStopsTheNodeWithTheLayoutReason() {
-        // a well-formed v8 image that records behaviour 5: every section decodes, every byte is consumed
+        // a well-formed v9 image that records behaviour 5: every section decodes, every byte is consumed
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
-        final int length = sealed(SnapshotLayoutTestBuilds.V8, atBehaviourFive(), image);
+        final int length = sealed(SnapshotLayoutTestBuilds.V9, atBehaviourFive(), image);
         final int[] stops = new int[1];
         final CoreClusteredService service = nextBuildService(stops);
 
@@ -66,7 +66,7 @@ public class SnapshotLayoutServiceRestoreTest {
         } finally {
             System.setErr(err);
         }
-        final String reason = "balance snapshot layout v8 does not belong to behaviour 5, which writes v9";
+        final String reason = "balance snapshot layout v9 does not belong to behaviour 5, which writes v10";
         assertEquals(reason, refused.getMessage());
         final String log = captured.toString(StandardCharsets.UTF_8);
         assertTrue(log, log.contains("FATAL snapshot refused: " + reason));
@@ -81,7 +81,7 @@ public class SnapshotLayoutServiceRestoreTest {
         final int length = sealed(NEXT_BUILD.writtenBy(5L).codec(), source, image);
         final int[] stops = new int[1];
         final CoreClusteredService service = nextBuildService(stops);
-        // the peek ahead of the applier knows this build's layouts only, so the v9 image goes in through the applier
+        // the peek ahead of the applier knows this build's layouts only, so the v10 image goes in through the applier
         service.applier().restore(image, length);
         assertEquals(0, stops[0]);
         assertEquals(5L, service.engine().coreConfig().behaviorVersion());

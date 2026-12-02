@@ -220,14 +220,27 @@ public class MoneySchemaLayoutTest {
         assertEquals(-1, MoneySchemaLayout.entryLength(103, -1, 11));
     }
 
+    @Test
+    public void theTemplatesVersion12RemovedAreUnknownAtEveryVersion() {
+        // Hold 3, Release 4, Settle 5, TerminalRelease 6, HoldAck 10, HoldReject 11, HoldAckBatch 23,
+        // InitTradeHighWater 30, SettleBatch 33
+        for (final int t : new int[] {3, 4, 5, 6, 10, 11, 23, 30, 33}) {
+            for (int v = 0; v <= MessageHeaderDecoder.SCHEMA_VERSION; v++) {
+                assertEquals("template " + t + " at v" + v, -1, MoneySchemaLayout.blockLength(t, v));
+            }
+        }
+        assertEquals(-1, MoneySchemaLayout.entryLength(23, 10, 11));
+        assertEquals(-1, MoneySchemaLayout.entryLength(33, 10, 11));
+    }
+
     /** Negative control: one table entry off by one fails naming the template, against both sources. */
     @Test
     public void negativeControlAnEntryOffByOneIsNamed() throws Exception {
-        final Lookup off = (b, v) -> TABLE.length(b, v) + (b.templateId() == 52 && b.group() == null && v == 11 ? 1 : 0);
+        final Lookup off = (b, v) -> TABLE.length(b, v) + (b.templateId() == 52 && b.group() == null && v == 12 ? 1 : 0);
         final List<String> xml = xmlViolations(off);
-        assertEquals(List.of("AmendOrder (52) root at v11: table 73, schema 72"), xml);
+        assertEquals(List.of("AmendOrder (52) root at v12: table 73, schema 72"), xml);
         final List<String> codec = codecViolations(off);
-        assertEquals(List.of("AmendOrder (52) root at v11: table 73, compiled 72",
-                "AmendOrder (52) root at v11: table 73, generated 72"), codec);
+        assertEquals(List.of("AmendOrder (52) root at v12: table 73, compiled 72",
+                "AmendOrder (52) root at v12: table 73, generated 72"), codec);
     }
 }

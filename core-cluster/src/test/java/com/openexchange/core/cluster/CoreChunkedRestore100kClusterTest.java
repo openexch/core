@@ -439,7 +439,7 @@ public class CoreChunkedRestore100kClusterTest {
     private static void assertLockedEqualsHolds(final Account a, final long user) {
         assertNotNull("account " + user, a);
         final long[] sum = new long[Asset.count()];
-        a.forEachHold((orderId, assetId, remaining, oms) -> sum[assetId] += remaining);
+        a.forEachHold((orderId, assetId, remaining) -> sum[assetId] += remaining);
         for (int i = 0; i < sum.length; i++) {
             assertEquals("I2 user " + user + " asset " + i + ": locked == sum of holds", sum[i], a.locked(i));
         }

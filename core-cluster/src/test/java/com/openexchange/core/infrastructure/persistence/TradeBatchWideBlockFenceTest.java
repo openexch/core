@@ -18,7 +18,7 @@ import static org.junit.Assert.assertTrue;
  * {@code takerIsBuy} bytes at the GENERATED offsets ({@code BLOCK_LENGTH} + group header + i x generated entry block)
  * instead of the frame's, so for a frame with a wider block the check reads other bytes than the decoder applies:
  * a poisoned flag can pass (and is applied as SELL, money moving the other way), and a valid batch can be dropped
- * because an unrelated price or quantity byte is not 0/1. SettleBatch (33) reads the frame's dimensions and is right.
+ * because an unrelated price or quantity byte is not 0/1.
  *
  * <p>Both tests state the fence contract (K5: an invalid raw enum byte is a decode reject; the raw check covers
  * exactly the bytes the decoder will read). They FAIL at 182c86c.</p>

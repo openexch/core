@@ -5,7 +5,7 @@ import org.agrona.DirectBuffer;
 
 
 /**
- * ORIGIN to the feed session + MUST alert: a Settle/SettleBatch entry failed pre-validation (unknown market, non-positive price/quantity, notional overflow, bad party). Nothing mutated, consumePosition NOT advanced; the retention gate (S3) closes order entry on BRIDGE_HALT.
+ * ORIGIN to the feed session + MUST alert: a MeJournalTrade/MeJournalTradeBatch entry failed pre-validation (unknown market, non-positive price/quantity, notional overflow, bad party). Nothing mutated, consumePosition NOT advanced; the retention gate (S3) closes order entry on BRIDGE_HALT.
  */
 @SuppressWarnings("all")
 public final class SettleRejectedDecoder
@@ -13,8 +13,8 @@ public final class SettleRejectedDecoder
     public static final int BLOCK_LENGTH = 29;
     public static final int TEMPLATE_ID = 114;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 11;
-    public static final String SEMANTIC_VERSION = "0.11";
+    public static final int SCHEMA_VERSION = 12;
+    public static final String SEMANTIC_VERSION = "0.12";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final SettleRejectedDecoder parentMessage = this;

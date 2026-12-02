@@ -137,7 +137,7 @@ public final class ReleaseTestSupport {
         e.forEachAccountByUserId(accounts::add);
         for (final Account a : accounts) {
             final long[] sum = new long[Asset.count()];
-            a.forEachHold((orderId, assetId, remaining, oms) -> {
+            a.forEachHold((orderId, assetId, remaining) -> {
                 sum[assetId] += remaining;
                 if (orderId >= 1) {
                     final CoreOrder o = oe.orders().get(orderId);

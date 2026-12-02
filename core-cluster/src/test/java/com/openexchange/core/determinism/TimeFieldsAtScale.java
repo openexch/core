@@ -41,7 +41,7 @@ import java.util.concurrent.TimeUnit;
  *   <li>Wire frames (the egress, the money journal, the order journal): every field is located through the schema's IR
  *       (SBE on-the-fly decoding), so the list is by field name: {@link #WIRE_TIME_FIELDS}, plus the {@code detail} of
  *       an {@code OrderReject} whose reason is {@code EXPIRED} (the client's GTD instant).</li>
- *   <li>The snapshot image (layout v8): the header's {@code lastLogTime} and the time fields of the order records, the
+ *   <li>The snapshot image (layout v9): the header's {@code lastLogTime} and the time fields of the order records, the
  *       market records, the request rows and the order-event ring records, at the offsets the layout gives them
  *       ({@link #SNAPSHOT_TIME_FIELDS}); the header's cluster time unit byte is MILLISECONDS on one run and
  *       MICROSECONDS on the other; the FEED_STATE digests hash ME records, ME timestamps included, so they are left
@@ -58,7 +58,7 @@ final class TimeFieldsAtScale {
     static final Set<String> WIRE_TIME_FIELDS = Set.of("acceptedAtUs", "rejectedAtUs", "createdAtUs", "updatedAtUs",
             "expiresAtUs", "atUs", "meTimestampUs", "clusterTimeUs");
 
-    /** The snapshot fields that carry a cluster instant (layout v8), by record. */
+    /** The snapshot fields that carry a cluster instant (layout v9), by record. */
     static final Map<String, List<String>> SNAPSHOT_TIME_FIELDS = Map.of(
             "header", List.of("lastLogTime"),
             "order", List.of("expiresAtUs", "createdAtUs", "updatedAtUs", "replaceDeadlineUs"),
@@ -256,10 +256,10 @@ final class TimeFieldsAtScale {
         }
     }
 
-    /** Marks the fixed-list fields of a v8 payload; any structure it does not know is refused. */
+    /** Marks the fixed-list fields of a v9 payload; any structure it does not know is refused. */
     private static void layout(final String name, final UnsafeBuffer p, final int from, final int to, final Kind[] kind,
                                final String[] label) {
-        if (p.getLong(from) != BalanceSnapshotCodec.LAYOUT_V8_TAG) {
+        if (p.getLong(from) != BalanceSnapshotCodec.LAYOUT_V9_TAG) {
             throw new AssertionError(name + " snapshot layout tag " + p.getLong(from));
         }
         final String[] header = {"layoutTag", "lastAppliedTradeId", "consumePosition", "journalSeq", "lastLogTime",

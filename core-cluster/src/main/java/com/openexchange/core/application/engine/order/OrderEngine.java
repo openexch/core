@@ -474,7 +474,7 @@ public final class OrderEngine {
             return;
         }
         final long orderId = ledger.getNextOrderId() <= 0 ? 1L : ledger.getNextOrderId();
-        final RejectReason held = account.hold(orderId, holdAsset, holdAmount, false);
+        final RejectReason held = account.hold(orderId, holdAsset, holdAmount);
         if (!held.accepted()) {
             reject(sink, c, held == RejectReason.INSUFFICIENT_FUNDS ? CoreRejectReason.INSUFFICIENT_FUNDS
                     : CoreRejectReason.NOTIONAL_TOO_SMALL, holdAmount, now, true);
@@ -2629,7 +2629,7 @@ public final class OrderEngine {
         final Account account = ledger.account(c.userId);
         if (holdDelta > 0) {
             final RejectReason held = account == null ? RejectReason.INSUFFICIENT_FUNDS
-                    : account.hold(o.orderId, o.holdAssetId, holdDelta, false);
+                    : account.hold(o.orderId, o.holdAssetId, holdDelta);
             if (!held.accepted()) {
                 rejectAmend(sink, c, CoreRejectReason.INSUFFICIENT_FUNDS, holdDelta, now, true);
                 return;

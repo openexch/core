@@ -205,7 +205,7 @@ public class ScalingInvarianceControlTest {
         new UnsafeBuffer(f.us).putLong(at, v, ByteOrder.LITTLE_ENDIAN);
     }
 
-    /** The body offset of section {@code id} in a sealed v8 image. */
+    /** The body offset of section {@code id} in a sealed v9 image. */
     private static int sectionBody(final byte[] image, final short id) {
         final UnsafeBuffer p = new UnsafeBuffer(image);
         int pos = SnapshotEnvelope.payloadOffset() + BalanceSnapshotCodec.UNIT_OFFSET + 1;

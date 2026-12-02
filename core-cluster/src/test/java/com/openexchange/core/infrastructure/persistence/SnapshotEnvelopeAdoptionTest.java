@@ -3,7 +3,6 @@ package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.domain.commands.DepositCommand;
-import com.openexchange.core.domain.commands.HoldCommand;
 import com.openexchange.cluster.SnapshotEnvelope;
 import org.agrona.ExpandableArrayBuffer;
 import org.junit.Test;
@@ -19,7 +18,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class SnapshotEnvelopeAdoptionTest {
 
-    /** The behaviour-4 genesis, a deposit and an external hold (orderId -1: the core owns every orderId >= 1). */
+    /** The behaviour-4 genesis, a deposit and a hold placed on the account (the image carries it like an order's). */
     private static void fund(final CoreEngine engine) {
         com.openexchange.core.determinism.V3Genesis.adopt(engine, 9);
         final DepositCommand d = new DepositCommand();
@@ -28,13 +27,7 @@ public class SnapshotEnvelopeAdoptionTest {
         d.setAssetId(0);
         d.setAmount(1_000);
         engine.applyCommand(CoreEngine.CMD_DEPOSIT, d, 10);
-        final HoldCommand h = new HoldCommand();
-        h.reset();
-        h.setOrderId(-1);
-        h.setUserId(7);
-        h.setAssetId(0);
-        h.setAmount(400);
-        engine.applyCommand(CoreEngine.CMD_HOLD, h, 11);
+        engine.account(7).hold(1L, 0, 400);
     }
 
     private static CoreClusteredService serviceWithRecorder(final int[] stops) {
@@ -123,8 +116,6 @@ public class SnapshotEnvelopeAdoptionTest {
     static final class NoopSink implements com.openexchange.core.domain.CoreEventSink {
         public void onDepositAck(long c, long u, int a, long amt, long n, boolean dup) { }
         public void onWithdrawAck(long c, long u, int a, long amt, long n, boolean dup) { }
-        public void onHoldAck(long c, long o, long u, int a, long amt) { }
-        public void onHoldReject(long c, long o, long u, int a, long amt, com.openexchange.core.domain.RejectReason r) { }
         public void onBalanceUpdate(long u, int a, long av, long l) { }
         public void onSettlementApplied(long t, long b, long s) { }
         public void onWithdrawReject(long c, long u, int a, long amt, com.openexchange.core.domain.RejectReason r) { }

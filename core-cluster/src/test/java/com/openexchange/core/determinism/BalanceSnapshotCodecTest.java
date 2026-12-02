@@ -27,7 +27,7 @@ public class BalanceSnapshotCodecTest {
 
     /**
      * Past the behaviour-4 genesis: a SELL 1.5 BTC (order 1) and a BUY 2 BTC at 60000 (order 2), a partial trade so a
-     * residual hold and a nonzero high-water both exist, plus an external hold (a negative orderId) of user 300.
+     * residual hold and a nonzero high-water both exist, plus user 300's SELL 4 ETH on ETH-USD (order 3) holding ETH.
      */
     private static CoreEngine engineWithState() {
         CoreScenarioRunner r = CoreScenarioRunner.newRunner();
@@ -40,7 +40,7 @@ public class BalanceSnapshotCodecTest {
                 "DEPOSIT u=300 asset=2 amt=10.0",
                 "CREATE u=100 market=1 side=1 type=0 px=60000.0 qty=1.5 rid=1",
                 "CREATE u=200 market=1 side=0 type=0 px=60000.0 qty=2.0 rid=2",
-                "HOLD order=-3 u=300 asset=2 amt=4.0",
+                "CREATE u=300 market=2 side=1 type=0 px=3000.0 qty=4.0 rid=3",
                 "MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301",
                 "MEOUTCOME order=2 kind=0 attempt=0 result=0 leg=102 seq=3 jseq=3 epoch=24301",
                 "METRADE id=1 market=1 taker=2 maker=1 px=60000.0 qty=1.0 takerBuy=1 seq=4 jseq=4 epoch=24301"));
@@ -60,7 +60,7 @@ public class BalanceSnapshotCodecTest {
         CoreEngine orig = engineWithState();
         ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         int len = serialize(orig, buf);
-        assertEquals("the v8 tag leads the payload", BalanceSnapshotCodec.LAYOUT_V8_TAG, buf.getLong(0));
+        assertEquals("the v9 tag leads the payload", BalanceSnapshotCodec.LAYOUT_V9_TAG, buf.getLong(0));
 
         CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(buf, 0, len, restored);
@@ -214,7 +214,7 @@ public class BalanceSnapshotCodecTest {
                 pos += 6 + buf.getInt(pos + 2);
             }
             assertEquals("the walk covers the whole image", len, pos);
-            assertTrue("layout v8 writes the limits record", limitsAt > 0);
+            assertTrue("layout v9 writes the limits record", limitsAt > 0);
             // an image carrying the reserved section (ascending, well-formed length) is refused: spliced in before 13
             final int body = reserved == BalanceSnapshotCodec.SECTION_FEED_STATE ? 92 : 16; // well-formed heads: 92 and 16 bytes
             final byte[] rest = new byte[len - limitsAt];
@@ -253,12 +253,12 @@ public class BalanceSnapshotCodecTest {
                 () -> BalanceSnapshotCodec.deserialize(buf, 0, len, new CoreEngine(com.openexchange.core.TestClusterTime.US)));
     }
 
-    /** Layout v8: the limits record and the event ring are mandatory, so an image with no sections is not an image. */
+    /** Layout v9: the limits record and the event ring are mandatory, so an image with no sections is not an image. */
     @Test
     public void anImageWithNoSectionsIsRefused() {
         ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         int p = 0;
-        buf.putLong(p, BalanceSnapshotCodec.LAYOUT_V8_TAG); p += 8;
+        buf.putLong(p, BalanceSnapshotCodec.LAYOUT_V9_TAG); p += 8;
         for (int i = 0; i < 7; i++) { buf.putLong(p, 0L); p += 8; }
         buf.putByte(p, (byte) 0); p += 1;
         buf.putByte(p, BalanceSnapshotCodec.UNIT_MICROSECONDS); p += 1;
@@ -299,10 +299,9 @@ public class BalanceSnapshotCodecTest {
                 assertEquals("locked user " + acc.userId() + " asset " + as, acc.locked(as), bacc.locked(as));
             }
             assertEquals("holdCount user " + acc.userId(), acc.holdCount(), bacc.holdCount());
-            acc.forEachHold((orderId, assetId, remaining, oms) -> {
+            acc.forEachHold((orderId, assetId, remaining) -> {
                 assertEquals("hold asset " + orderId, assetId, bacc.holdAssetId(orderId));
                 assertEquals("hold remaining " + orderId, remaining, bacc.holdRemaining(orderId));
-                assertEquals("hold omsManagedRelease " + orderId, oms, bacc.isOmsManagedRelease(orderId));
             });
         });
     }

@@ -9,18 +9,15 @@ import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.commands.DepositCommand;
-import com.openexchange.core.domain.commands.HoldCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CreateOrderEncoder;
 import com.openexchange.core.infrastructure.generated.CoreConfigEncoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderType;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder;
-import com.openexchange.core.infrastructure.generated.SettleBatchEncoder;
 import com.openexchange.core.infrastructure.generated.Side;
 import com.openexchange.core.infrastructure.generated.TimeInForce;
 import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
@@ -42,8 +39,7 @@ import static org.junit.Assert.assertTrue;
  * input is dropped deterministically BEFORE any application callback and counted; an exception after a
  * mutation latches the demuxer so a partially applied command can never become an applied prefix; a
  * rejected command creates no account. Scenario ids follow the contract B5 (RED-F1..F12). Every rig runs past the
- * behaviour-4 genesis CoreConfig (nothing is applied before it); its holds are external ones (orderId &lt;= 0: the
- * core owns every orderId &gt;= 1 and refuses a Hold naming one).
+ * behaviour-4 genesis CoreConfig (nothing is applied before it).
  */
 public class IngressFenceTest {
 
@@ -70,10 +66,17 @@ public class IngressFenceTest {
             return HEADER + e.encodedLength();
         }
 
-        int hold(long user, long order, int asset, long amount) {
-            final HoldEncoder e = new HoldEncoder().wrapAndApplyHeader(buf, 0, header)
-                    .correlationId(2).orderId(order).userId(user).assetId(asset).amount(amount)
-                    .omsManagedRelease(BoolFlag.FALSE);
+        int withdraw(long user, int asset, long amount) {
+            final WithdrawEncoder e = new WithdrawEncoder().wrapAndApplyHeader(buf, 0, header)
+                    .correlationId(2).userId(user).assetId(asset).amount(amount).requestIdHigh(0).requestIdLow(0);
+            return HEADER + e.encodedLength();
+        }
+
+        /** A SetMoneyJournal frame whose BoolFlag byte is {@code raw}. */
+        int setMoneyJournalRaw(byte raw) {
+            final SetMoneyJournalEncoder e = new SetMoneyJournalEncoder().wrapAndApplyHeader(buf, 0, header)
+                    .correlationId(3).enabled(BoolFlag.TRUE);
+            buf.putByte(HEADER + SetMoneyJournalEncoder.enabledEncodingOffset(), raw);
             return HEADER + e.encodedLength();
         }
 
@@ -111,18 +114,18 @@ public class IngressFenceTest {
     @Test
     public void truncatedFrameCannotReadStaleBackingBytes() {
         final Rig r = funded();
-        final int full = r.hold(1, -7, 0, 100);
-        r.dispatch(full); // control: the full frame places the hold
-        assertEquals(1, r.count(CoreEngineEvent.HoldAck.class));
+        final int full = r.withdraw(1, 0, 100);
+        r.dispatch(full); // control: the full frame applies the withdrawal
+        assertEquals(1, r.count(CoreEngineEvent.WithdrawAck.class));
         r.markNow();
         final int before = r.engine.accountCount();
-        r.hold(1, -8, 0, 100);  // the backing buffer holds a complete Hold...
+        r.withdraw(1, 0, 100);  // the backing buffer holds a complete Withdraw...
         r.dispatch(10);         // ...but THIS frame is 10 bytes long
         assertEquals("truncated frame is a decode reject", 1, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.applyErrorCount());
-        assertEquals(0, r.count(CoreEngineEvent.HoldAck.class));
+        assertEquals(0, r.count(CoreEngineEvent.WithdrawAck.class));
         assertEquals(before, r.engine.accountCount());
-        assertTrue("order -8 must not be held", r.engine.account(1).holdAssetId(-8) < 0);
+        assertEquals("only the first withdrawal moved", 1_000_000_000L - 100, r.engine.account(1).available(0));
     }
 
     @Test
@@ -174,15 +177,15 @@ public class IngressFenceTest {
 
     @Test
     public void versionOutsideTheJarRangeIsDropped() {
-        // This jar speaks [10, 11]; a v7 to v9 producer is not half-understood, it is dropped and counted, and so is a
-        // v12 one: the genesis records the ceiling 11, which decides first (an above-ceiling drop).
+        // This jar speaks [12, 12]; a v7 to v11 producer is not half-understood, it is dropped and counted, and so is
+        // a v13 one: the genesis records the ceiling 12, which decides first (an above-ceiling drop).
         final Rig r = new Rig();
-        for (final int version : new int[] {0, 7, 8, 9, 12}) {
+        for (final int version : new int[] {0, 7, 9, 10, 11, 13}) {
             final int len = r.deposit(1, 0, 100);
             r.buf.putShort(6, (short) version, ByteOrder.LITTLE_ENDIAN);
             r.dispatch(len);
         }
-        assertEquals(4, r.demuxer.schemaRejectCount());
+        assertEquals(5, r.demuxer.schemaRejectCount());
         assertEquals(1, r.demuxer.aboveCeilingDropCount());
         assertEquals(0, r.engine.accountCount());
         r.dispatch(r.deposit(1, 0, 100)); // this jar's version applies
@@ -190,8 +193,8 @@ public class IngressFenceTest {
     }
 
     /**
-     * The jar floor is this jar's version (money schema 11, the only genesis schema): a well-formed frame of the previous
-     * version (v10, the same deposit block) is below the floor, a schema drop that changes nothing.
+     * The jar floor is this jar's version (money schema 12, the only genesis schema): a well-formed frame of the previous
+     * version (v11, the same deposit block) is below the floor, a schema drop that changes nothing.
      */
     @Test
     public void aFrameOfThePreviousVersionIsBelowTheFloor() {
@@ -212,47 +215,14 @@ public class IngressFenceTest {
     @Test
     public void invalidBoolFlagByteIsDecodePoisonNotAThrow() {
         final Rig r = funded();
-        // Hold.omsManagedRelease = 2
-        final int len = r.hold(1, -9, 0, 100);
-        r.buf.putByte(HEADER + HoldEncoder.omsManagedReleaseEncodingOffset(), (byte) 2);
-        r.dispatch(len);
+        // SetMoneyJournal.enabled = 2
+        r.dispatch(r.setMoneyJournalRaw((byte) 2));
         assertEquals(1, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.applyErrorCount());
-        assertEquals(0, r.count(CoreEngineEvent.HoldAck.class));
-        assertEquals(1_000_000_000L, r.engine.account(1).available(0));
-        // SetMoneyJournal.enabled = 2
-        final SetMoneyJournalEncoder sj = new SetMoneyJournalEncoder().wrapAndApplyHeader(r.buf, 0, r.header)
-                .correlationId(3).enabled(BoolFlag.TRUE);
-        r.buf.putByte(HEADER + SetMoneyJournalEncoder.enabledEncodingOffset(), (byte) 2);
-        r.dispatch(HEADER + sj.encodedLength());
-        assertEquals(2, r.demuxer.decodeRejectCount());
         assertFalse(r.engine.isMoneyJournalEnabled());
         // the healthy engine continues
-        r.dispatch(r.hold(1, -9, 0, 100));
-        assertEquals(1, r.count(CoreEngineEvent.HoldAck.class));
-    }
-
-    // ---- RED-F7: the group bounds of a SettleBatch are checked before the legacy money refusal ----
-
-    private int settleBatch(Rig r, int entries) {
-        final SettleBatchEncoder e = new SettleBatchEncoder().wrapAndApplyHeader(r.buf, 0, r.header);
-        final SettleBatchEncoder.SettlesEncoder g = e.settlesCount(entries);
-        for (int i = 0; i < entries; i++) {
-            g.next().tradeId(i + 1).marketId(1).takerOrderId(11).takerUserId(1).makerOrderId(22).makerUserId(2)
-                    .price(100_000_000L).quantity(10_000_000L).takerIsBuy(BoolFlag.TRUE).journalPosition(10 + i);
-        }
-        return HEADER + e.encodedLength();
-    }
-
-    @Test
-    public void settleBatchCountBeyondTheFrameIsAFrameBoundsReject() {
-        final Rig r = funded();
-        final int len = settleBatch(r, 2);
-        r.buf.putShort(HEADER + SettleBatchEncoder.BLOCK_LENGTH + 2, (short) 0xFFFF, ByteOrder.LITTLE_ENDIAN);
-        r.dispatch(len);
-        assertEquals(1, r.demuxer.decodeRejectCount());
-        assertEquals(0, r.engine.getLastAppliedTradeId());
-        assertEquals(0, r.count(CoreEngineEvent.Settled.class));
+        r.dispatch(r.withdraw(1, 0, 100));
+        assertEquals(1, r.count(CoreEngineEvent.WithdrawAck.class));
     }
 
     // ---- RED-F9: a rejected command creates no account ----
@@ -276,7 +246,7 @@ public class IngressFenceTest {
     }
 
     @Test
-    public void rejectedDepositWithdrawAndHoldCreateNoAccount() {
+    public void rejectedDepositAndWithdrawCreateNoAccount() {
         final Rig r = new Rig();
         final DepositCommand d = new DepositCommand();
         d.reset();
@@ -297,20 +267,8 @@ public class IngressFenceTest {
         r.engine.applyCommand(CoreEngine.CMD_WITHDRAW, w, TS);
         assertEquals(0, r.engine.accountCount());
         assertEquals(RejectReason.INSUFFICIENT_FUNDS, ((CoreEngineEvent.WithdrawReject) r.events().get(1)).reason());
-
-        final HoldCommand h = new HoldCommand();
-        h.reset();
-        h.setCorrelationId(10);
-        h.setOrderId(-1); // an external hold (orderId >= 1 is a core order: refused before any account lookup)
-        h.setUserId(7);
-        h.setAssetId(0);
-        h.setAmount(100);
-        r.engine.applyCommand(CoreEngine.CMD_HOLD, h, TS);
-        assertEquals(0, r.engine.accountCount());
-        assertEquals(RejectReason.INSUFFICIENT_FUNDS, ((CoreEngineEvent.HoldReject) r.events().get(2)).reason());
         assertNull(r.engine.account(5));
         assertNull(r.engine.account(6));
-        assertNull(r.engine.account(7));
     }
 
     // ---- RED-F10: unknown and unhandled templates are visible ----
@@ -324,6 +282,27 @@ public class IngressFenceTest {
         assertEquals(1, r.demuxer.unknownTemplateCount());
         assertEquals(0, r.demuxer.decodeRejectCount());
         assertEquals(0, r.engine.accountCount());
+    }
+
+    /**
+     * Money schema 12 removed Hold 3, Release 4, Settle 5, TerminalRelease 6, InitTradeHighWater 30 and SettleBatch 33:
+     * a frame naming one is an unknown template, counted and dropped for every authority, the trusted one included.
+     */
+    @Test
+    public void theTemplatesSchema12RemovedAreUnknown() {
+        final Rig r = funded();
+        final int[] removed = {3, 4, 5, 6, 30, 33};
+        for (final int templateId : removed) {
+            final int len = r.withdraw(1, 0, 100);
+            r.buf.putShort(2, (short) templateId, ByteOrder.LITTLE_ENDIAN);
+            r.dispatch(len);
+        }
+        assertEquals(removed.length, r.demuxer.unknownTemplateCount());
+        assertEquals(0, r.demuxer.decodeRejectCount());
+        assertEquals(0, r.demuxer.applyErrorCount());
+        assertTrue(r.events().isEmpty());
+        assertEquals(1_000_000_000L, r.engine.account(1).available(0));
+        assertEquals(0, r.engine.account(1).locked(0));
     }
 
     @Test
@@ -358,8 +337,6 @@ public class IngressFenceTest {
             }
             public void onDepositAck(long c, long u, int a, long amt, long n, boolean dup) { }
             public void onWithdrawAck(long c, long u, int a, long amt, long n, boolean dup) { }
-            public void onHoldAck(long c, long o, long u, int a, long amt) { }
-            public void onHoldReject(long c, long o, long u, int a, long amt, RejectReason r) { }
             public void onBalanceUpdate(long u, int a, long av, long l) { fail(); }
             public void onSettlementApplied(long t, long b, long s) { }
             public void onWithdrawReject(long c, long u, int a, long amt, RejectReason r) { }
@@ -403,13 +380,11 @@ public class IngressFenceTest {
     @Test
     public void poisonInputDoesNotFenceTheHealthyEngine() {
         final Rig r = funded();
-        final int len = r.hold(1, -9, 0, 100);
-        r.buf.putByte(HEADER + HoldEncoder.omsManagedReleaseEncodingOffset(), (byte) 99);
-        r.dispatch(len);
+        r.dispatch(r.setMoneyJournalRaw((byte) 99));
         assertEquals(1, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.applyErrorCount());
-        r.dispatch(r.hold(1, -9, 0, 100));
-        assertEquals(1, r.count(CoreEngineEvent.HoldAck.class));
+        r.dispatch(r.setMoneyJournalRaw((byte) 1));
+        assertTrue("the next SetMoneyJournal applies", r.engine.isMoneyJournalEnabled());
         // a withdraw frame still decodes and applies after the poison
         final WithdrawEncoder w = new WithdrawEncoder().wrapAndApplyHeader(r.buf, 0, r.header)
                 .correlationId(4).userId(1).assetId(0).amount(100).requestIdHigh(0).requestIdLow(0);

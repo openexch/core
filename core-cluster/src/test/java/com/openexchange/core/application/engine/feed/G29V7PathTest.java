@@ -10,11 +10,6 @@ import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.SettleRejectReason;
-import com.openexchange.core.infrastructure.generated.BoolFlag;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
-import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
-import com.openexchange.core.infrastructure.generated.SettleBatchEncoder;
-import com.openexchange.core.infrastructure.generated.TerminalReleaseEncoder;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -34,8 +29,8 @@ import static org.junit.Assert.assertNull;
  *
  * <p>Same parameters as the drill: the demo BTC-USD anchor (100,000 USD, 0.1 BTC per trade), three batches of 64 (the
  * bridge's cap), batch 2 lost between batch 1 and batch 3, then both FILLED terminals. On the 62 path under v3 the loss is
- * loud and gated and nothing past the hole applies; a late redelivery heals it exactly. And the drill's own v5 frame
- * sequence (SettleBatch, TerminalRelease, through the trusted path) cannot move a cent on a v3 core.</p>
+ * loud and gated and nothing past the hole applies; a late redelivery heals it exactly. The drill's own v5 frames
+ * (SettleBatch, TerminalRelease) are not in money schema 12 at all.</p>
  */
 public class G29V7PathTest {
 
@@ -177,84 +172,5 @@ public class G29V7PathTest {
         assertEquals(0L, victim.locked(BUYER, USD));
         assertEquals(0L, victim.locked(SELLER, BTC));
         victim.engine.verifyRestoredInvariants();
-    }
-
-    // ---------------------------------------------------------------- the drill's own v5 frames on a v3 core
-
-    private static int hold(final V3Rig r, final long user, final long order, final int asset, final long amount) {
-        final HoldEncoder e = new HoldEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
-                .correlationId(order).orderId(order).userId(user).assetId(asset).amount(amount).omsManagedRelease(BoolFlag.FALSE);
-        return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
-    }
-
-    private static int settleBatch(final V3Rig r, final int k) {
-        final SettleBatchEncoder e = new SettleBatchEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header());
-        final SettleBatchEncoder.SettlesEncoder g = e.settlesCount(BATCH);
-        for (int i = 0; i < BATCH; i++) {
-            final long tradeId = (long) (k - 1) * BATCH + i + 1;
-            g.next().tradeId(tradeId).marketId(V3Rig.MKT).takerOrderId(5_011L).takerUserId(900_001L).makerOrderId(5_022L)
-                    .makerUserId(900_002L).price(PRICE).quantity(QTY).takerIsBuy(BoolFlag.TRUE).journalPosition(10_000L + tradeId * 10L);
-        }
-        return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
-    }
-
-    private static int terminalRelease(final V3Rig r, final long user, final long order) {
-        final TerminalReleaseEncoder e = new TerminalReleaseEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
-                .journalPosition(10_000L + TRADES * 10L + 5L).orderId(order).userId(user).meTimestampUs(r.now);
-        return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
-    }
-
-    /**
-     * The G29 drill's exact frame sequence (holds, SettleBatch 1, SettleBatch 3, both TerminalReleases, then the late
-     * SettleBatch 2), dispatched through the TRUSTED path that the drill uses, on a v3 core: every money frame is refused
-     * before it can apply, so no lost batch can be applied over and no high-water can certify a hole.
-     */
-    @Test
-    public void g29DrillSequenceIsImpossibleUnderV3() {
-        final V3Rig r = V3Rig.open();
-        r.deposit(900_001L, USD, NOTIONAL * TRADES + 1_000 * ONE);
-        r.deposit(900_002L, BTC, QTY * TRADES + ONE);
-        // The drill's own holds name orderIds 5011/5022, inside the core's id space: refused on a v3
-        // core like the v5 money frames below (TRUSTED included), nothing locked
-        r.mark();
-        r.dispatchTrusted(hold(r, 900_001L, 5_011L, USD, NOTIONAL * TRADES));
-        r.dispatchTrusted(hold(r, 900_002L, 5_022L, BTC, QTY * TRADES));
-        assertEquals("both drill holds refused", 2, r.all(CoreEngineEvent.OrderReject.class).size());
-        assertEquals(3, r.first(CoreEngineEvent.OrderReject.class).refTemplateId());
-        assertEquals(CoreRejectReason.UNAUTHORIZED_CLASS, r.first(CoreEngineEvent.OrderReject.class).reason());
-        assertEquals(0L, r.locked(900_001L, USD));
-        // the precondition holds are placed outside the core's id space (orderId <= 0 keeps today's handling)
-        r.dispatchTrusted(hold(r, 900_001L, -5_011L, USD, NOTIONAL * TRADES));
-        r.dispatchTrusted(hold(r, 900_002L, -5_022L, BTC, QTY * TRADES));
-        final long buyerUsd = r.total(900_001L, USD);
-        final long buyerLocked = r.locked(900_001L, USD);
-        assertEquals("precondition: the drill's buyer hold is placed", NOTIONAL * TRADES, buyerLocked);
-        assertEquals("precondition: the drill's seller hold is placed", QTY * TRADES, r.locked(900_002L, BTC));
-        final long sellerBtc = r.total(900_002L, BTC);
-        final long cursor = r.cursor();
-        final long position = r.engine.getConsumePosition();
-        r.mark();
-        r.dispatchTrusted(settleBatch(r, 1));
-        r.dispatchTrusted(settleBatch(r, 3));
-        r.dispatchTrusted(terminalRelease(r, 900_001L, -5_011L));
-        r.dispatchTrusted(terminalRelease(r, 900_002L, -5_022L));
-        r.dispatchTrusted(settleBatch(r, 2));
-
-        final List<CoreEngineEvent.OrderReject> refused = r.all(CoreEngineEvent.OrderReject.class);
-        assertEquals("all five v5 money frames refused (TRUSTED included)", 5, refused.size());
-        for (final CoreEngineEvent.OrderReject o : refused) {
-            assertEquals(CoreRejectReason.UNAUTHORIZED_CLASS, o.reason());
-        }
-        assertEquals(33, refused.get(0).refTemplateId());
-        assertEquals(6, refused.get(2).refTemplateId());
-        assertEquals(5L, r.engine.v5MoneyRefusedCount());
-        assertEquals("nothing settled", 0, r.count(CoreEngineEvent.Settled.class));
-        assertEquals("the high-water never moved", 0L, r.engine.getLastAppliedTradeId());
-        assertEquals("the retention watermark never moved", position, r.engine.getConsumePosition());
-        assertEquals("the cursor never moved", cursor, r.cursor());
-        assertEquals(buyerUsd, r.total(900_001L, USD));
-        assertEquals("the hold is not released by TerminalRelease", buyerLocked, r.locked(900_001L, USD));
-        assertEquals(sellerBtc, r.total(900_002L, BTC));
-        assertEquals("the seller's hold stands too", QTY * TRADES, r.locked(900_002L, BTC));
     }
 }

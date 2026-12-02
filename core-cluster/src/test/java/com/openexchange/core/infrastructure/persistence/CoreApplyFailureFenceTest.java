@@ -48,8 +48,6 @@ public class CoreApplyFailureFenceTest {
             }
             public void onDepositAck(long c, long u, int a, long amt, long n, boolean dup) { }
             public void onWithdrawAck(long c, long u, int a, long amt, long n, boolean dup) { }
-            public void onHoldAck(long c, long o, long u, int a, long amt) { }
-            public void onHoldReject(long c, long o, long u, int a, long amt, RejectReason r) { }
             public void onBalanceUpdate(long u, int a, long av, long l) { fail(); }
             public void onSettlementApplied(long t, long b, long s) { }
             public void onWithdrawReject(long c, long u, int a, long amt, RejectReason r) { }

@@ -2,9 +2,9 @@
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
                    package="com.openexchange.core.infrastructure.generated"
                    id="2"
-                   version="10"
-                   semanticVersion="0.10"
-                   description="OMS + ledger core schema (money-schema v9): balances, holds, settlement, order lifecycle, ME feed, admin, session, gateway queries, the genesis id on the query replies, the replicated wire ceiling. All amounts are 8dp fixed-point int64. One schema, one demuxer, one version range gate under the recorded ceiling."
+                   version="11"
+                   semanticVersion="0.11"
+                   description="OMS + ledger core schema (money-schema v11): balances, holds, settlement, order lifecycle, ME feed, admin, session, gateway queries, the genesis id on the query replies, the replicated wire ceiling, fill economics on the order event, a new clientOrderId on amend. All amounts are 8dp fixed-point int64. Every instant is epoch microseconds of cluster time (a name ending in Us); a duration is named in its unit (requestTtlMs). One schema, one demuxer, one version range gate under the recorded ceiling."
 >
     <types>
         <composite name="messageHeader" description="Message identifiers and length of message root">
@@ -122,7 +122,7 @@
             <validValue name="INVALID">15</validValue>
             <validValue name="EXPIRED">16</validValue>
             <validValue name="NOT_OPEN">17</validValue>
-            <validValue name="GATE_CLOSED">18</validValue>
+            <validValue name="GATE_CLOSED" description="the order-entry gate is SUSPENDED; also the refusal (detail 0) of every money and order command that arrives before the genesis CoreConfig is recorded">18</validValue>
             <validValue name="UNKNOWN_MARKET">19</validValue>
             <validValue name="UNAUTHORIZED_CLASS">20</validValue>
             <validValue name="MISSING_REQUEST_ID">21</validValue>
@@ -211,6 +211,13 @@
             <validValue name="FEED_HALT" description="v7: the control event FeedHaltApplied: orderId 0, tradeId = seenJournalSeq, amount = expectedJournalSeq; also the audit event of FeedLatchClear (tradeId = journalSeq, amount 0)" sinceVersion="7">6</validValue>
             <validValue name="ME_INVALID" description="v7 (RC2 S8, appended D-S8-1): INVALID 8 on a pending command; amount = the command's idLow" sinceVersion="7">7</validValue>
             <validValue name="ME_AMEND_MISMATCH" description="v7 (RC2 S8, appended D-S8-1): AMEND REJECTED reason 16; amount = the core's expectedOldRemaining at mint" sinceVersion="7">8</validValue>
+            <validValue name="CUM_QUOTE_OVERFLOW" description="v11: the order's cumQuoteQty would reach or pass Long.MAX_VALUE; it saturates at Long.MAX_VALUE. amount = the fill's quote term not counted. Money is unaffected." sinceVersion="11">9</validValue>
+        </enum>
+        <!-- v11: the liquidity of a fill on the order event (the order journal's codes). NONE on every event that is not a fill with tradeId above 0. -->
+        <enum name="Liquidity" encodingType="uint8" sinceVersion="11">
+            <validValue name="NONE" sinceVersion="11">0</validValue>
+            <validValue name="TAKER" sinceVersion="11">1</validValue>
+            <validValue name="MAKER" sinceVersion="11">2</validValue>
         </enum>
         <!-- Why a feed Settle was refused before any mutation (hardening B2 / critic D13). The settle does NOT
              advance consumePosition; the bridge sees the reject on its own session. -->
@@ -324,7 +331,7 @@
         <field name="journalPosition" id="1" type="int64"/>
         <field name="orderId"         id="2" type="int64"/>
         <field name="userId"          id="3" type="int64"/>
-        <field name="timestamp"       id="4" type="int64"/>
+        <field name="meTimestampUs"   id="4" type="int64" description="epoch microseconds of the ME cluster time of the journal record"/>
     </sbe:message>
 
     <sbe:message name="QueryFeedPosition" id="7" description="read-only: answered with FeedPositionReport; deterministic no-op on state">
@@ -380,7 +387,7 @@
          limit, circuit breaker, size, notional, collar, open-order slot, clientOrderId, position, hold. All before
          any mutation (K5). Handlers land in RC1 S4-S6; in S1 the demuxer knows the block lengths and the class
          table and counts these templates as unhandled. -->
-    <sbe:message name="CreateOrder" id="50" sinceVersion="6" description="Place an order in the core (replaces the OMS REST create). budget: MARKET BUY quote cap, 0 = core default from the last MarketTick; must be 0 otherwise. expiresAtMs: GTD cluster-time deadline.">
+    <sbe:message name="CreateOrder" id="50" sinceVersion="6" description="Place an order in the core (replaces the OMS REST create). budget: MARKET BUY quote cap, 0 = core default from the last MarketTick; must be 0 otherwise. expiresAtUs: GTD deadline, epoch microseconds of the core cluster time.">
         <field name="correlationId"      id="1"  type="int64"/>
         <field name="userId"             id="2"  type="int64"/>
         <field name="clientOrderIdHigh"  id="3"  type="int64"/>
@@ -397,7 +404,7 @@
         <field name="stopPrice"          id="14" type="int64"/>
         <field name="trailingDelta"      id="15" type="int64"/>
         <field name="displayQty"         id="16" type="int64"/>
-        <field name="expiresAtMs"        id="17" type="int64"/>
+        <field name="expiresAtUs"        id="17" type="int64" description="GTD deadline, epoch microseconds of the core cluster time; 0 unless timeInForce is GTD"/>
         <field name="flags"              id="18" type="OrderFlags"/>
     </sbe:message>
 
@@ -407,11 +414,11 @@
         <field name="orderId"                id="3" type="int64"/>
         <field name="requestIdHigh"          id="4" type="int64"/>
         <field name="requestIdLow"           id="5" type="int64"/>
-        <field name="origClientOrderIdHigh"  id="6" type="int64"/>
+        <field name="origClientOrderIdHigh"  id="6" type="int64" description="used when orderId = 0: only an order's accepted clientOrderId names it; an id an open replace has only reserved (AmendOrder newClientOrderId) is UNKNOWN_ORDER until the replace resolves"/>
         <field name="origClientOrderIdLow"   id="7" type="int64"/>
     </sbe:message>
 
-    <sbe:message name="AmendOrder" id="52" sinceVersion="6" description="Cancel-and-replace with a new ME leg (lost priority). newQuantity is TOTAL quantity including prior fills; 0 = keep. At least one of newPrice/newQuantity nonzero.">
+    <sbe:message name="AmendOrder" id="52" sinceVersion="6" description="Cancel-and-replace with a new ME leg (lost priority). newQuantity is TOTAL quantity including prior fills; 0 = keep. At least one of newPrice/newQuantity nonzero. v11: newClientOrderId 0/0 = keep the order's clientOrderId; a frame below v11 reads as 0/0.">
         <field name="correlationId"  id="1" type="int64"/>
         <field name="userId"         id="2" type="int64"/>
         <field name="orderId"        id="3" type="int64"/>
@@ -419,6 +426,8 @@
         <field name="requestIdLow"   id="5" type="int64"/>
         <field name="newPrice"       id="6" type="int64"/>
         <field name="newQuantity"    id="7" type="int64"/>
+        <field name="newClientOrderIdHigh" id="8" type="int64" sinceVersion="11" description="v11: the clientOrderId the order takes when the replace succeeds. 0/0 = keep, and so does the order's own id. Either half equal to the int64 null value (-2^63) is REJECTED INVALID, never reserved. A new id held by another active order (its accepted id or one an open replace reserved) is REJECTED DUPLICATE_CLIENT_ORDER_ID, detail = that orderId. While the window is open the new id is reserved for the order: a create naming it is a duplicate, but it is no cancel handle (CancelOrder by origClientOrderId resolves only accepted ids) until the replace resolves; an abort frees it."/>
+        <field name="newClientOrderIdLow"  id="9" type="int64" sinceVersion="11"/>
     </sbe:message>
 
     <sbe:message name="RequestOrderSnapshot" id="53" sinceVersion="6" description="read-only: GATEWAY (own userId) / ADMIN (0 = all users). Reply OrderSnapshotBatch chunks ordered by orderId then OrderSnapshotEnd. fromOrderId = exclusive paging cursor.">
@@ -465,7 +474,7 @@
         <field name="price"           id="8"  type="int64"/>
         <field name="quantity"        id="9"  type="int64"/>
         <field name="takerIsBuy"      id="10" type="BoolFlag"/>
-        <field name="meTimestamp"     id="11" type="int64"/>
+        <field name="meTimestampUs"   id="11" type="int64" description="epoch microseconds of the ME cluster time of the journal record"/>
         <field name="takerOmsOrderId" id="12" type="int64"/>
         <field name="makerOmsOrderId" id="13" type="int64"/>
         <field name="meEpoch"         id="14" type="int64"/>
@@ -485,7 +494,7 @@
             <field name="price"           id="8"  type="int64"/>
             <field name="quantity"        id="9"  type="int64"/>
             <field name="takerIsBuy"      id="10" type="BoolFlag"/>
-            <field name="meTimestamp"     id="11" type="int64"/>
+            <field name="meTimestampUs"   id="11" type="int64" description="epoch microseconds of the ME cluster time of the journal record"/>
             <field name="takerOmsOrderId" id="12" type="int64"/>
             <field name="makerOmsOrderId" id="13" type="int64"/>
             <field name="meEpoch"         id="14" type="int64"/>
@@ -499,7 +508,7 @@
         <field name="userId"       id="3" type="int64"/>
         <field name="marketId"     id="4" type="int32"/>
         <field name="status"       id="5" type="OrderStatus"/>
-        <field name="meTimestamp"  id="6" type="int64"/>
+        <field name="meTimestampUs" id="6" type="int64" description="epoch microseconds of the ME cluster time of the journal record"/>
         <field name="omsOrderId"   id="7" type="int64"/>
         <field name="meEpoch"      id="8" type="int64"/>
         <!-- v7 (RC2 S1): decoded, not passed (S7). rejectReason is the ME OrderRejectReason verbatim, 0 = NONE on FILLED/CANCELLED; 255 is never written by the bridge and is a decode reject at the core. -->
@@ -522,7 +531,7 @@
         <field name="orderType"       id="12" type="uint8"/>
         <field name="orderSide"       id="13" type="uint8"/>
         <field name="appliedPosition" id="14" type="int64"/>
-        <field name="meTimestamp"     id="15" type="int64"/>
+        <field name="meTimestampUs"   id="15" type="int64" description="epoch microseconds of the ME cluster time of the journal record"/>
         <field name="orderId"         id="16" type="int64"/>
         <field name="status"          id="17" type="int32"/>
         <field name="reason"          id="18" type="int32"/>
@@ -654,7 +663,7 @@
         <field name="journalSeq"    id="3" type="int64"/>
     </sbe:message>
 
-    <sbe:message name="CoreLimitsSet" id="77" sinceVersion="8" description="ADMIN: the core limits record, replicated and snapshotted, monotonic configVersion (equal version and equal values = DUPLICATE, a version at or below the recorded one = STALE). requestTtlMs: how long a requestId decision is remembered; applies to entries recorded after this record. requestPerUserCap: remembered requests per user above which CreateOrder and AmendOrder are TOO_MANY_PENDING_REQUESTS; applies at once and evicts nothing. orderEventRingCapacity: events kept for RequestOrderEvents; a smaller ring keeps the newest events at the apply, 0 switches replay off. requestTtlMs below 1, requestPerUserCap below 1, a negative orderEventRingCapacity, or one above 12859183 (the most one snapshot section's 32-bit length field can describe; this bounds that field only and does not mean an image holding that many events can be written) is REJECTED reason INVALID. Genesis record: version 0, 900000 ms, 256, 65536. Reply ORIGIN AdminAck{refTemplateId 77} and BROADCAST ConfigApplied{LIMITS, marketId 0}.">
+    <sbe:message name="CoreLimitsSet" id="77" sinceVersion="8" description="ADMIN: the core limits record, replicated and snapshotted, monotonic configVersion (equal version and equal values = DUPLICATE, a version at or below the recorded one = STALE). requestTtlMs: how long a requestId decision is remembered; applies to entries recorded after this record. requestPerUserCap: remembered requests per user above which CreateOrder and AmendOrder are TOO_MANY_PENDING_REQUESTS; applies at once and evicts nothing. orderEventRingCapacity: events kept for RequestOrderEvents; a smaller ring keeps the newest events at the apply, 0 switches replay off. requestTtlMs below 1, requestPerUserCap below 1, a negative orderEventRingCapacity, or one above 11184810 (the most one snapshot section's 32-bit length field can describe; this bounds that field only and does not mean an image holding that many events can be written) is REJECTED reason INVALID. Genesis record: version 0, 900000 ms, 256, 65536. Reply ORIGIN AdminAck{refTemplateId 77} and BROADCAST ConfigApplied{LIMITS, marketId 0}.">
         <field name="correlationId"          id="1" type="int64"/>
         <field name="configVersion"          id="2" type="uint32"/>
         <field name="requestTtlMs"           id="3" type="int64"/>
@@ -830,11 +839,15 @@
         <field name="duplicate"     id="8"  type="BoolFlag"/>
         <field name="holdAssetId"   id="9"  type="int32"/>
         <field name="holdAmount"    id="10" type="int64"/>
-        <field name="acceptedAtMs"  id="11" type="int64"/>
+        <field name="acceptedAtUs"  id="11" type="int64" description="epoch microseconds of the core cluster time"/>
         <field name="eventSeq"      id="12" type="int64"/>
+        <!-- v11: the live record's cumulative quantities after the apply (cumQuoteQty as OrderEvent.cumQuoteQty); 0 when the record is gone. Absent below v11: unknown, never a quantity. -->
+        <field name="filledQty"     id="13" type="int64" sinceVersion="11"/>
+        <field name="remainingQty"  id="14" type="int64" sinceVersion="11"/>
+        <field name="cumQuoteQty"   id="15" type="int64" sinceVersion="11"/>
     </sbe:message>
 
-    <sbe:message name="OrderReject" id="101" sinceVersion="6" description="ORIGIN reject for every ORIGIN-replyable ingress (refTemplateId names it, incl. 1/2/3 money commands under a class/gate reject). meReason = the ME OrderRejectReason when reason = ME_REJECTED, else 255. detail = the breached limit or offending value.">
+    <sbe:message name="OrderReject" id="101" sinceVersion="6" description="ORIGIN reject for every ORIGIN-replyable ingress (refTemplateId names it, incl. 1/2/3 money commands under a class/gate reject). meReason = the ME OrderRejectReason when reason = ME_REJECTED, else 255. detail = the breached limit or offending value; on EXPIRED, the client's expiresAtUs exactly as sent (epoch microseconds of cluster time).">
         <field name="correlationId" id="1" type="int64"/>
         <field name="requestIdHigh" id="2" type="int64"/>
         <field name="requestIdLow"  id="3" type="int64"/>
@@ -845,10 +858,10 @@
         <field name="reason"        id="8" type="CoreRejectReason"/>
         <field name="meReason"      id="9" type="uint8"/>
         <field name="detail"        id="10" type="int64"/>
-        <field name="rejectedAtMs"  id="11" type="int64"/>
+        <field name="rejectedAtUs"  id="11" type="int64" description="epoch microseconds of the core cluster time"/>
     </sbe:message>
 
-    <sbe:message name="OrderEvent" id="102" sinceVersion="6" description="BROADCAST orders: one copy of every order event to every gateway (backend scoping by userId at the gateway). eventSeq is dense, replicated, snapshotted (R03 IN-06). Fat variant per critic D15 (+timeInForce/stopPrice/createdAtMs for the RC4 projector).">
+    <sbe:message name="OrderEvent" id="102" sinceVersion="6" description="BROADCAST orders: one copy of every order event to every gateway (backend scoping by userId at the gateway). eventSeq is dense, replicated, snapshotted (R03 IN-06). Fat variant per critic D15 (+timeInForce/stopPrice/createdAtUs for the RC4 projector).">
         <field name="eventSeq"          id="1"  type="int64"/>
         <field name="logPosition"       id="2"  type="int64"/>
         <field name="orderId"           id="3"  type="int64"/>
@@ -874,13 +887,18 @@
         <field name="holdRemaining"     id="23" type="int64"/>
         <field name="clientOrderIdHigh" id="24" type="int64"/>
         <field name="clientOrderIdLow"  id="25" type="int64"/>
-        <field name="createdAtMs"       id="26" type="int64"/>
-        <field name="updatedAtMs"       id="27" type="int64"/>
+        <field name="createdAtUs"       id="26" type="int64" description="epoch microseconds of the core cluster time"/>
+        <field name="updatedAtUs"       id="27" type="int64" description="epoch microseconds of the core cluster time"/>
         <!-- v7 (RC2 S1): 255 = not ME-sourced; S7 writes the ME code verbatim from 63/64 (0 = NONE allowed). S1 always writes 255. -->
         <field name="meReason"          id="28" type="uint8" sinceVersion="7"/>
+        <!-- v11: liquidity first so the three int64 fields after it are 8-byte aligned. -->
+        <field name="liquidity"         id="29" type="Liquidity" sinceVersion="11" description="TAKER or MAKER on a fill with tradeId above 0, NONE on every other event"/>
+        <field name="cumQuoteQty"       id="30" type="int64" sinceVersion="11" description="the sum of price x filled quantity over this order's fills, each term truncated to 10^-8 as the ledger computes it; not the quote the ledger moved (on an OVERFILL fault the ledger moves more). Long.MAX_VALUE = saturated (CUM_QUOTE_OVERFLOW): unknown"/>
+        <field name="replaceClientOrderIdHigh" id="31" type="int64" sinceVersion="11" description="the clientOrderId on the other side of a replace that names a new one (AmendOrder newClientOrderId), 0/0 when none. From the amend's DISPATCHED event until the window closes, every event (fills on the old leg included) carries the new id. REPLACED with reason NONE (resolved): clientOrderId is the new id and this the old one. REPLACED with any other reason (aborted): clientOrderId is the kept id and this the refused one. A terminal event of an order that ends inside the window carries the abandoned new id. An order without a clientOrderId (0/0) that adopts one: DISPATCHED carries the new id here, the resolving REPLACED carries clientOrderId = the new id and 0/0 here, the aborting REPLACED clientOrderId 0/0 and the refused id here. Every other event: 0/0."/>
+        <field name="replaceClientOrderIdLow"  id="32" type="int64" sinceVersion="11"/>
     </sbe:message>
 
-    <sbe:message name="OrderEventBatch" id="103" sinceVersion="6" description="A run of OrderEvent entries formed at drain (cap 48 keeps the frame under the 8 KiB scratch).">
+    <sbe:message name="OrderEventBatch" id="103" sinceVersion="6" description="A run of OrderEvent entries formed at drain (cap 42 keeps the frame in one 8 KiB MTU fragment and under the 8 KiB scratch).">
         <group name="events" id="20" dimensionType="groupSizeEncoding">
             <field name="eventSeq"          id="1"  type="int64"/>
             <field name="logPosition"       id="2"  type="int64"/>
@@ -907,9 +925,14 @@
             <field name="holdRemaining"     id="23" type="int64"/>
             <field name="clientOrderIdHigh" id="24" type="int64"/>
             <field name="clientOrderIdLow"  id="25" type="int64"/>
-            <field name="createdAtMs"       id="26" type="int64"/>
-            <field name="updatedAtMs"       id="27" type="int64"/>
+            <field name="createdAtUs"       id="26" type="int64" description="epoch microseconds of the core cluster time"/>
+            <field name="updatedAtUs"       id="27" type="int64" description="epoch microseconds of the core cluster time"/>
             <field name="meReason"          id="28" type="uint8" sinceVersion="7"/>
+            <!-- v11: liquidity first so the three int64 fields after it are 8-byte aligned. -->
+            <field name="liquidity"         id="29" type="Liquidity" sinceVersion="11" description="TAKER or MAKER on a fill with tradeId above 0, NONE on every other event"/>
+            <field name="cumQuoteQty"       id="30" type="int64" sinceVersion="11" description="the sum of price x filled quantity over this order's fills, each term truncated to 10^-8 as the ledger computes it; not the quote the ledger moved (on an OVERFILL fault the ledger moves more). Long.MAX_VALUE = saturated (CUM_QUOTE_OVERFLOW): unknown"/>
+            <field name="replaceClientOrderIdHigh" id="31" type="int64" sinceVersion="11" description="the clientOrderId on the other side of a replace that names a new one (AmendOrder newClientOrderId), 0/0 when none. From the amend's DISPATCHED event until the window closes, every event (fills on the old leg included) carries the new id. REPLACED with reason NONE (resolved): clientOrderId is the new id and this the old one. REPLACED with any other reason (aborted): clientOrderId is the kept id and this the refused one. A terminal event of an order that ends inside the window carries the abandoned new id. An order without a clientOrderId (0/0) that adopts one: DISPATCHED carries the new id here, the resolving REPLACED carries clientOrderId = the new id and 0/0 here, the aborting REPLACED clientOrderId 0/0 and the refused id here. Every other event: 0/0."/>
+            <field name="replaceClientOrderIdLow"  id="32" type="int64" sinceVersion="11"/>
         </group>
     </sbe:message>
 
@@ -954,7 +977,8 @@
         </group>
     </sbe:message>
 
-    <sbe:message name="OrderSnapshotBatch" id="106" sinceVersion="6" description="ORIGIN reply chunk to RequestOrderSnapshot (cap 56), ordered by orderId.">
+    <sbe:message name="OrderSnapshotBatch" id="106" sinceVersion="6" description="ORIGIN reply chunk to RequestOrderSnapshot (cap 42), ordered by orderId.">
+        <field name="correlationId" id="1" type="int64" sinceVersion="11" description="v11: the RequestOrderSnapshot's correlationId; 0 below v11"/>
         <group name="orders" id="20" dimensionType="groupSizeEncoding">
             <field name="orderId"           id="1"  type="int64"/>
             <field name="userId"            id="2"  type="int64"/>
@@ -969,7 +993,7 @@
             <field name="remainingQty"      id="11" type="int64"/>
             <field name="stopPrice"         id="12" type="int64"/>
             <field name="displayQty"        id="13" type="int64"/>
-            <field name="expiresAtMs"       id="14" type="int64"/>
+            <field name="expiresAtUs"       id="14" type="int64" description="GTD deadline, epoch microseconds of the core cluster time; 0 unless timeInForce is GTD"/>
             <field name="holdAssetId"       id="15" type="int32"/>
             <field name="holdAmount"        id="16" type="int64"/>
             <field name="clientOrderIdHigh" id="17" type="int64"/>
@@ -979,8 +1003,9 @@
             <field name="hiddenQty"         id="21" type="int64"/>
             <field name="sliceSeq"          id="22" type="int32"/>
             <field name="budget"            id="23" type="int64"/>
-            <field name="createdAtMs"       id="24" type="int64"/>
-            <field name="updatedAtMs"       id="25" type="int64"/>
+            <field name="createdAtUs"       id="24" type="int64" description="epoch microseconds of the core cluster time"/>
+            <field name="updatedAtUs"       id="25" type="int64" description="epoch microseconds of the core cluster time"/>
+            <field name="cumQuoteQty"       id="26" type="int64" sinceVersion="11" description="v11: as OrderEvent.cumQuoteQty"/>
         </group>
     </sbe:message>
 
@@ -1002,7 +1027,7 @@
         <field name="gateState"      id="2" type="GateState"/>
         <field name="gateReason"     id="3" type="GateReason"/>
         <field name="circuitBreaker" id="4" type="BoolFlag"/>
-        <field name="atMs"           id="5" type="int64"/>
+        <field name="atUs"           id="5" type="int64" description="epoch microseconds of the core cluster time"/>
         <field name="logPosition"    id="6" type="int64"/>
         <!-- v7 (RC2 S1): OPEN -> 0, SUSPENDED -> 1 << gateReason; gateReason keeps the single value (S7: the lowest set bit). -->
         <field name="gateReasons"    id="7" type="GateReasons" sinceVersion="7"/>
@@ -1033,7 +1058,7 @@
         <field name="logPosition"   id="4" type="int64"/>
     </sbe:message>
 
-    <sbe:message name="OrderFault" id="113" sinceVersion="6" description="BROADCAST orders + MUST alert: a loud deterministic fault on one order (OVERFILL: the ME filled a budget-bound BUY past its quantity; SETTLE: a leg could not draw; POSITION_OVERFLOW). Money still moved; conservation holds.">
+    <sbe:message name="OrderFault" id="113" sinceVersion="6" description="BROADCAST orders + MUST alert: a loud deterministic fault on one order (OVERFILL: the ME filled a budget-bound BUY past its quantity; SETTLE: a leg could not draw; POSITION_OVERFLOW; v11 CUM_QUOTE_OVERFLOW). Money still moved; conservation holds.">
         <field name="kind"        id="1" type="OrderFaultKind"/>
         <field name="orderId"     id="2" type="int64"/>
         <field name="userId"      id="3" type="int64"/>
@@ -1052,7 +1077,7 @@
     </sbe:message>
 
     <!-- ============================ v8 gateway query replies 115-118, ORIGIN ============================ -->
-    <sbe:message name="OrderEventsPage" id="115" sinceVersion="8" description="ORIGIN reply chunk to RequestOrderEvents (cap 44 per frame), ascending eventSeq with no gap inside one reply. Each entry is the OrderEvent (102) block, byte for byte as it was broadcast. Own template so that a session that also receives the live OrderEventBatch can tell a replay from live.">
+    <sbe:message name="OrderEventsPage" id="115" sinceVersion="8" description="ORIGIN reply chunk to RequestOrderEvents (cap 42 per frame), ascending eventSeq with no gap inside one reply. Each entry is the OrderEvent (102) block, byte for byte as it was broadcast. Own template so that a session that also receives the live OrderEventBatch can tell a replay from live.">
         <field name="correlationId" id="1" type="int64"/>
         <group name="events" id="20" dimensionType="groupSizeEncoding">
             <field name="eventSeq"          id="1"  type="int64"/>
@@ -1080,9 +1105,14 @@
             <field name="holdRemaining"     id="23" type="int64"/>
             <field name="clientOrderIdHigh" id="24" type="int64"/>
             <field name="clientOrderIdLow"  id="25" type="int64"/>
-            <field name="createdAtMs"       id="26" type="int64"/>
-            <field name="updatedAtMs"       id="27" type="int64"/>
+            <field name="createdAtUs"       id="26" type="int64" description="epoch microseconds of the core cluster time"/>
+            <field name="updatedAtUs"       id="27" type="int64" description="epoch microseconds of the core cluster time"/>
             <field name="meReason"          id="28" type="uint8"/>
+            <!-- v11: liquidity first so the three int64 fields after it are 8-byte aligned. -->
+            <field name="liquidity"         id="29" type="Liquidity" sinceVersion="11" description="TAKER or MAKER on a fill with tradeId above 0, NONE on every other event"/>
+            <field name="cumQuoteQty"       id="30" type="int64" sinceVersion="11" description="the sum of price x filled quantity over this order's fills, each term truncated to 10^-8 as the ledger computes it; not the quote the ledger moved (on an OVERFILL fault the ledger moves more). Long.MAX_VALUE = saturated (CUM_QUOTE_OVERFLOW): unknown"/>
+            <field name="replaceClientOrderIdHigh" id="31" type="int64" sinceVersion="11" description="the clientOrderId on the other side of a replace that names a new one (AmendOrder newClientOrderId), 0/0 when none. From the amend's DISPATCHED event until the window closes, every event (fills on the old leg included) carries the new id. REPLACED with reason NONE (resolved): clientOrderId is the new id and this the old one. REPLACED with any other reason (aborted): clientOrderId is the kept id and this the refused one. A terminal event of an order that ends inside the window carries the abandoned new id. An order without a clientOrderId (0/0) that adopts one: DISPATCHED carries the new id here, the resolving REPLACED carries clientOrderId = the new id and 0/0 here, the aborting REPLACED clientOrderId 0/0 and the refused id here. Every other event: 0/0."/>
+            <field name="replaceClientOrderIdLow"  id="32" type="int64" sinceVersion="11"/>
         </group>
     </sbe:message>
 

@@ -29,7 +29,7 @@ public final class Account {
 
     /** Visitor for iterating open holds (snapshotting). Not on the hot path. */
     public interface HoldVisitor {
-        void visit(long orderId, int assetId, long remaining, boolean omsManagedRelease);
+        void visit(long orderId, int assetId, long remaining);
     }
 
     /** Visitor for iterating non-zero balances (snapshot queries). Not on the hot path. */
@@ -74,12 +74,6 @@ public final class Account {
 
     public boolean hasHold(long orderId) {
         return holds.containsKey(orderId);
-    }
-
-    /** TRUE when this order's hold exists and the OMS owns its terminal release (feed must no-op). */
-    public boolean isOmsManagedRelease(long orderId) {
-        Hold h = holds.get(orderId);
-        return h != null && h.omsManagedRelease();
     }
 
     // ---- external boundary ----
@@ -128,12 +122,12 @@ public final class Account {
      * Reserve {@code amount} of {@code assetId} for {@code orderId} (available -> locked).
      *
      * <p><b>Create vs. top-up.</b> If no hold exists for {@code orderId} this creates one (the common
-     * case: the matching engine allocates monotonic order ids). If a hold for {@code orderId} <em>already
+     * case: the order engine allocates monotonic order ids). If a hold for {@code orderId} <em>already
      * exists</em> this is an atomic <b>top-up</b> that adds {@code amount} to the existing reservation:
-     * this is how an <em>amend</em> that raises an order's reserved value is expressed — the OMS places
-     * the amend's hold <b>delta</b> under the same {@code orderId}. (Blind client retries of a hold are
-     * banned client-side, so a duplicate {@code orderId} is always a genuine incremental reservation,
-     * never an accidental double-debit.)</p>
+     * this is how an <em>amend</em> that raises an order's reserved value is expressed — the order engine
+     * places the amend's hold <b>delta</b> under the same {@code orderId}. The order engine is the only
+     * caller, so a duplicate {@code orderId} is always a genuine incremental reservation, never an
+     * accidental double-debit.</p>
      *
      * <p>This top-up contract exists to close a real corruption bug: the previous behaviour overwrote the
      * hold reference on a duplicate {@code orderId} while still debiting available, silently leaking the
@@ -151,15 +145,6 @@ public final class Account {
      * — so {@code locked == Σ remaining} is preserved on every path.</p>
      */
     public RejectReason hold(long orderId, int assetId, long amount) {
-        return hold(orderId, assetId, amount, false);
-    }
-
-    /**
-     * @param omsManagedRelease TRUE = the OMS owns this hold's terminal release (iceberg/stop
-     *        PARENT holds); the feed's TerminalRelease must no-op on it. Placement-time property:
-     *        a top-up keeps the ORIGINAL flag (an amend delta cannot change release ownership).
-     */
-    public RejectReason hold(long orderId, int assetId, long amount, boolean omsManagedRelease) {
         if (amount <= 0) {
             return RejectReason.INVALID_AMOUNT;
         }
@@ -184,7 +169,7 @@ public final class Account {
         bal[2 * assetId] -= amount;
         bal[2 * assetId + 1] += amount;
         Hold h = acquireHold();
-        h.set(assetId, amount, omsManagedRelease);
+        h.set(assetId, amount);
         holds.put(orderId, h);
         return RejectReason.NONE;
     }
@@ -286,7 +271,7 @@ public final class Account {
             if (h.remaining() == 0) {
                 // Exactly mirrors release(): an exhausted hold is removed and recycled, never left
                 // behind as a remaining=0 tombstone. Defense-in-depth — a fully-filled order whose
-                // TerminalRelease never arrives (e.g. the ME's missing maker terminal) must not leak
+                // terminal never arrives (e.g. the ME's missing maker terminal) must not leak
                 // its hold. Pure map bookkeeping: balances are untouched, and a later hold() with the
                 // same orderId is a fresh reservation, exactly as after a full release().
                 holds.remove(orderId);
@@ -331,9 +316,9 @@ public final class Account {
     }
 
     /** Restore a hold verbatim (deserialize). */
-    public void restoreHold(long orderId, int assetId, long remaining, boolean omsManagedRelease) {
+    public void restoreHold(long orderId, int assetId, long remaining) {
         Hold h = acquireHold();
-        h.set(assetId, remaining, omsManagedRelease);
+        h.set(assetId, remaining);
         holds.put(orderId, h);
     }
 
@@ -348,7 +333,7 @@ public final class Account {
      * compacts on delete. Anything durable or client-visible must use {@link #forEachHoldByOrderId}.
      */
     public void forEachHold(HoldVisitor v) {
-        holds.forEach((orderId, h) -> v.visit(orderId, h.assetId(), h.remaining(), h.omsManagedRelease()));
+        holds.forEach((orderId, h) -> v.visit(orderId, h.assetId(), h.remaining()));
     }
 
     /**
@@ -371,7 +356,7 @@ public final class Account {
         java.util.Arrays.sort(orderIds);
         for (int i = 0; i < orderIds.length; i++) {
             final Hold h = holds.get(orderIds[i]);
-            v.visit(orderIds[i], h.assetId(), h.remaining(), h.omsManagedRelease());
+            v.visit(orderIds[i], h.assetId(), h.remaining());
         }
     }
 

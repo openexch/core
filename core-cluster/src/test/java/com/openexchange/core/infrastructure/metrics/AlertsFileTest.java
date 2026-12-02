@@ -36,7 +36,7 @@ public class AlertsFileTest {
         final String alerts = Files.readString(GRAFANA.resolve("alerts.yml"));
         for (final String name : new String[] {"FeedDuplicateMismatch", "FeedUnverifiedNoLaneBehind", "FeedUnverifiedLong", "FeedLatched",
                 "GlobalGateClosed", "MeLinkFault", "MeCapacityWhileOpen", "ReleaseBacklogParked", "DispatchStuck", "ReleasePathStuck",
-                "MeCapacityParked", "CoreOrderMoneyRefused", "CoreTickEpochDrops", "CoreTickInvalid"}) {
+                "MeCapacityParked", "CoreTickEpochDrops", "CoreTickInvalid"}) {
             assertTrue("alert " + name, alerts.contains("alert: " + name));
         }
         final Map<String, Long> registered = OrderEngineMetricsTest.scrape(V3Rig.open().engine.metricsView());

@@ -22,7 +22,7 @@
         set-money-journal command. The settlement bridge is the C++ ct-bridge (cluster-tools).</description>
 
     <dependencies>
-        <!-- Internal: money value objects + SBE wire codecs (Settle, TerminalRelease, ...) -->
+        <!-- Internal: money value objects + SBE wire codecs (balance and hold snapshots, SetMoneyJournal, ...) -->
         <dependency>
             <groupId>com.openexchange.core</groupId>
             <artifactId>core-common</artifactId>

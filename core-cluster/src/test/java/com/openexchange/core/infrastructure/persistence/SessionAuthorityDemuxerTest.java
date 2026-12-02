@@ -13,7 +13,6 @@ import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderEntryGateEncoder;
 import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
@@ -78,12 +77,6 @@ public class SessionAuthorityDemuxerTest {
         int deposit(long corr, long user, long amount) {
             final DepositEncoder e = new DepositEncoder().wrapAndApplyHeader(buf, 0, header)
                     .correlationId(corr).userId(user).assetId(0).amount(amount).requestIdHigh(1).requestIdLow(corr);
-            return HEADER + e.encodedLength();
-        }
-
-        int hold(long corr, long user, long order, long amount) {
-            final HoldEncoder e = new HoldEncoder().wrapAndApplyHeader(buf, 0, header)
-                    .correlationId(corr).orderId(order).userId(user).assetId(0).amount(amount).omsManagedRelease(BoolFlag.FALSE);
             return HEADER + e.encodedLength();
         }
 
