@@ -112,7 +112,7 @@ public final class TranslatorProofs {
         try (InputStream s = loader.getResourceAsStream(FeedHarnessMain.JOURNAL_SCHEMA_RESOURCE)) {
             final String xml = new String(s.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             assertTrue("schema root id=\"4\"", xml.contains("id=\"4\""));
-            assertTrue("schema root version=\"1\"", xml.contains("version=\"1\""));
+            assertTrue("schema root version=\"2\"", xml.contains("version=\"2\""));
             assertTrue("package com.match.infrastructure.mejournal.generated",
                     xml.contains("package=\"com.match.infrastructure.mejournal.generated\""));
         } catch (IOException e) {
@@ -458,10 +458,10 @@ public final class TranslatorProofs {
         schema3[4] = 3;
         bad.add(schema3);
         names.add("SCHEMA 3");
-        final byte[] version2 = trade.clone();
-        version2[6] = 2;
-        bad.add(version2);
-        names.add("SCHEMA version 2");
+        final byte[] version1 = trade.clone();
+        version1[6] = 1;
+        bad.add(version1);
+        names.add("SCHEMA version 1");
         final byte[] template6 = trade.clone();
         template6[2] = 6;
         bad.add(template6);

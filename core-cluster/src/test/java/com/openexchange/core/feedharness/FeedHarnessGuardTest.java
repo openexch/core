@@ -160,7 +160,7 @@ public class FeedHarnessGuardTest {
             assertEquals(FeedHarnessMain.JOURNAL_SCHEMA_SHA256, p.getProperty("me_journal_schema_sha256"));
             assertEquals("true", p.getProperty("main_tree_equals_ref"));
             assertEquals(MainTree.MONEY_SCHEMA_REF, p.getProperty("main_tree_ref"));
-            assertEquals("1.0-runtime.20260929.r02h", p.getProperty("match_journal_version"));
+            assertEquals("1.0.20261201232451.g738c837", p.getProperty("match_journal_version"));
             assertTrue("the jar carries match-common's schema 4", j.getEntry(FeedHarnessMain.JOURNAL_SCHEMA_RESOURCE) != null);
             assertTrue("and the production main", j.getEntry("com/openexchange/core/Main.class") != null);
         }

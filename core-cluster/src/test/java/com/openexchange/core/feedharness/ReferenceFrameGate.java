@@ -18,7 +18,7 @@ public final class ReferenceFrameGate {
     public static final int MIN_LENGTH = 8;
     public static final int MAX_LENGTH = 1112;
     public static final int SCHEMA_ID = 4;
-    public static final int SCHEMA_VERSION = 1;
+    public static final int SCHEMA_VERSION = 2;
     /** Root block length of templates 1..5 (index = templateId). */
     static final int[] BLOCK = {-1, 109, 62, 153, 44, 39};
     public static final int RELEASE_ENTRY_BLOCK = 22;

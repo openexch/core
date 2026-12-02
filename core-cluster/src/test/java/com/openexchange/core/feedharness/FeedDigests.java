@@ -45,19 +45,19 @@ public final class FeedDigests {
                 final TradeDecoder t = new TradeDecoder().wrapAndApplyHeader(b, 0, h);
                 return RawDigests.trade(t.egressSeq(), t.journalSeq(), t.tradeId(), t.marketId(), t.takerOrderId(),
                         t.takerUserId(), t.makerOrderId(), t.makerUserId(), t.price(), t.quantity(), t.takerIsBuyRaw(),
-                        t.timestamp(), t.takerOmsOrderId(), t.makerOmsOrderId(), t.meEpoch());
+                        t.clusterTimeUs(), t.takerOmsOrderId(), t.makerOmsOrderId(), t.meEpoch());
             }
             case 2: {
                 final TerminalDecoder t = new TerminalDecoder().wrapAndApplyHeader(b, 0, h);
                 return RawDigests.terminal(t.egressSeq(), t.journalSeq(), t.orderId(), t.userId(), t.marketId(), t.statusRaw(),
-                        b.getByte(8 + TerminalDecoder.rejectReasonEncodingOffset()) & 0xFF, t.timestamp(), t.omsOrderId(),
+                        b.getByte(8 + TerminalDecoder.rejectReasonEncodingOffset()) & 0xFF, t.clusterTimeUs(), t.omsOrderId(),
                         t.meEpoch());
             }
             case 3: {
                 final CommandOutcomeDecoder o = new CommandOutcomeDecoder().wrapAndApplyHeader(b, 0, h);
                 return RawDigests.outcome(o.egressSeq(), o.journalSeq(), o.commandIdHigh(), o.commandIdLow(), o.userId(),
                         o.omsOrderId(), o.oldOrderId(), o.price(), o.quantity(), o.budget(), o.marketId(), o.commandKind(),
-                        o.result(), o.orderId(), o.reason(), o.oldCancelled(), o.timestamp(), o.meEpoch(), o.orderType(),
+                        o.result(), o.orderId(), o.reason(), o.oldCancelled(), o.clusterTimeUs(), o.meEpoch(), o.orderType(),
                         o.orderSide(), o.appliedPosition(), o.status(), o.timeInForce(), o.expectedOldRemaining(),
                         o.ledgerSize(), o.ledgerCapacity(), o.behaviorVersion());
             }
@@ -108,12 +108,12 @@ public final class FeedDigests {
                 final TradeDecoder t = new TradeDecoder().wrapAndApplyHeader(b, 0, h);
                 return CoreEngine.tradeDigest(t.egressSeq(), t.journalSeq(), t.tradeId(), t.marketId(), t.takerOrderId(),
                         t.takerUserId(), t.makerOrderId(), t.makerUserId(), t.price(), t.quantity(), t.takerIsBuyRaw() == 1,
-                        t.timestamp(), t.takerOmsOrderId(), t.makerOmsOrderId(), t.meEpoch());
+                        t.clusterTimeUs(), t.takerOmsOrderId(), t.makerOmsOrderId(), t.meEpoch());
             }
             case 2: {
                 final TerminalDecoder t = new TerminalDecoder().wrapAndApplyHeader(b, 0, h);
                 return CoreEngine.terminalDigest(t.egressSeq(), t.journalSeq(), t.orderId(), t.userId(), t.marketId(),
-                        t.statusRaw(), b.getByte(8 + TerminalDecoder.rejectReasonEncodingOffset()) & 0xFF, t.timestamp(),
+                        t.statusRaw(), b.getByte(8 + TerminalDecoder.rejectReasonEncodingOffset()) & 0xFF, t.clusterTimeUs(),
                         t.omsOrderId(), t.meEpoch());
             }
             case 3: {
@@ -135,7 +135,7 @@ public final class FeedDigests {
                 v.orderType = o.orderType();
                 v.orderSide = o.orderSide();
                 v.appliedPosition = o.appliedPosition();
-                v.meTimestamp = o.timestamp();
+                v.meTimestamp = o.clusterTimeUs();
                 v.orderId = o.orderId();
                 v.status = o.status();
                 v.reason = o.reason();
