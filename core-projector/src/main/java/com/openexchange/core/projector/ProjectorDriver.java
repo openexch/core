@@ -2,9 +2,9 @@
 package com.openexchange.core.projector;
 
 import com.openexchange.cluster.EngineLifecycle;
+import com.openexchange.core.infrastructure.MediaDriverProbe;
 import io.aeron.CncFileDescriptor;
 import io.aeron.CommonContext;
-import io.aeron.exceptions.DriverTimeoutException;
 
 import java.io.File;
 import java.util.Locale;
@@ -97,18 +97,9 @@ public final class ProjectorDriver {
                 throw new IllegalStateException("stop requested while waiting for the external media driver at "
                         + aeronDir);
             }
-            try {
-                if (CommonContext.isDriverActive(dir, heartbeatTimeoutMs, ignored -> { })) {
-                    return;
-                }
-            } catch (final DriverTimeoutException e) {
-                // cnc.dat created but not yet initialised: the driver is still starting, keep waiting.
-            } catch (final Exception e) {
-                // Aeron 1.54 maps cnc.dat after its existence check and rethrows the file error unchecked: a driver
-                // restarting on this directory deletes the old cnc.dat in between. Not there yet: keep waiting.
-                if (!(e instanceof java.nio.file.NoSuchFileException)) {
-                    throw e;
-                }
+            // a driver restarting on this directory deletes the old cnc.dat while it is probed: not active yet
+            if (MediaDriverProbe.active(dir, heartbeatTimeoutMs)) {
+                return;
             }
             if (System.nanoTime() - deadlineNs > 0) {
                 final boolean cnc = new File(dir, CncFileDescriptor.CNC_FILE).exists();
