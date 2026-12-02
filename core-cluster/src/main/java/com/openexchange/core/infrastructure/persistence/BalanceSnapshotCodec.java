@@ -47,6 +47,8 @@ import org.agrona.MutableDirectBuffer;
  *   [eventSeq           : long]   // 0 until the first order
  *   [dispatchSeq        : long]   // 0 until the first order
  *   [flags              : byte]   // bit0 journalEnabled; any other bit set is refused
+ *   [clusterTimeUnit    : byte]   // 1 MILLISECONDS, 2 MICROSECONDS: the unit of every time field; must equal the
+ *                                 // restoring engine's bound unit, anything else is refused by name
  *   [sectionCount       : int]
  *   repeat sectionCount, ids strictly ascending:
  *     [sectionId : short][sectionLength : int][payload : sectionLength bytes]
@@ -136,6 +138,12 @@ public final class BalanceSnapshotCodec {
     /** Section 11 head and entry sizes. */
     public static final int ME_LINK_HEAD_BYTES = 16;
     public static final int ME_LINK_ENTRY_BYTES = 56;
+
+    /** The header's cluster time unit byte: the unit every time field of the image is in. */
+    public static final byte UNIT_MILLISECONDS = 1;
+    public static final byte UNIT_MICROSECONDS = 2;
+    /** The offset of the unit byte in a v8 payload: the tag, seven scalars, the flags byte. */
+    public static final int UNIT_OFFSET = 8 + 7 * 8 + 1;
 
     private static final int FLAG_JOURNAL_ENABLED = 1;
     private static final int KNOWN_FLAGS = FLAG_JOURNAL_ENABLED;
@@ -248,6 +256,58 @@ public final class BalanceSnapshotCodec {
                 : com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION;
     }
 
+    /** The unit byte of the engine's bound cluster time; an engine with no unit bound has no image to write. */
+    private static byte unitByte(final CoreEngine engine) {
+        final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
+        if (time == null) {
+            throw new IllegalStateException("[CLUSTER-TIME] a balance snapshot of an engine with no cluster time unit"
+                    + " bound");
+        }
+        return time.unit() == java.util.concurrent.TimeUnit.MICROSECONDS ? UNIT_MICROSECONDS : UNIT_MILLISECONDS;
+    }
+
+    /** The unit an image's byte names; anything but the two cluster time units is refused by name. */
+    static java.util.concurrent.TimeUnit unitOf(final byte b) {
+        if (b == UNIT_MICROSECONDS) {
+            return java.util.concurrent.TimeUnit.MICROSECONDS;
+        }
+        if (b == UNIT_MILLISECONDS) {
+            return java.util.concurrent.TimeUnit.MILLISECONDS;
+        }
+        throw new IllegalStateException("balance snapshot cluster time unit byte " + b
+                + " is not a cluster time unit (" + UNIT_MILLISECONDS + " MILLISECONDS, " + UNIT_MICROSECONDS
+                + " MICROSECONDS)");
+    }
+
+    /**
+     * The cluster time unit a v8 payload's header names, without decoding the image (a self-check binds its scratch
+     * engine to it). A payload too short for the header, of another layout, or with a byte that is not a unit is
+     * refused by name.
+     */
+    public static java.util.concurrent.TimeUnit payloadUnit(final DirectBuffer src, final int offset, final int length) {
+        if (length < UNIT_OFFSET + 1) {
+            throw new IllegalStateException("balance snapshot payload too short for its cluster time unit: " + length);
+        }
+        final long tag = src.getLong(offset);
+        if (tag != LAYOUT_V8_TAG) {
+            throw new IllegalStateException("balance snapshot layout tag " + tag + " carries no cluster time unit byte");
+        }
+        return unitOf(src.getByte(offset + UNIT_OFFSET));
+    }
+
+    /** The image's unit must be the restoring engine's bound unit (D6). */
+    private static void requireBoundUnit(final byte b, final CoreEngine engine) {
+        final java.util.concurrent.TimeUnit image = unitOf(b);
+        final com.openexchange.cluster.time.ClusterTime bound = engine.clusterTime();
+        if (bound == null) {
+            throw new ClusterTimeUnitRefused("[CLUSTER-TIME] snapshot image unit " + image
+                    + " restored before the cluster time unit was bound");
+        }
+        if (bound.unit() != image) {
+            throw new ClusterTimeUnitRefused("[CLUSTER-TIME] snapshot image unit " + image + " != bound " + bound.unit());
+        }
+    }
+
     private static int serializeV8(CoreEngine engine, MutableDirectBuffer dst, int offset) {
         final int[] pos = {offset};
 
@@ -268,6 +328,8 @@ public final class BalanceSnapshotCodec {
         dst.putLong(pos[0], engine.getDispatchSeq());
         pos[0] += 8;
         dst.putByte(pos[0], (byte) (engine.isMoneyJournalEnabled() ? FLAG_JOURNAL_ENABLED : 0));
+        pos[0] += 1;
+        dst.putByte(pos[0], unitByte(engine));
         pos[0] += 1;
 
         // Sections, ascending by id: 1 ACCOUNTS, 2 ORDERS, 3 USER_RISK, 4 MARKET_STATE, 5 GATES, 6 REQUEST_IDS,
@@ -430,10 +492,10 @@ public final class BalanceSnapshotCodec {
     private static int writeOrder(MutableDirectBuffer dst, int p, CoreOrder o) {
         final long[] longs = {o.orderId, o.userId, o.clientOrderIdHigh, o.clientOrderIdLow, o.requestIdHigh, o.requestIdLow,
                 o.price, o.quantity, o.budget, o.stopPrice, o.trailingDelta, o.trailingArmPrice, o.displayQty, o.hiddenQty,
-                o.sliceRemainingQty, o.expiresAtMs, o.filledQty, o.remainingQty, o.cumQuoteQty, o.lastPrice, o.lastQty,
-                o.holdAmount, o.createdAtMs, o.updatedAtMs, o.eventSeq, o.currentLegId, o.pendingPrice, o.pendingQuantity,
-                o.pendingHoldDelta, o.pendingHoldTarget, o.oldLegId, o.pendingDispatchSeq, o.replaceDeadlineMs,
-                o.pendingLegQty, o.pendingExpectedOldRemaining, // after replaceDeadlineMs
+                o.sliceRemainingQty, o.expiresAtUs, o.filledQty, o.remainingQty, o.cumQuoteQty, o.lastPrice, o.lastQty,
+                o.holdAmount, o.createdAtUs, o.updatedAtUs, o.eventSeq, o.currentLegId, o.pendingPrice, o.pendingQuantity,
+                o.pendingHoldDelta, o.pendingHoldTarget, o.oldLegId, o.pendingDispatchSeq, o.replaceDeadlineUs,
+                o.pendingLegQty, o.pendingExpectedOldRemaining, // after replaceDeadlineUs
                 o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow}; // layout v8
         for (final long v : longs) {
             dst.putLong(p, v);
@@ -462,11 +524,11 @@ public final class BalanceSnapshotCodec {
         o.orderId = longs[0]; o.userId = longs[1]; o.clientOrderIdHigh = longs[2]; o.clientOrderIdLow = longs[3];
         o.requestIdHigh = longs[4]; o.requestIdLow = longs[5]; o.price = longs[6]; o.quantity = longs[7]; o.budget = longs[8];
         o.stopPrice = longs[9]; o.trailingDelta = longs[10]; o.trailingArmPrice = longs[11]; o.displayQty = longs[12];
-        o.hiddenQty = longs[13]; o.sliceRemainingQty = longs[14]; o.expiresAtMs = longs[15]; o.filledQty = longs[16];
+        o.hiddenQty = longs[13]; o.sliceRemainingQty = longs[14]; o.expiresAtUs = longs[15]; o.filledQty = longs[16];
         o.remainingQty = longs[17]; o.cumQuoteQty = longs[18]; o.lastPrice = longs[19]; o.lastQty = longs[20];
-        o.holdAmount = longs[21]; o.createdAtMs = longs[22]; o.updatedAtMs = longs[23]; o.eventSeq = longs[24];
+        o.holdAmount = longs[21]; o.createdAtUs = longs[22]; o.updatedAtUs = longs[23]; o.eventSeq = longs[24];
         o.currentLegId = longs[25]; o.pendingPrice = longs[26]; o.pendingQuantity = longs[27]; o.pendingHoldDelta = longs[28];
-        o.pendingHoldTarget = longs[29]; o.oldLegId = longs[30]; o.pendingDispatchSeq = longs[31]; o.replaceDeadlineMs = longs[32];
+        o.pendingHoldTarget = longs[29]; o.oldLegId = longs[30]; o.pendingDispatchSeq = longs[31]; o.replaceDeadlineUs = longs[32];
         o.pendingLegQty = longs[33]; o.pendingExpectedOldRemaining = longs[34];
         o.pendingClientOrderIdHigh = longs[35]; o.pendingClientOrderIdLow = longs[36];
         o.marketId = src.getInt(p); p += 4;
@@ -556,7 +618,7 @@ public final class BalanceSnapshotCodec {
             dst.putLong(pos[0], e.low); pos[0] += 8;
             dst.putLong(pos[0], e.requestSeq); pos[0] += 8;
             dst.putLong(pos[0], e.fingerprint); pos[0] += 8;
-            dst.putLong(pos[0], e.expiresAtMs); pos[0] += 8;
+            dst.putLong(pos[0], e.expiresAtUs); pos[0] += 8;
             dst.putLong(pos[0], e.orderId); pos[0] += 8;
             dst.putByte(pos[0], e.kind); pos[0] += 1;
             dst.putByte(pos[0], e.reason); pos[0] += 1;
@@ -652,7 +714,7 @@ public final class BalanceSnapshotCodec {
             e.low = src.getLong(pos); pos += 8;
             e.requestSeq = src.getLong(pos); pos += 8;
             e.fingerprint = src.getLong(pos); pos += 8;
-            e.expiresAtMs = src.getLong(pos); pos += 8;
+            e.expiresAtUs = src.getLong(pos); pos += 8;
             e.orderId = src.getLong(pos); pos += 8;
             e.kind = src.getByte(pos); pos += 1;
             e.reason = src.getByte(pos); pos += 1;
@@ -1056,7 +1118,7 @@ public final class BalanceSnapshotCodec {
     private static Decoded deserializeV8(DirectBuffer src, int offset, int length, CoreEngine engine) {
         final int end = offset + length;
         int pos = offset;
-        if (length < 8 + 7 * 8 + 1 + 4) {
+        if (length < 8 + 7 * 8 + 1 + 1 + 4) {
             throw new IllegalStateException("balance snapshot payload too short for the v8 layout: " + length);
         }
         final long tag = src.getLong(pos);
@@ -1084,6 +1146,8 @@ public final class BalanceSnapshotCodec {
             throw new IllegalStateException("balance snapshot flags 0x" + Integer.toHexString(flags)
                     + " carry bits this build does not know");
         }
+        requireBoundUnit(src.getByte(pos), engine); // before any state is applied
+        pos += 1;
         engine.setLastAppliedTradeId(lastAppliedTradeId);
         engine.setConsumePosition(consumePosition);
         engine.setJournalSeq(journalSeq);

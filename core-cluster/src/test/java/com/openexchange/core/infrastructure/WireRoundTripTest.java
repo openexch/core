@@ -173,7 +173,7 @@ public class WireRoundTripTest {
      * suite starts here. The genesis egress is dropped; the tests assert only their own frames.
      */
     private static CoreEngine genesisEngine(final CoreEventPublisher.Egress egress) {
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
         V3Genesis.boot(engine, TS);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);
@@ -375,7 +375,7 @@ public class WireRoundTripTest {
                 .correlationId(corr).userId(userId).clientOrderIdHigh(0).clientOrderIdLow(corr)
                 .requestIdHigh(0xABCDL).requestIdLow(requestLow).marketId(MKT)
                 .side(side).orderType(OrderType.LIMIT).timeInForce(TimeInForce.GTC)
-                .price(price).quantity(qty).budget(0).stopPrice(0).trailingDelta(0).displayQty(0).expiresAtMs(0);
+                .price(price).quantity(qty).budget(0).stopPrice(0).trailingDelta(0).displayQty(0).expiresAtUs(0);
         demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + createEncoder.encodedLength(), TS);
     }
 
@@ -389,7 +389,7 @@ public class WireRoundTripTest {
         tradeEncoder.wrapAndApplyHeader(ingress, 0, header)
                 .egressSeq(egressSeq).tradeId(tradeId).marketId(MKT)
                 .takerOrderId(LEG_BUY).takerUserId(200).makerOrderId(LEG_SELL).makerUserId(100)
-                .price(price).quantity(qty).takerIsBuy(BoolFlag.TRUE).meTimestampMs(TS)
+                .price(price).quantity(qty).takerIsBuy(BoolFlag.TRUE).meTimestampUs(TS)
                 .takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(V3Genesis.GENESIS_ID).journalSeq(journalSeq);
         demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + tradeEncoder.encodedLength(), TS);
     }
@@ -398,7 +398,7 @@ public class WireRoundTripTest {
     private void terminal(CoreSbeDemuxer demuxer, long egressSeq, long journalSeq, long leg, long userId, long omsOrderId,
                           OrderStatus status) {
         terminalEncoder.wrapAndApplyHeader(ingress, 0, header)
-                .egressSeq(egressSeq).orderId(leg).userId(userId).marketId(MKT).status(status).meTimestampMs(TS)
+                .egressSeq(egressSeq).orderId(leg).userId(userId).marketId(MKT).status(status).meTimestampUs(TS)
                 .omsOrderId(omsOrderId).meEpoch(V3Genesis.GENESIS_ID).journalSeq(journalSeq);
         demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + terminalEncoder.encodedLength(), TS);
     }
@@ -532,7 +532,7 @@ public class WireRoundTripTest {
         final com.openexchange.core.application.engine.order.CoreOrder o = new com.openexchange.core.application.engine.order.CoreOrder();
         o.clear();
         o.orderId = -1; o.userId = -1; o.price = -1; o.stopPrice = -1; o.quantity = -1; o.filledQty = -1; o.remainingQty = -1;
-        o.holdAmount = -1; o.clientOrderIdHigh = -1; o.clientOrderIdLow = -1; o.createdAtMs = -1; o.currentLegId = -1;
+        o.holdAmount = -1; o.clientOrderIdHigh = -1; o.clientOrderIdLow = -1; o.createdAtUs = -1; o.currentLegId = -1;
         o.marketId = -1;
         o.timeInForce = 1;
         o.cumQuoteQty = -1; o.pendingClientOrderIdHigh = -1; o.pendingClientOrderIdLow = -1;
@@ -882,7 +882,7 @@ public class WireRoundTripTest {
         o.clear();
         o.orderId = 11; o.userId = 12; o.marketId = 1; o.price = 13; o.quantity = 14; o.filledQty = 3; o.remainingQty = 11;
         o.cumQuoteQty = 39; o.holdAssetId = 0; o.holdAmount = 15; o.clientOrderIdHigh = 16; o.clientOrderIdLow = 17;
-        o.createdAtMs = 18; o.updatedAtMs = 19;
+        o.createdAtUs = 18; o.updatedAtUs = 19;
         return o;
     }
 
@@ -1018,7 +1018,7 @@ public class WireRoundTripTest {
         final var cd = new com.openexchange.core.infrastructure.generated.CoreConfigDecoder().wrapAndApplyHeader(b, 0, hd);
         assertEquals("round trip", 0x1234_5678_9ABCL, cd.genesisId());
 
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         final com.openexchange.core.determinism.RecordingCoreSink sink = new com.openexchange.core.determinism.RecordingCoreSink();
         engine.setEventSink(sink);
         engine.setConfigFailFast(() -> { throw new AssertionError("the compiled tables must pass the cross-check"); });

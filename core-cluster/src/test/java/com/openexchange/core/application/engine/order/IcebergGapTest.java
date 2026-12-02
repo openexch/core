@@ -52,7 +52,7 @@ public class IcebergGapTest {
         final IcebergRig k = IcebergRig.funded();
         final CreateOrderCommand c = k.icebergCmd(qty, display);
         c.timeInForce = OrderEngine.TIF_GTD;
-        c.expiresAtMs = k.r.now + GTD_MS;
+        c.expiresAtUs = k.r.now + GTD_MS;
         k.r.create(c);
         k.assertAccepted(qty, display);
         assertEquals("precondition: the GTD iceberg has one GTD deadline", 1, OutcomeFeed.gtdDeadlines(k.r));

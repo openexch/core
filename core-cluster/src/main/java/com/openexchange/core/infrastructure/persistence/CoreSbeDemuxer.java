@@ -765,7 +765,7 @@ public final class CoreSbeDemuxer {
         c.stopPrice = createOrderDecoder.stopPrice();
         c.trailingDelta = createOrderDecoder.trailingDelta();
         c.displayQty = createOrderDecoder.displayQty();
-        c.expiresAtMs = createOrderDecoder.expiresAtMs();
+        c.expiresAtUs = createOrderDecoder.expiresAtUs();
         c.flags = (int) frame.getInt(HEADER + CreateOrderDecoder.flagsEncodingOffset());
         applying = true;
         engine.orders().applyCreate(c, timestamp);
@@ -881,7 +881,7 @@ public final class CoreSbeDemuxer {
         engine.onMeTrade(meJournalTradeDecoder.egressSeq(), meJournalTradeDecoder.journalSeq(), meJournalTradeDecoder.tradeId(),
                 meJournalTradeDecoder.marketId(), meJournalTradeDecoder.takerOrderId(), meJournalTradeDecoder.takerUserId(),
                 meJournalTradeDecoder.makerOrderId(), meJournalTradeDecoder.makerUserId(), meJournalTradeDecoder.price(),
-                meJournalTradeDecoder.quantity(), buy == BoolFlag.TRUE.value(), meJournalTradeDecoder.meTimestampMs(),
+                meJournalTradeDecoder.quantity(), buy == BoolFlag.TRUE.value(), meJournalTradeDecoder.meTimestampUs(),
                 meJournalTradeDecoder.takerOmsOrderId(), meJournalTradeDecoder.makerOmsOrderId(), meJournalTradeDecoder.meEpoch(),
                 timestamp);
     }
@@ -921,7 +921,7 @@ public final class CoreSbeDemuxer {
             }
             if (!engine.onMeTradeEntry(MeJournalTradeBatchDecoder.TEMPLATE_ID, t.egressSeq(), t.journalSeq(), t.tradeId(),
                     t.marketId(), t.takerOrderId(), t.takerUserId(), t.makerOrderId(), t.makerUserId(), t.price(), t.quantity(),
-                    raw == BoolFlag.TRUE.value(), t.meTimestampMs(), t.takerOmsOrderId(), t.makerOmsOrderId(), t.meEpoch(), timestamp)) {
+                    raw == BoolFlag.TRUE.value(), t.meTimestampUs(), t.takerOmsOrderId(), t.makerOmsOrderId(), t.meEpoch(), timestamp)) {
                 return;
             }
         }
@@ -950,7 +950,7 @@ public final class CoreSbeDemuxer {
         applying = true;
         engine.onMeTerminal(meJournalTerminalDecoder.egressSeq(), meJournalTerminalDecoder.journalSeq(), meJournalTerminalDecoder.orderId(),
                 meJournalTerminalDecoder.userId(), meJournalTerminalDecoder.marketId(), status, meReject,
-                meJournalTerminalDecoder.meTimestampMs(), meJournalTerminalDecoder.omsOrderId(), meJournalTerminalDecoder.meEpoch(), timestamp);
+                meJournalTerminalDecoder.meTimestampUs(), meJournalTerminalDecoder.omsOrderId(), meJournalTerminalDecoder.meEpoch(), timestamp);
     }
 
     /**
@@ -981,7 +981,7 @@ public final class CoreSbeDemuxer {
         v.orderType = meCommandOutcomeDecoder.orderType();
         v.orderSide = meCommandOutcomeDecoder.orderSide();
         v.appliedPosition = meCommandOutcomeDecoder.appliedPosition();
-        v.meTimestamp = meCommandOutcomeDecoder.meTimestampMs();
+        v.meTimestamp = meCommandOutcomeDecoder.meTimestampUs();
         v.orderId = meCommandOutcomeDecoder.orderId();
         v.status = meCommandOutcomeDecoder.status();
         v.reason = meCommandOutcomeDecoder.reason();

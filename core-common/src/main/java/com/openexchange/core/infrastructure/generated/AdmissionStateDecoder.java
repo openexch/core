@@ -306,27 +306,27 @@ public final class AdmissionStateDecoder
     }
 
 
-    public static int atMsId()
+    public static int atUsId()
     {
         return 5;
     }
 
-    public static int atMsSinceVersion()
+    public static int atUsSinceVersion()
     {
         return 0;
     }
 
-    public static int atMsEncodingOffset()
+    public static int atUsEncodingOffset()
     {
         return 7;
     }
 
-    public static int atMsEncodingLength()
+    public static int atUsEncodingLength()
     {
         return 8;
     }
 
-    public static String atMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String atUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -336,22 +336,22 @@ public final class AdmissionStateDecoder
         return "";
     }
 
-    public static long atMsNullValue()
+    public static long atUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long atMsMinValue()
+    public static long atUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long atMsMaxValue()
+    public static long atUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public long atMs()
+    public long atUs()
     {
         return buffer.getLong(offset + 7, BYTE_ORDER);
     }
@@ -504,8 +504,8 @@ public final class AdmissionStateDecoder
         builder.append("circuitBreaker=");
         builder.append(this.circuitBreaker());
         builder.append('|');
-        builder.append("atMs=");
-        builder.append(this.atMs());
+        builder.append("atUs=");
+        builder.append(this.atUs());
         builder.append('|');
         builder.append("logPosition=");
         builder.append(this.logPosition());

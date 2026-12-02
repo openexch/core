@@ -135,12 +135,12 @@ public final class CoreDump {
                     .egressListener(collector)
                     .errorHandler(t -> t.printStackTrace(System.err)));
 
-            final long deadline = System.currentTimeMillis() + OVERALL_TIMEOUT_MS;
-            sendRequests(cluster, collector, deadline);
+            final long giveUpWallMs = System.currentTimeMillis() + OVERALL_TIMEOUT_MS;
+            sendRequests(cluster, collector, giveUpWallMs);
 
             final IdleStrategy idle = new BackoffIdleStrategy();
             while (!collector.complete()) {
-                if (System.currentTimeMillis() > deadline) {
+                if (System.currentTimeMillis() > giveUpWallMs) {
                     System.err.println("CoreDump: snapshot incomplete after " + OVERALL_TIMEOUT_MS + "ms "
                             + collector.progress());
                     return EXIT_TIMEOUT;
@@ -172,27 +172,27 @@ public final class CoreDump {
 
     /** Encode + offer the three read-only requests, retrying past backpressure within the deadline. */
     private static void sendRequests(final AeronCluster cluster, final SnapshotCollector collector,
-                                     final long deadline) {
+                                     final long giveUpWallMs) {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[64]);
         final MessageHeaderEncoder header = new MessageHeaderEncoder();
 
         final RequestBalanceSnapshotEncoder bal = new RequestBalanceSnapshotEncoder();
         bal.wrapAndApplyHeader(buf, 0, header).correlationId(collector.balanceCorr);
-        offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + bal.encodedLength(), deadline);
+        offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + bal.encodedLength(), giveUpWallMs);
 
         final RequestHoldSnapshotEncoder hold = new RequestHoldSnapshotEncoder();
         hold.wrapAndApplyHeader(buf, 0, header).correlationId(collector.holdCorr);
-        offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + hold.encodedLength(), deadline);
+        offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + hold.encodedLength(), giveUpWallMs);
 
         final QueryFeedPositionEncoder pos = new QueryFeedPositionEncoder();
         pos.wrapAndApplyHeader(buf, 0, header).correlationId(collector.posCorr);
-        offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + pos.encodedLength(), deadline);
+        offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + pos.encodedLength(), giveUpWallMs);
     }
 
     private static void offerBlocking(final AeronCluster cluster, final DirectBuffer buffer,
-                                      final int length, final long deadline) {
+                                      final int length, final long giveUpWallMs) {
         final IdleStrategy idle = new BackoffIdleStrategy();
-        while (System.currentTimeMillis() <= deadline) {
+        while (System.currentTimeMillis() <= giveUpWallMs) {
             if (cluster.offer(buffer, 0, length) > 0) {
                 return;
             }

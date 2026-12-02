@@ -118,11 +118,15 @@ public class CoreReplayParityTest {
     }
 
     static Written write(final RecordedLogFixture fixture, final List<LogStep> steps) {
+        return write(fixture, steps, TimeUnit.MICROSECONDS);
+    }
+
+    /** {@link #write} with the term event in {@code unit}. */
+    static Written write(final RecordedLogFixture fixture, final List<LogStep> steps, final TimeUnit unit) {
         final RecordedLogFixture.Recording rec = fixture.record(TERM_LENGTH, MTU, 0);
         final ClusterLogWriter w = rec.writer();
         final long t0 = steps.get(0).timestamp();
-        final long termEnd = w.newLeadershipTerm(0, t0, 0, 0, rec.publication().sessionId(), TimeUnit.MILLISECONDS,
-                APP_VERSION);
+        final long termEnd = w.newLeadershipTerm(0, t0, 0, 0, rec.publication().sessionId(), unit, APP_VERSION);
         final long[] positions = new long[steps.size()];
         for (int i = 0; i < steps.size(); i++) {
             final LogStep s = steps.get(i);
@@ -224,7 +228,7 @@ public class CoreReplayParityTest {
             this.total = log.steps().size();
             applier.setEventSink(sink);
             container = new ReplayContainer(shadowEngine(applier), APP_VERSION,
-                    AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR, com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
+                    AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR, com.openexchange.core.TestClusterTime.US, ShadowTriggerListener.NONE);
             container.genesis();
             probe = new Probe(new Arm() {
                 public void apply(final LogStep step) {

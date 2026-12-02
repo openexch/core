@@ -20,7 +20,7 @@ public class CoreReplicaBindingTest {
 
     @Test
     public void bindingCarriesTheMembersContainerDefaults() {
-        final CoreShadowReplicaMain.Binding b = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.MS, () -> { });
+        final CoreShadowReplicaMain.Binding b = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.US, () -> { });
         assertEquals("members' appVersion (the core's member version)",
                 com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT.appVersion(),
                 b.appVersion());
@@ -43,7 +43,7 @@ public class CoreReplicaBindingTest {
 
     @Test
     public void theRestoreWitnessIsTheShadowRestoreRule() {
-        final CoreShadowReplicaMain.Binding b = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.MS, () -> { });
+        final CoreShadowReplicaMain.Binding b = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.US, () -> { });
         b.applier().engine().setLastLogTime(1_000);
         assertEquals("equal times hold", null, b.postRestoreWitness(header(1_000)));
         assertEquals("shadow P_s witness failed: lastLogTime=1000 > header.clusterTime=999",
@@ -53,7 +53,7 @@ public class CoreReplicaBindingTest {
     @Test
     public void aCoreConfigFailureStopsAndThrows() throws Exception {
         final AtomicInteger stops = new AtomicInteger();
-        final CoreShadowReplicaMain.Binding b = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.MS, stops::incrementAndGet);
+        final CoreShadowReplicaMain.Binding b = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.US, stops::incrementAndGet);
         // the fail-fast the applier holds: reach it through the engine's own seam
         final java.lang.reflect.Field f = b.applier().engine().getClass().getDeclaredField("configFailFast");
         f.setAccessible(true);

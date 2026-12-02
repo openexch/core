@@ -359,12 +359,12 @@ public final class CoreEventPublisher implements CoreEventSink {
     @Override
     public void onOrderReject(long correlationId, long requestIdHigh, long requestIdLow, long userId, long orderId,
                               int marketId, int refTemplateId, CoreRejectReason reason, int meReason, long detail,
-                              long rejectedAtMs) {
+                              long rejectedAtUs) {
         orderRejectEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .correlationId(correlationId).requestIdHigh(requestIdHigh).requestIdLow(requestIdLow)
                 .userId(userId).orderId(orderId).marketId(marketId).refTemplateId(refTemplateId)
                 .reason(com.openexchange.core.infrastructure.generated.CoreRejectReason.get((short) reason.code()))
-                .meReason((short) meReason).detail(detail).rejectedAtMs(rejectedAtMs);
+                .meReason((short) meReason).detail(detail).rejectedAtUs(rejectedAtUs);
         flush(orderRejectEncoder.encodedLength(), CH_ACKS, Routing.ORIGIN);
     }
 
@@ -379,21 +379,21 @@ public final class CoreEventPublisher implements CoreEventSink {
 
     @Override
     public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                 long atMs, long logPosition, boolean toOrigin) {
+                                 long atUs, long logPosition, boolean toOrigin) {
         // Single-reason form: OPEN -> 0, SUSPENDED -> 1 << gateReason
-        onAdmissionState(marketId, gateState, gateReason, circuitBreaker, atMs, logPosition, toOrigin,
+        onAdmissionState(marketId, gateState, gateReason, circuitBreaker, atUs, logPosition, toOrigin,
                 gateReasonsOf(gateState, gateReason));
     }
 
     @Override
     public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                 long atMs, long logPosition, boolean toOrigin, int gateReasons) {
+                                 long atUs, long logPosition, boolean toOrigin, int gateReasons) {
         admissionStateEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .marketId(marketId)
                 .gateState(com.openexchange.core.infrastructure.generated.GateState.get((short) gateState.code()))
                 .gateReason(com.openexchange.core.infrastructure.generated.GateReason.get((short) gateReason.code()))
                 .circuitBreaker(circuitBreaker ? BoolFlag.TRUE : BoolFlag.FALSE)
-                .atMs(atMs).logPosition(logPosition);
+                .atUs(atUs).logPosition(logPosition);
         // v7: the D4 bitmask through the generated set encoder
         admissionStateEncoder.gateReasons().clear()
                 .admin(bit(gateReasons, GateReason.ADMIN)).retentionBudget(bit(gateReasons, GateReason.RETENTION_BUDGET))
@@ -415,20 +415,20 @@ public final class CoreEventPublisher implements CoreEventSink {
 
     @Override
     public void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId, int marketId,
-                           OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtMs, long eventSeq) {
+                           OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtUs, long eventSeq) {
         throw new UnsupportedOperationException("the engine acks with the v11 quantities (onOrderAck with cumQuoteQty)");
     }
 
     @Override
     public void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId, int marketId,
-                           OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtMs, long eventSeq,
+                           OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount, long acceptedAtUs, long eventSeq,
                            long filledQty, long remainingQty, long cumQuoteQty) {
         orderAckEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .correlationId(correlationId).requestIdHigh(requestIdHigh).requestIdLow(requestIdLow)
                 .orderId(orderId).userId(userId).marketId(marketId)
                 .status(com.openexchange.core.infrastructure.generated.OrderStatus.get((short) status.code()))
                 .duplicate(duplicate ? BoolFlag.TRUE : BoolFlag.FALSE)
-                .holdAssetId(holdAssetId).holdAmount(holdAmount).acceptedAtMs(acceptedAtMs).eventSeq(eventSeq)
+                .holdAssetId(holdAssetId).holdAmount(holdAmount).acceptedAtUs(acceptedAtUs).eventSeq(eventSeq)
                 // v11: written explicitly into the reused buffer, every call
                 .filledQty(filledQty).remainingQty(remainingQty).cumQuoteQty(cumQuoteQty);
         flush(orderAckEncoder.encodedLength(), CH_ACKS, Routing.ORIGIN);
@@ -436,23 +436,23 @@ public final class CoreEventPublisher implements CoreEventSink {
 
     @Override
     public void onOrderEvent(long eventSeq, long logPosition, CoreOrderView o, EventKind kind, CoreRejectReason reason,
-                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs) {
+                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtUs) {
         throw new UnsupportedOperationException("the engine emits order events with the liquidity (v11 onOrderEvent)");
     }
 
     @Override
     public void onOrderEvent(long eventSeq, long logPosition, CoreOrderView o, EventKind kind, CoreRejectReason reason,
-                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs, int meReason) {
+                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtUs, int meReason) {
         throw new UnsupportedOperationException("the engine emits order events with the liquidity (v11 onOrderEvent)");
     }
 
     @Override
     public void onOrderEvent(long eventSeq, long logPosition, CoreOrderView o, EventKind kind, CoreRejectReason reason,
-                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs, int meReason,
+                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtUs, int meReason,
                              int liquidity) {
         // one body encoder for the broadcast and for the replay ring: a replayed record is these bytes
         OrderEventRecordCodec.encode(orderEventEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder), eventSeq, logPosition, o,
-                kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtMs, meReason, liquidity);
+                kind, reason, lastPrice, lastQty, tradeId, holdRemaining, updatedAtUs, meReason, liquidity);
         flush(orderEventEncoder.encodedLength(), CH_ORDERS, Routing.BROADCAST);
     }
 
@@ -533,11 +533,11 @@ public final class CoreEventPublisher implements CoreEventSink {
                         .orderType(com.openexchange.core.infrastructure.generated.OrderType.get((short) o.orderTypeCode()))
                         .timeInForce(com.openexchange.core.infrastructure.generated.TimeInForce.get((short) o.timeInForceCode()))
                         .price(o.price()).quantity(o.quantity()).filledQty(o.filledQty()).remainingQty(o.remainingQty())
-                        .stopPrice(o.stopPrice()).displayQty(o.displayQty()).expiresAtMs(o.expiresAtMs())
+                        .stopPrice(o.stopPrice()).displayQty(o.displayQty()).expiresAtUs(o.expiresAtUs())
                         .holdAssetId(o.holdAssetId()).holdAmount(o.holdAmount())
                         .clientOrderIdHigh(o.clientOrderIdHigh()).clientOrderIdLow(o.clientOrderIdLow())
                         .meOrderId(o.meOrderId()).trailingArm(o.trailingArmPrice()).hiddenQty(o.hiddenQty())
-                        .sliceSeq(o.sliceSeq()).budget(o.budget()).createdAtMs(o.createdAtMs()).updatedAtMs(o.updatedAtMs())
+                        .sliceSeq(o.sliceSeq()).budget(o.budget()).createdAtUs(o.createdAtUs()).updatedAtUs(o.updatedAtUs())
                         .cumQuoteQty(o.cumQuoteQty());
             }
             flush(orderSnapshotBatchEncoder.encodedLength(), CH_SNAPSHOTS, Routing.ORIGIN);

@@ -1,0 +1,24 @@
+# The money journal armed through the log (SET_JOURNAL 1) past the genesis: deposits, a withdrawal and two settles,
+# each journaled with the cluster time of its log entry, then the journal stays armed across a restart. The
+# scaling-invariance test compares every journal record byte for byte on both cluster time units; no time here is a
+# whole second, so a time divided by 1000 somewhere cannot pass for its own scaled value.
+# Behaviour 4: past the genesis (V3GENESIS: ADOPT 4 and the ME FRESH 68 binding epoch 24301 at journalSeq 1) every ME
+# entry carries that epoch and the exactly-next journalSeq (seq = journalSeq here); tradeIds are dense.
+CLOCK 1700000000123
+V3GENESIS
+GATE market=0 open=1
+SET_JOURNAL 1
+DEPOSIT u=1 asset=0 amt=250.0 rid=11
+TICK 1001
+DEPOSIT u=2 asset=1 amt=3.0 rid=12
+WITHDRAW u=1 asset=0 amt=10.0 rid=13
+CREATE u=1 market=1 side=0 type=0 px=100.0 qty=2.0 rid=1
+CREATE u=2 market=1 side=1 type=0 px=100.0 qty=2.0 rid=2
+MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301
+MEOUTCOME order=2 kind=0 attempt=0 result=0 leg=102 seq=3 jseq=3 epoch=24301
+TICK 2507
+METRADE id=1 market=1 taker=2 maker=1 px=100.0 qty=1.0 takerBuy=0 seq=4 jseq=4 epoch=24301
+SNAPSHOT
+TICK 60011
+METRADE id=2 market=1 taker=2 maker=1 px=100.0 qty=1.0 takerBuy=0 seq=5 jseq=5 epoch=24301
+ORDERSNAP u=0 corr=1

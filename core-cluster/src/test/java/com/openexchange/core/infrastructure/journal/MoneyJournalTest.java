@@ -90,7 +90,7 @@ public class MoneyJournalTest {
         assertEquals(0, deposit.assetId());
         assertEquals(10_000_000_000L, deposit.amount());
         assertEquals(10_000_000_000L, deposit.balanceAfter());
-        assertEquals(1_752_100_000_123L, deposit.clusterTimeMs());
+        assertEquals(1_752_100_000_123L, deposit.clusterTimeUs());
         assertEquals(4_160L, deposit.logPosition());
         assertEquals("the applying command's requestId, both halves", 0x0123_4567_89AB_CDEFL, deposit.requestIdHigh());
         assertEquals(0xFEDC_BA98_7654_3210L, deposit.requestIdLow());
@@ -108,7 +108,7 @@ public class MoneyJournalTest {
         assertEquals(0, withdraw.assetId());
         assertEquals(4_000_000_000L, withdraw.amount());
         assertEquals(6_000_000_000L, withdraw.balanceAfter());
-        assertEquals(1_752_100_000_124L, withdraw.clusterTimeMs());
+        assertEquals(1_752_100_000_124L, withdraw.clusterTimeUs());
         assertEquals(8_384L, withdraw.logPosition());
         assertEquals(0x1111_2222_3333_4444L, withdraw.requestIdHigh());
         assertEquals(-1L, withdraw.requestIdLow());
@@ -132,7 +132,7 @@ public class MoneyJournalTest {
         assertEquals(0L, settle.buyerQuoteAfter());
         assertEquals(0L, settle.sellerBaseAfter());
         assertEquals(6_000_500_000_000L, settle.sellerQuoteAfter());
-        assertEquals(1_752_100_000_125L, settle.clusterTimeMs());
+        assertEquals(1_752_100_000_125L, settle.clusterTimeUs());
         assertEquals(12_608L, settle.logPosition());
         assertEquals("the largest record still fits the tail reader's frame bound", 8 + 101,
                 drained.payloads.get(3).length);

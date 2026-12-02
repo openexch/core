@@ -12,7 +12,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 /**
- * Migration V004 (the requestId columns) on a real PostgreSQL: the deploy order V001 to V004, its check, its refusal of a
+ * Migration V004 (the requestId columns) on a real PostgreSQL: the deploy order V001 to V005, its check, its refusal of a
  * history projected before the requestId (atomic: nothing created), the index a lookup by user and requestId uses, a
  * 0/0 requestId stored as 0/0, and the projector parking on a schema without the columns.
  */
@@ -22,6 +22,7 @@ public class MoneyJournalRequestIdSchemaTest {
     private static final String V002 = "V002__balance_movements_view.sql";
     private static final String V003 = "V003__money_history_retention.sql";
     private static final String V004 = "V004__money_journal_request_id.sql";
+    private static final String V005 = "V005__cluster_time_us.sql";
     /** A lookup of one request: the user and both halves (JournalRecords.record(5): user 1005, 0x5EED, 5). */
     private static final String LOOKUP = "SELECT journal_seq FROM money_journal WHERE user_id = 1005 "
             + "AND request_id_high = 24301 AND request_id_low = 5";
@@ -33,20 +34,20 @@ public class MoneyJournalRequestIdSchemaTest {
         procs.close();
     }
 
-    /** V001, V002, V003, V004 in deploy order; the projector writes, the view reads, retention deletes. */
+    /** V001 to V005 in deploy order; the projector writes, the view reads, retention deletes. */
     @Test
     public void theMigrationsInDeployOrderServeTheProjectorTheViewAndRetention() throws Exception {
         assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
-        procs.startPostgres(List.of(V001, V002, V003, V004));
+        procs.startPostgres(List.of(V001, V002, V003, V004, V005));
         try (InProcessJournalSource source = new InProcessJournalSource(procs);
              InProcessProjector p = new InProcessProjector(procs, "core", List.of(source.endpoint())).start()) {
             source.newRecording().publish(JournalRecords.range(1, 9));
             InProcessProjector.await(() -> p.hasRows(9), 60_000, () -> "projected: " + p.state.render());
             assertEquals("deposit 5 found by user and requestId", "5", procs.query(LOOKUP));
             assertEquals("the movements view reads every leg", "15", procs.query(
-                    "SELECT COUNT(*) FROM gateway_balance_movements_v1"));
+                    "SELECT COUNT(*) FROM gateway_balance_movements_v2"));
             assertEquals("retention deletes the two oldest", "2", procs.query(
-                    "SELECT journal_deleted FROM money_history_prune_v1(1700000000003, 2)"));
+                    "SELECT journal_deleted FROM money_history_prune_v2(1700000000003, 2)"));
             assertEquals("7", procs.query("SELECT COUNT(*) FROM money_journal"));
         }
     }
@@ -56,7 +57,7 @@ public class MoneyJournalRequestIdSchemaTest {
     public void theCheckHoldsTheRequestIdToDepositsAndWithdrawals() throws Exception {
         assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
         procs.startPostgres();
-        final String cols = "INSERT INTO money_journal (journal_seq, log_position, movement_type, cluster_time_ms, "
+        final String cols = "INSERT INTO money_journal (journal_seq, log_position, movement_type, cluster_time_us, "
                 + "user_id, asset_id, amount, balance_after, request_id_high, request_id_low) VALUES ";
         assertEquals("a deposit with both halves", 0, procs.sql(cols + "(1, 64, 2, 1, 7, 0, 5, 5, 9, 1)").exit());
         assertEquals("a withdrawal with 0/0", 0, procs.sql(cols + "(2, 128, 3, 2, 7, 0, 1, 4, 0, 0)").exit());
@@ -136,7 +137,7 @@ public class MoneyJournalRequestIdSchemaTest {
     @Test
     public void aSchemaWithoutTheRequestIdColumnsParksTheProjector() throws Exception {
         assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
-        procs.startPostgres(List.of(V001));
+        procs.startPostgres(List.of(V001, V002, V003, V005));
         try (InProcessJournalSource source = new InProcessJournalSource(procs);
              InProcessProjector p = new InProcessProjector(procs, "core", List.of(source.endpoint())).start()) {
             source.newRecording().publish(JournalRecords.range(1, 3));

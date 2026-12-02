@@ -185,17 +185,17 @@ public class MoneyJournalReplicationClusterTest {
 
             @Override
             public void onDeposit(final long seq, final long userId, final int assetId, final long amount,
-                                  final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                                  final long balanceAfter, final long clusterTimeUs, final long logPosition,
                                   final long requestIdHigh, final long requestIdLow) {
-                d.onDeposit(seq, userId, assetId, amount, balanceAfter, clusterTimeMs, logPosition + memberId,
+                d.onDeposit(seq, userId, assetId, amount, balanceAfter, clusterTimeUs, logPosition + memberId,
                         requestIdHigh, requestIdLow);
             }
 
             @Override
             public void onWithdraw(final long seq, final long userId, final int assetId, final long amount,
-                                   final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                                   final long balanceAfter, final long clusterTimeUs, final long logPosition,
                                    final long requestIdHigh, final long requestIdLow) {
-                d.onWithdraw(seq, userId, assetId, amount, balanceAfter, clusterTimeMs, logPosition + memberId,
+                d.onWithdraw(seq, userId, assetId, amount, balanceAfter, clusterTimeUs, logPosition + memberId,
                         requestIdHigh, requestIdLow);
             }
 
@@ -203,10 +203,10 @@ public class MoneyJournalReplicationClusterTest {
             public void onSettle(final long seq, final long tradeId, final int marketId, final long price,
                                  final long quantity, final long buyerUserId, final long sellerUserId,
                                  final boolean takerIsBuy, final long buyerBaseAfter, final long buyerQuoteAfter,
-                                 final long sellerBaseAfter, final long sellerQuoteAfter, final long clusterTimeMs,
+                                 final long sellerBaseAfter, final long sellerQuoteAfter, final long clusterTimeUs,
                                  final long logPosition) {
                 d.onSettle(seq, tradeId, marketId, price, quantity, buyerUserId, sellerUserId, takerIsBuy,
-                        buyerBaseAfter, buyerQuoteAfter, sellerBaseAfter, sellerQuoteAfter, clusterTimeMs,
+                        buyerBaseAfter, buyerQuoteAfter, sellerBaseAfter, sellerQuoteAfter, clusterTimeUs,
                         logPosition + memberId);
             }
         };

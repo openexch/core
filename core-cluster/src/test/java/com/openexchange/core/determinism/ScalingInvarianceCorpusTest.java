@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.determinism;
 
-import com.openexchange.cluster.SnapshotEnvelope;
 import com.openexchange.cluster.time.ClusterTime;
-import com.openexchange.core.TestClusterTime;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.order.CoreOrder;
 import com.openexchange.core.application.engine.order.MarketRisk;
 import com.openexchange.core.application.engine.order.OrderEngine;
 import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.application.engine.order.UserRisk;
-import com.openexchange.core.application.engine.feed.FeedState;
-import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
-import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
@@ -21,7 +16,6 @@ import org.junit.runners.Parameterized.Parameters;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,20 +29,23 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * Scaling invariance: every determinism corpus scenario runs twice, once as written at {@code MILLISECONDS}, once
- * with every {@code CLOCK} and {@code TICK} value times 1000 at {@code MICROSECONDS} (durations such as
- * {@code LIMITS ttlMs=} and a client's {@code CREATE exp=} epoch ms stay as written). The two runs must be the same
- * exchange: the same event stream (every decision, balance, hold and dispatch), the same order, request, rate and
- * market state, and the same snapshot bytes, except that each field on the fixed time-field list holds its value times
- * 1000. A field outside the list that differs fails, named.
+ * Scaling invariance: every determinism corpus scenario runs twice, once on {@code MILLISECONDS} with each scenario
+ * time as written, once on {@code MICROSECONDS} with each scenario time times 1000 (the {@code CLOCK} and {@code TICK}
+ * values and a client's {@code CREATE exp=} GTD instant; durations such as {@code LIMITS ttlMs=} are named in ms on
+ * the wire and stay as written). The two runs must be the same exchange: the same event stream (every decision,
+ * balance, hold and dispatch), the same order, request, rate and market state, the same egress frames, money journal
+ * records and order journal records byte for byte, and the same snapshot bytes, except that each field on a fixed
+ * time-field list holds its value times 1000 ({@link TimeFieldsAtScale}). A field outside the list that differs fails,
+ * named; {@code ScalingInvarianceControlTest} shows that a non-time field scaled by 1000 fails.
  *
- * <p>What it proves before microseconds exist: every duration that meets cluster time goes through the bound
- * {@code ClusterTime}. A raw {@code 1_000L} bucket, an unconverted ms TTL or replace window, or a client epoch-ms GTD
- * compared with cluster time diverges here (the rate window, the request TTL, the replace deadline, an EXPIRED
- * reject).</p>
+ * <p>What it proves: every duration that meets cluster time goes through the bound {@code ClusterTime}. A raw
+ * {@code 1_000L} bucket, an unconverted ms TTL or replace window (order_amend_window_slow ticks across an open one),
+ * or a client GTD instant compared in another unit diverges here (the rate window, the request TTL, the replace
+ * deadline, an EXPIRED reject).</p>
  */
 @RunWith(Parameterized.class)
 public class ScalingInvarianceCorpusTest {
@@ -62,7 +59,7 @@ public class ScalingInvarianceCorpusTest {
      * {@code requestTtlMs} is a duration named in ms and stays as written; the rate buckets ({@code secBucket},
      * {@code minBucket}) are bucket numbers, equal on both runs.
      */
-    static final Set<String> TIME_FIELDS = Set.of("expiresAtMs", "createdAtMs", "updatedAtMs", "replaceDeadlineMs",
+    static final Set<String> TIME_FIELDS = Set.of("expiresAtUs", "createdAtUs", "updatedAtUs", "replaceDeadlineUs",
             "lastTickTs", "lastLogTime");
 
     @Parameters(name = "{0}")
@@ -89,11 +86,36 @@ public class ScalingInvarianceCorpusTest {
     @Test
     public void microsecondsTimesAThousandIsTheSameExchange() throws IOException {
         final List<String> lines = Files.readAllLines(scenario, StandardCharsets.UTF_8);
-        final CoreScenarioRunner ms = CoreScenarioRunner.newRunner(TestClusterTime.MS, 1L);
+        final CoreScenarioRunner ms = CoreScenarioRunner.newRunner(ClusterTime.of(TimeUnit.MILLISECONDS), 1L);
+        final WireCapture msWire = ms.captureWire();
         ms.execAll(lines);
         final CoreScenarioRunner us = CoreScenarioRunner.newRunner(MICROS, SCALE);
+        final WireCapture usWire = us.captureWire();
         us.execAll(lines);
+        COVERAGE[0] += msWire.egress.size();
+        COVERAGE[1] += msWire.moneyJournal.size();
+        COVERAGE[2] += msWire.orderJournal.size();
         assertSameExchange(name, ms, us);
+        assertSameWire(name, msWire, usWire);
+    }
+
+    /** Frames, money journal records and order journal records seen over the whole corpus (non-vacuity). */
+    private static final long[] COVERAGE = new long[3];
+
+    @org.junit.AfterClass
+    public static void theCorpusEncodedEveryKindOfRecord() {
+        assertTrue("vacuous: no egress frame compared", COVERAGE[0] > 0);
+        assertTrue("vacuous: no money journal record compared", COVERAGE[1] > 0);
+        assertTrue("vacuous: no order journal record compared", COVERAGE[2] > 0);
+    }
+
+    /** The production encodings, byte for byte, with the wire time fields times 1000. */
+    static void assertSameWire(final String name, final WireCapture ms, final WireCapture us) {
+        TimeFieldsAtScale.assertFrames(name + " egress", TimeFieldsAtScale.MONEY, ms.egress, us.egress);
+        TimeFieldsAtScale.assertFrames(name + " money journal", TimeFieldsAtScale.MONEY_JOURNAL, ms.moneyJournal,
+                us.moneyJournal);
+        TimeFieldsAtScale.assertFrames(name + " order journal", TimeFieldsAtScale.ORDER_JOURNAL, ms.orderJournal,
+                us.orderJournal);
     }
 
     /** The comparison: events, then state by name, then the snapshot bytes. */
@@ -105,19 +127,25 @@ public class ScalingInvarianceCorpusTest {
         ConservationInvariantTest.assertStructural(b, name + " (us)");
         assertTime(name + " lastLogTime", a.getLastLogTime(), b.getLastLogTime());
         assertOrders(name, a.orders(), b.orders());
-        assertRequests(name, a.orders().requests(), b.orders().requests());
+        assertRequests(name, ms, us);
         assertUsers(name, a.orders(), b.orders());
+        assertEquals(name + " replace windows that ran past their deadline (a count, not a time)",
+                a.orders().replaceSlowCount(), b.orders().replaceSlowCount());
         for (int m = 1; m < UserRisk.MARKET_SLOTS; m++) {
             assertFields(name + " market " + m, a.orders().market(m), b.orders().market(m), MarketRisk.class);
         }
-        assertSnapshot(name, ms.snapshotBytes(), us.snapshotBytes());
+        TimeFieldsAtScale.assertSnapshot(name, ms.snapshotBytes(), us.snapshotBytes(), ms::writtenFingerprint,
+                us::writtenFingerprint);
     }
 
-    /** The rendered streams carry no time field: equal line for line; the first difference names its field. */
+    /**
+     * The rendered streams: equal line for line. The one rendered time is the {@code detail} of an EXPIRED order
+     * reject (the client's GTD instant): times 1000. The first difference names its field.
+     */
     static void assertEvents(final String name, final List<String> a, final List<String> b) {
         final int n = Math.min(a.size(), b.size());
         for (int i = 0; i < n; i++) {
-            if (!a.get(i).equals(b.get(i))) {
+            if (!a.get(i).equals(scaleExpiredDetailDown(a.get(i), b.get(i)))) {
                 fail("decision mismatch at " + name + " event " + i + " " + firstDifferingField(a.get(i), b.get(i))
                         + "\n  ms: " + a.get(i) + "\n  us: " + b.get(i));
             }
@@ -126,6 +154,21 @@ public class ScalingInvarianceCorpusTest {
             fail("decision mismatch at " + name + ": " + a.size() + " events on ms, " + b.size() + " on us; first extra: "
                     + (a.size() > n ? "ms " + a.get(n) : "us " + b.get(n)));
         }
+    }
+
+    /**
+     * {@code us} with the detail of an EXPIRED reject divided by 1000, when {@code ms} is an EXPIRED reject whose detail
+     * is exactly that; otherwise {@code us} unchanged (and the comparison names the field).
+     */
+    private static String scaleExpiredDetailDown(final String ms, final String us) {
+        final String prefix = "ORDERREJECT ";
+        if (!ms.startsWith(prefix) || !ms.contains(" reason=EXPIRED detail=") || !us.contains(" reason=EXPIRED detail=")) {
+            return us;
+        }
+        final int at = us.lastIndexOf(" detail=") + " detail=".length();
+        final long detail = Long.parseLong(us.substring(at));
+        final long msDetail = Long.parseLong(ms.substring(ms.lastIndexOf(" detail=") + " detail=".length()));
+        return MICROS.fromEpochMillis(msDetail) == detail ? us.substring(0, at) + msDetail : us;
     }
 
     private static String firstDifferingField(final String a, final String b) {
@@ -158,15 +201,39 @@ public class ScalingInvarianceCorpusTest {
         });
     }
 
-    private static void assertRequests(final String name, final RequestTable a, final RequestTable b) {
+    /**
+     * The request rows: every field as {@link #assertFields}, except the fingerprint, which hashes a create's GTD
+     * instant (a time): compared as the scenario wrote the command.
+     */
+    private static void assertRequests(final String name, final CoreScenarioRunner ms, final CoreScenarioRunner us) {
         final List<RequestTable.Entry> x = new ArrayList<>();
         final List<RequestTable.Entry> y = new ArrayList<>();
-        a.forEachOrdered(x::add);
-        b.forEachOrdered(y::add);
+        ms.engine().orders().requests().forEachOrdered(x::add);
+        us.engine().orders().requests().forEachOrdered(y::add);
         assertEquals(name + " request count", x.size(), y.size());
         for (int i = 0; i < x.size(); i++) {
-            assertFields(name + " request " + i, x.get(i), y.get(i), RequestTable.Entry.class);
+            final RequestTable.Entry a = copy(x.get(i));
+            final RequestTable.Entry b = copy(y.get(i));
+            assertEquals(name + " request " + i + " fingerprint (as written)", ms.writtenFingerprint(a.fingerprint),
+                    us.writtenFingerprint(b.fingerprint));
+            a.fingerprint = 0;
+            b.fingerprint = 0;
+            assertFields(name + " request " + i, a, b, RequestTable.Entry.class);
         }
+    }
+
+    private static RequestTable.Entry copy(final RequestTable.Entry e) {
+        final RequestTable.Entry c = new RequestTable.Entry();
+        for (final Field f : RequestTable.Entry.class.getFields()) {
+            if (!Modifier.isStatic(f.getModifiers()) && !Modifier.isFinal(f.getModifiers())) {
+                try {
+                    f.set(c, f.get(e));
+                } catch (final IllegalAccessException impossible) {
+                    throw new AssertionError(impossible);
+                }
+            }
+        }
+        return c;
     }
 
     private static void assertUsers(final String name, final OrderEngine a, final OrderEngine b) {
@@ -208,71 +275,5 @@ public class ScalingInvarianceCorpusTest {
         } catch (final IllegalAccessException e) {
             throw new AssertionError(e);
         }
-    }
-
-    /**
-     * The sealed payloads (the envelope's CRC header and trailer left out): equal length, and every byte that differs
-     * lies in an 8-byte little-endian long whose value on microseconds is its value on milliseconds times 1000 (the
-     * int64 time fields). Anything else is named by its payload offset. The one exception is the FEED_STATE digests
-     * ({@code freshDigest} and the window): they hash each applied ME journal record, ME timestamp included, so they
-     * differ by construction; their count is in the compared head.
-     */
-    static void assertSnapshot(final String name, final byte[] ms, final byte[] us) {
-        assertEquals(name + " snapshot length", ms.length, us.length);
-        final int from = SnapshotEnvelope.payloadOffset();
-        final int to = ms.length - SnapshotEnvelope.TRAILER_LENGTH;
-        final UnsafeBuffer a = new UnsafeBuffer(ms);
-        final UnsafeBuffer b = new UnsafeBuffer(us);
-        final boolean[] digest = feedDigestBytes(name, a, from, to);
-        int i = from;
-        while (i < to) {
-            if (ms[i] == us[i] || digest[i]) {
-                i++;
-                continue;
-            }
-            int explained = -1;
-            for (int o = Math.max(from, i - 7); o <= i && o + 8 <= to; o++) {
-                final long x = a.getLong(o, ByteOrder.LITTLE_ENDIAN);
-                final long y = b.getLong(o, ByteOrder.LITTLE_ENDIAN);
-                if (x != y && MICROS.fromEpochMillis(x) == y && !digest[o] && !digest[o + 7]) {
-                    explained = o;
-                    break;
-                }
-            }
-            if (explained < 0) {
-                fail(name + " snapshot payload differs at offset " + (i - from) + ": not a time field times 1000"
-                        + "\n  ms " + hex(ms, i - 8, i + 16) + "\n  us " + hex(us, i - 8, i + 16));
-            }
-            i = explained + 8;
-        }
-    }
-
-    /** The FEED_STATE digest bytes of a layout v8 payload (the header, then {@code [id u16][length u32][body]}). */
-    private static boolean[] feedDigestBytes(final String name, final UnsafeBuffer p, final int from, final int to) {
-        final boolean[] mask = new boolean[to + 8];
-        assertEquals(name + " snapshot layout", BalanceSnapshotCodec.LAYOUT_V8_TAG, p.getLong(from));
-        int pos = from + 8 * 8 + 1; // the tag, seven scalars, the journal flag
-        final int sections = p.getInt(pos);
-        pos += 4;
-        for (int s = 0; s < sections; s++) {
-            final short id = p.getShort(pos);
-            final int length = p.getInt(pos + 2);
-            final int body = pos + 6;
-            if (id == BalanceSnapshotCodec.SECTION_FEED_STATE) {
-                Arrays.fill(mask, body + 92, body + 100, true); // freshDigest
-                Arrays.fill(mask, body + FeedState.DIGEST_HEAD_BYTES, body + length, true); // the digest window
-            }
-            pos = body + length;
-        }
-        assertEquals(name + " snapshot sections end at the payload end", to, pos);
-        return mask;
-    }
-
-    private static String hex(final byte[] b, final int from, final int to) {
-        final StringBuilder sb = new StringBuilder();
-        for (int i = Math.max(0, from); i < Math.min(b.length, to); i++) {
-            sb.append(String.format("%02x", b[i] & 0xff)).append(i == from + 7 ? " | " : " ");
-        }
-        return sb.toString().strip();
     }
 }

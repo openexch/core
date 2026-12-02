@@ -47,7 +47,7 @@ public class BehaviourFourOnlyTest {
     private static final long NOW = 1_700_000_000_000L;
 
     private static CoreEngine engine(final RecordingCoreSink sink) {
-        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         e.setEventSink(sink);
         e.setConfigFailFast(() -> { throw new AssertionError("no cross-check stop expected"); });
         return e;
@@ -436,7 +436,7 @@ public class BehaviourFourOnlyTest {
                     throw new AssertionError("no cross-check stop expected");
                 });
         a.setEventSink(new RecordingCoreSink());
-        return a;
+        return com.openexchange.core.TestClusterTime.bound(a); // as a member binds before it reads an image
     }
 
     /** {@code payload} sealed in the kit envelope, as a snapshot image is offered to a restore (exactly the image's bytes). */
@@ -455,7 +455,7 @@ public class BehaviourFourOnlyTest {
     /** A v8 image with sections {@code ids} removed (the section count lowered, everything else byte for byte). */
     private static byte[] strip(final byte[] image, final short... ids) {
         final UnsafeBuffer b = new UnsafeBuffer(image);
-        final int head = 8 + 7 * 8 + 1;
+        final int head = 8 + 7 * 8 + 1 + 1;
         final int count = b.getInt(head);
         final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         out.write(image, 0, head);
@@ -488,7 +488,7 @@ public class BehaviourFourOnlyTest {
     /** The payload offset of section {@code id} in a v8 image. */
     private static int sectionPayload(final byte[] image, final short id) {
         final UnsafeBuffer b = new UnsafeBuffer(image);
-        final int head = 8 + 7 * 8 + 1;
+        final int head = 8 + 7 * 8 + 1 + 1;
         final int count = b.getInt(head);
         int pos = head + 4;
         for (int i = 0; i < count; i++) {

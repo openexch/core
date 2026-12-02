@@ -846,27 +846,27 @@ public final class MeCommandOutcomeDecoder
     }
 
 
-    public static int meTimestampMsId()
+    public static int meTimestampUsId()
     {
         return 15;
     }
 
-    public static int meTimestampMsSinceVersion()
+    public static int meTimestampUsSinceVersion()
     {
         return 0;
     }
 
-    public static int meTimestampMsEncodingOffset()
+    public static int meTimestampUsEncodingOffset()
     {
         return 87;
     }
 
-    public static int meTimestampMsEncodingLength()
+    public static int meTimestampUsEncodingLength()
     {
         return 8;
     }
 
-    public static String meTimestampMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String meTimestampUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -876,22 +876,22 @@ public final class MeCommandOutcomeDecoder
         return "";
     }
 
-    public static long meTimestampMsNullValue()
+    public static long meTimestampUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long meTimestampMsMinValue()
+    public static long meTimestampUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long meTimestampMsMaxValue()
+    public static long meTimestampUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public long meTimestampMs()
+    public long meTimestampUs()
     {
         return buffer.getLong(offset + 87, BYTE_ORDER);
     }
@@ -1622,8 +1622,8 @@ public final class MeCommandOutcomeDecoder
         builder.append("appliedPosition=");
         builder.append(this.appliedPosition());
         builder.append('|');
-        builder.append("meTimestampMs=");
-        builder.append(this.meTimestampMs());
+        builder.append("meTimestampUs=");
+        builder.append(this.meTimestampUs());
         builder.append('|');
         builder.append("orderId=");
         builder.append(this.orderId());

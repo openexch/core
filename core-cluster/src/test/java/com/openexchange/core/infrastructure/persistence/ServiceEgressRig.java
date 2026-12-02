@@ -131,7 +131,7 @@ final class ServiceEgressRig {
 
     final class StubCluster implements Cluster {
         Role role = Role.LEADER;
-        TimeUnit unit = TimeUnit.MILLISECONDS; // the unit the log (a snapshot or a term event) reports
+        TimeUnit unit = TimeUnit.MICROSECONDS; // the unit the log (a snapshot or a term event) reports
         public Role role() { return role; }
         public long logPosition() { return position; }
         public int memberId() { return 0; }
@@ -173,6 +173,7 @@ final class ServiceEgressRig {
     ServiceEgressRig(final boolean bound) {
         service.failFast = () -> { throw new AssertionError("fail-fast"); };
         if (bound) {
+            service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
             service.bindClusterTime(cluster.timeUnit(), "stub cluster");
         }
         ApplierParityRig.inject(service, "cluster", cluster);

@@ -1444,27 +1444,27 @@ public final class OrderEventsPageEncoder
         }
 
 
-        public static int createdAtMsId()
+        public static int createdAtUsId()
         {
             return 26;
         }
 
-        public static int createdAtMsSinceVersion()
+        public static int createdAtUsSinceVersion()
         {
             return 0;
         }
 
-        public static int createdAtMsEncodingOffset()
+        public static int createdAtUsEncodingOffset()
         {
             return 150;
         }
 
-        public static int createdAtMsEncodingLength()
+        public static int createdAtUsEncodingLength()
         {
             return 8;
         }
 
-        public static String createdAtMsMetaAttribute(final MetaAttribute metaAttribute)
+        public static String createdAtUsMetaAttribute(final MetaAttribute metaAttribute)
         {
             if (MetaAttribute.PRESENCE == metaAttribute)
             {
@@ -1474,49 +1474,49 @@ public final class OrderEventsPageEncoder
             return "";
         }
 
-        public static long createdAtMsNullValue()
+        public static long createdAtUsNullValue()
         {
             return -9223372036854775808L;
         }
 
-        public static long createdAtMsMinValue()
+        public static long createdAtUsMinValue()
         {
             return -9223372036854775807L;
         }
 
-        public static long createdAtMsMaxValue()
+        public static long createdAtUsMaxValue()
         {
             return 9223372036854775807L;
         }
 
-        public EventsEncoder createdAtMs(final long value)
+        public EventsEncoder createdAtUs(final long value)
         {
             buffer.putLong(offset + 150, value, BYTE_ORDER);
             return this;
         }
 
 
-        public static int updatedAtMsId()
+        public static int updatedAtUsId()
         {
             return 27;
         }
 
-        public static int updatedAtMsSinceVersion()
+        public static int updatedAtUsSinceVersion()
         {
             return 0;
         }
 
-        public static int updatedAtMsEncodingOffset()
+        public static int updatedAtUsEncodingOffset()
         {
             return 158;
         }
 
-        public static int updatedAtMsEncodingLength()
+        public static int updatedAtUsEncodingLength()
         {
             return 8;
         }
 
-        public static String updatedAtMsMetaAttribute(final MetaAttribute metaAttribute)
+        public static String updatedAtUsMetaAttribute(final MetaAttribute metaAttribute)
         {
             if (MetaAttribute.PRESENCE == metaAttribute)
             {
@@ -1526,22 +1526,22 @@ public final class OrderEventsPageEncoder
             return "";
         }
 
-        public static long updatedAtMsNullValue()
+        public static long updatedAtUsNullValue()
         {
             return -9223372036854775808L;
         }
 
-        public static long updatedAtMsMinValue()
+        public static long updatedAtUsMinValue()
         {
             return -9223372036854775807L;
         }
 
-        public static long updatedAtMsMaxValue()
+        public static long updatedAtUsMaxValue()
         {
             return 9223372036854775807L;
         }
 
-        public EventsEncoder updatedAtMs(final long value)
+        public EventsEncoder updatedAtUs(final long value)
         {
             buffer.putLong(offset + 158, value, BYTE_ORDER);
             return this;

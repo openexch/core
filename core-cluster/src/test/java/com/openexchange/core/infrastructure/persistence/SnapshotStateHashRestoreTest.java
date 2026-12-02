@@ -38,7 +38,7 @@ public class SnapshotStateHashRestoreTest {
      * image. Every deposit carries the same log time, so two images differ only by what was applied.
      */
     private static Image imageOf(final int extra) {
-        final CoreClusteredService writer = new CoreClusteredService();
+        final CoreClusteredService writer = ApplierParityRig.bound(new CoreClusteredService());
         writer.failFast = () -> { };
         writer.engine().setEventSink(new SnapshotEnvelopeAdoptionTest.NoopSink());
         V3Genesis.boot(writer.engine(), 10);
@@ -55,7 +55,7 @@ public class SnapshotStateHashRestoreTest {
     }
 
     private static String restoredHash(final Image image) {
-        final CoreClusteredService reader = new CoreClusteredService();
+        final CoreClusteredService reader = ApplierParityRig.bound(new CoreClusteredService());
         final int[] stops = new int[1];
         reader.failFast = () -> stops[0]++;
         reader.restoreFromImage(image.buffer, image.length);
@@ -68,7 +68,7 @@ public class SnapshotStateHashRestoreTest {
     public void aFullRestoreReportsTheImageCrcAsTheStateHash() {
         final Image image = imageOf(0);
         final long crc = SnapshotEnvelope.sealedCrc(image.buffer, image.length);
-        final CoreClusteredService reader = new CoreClusteredService();
+        final CoreClusteredService reader = ApplierParityRig.bound(new CoreClusteredService());
         reader.failFast = () -> { };
         reader.restoreFromImage(image.buffer, image.length);
         final String body = ServiceProbe.nodeMetricsText(reader);
@@ -90,7 +90,7 @@ public class SnapshotStateHashRestoreTest {
 
     @Test
     public void beforeAnySnapshotTheHashSeriesIsOmittedAndThePositionReadsMinusOne() {
-        final String body = ServiceProbe.nodeMetricsText(new CoreClusteredService());
+        final String body = ServiceProbe.nodeMetricsText(ApplierParityRig.bound(new CoreClusteredService()));
         assertNull(body, ServiceProbe.seriesValue(body, "core_snapshot_state_hash"));
         assertEquals(body, "-1", ServiceProbe.seriesValue(body, "core_snapshot_last_log_position"));
     }

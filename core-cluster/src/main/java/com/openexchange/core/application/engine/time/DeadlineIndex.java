@@ -5,11 +5,11 @@ import java.util.TreeSet;
 
 /**
  * The ONE sorted deadline index behind the core's single sweep timer (K3-D). Entries are
- * {@code (deadlineMs, id, kind)} ordered exactly that way, so a sweep pops them in a total order that
+ * {@code (deadlineUs, id, kind)} ordered exactly that way, so a sweep pops them in a total order that
  * is a pure function of the entries: two replicas, or a replica and its restored twin, pop identically.
  *
  * <p>DERIVED state: it is rebuilt on restore from the replicated records that own the deadlines
- * (GTD {@code expiresAtMs}, replace windows, requestId TTLs) and is never serialized itself. The sweep
+ * (GTD {@code expiresAtUs}, replace windows, requestId TTLs) and is never serialized itself. The sweep
  * is one-shot per entry: a popped entry is removed before its handler runs, so firing the sweep twice
  * at the same time is idempotent by construction.</p>
  *
@@ -24,13 +24,13 @@ public final class DeadlineIndex {
 
     /** Receives a popped or listed entry. */
     public interface Handler {
-        void onDue(long deadlineMs, long id, int kind);
+        void onDue(long deadlineUs, long id, int kind);
     }
 
-    private record Entry(long deadlineMs, long id, int kind) implements Comparable<Entry> {
+    private record Entry(long deadlineUs, long id, int kind) implements Comparable<Entry> {
         @Override
         public int compareTo(final Entry o) {
-            int c = Long.compare(deadlineMs, o.deadlineMs);
+            int c = Long.compare(deadlineUs, o.deadlineUs);
             if (c == 0) {
                 c = Long.compare(id, o.id);
             }
@@ -44,13 +44,13 @@ public final class DeadlineIndex {
     private final TreeSet<Entry> entries = new TreeSet<>();
     private final Entry probe = new Entry(0, 0, 0); // never inserted; compareTo is all remove needs
 
-    public void add(final long deadlineMs, final long id, final int kind) {
-        entries.add(new Entry(deadlineMs, id, kind));
+    public void add(final long deadlineUs, final long id, final int kind) {
+        entries.add(new Entry(deadlineUs, id, kind));
     }
 
     /** Remove the exact entry; {@code false} when it was not present (idempotent). */
-    public boolean remove(final long deadlineMs, final long id, final int kind) {
-        return entries.remove(new Entry(deadlineMs, id, kind));
+    public boolean remove(final long deadlineUs, final long id, final int kind) {
+        return entries.remove(new Entry(deadlineUs, id, kind));
     }
 
     public int size() {
@@ -63,25 +63,25 @@ public final class DeadlineIndex {
 
     /** Earliest deadline, or {@code Long.MAX_VALUE} when empty. */
     public long firstDeadline() {
-        return entries.isEmpty() ? Long.MAX_VALUE : entries.first().deadlineMs;
+        return entries.isEmpty() ? Long.MAX_VALUE : entries.first().deadlineUs;
     }
 
     /**
-     * Pop every entry with {@code deadline <= nowMs} in index order, removing each BEFORE its handler
+     * Pop every entry with {@code deadline <= nowUs} in index order, removing each BEFORE its handler
      * runs (one-shot; a handler may add new entries, which are considered in the same pass if due).
      *
      * @return how many entries were popped
      */
-    public int popDue(final long nowMs, final Handler handler) {
+    public int popDue(final long nowUs, final Handler handler) {
         int n = 0;
         while (!entries.isEmpty()) {
             final Entry first = entries.first();
-            if (first.deadlineMs > nowMs) {
+            if (first.deadlineUs > nowUs) {
                 break;
             }
             entries.pollFirst();
             n++;
-            handler.onDue(first.deadlineMs, first.id, first.kind);
+            handler.onDue(first.deadlineUs, first.id, first.kind);
         }
         return n;
     }
@@ -89,7 +89,7 @@ public final class DeadlineIndex {
     /** Visit every entry in index order without removing (state comparisons, diagnostics). */
     public void forEach(final Handler handler) {
         for (final Entry e : entries) {
-            handler.onDue(e.deadlineMs, e.id, e.kind);
+            handler.onDue(e.deadlineUs, e.id, e.kind);
         }
     }
 

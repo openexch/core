@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * S4 test seam for {@link ShadowClusterRig}: each member boots at its own member version (this build's generation,
@@ -32,7 +33,7 @@ final class MemberLevels {
      * with.
      */
     volatile int appointedLeader = -1;
-    /** Every refusal, as {@code member <id>: <own> refused <other>}. */
+    /** Every refused launch, once per launch, as {@code member <id>: <own> refused <other>}. */
     final List<String> refusals = new CopyOnWriteArrayList<>();
     private final ShadowClusterRig rig;
 
@@ -41,8 +42,16 @@ final class MemberLevels {
         for (final ShadowClusterRig.Member m : rig.members) {
             level.put(m.id, initialLevel);
             m.afterConfig = mm -> {
-                mm.cfg.memberCompat(MemberCompat.of(GENERATION, level.get(mm.id)),
-                        (own, other) -> refusals.add("member " + mm.id + ": " + own + " refused " + other));
+                // One refusal per launch, as the node's fatalOnRefusal records it (the first recorded stop wins).
+                // The consensus module and the service container share the validator and each checks its own
+                // snapshot: the container reaches its check only when it reads the recovery state before the
+                // consensus module's refusal closes it, so one launch calls the validator once or twice.
+                final AtomicBoolean refusedThisLaunch = new AtomicBoolean();
+                mm.cfg.memberCompat(MemberCompat.of(GENERATION, level.get(mm.id)), (own, other) -> {
+                    if (refusedThisLaunch.compareAndSet(false, true)) {
+                        refusals.add("member " + mm.id + ": " + own + " refused " + other);
+                    }
+                });
                 if (appointedLeader >= 0) {
                     mm.cfg.consensusModuleContext().appointedLeaderId(appointedLeader);
                 }

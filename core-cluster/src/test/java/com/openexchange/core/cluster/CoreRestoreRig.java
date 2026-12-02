@@ -388,11 +388,11 @@ final class CoreRestoreRig {
         }
 
         int limit(final long corr, final long user, final long requestLow, final int market, final boolean buy, final long price,
-                  final long qty, final TimeInForce tif, final long expiresAtMs) {
+                  final long qty, final TimeInForce tif, final long expiresAtUs) {
             create.wrapAndApplyHeader(buf, 0, header).correlationId(corr).userId(user).clientOrderIdHigh(0).clientOrderIdLow(0)
                     .requestIdHigh(0x100L).requestIdLow(requestLow).marketId(market).side(buy ? Side.BUY : Side.SELL)
                     .orderType(OrderType.LIMIT).timeInForce(tif).price(price).quantity(qty).budget(0).stopPrice(0)
-                    .trailingDelta(0).displayQty(0).expiresAtMs(expiresAtMs);
+                    .trailingDelta(0).displayQty(0).expiresAtUs(expiresAtUs);
             create.flags().clear();
             return MessageHeaderEncoder.ENCODED_LENGTH + create.encodedLength();
         }
@@ -428,7 +428,7 @@ final class CoreRestoreRig {
                           final long journalSeq) {
             outcome.wrapAndApplyHeader(buf, 0, header).egressSeq(journalSeq).commandIdHigh(orderId).commandIdLow(0L).userId(user)
                     .omsOrderId(orderId).oldOrderId(0).price(0).quantity(0).budget(0).marketId(market).commandKind((short) 0)
-                    .orderType((short) 0).orderSide((short) 0).appliedPosition(journalSeq).meTimestampMs(1L).orderId(legId).status(0)
+                    .orderType((short) 0).orderSide((short) 0).appliedPosition(journalSeq).meTimestampUs(1L).orderId(legId).status(0)
                     .reason(0).oldCancelled((short) 0).result(0).meEpoch(genesis).journalSeq(journalSeq).timeInForce((short) 0)
                     .expectedOldRemaining(0).ledgerSize(1).ledgerCapacity(ME_CAPACITY).behaviorVersion(2);
             return MessageHeaderEncoder.ENCODED_LENGTH + outcome.encodedLength();
@@ -510,7 +510,7 @@ final class CoreRestoreRig {
         int acks;
         int rejects;
         long lastAckOrderId;
-        long lastAckAtMs;
+        long lastAckAtUs;
         String lastAckStatus;
         String firstReject;
         long lastDepositAckCorr = -1;
@@ -558,7 +558,7 @@ final class CoreRestoreRig {
                     ack.wrapAndApplyHeader(buffer, offset, header);
                     acks++;
                     lastAckOrderId = ack.orderId();
-                    lastAckAtMs = ack.acceptedAtMs();
+                    lastAckAtUs = ack.acceptedAtUs();
                     lastAckStatus = String.valueOf(ack.status());
                     break;
                 case OrderRejectDecoder.TEMPLATE_ID:

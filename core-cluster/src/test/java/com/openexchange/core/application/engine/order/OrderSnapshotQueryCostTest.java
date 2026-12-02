@@ -31,7 +31,7 @@ public class OrderSnapshotQueryCostTest {
         for (int i = 0; i < orders; i++) {
             final CreateOrderCommand c = r.limit(1 + (i % users), 1, 0, ONE, ONE);
             r.create(c);
-            r.advance(1);
+            r.advanceMs(1);
         }
         assertEquals("precondition: every create rests in the table", orders, r.orders.orders().size());
         return r;

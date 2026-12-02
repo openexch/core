@@ -56,7 +56,7 @@ public class OrderAdmissionTest {
         flags.flags = 1;
         final CreateOrderCommand pastGtd = r.limit(1, 1, 0, 100 * ONE, ONE);
         pastGtd.timeInForce = 3;
-        pastGtd.expiresAtMs = r.now;
+        pastGtd.expiresAtUs = r.now;
         final CreateOrderCommand noRequest = r.limit(1, 1, 0, 100 * ONE, ONE);
         noRequest.requestIdHigh = 0;
         noRequest.requestIdLow = 0;
@@ -271,7 +271,7 @@ public class OrderAdmissionTest {
         r.deposit(1, USD, 1_000 * ONE);
         final CreateOrderCommand c = r.limit(1, 1, 0, 100 * ONE, ONE);
         c.timeInForce = 3;
-        c.expiresAtMs = r.now + 5_000;
+        c.expiresAtUs = r.now + 5_000;
         r.create(c);
         assertEquals("one GTD deadline (the requestId TTL rides the same index)", 1, gtdDeadlines(r));
         assertEquals(r.now + 5_000, r.engine.deadlines().firstDeadline());
@@ -339,10 +339,10 @@ public class OrderAdmissionTest {
         r.deposit(1, USD, 1_000 * ONE);
         final CreateOrderCommand c = r.limit(1, 1, 0, 100 * ONE, ONE);
         c.timeInForce = 3;
-        c.expiresAtMs = r.now + 1;
+        c.expiresAtUs = r.now + 1;
         r.create(c);
         final int[] kinds = new int[1];
-        r.engine.deadlines().forEach((d, id, k) -> { if (d == c.expiresAtMs) kinds[0] = k; });
+        r.engine.deadlines().forEach((d, id, k) -> { if (d == c.expiresAtUs) kinds[0] = k; });
         assertEquals(DeadlineIndex.KIND_GTD, kinds[0]);
     }
 

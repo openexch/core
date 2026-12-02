@@ -27,35 +27,35 @@ final class JournalRecords {
     }
 
     static byte[] deposit(final long seq, final long userId, final int assetId, final long amount,
-                          final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                          final long balanceAfter, final long clusterTimeUs, final long logPosition,
                           final long requestIdHigh, final long requestIdLow) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[128]);
         final JournalDepositEncoder e = new JournalDepositEncoder().wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
                 .journalSeq(seq).userId(userId).assetId(assetId).amount(amount).balanceAfter(balanceAfter)
-                .clusterTimeMs(clusterTimeMs).logPosition(logPosition).requestIdHigh(requestIdHigh)
+                .clusterTimeUs(clusterTimeUs).logPosition(logPosition).requestIdHigh(requestIdHigh)
                 .requestIdLow(requestIdLow);
         return Arrays.copyOf(b.byteArray(), H + e.encodedLength());
     }
 
     static byte[] withdraw(final long seq, final long userId, final int assetId, final long amount,
-                           final long balanceAfter, final long clusterTimeMs, final long logPosition,
+                           final long balanceAfter, final long clusterTimeUs, final long logPosition,
                            final long requestIdHigh, final long requestIdLow) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[128]);
         final JournalWithdrawEncoder e = new JournalWithdrawEncoder().wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
                 .journalSeq(seq).userId(userId).assetId(assetId).amount(amount).balanceAfter(balanceAfter)
-                .clusterTimeMs(clusterTimeMs).logPosition(logPosition).requestIdHigh(requestIdHigh)
+                .clusterTimeUs(clusterTimeUs).logPosition(logPosition).requestIdHigh(requestIdHigh)
                 .requestIdLow(requestIdLow);
         return Arrays.copyOf(b.byteArray(), H + e.encodedLength());
     }
 
     static byte[] settle(final long seq, final long tradeId, final long price, final long quantity,
-                         final long clusterTimeMs, final long logPosition) {
+                         final long clusterTimeUs, final long logPosition) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[128]);
         final JournalSettleEncoder e = new JournalSettleEncoder().wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
                 .journalSeq(seq).tradeId(tradeId).marketId(1).price(price).quantity(quantity)
                 .buyerUserId(200).sellerUserId(300).takerIsBuy(BoolFlag.TRUE)
                 .buyerBaseAfter(11 * seq).buyerQuoteAfter(22 * seq).sellerBaseAfter(33 * seq).sellerQuoteAfter(44 * seq)
-                .clusterTimeMs(clusterTimeMs).logPosition(logPosition);
+                .clusterTimeUs(clusterTimeUs).logPosition(logPosition);
         return Arrays.copyOf(b.byteArray(), H + e.encodedLength());
     }
 

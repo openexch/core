@@ -80,7 +80,7 @@ final class EdgeSupport {
         r.deposit(1, USD, 1_000 * ONE);
         final CreateOrderCommand c = r.limit(1, 1, BUY, PRICE, ONE);
         c.timeInForce = OrderEngine.TIF_GTD;
-        c.expiresAtMs = r.now + 5_000;
+        c.expiresAtUs = r.now + 5_000;
         r.create(c);
         s.createOutcome(1, 1, LEG);
         s.amend(1, 1, PRICE, 2 * ONE);

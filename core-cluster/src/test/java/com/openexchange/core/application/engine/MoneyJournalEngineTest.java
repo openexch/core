@@ -54,31 +54,31 @@ public class MoneyJournalEngineTest {
 
         @Override
         public void onDeposit(long journalSeq, long userId, int assetId, long amount,
-                              long balanceAfter, long clusterTimeMs, long logPosition,
+                              long balanceAfter, long clusterTimeUs, long logPosition,
                               long requestIdHigh, long requestIdLow) {
             positions.add(logPosition);
             requests.add(Long.toHexString(requestIdHigh) + ":" + Long.toHexString(requestIdLow));
             seqs.add(journalSeq);
             lines.add("DEPOSIT seq=" + journalSeq + " u=" + userId + " asset=" + assetId + " amt=" + amount
-                    + " after=" + balanceAfter + " t=" + clusterTimeMs);
+                    + " after=" + balanceAfter + " t=" + clusterTimeUs);
         }
 
         @Override
         public void onWithdraw(long journalSeq, long userId, int assetId, long amount,
-                               long balanceAfter, long clusterTimeMs, long logPosition,
+                               long balanceAfter, long clusterTimeUs, long logPosition,
                                long requestIdHigh, long requestIdLow) {
             positions.add(logPosition);
             requests.add(Long.toHexString(requestIdHigh) + ":" + Long.toHexString(requestIdLow));
             seqs.add(journalSeq);
             lines.add("WITHDRAW seq=" + journalSeq + " u=" + userId + " asset=" + assetId + " amt=" + amount
-                    + " after=" + balanceAfter + " t=" + clusterTimeMs);
+                    + " after=" + balanceAfter + " t=" + clusterTimeUs);
         }
 
         @Override
         public void onSettle(long journalSeq, long tradeId, int marketId, long price, long quantity,
                              long buyerUserId, long sellerUserId, boolean takerIsBuy,
                              long buyerBaseAfter, long buyerQuoteAfter,
-                             long sellerBaseAfter, long sellerQuoteAfter, long clusterTimeMs, long logPosition) {
+                             long sellerBaseAfter, long sellerQuoteAfter, long clusterTimeUs, long logPosition) {
             positions.add(logPosition);
             seqs.add(journalSeq);
             lines.add("SETTLE seq=" + journalSeq + " trade=" + tradeId + " market=" + marketId
@@ -86,7 +86,7 @@ public class MoneyJournalEngineTest {
                     + " buyer=" + buyerUserId + " seller=" + sellerUserId + " takerBuy=" + takerIsBuy
                     + " buyerBase=" + buyerBaseAfter + " buyerQuote=" + buyerQuoteAfter
                     + " sellerBase=" + sellerBaseAfter + " sellerQuote=" + sellerQuoteAfter
-                    + " t=" + clusterTimeMs);
+                    + " t=" + clusterTimeUs);
         }
 
         /** journalSeq density: strictly 1..n in emission order. */
@@ -102,7 +102,7 @@ public class MoneyJournalEngineTest {
 
     /** An engine past its genesis (behaviour 4 recorded, feed bound, GLOBAL open), journal sink wired but dark. */
     private void newEngine() {
-        engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new RecordingCoreSink());
         V3Genesis.boot(engine, TS);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);
@@ -308,7 +308,7 @@ public class MoneyJournalEngineTest {
             story.subList(0, cut).forEach(step -> step.accept(before));
             final org.agrona.ExpandableArrayBuffer image = new org.agrona.ExpandableArrayBuffer();
             final int length = com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec.serialize(before, image, 0);
-            final CoreEngine after = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+            final CoreEngine after = new CoreEngine(com.openexchange.core.TestClusterTime.US);
             after.setEventSink(new RecordingCoreSink());
             final RecordingJournal second = new RecordingJournal();
             after.setMoneyJournalSink(second);
@@ -503,8 +503,8 @@ public class MoneyJournalEngineTest {
         assertEquals(List.of("c1:1", "c1:2"), journal.requests);
         final long seq = engine.getJournalSeq();
 
-        engine.observeLogTime(TS + RequestTable.DEFAULT_TTL_MS - 1);
-        engine.sweep(TS + RequestTable.DEFAULT_TTL_MS - 1);
+        engine.observeLogTime(TS + RequestTable.DEFAULT_TTL_MS * 1_000L - 1);
+        engine.sweep(TS + RequestTable.DEFAULT_TTL_MS * 1_000L - 1);
         deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);
         withdraw(7, USD, FixedPoint.fromDouble(20.0), 0xC1L, 2L);
         assertEquals("a retry within the TTL journals nothing", List.of("c1:1", "c1:2"), journal.requests);
@@ -532,8 +532,8 @@ public class MoneyJournalEngineTest {
         deposit(7, USD, FixedPoint.fromDouble(1.0), 0xC1L, 3L);
         assertTrue("remembered within the TTL", engine.orders().requests().get(7, 0xC1L, 1L) != null);
 
-        engine.observeLogTime(TS + RequestTable.DEFAULT_TTL_MS + 1);
-        engine.sweep(TS + RequestTable.DEFAULT_TTL_MS + 1);
+        engine.observeLogTime(TS + RequestTable.DEFAULT_TTL_MS * 1_000L + 1);
+        engine.sweep(TS + RequestTable.DEFAULT_TTL_MS * 1_000L + 1);
         for (long low = 1; low <= 3; low++) {
             assertNull("the core forgot request " + low, engine.orders().requests().get(7, 0xC1L, low));
         }
@@ -570,7 +570,7 @@ public class MoneyJournalEngineTest {
         engine.observeLogTime(TS);
         deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);
         withdraw(7, USD, FixedPoint.fromDouble(20.0), 0xC1L, 2L);
-        final long past = TS + RequestTable.DEFAULT_TTL_MS + 1;
+        final long past = TS + RequestTable.DEFAULT_TTL_MS * 1_000L + 1;
         engine.observeLogTime(past);
         engine.sweep(past);
         deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);

@@ -53,7 +53,7 @@ public class ReplaceWindowUnitTest {
         final CoreOrder o = open.engine().orders().orders().get(1);
         assertTrue(unit + ": the replace window is open", o.has(CoreOrder.F_REPLACE_PENDING));
         assertEquals(unit + ": the deadline is now + 10 s in cluster units", (T0 + OrderEngine.REPLACE_DEADLINE_MS) * unit.scale,
-                o.replaceDeadlineMs);
+                o.replaceDeadlineUs);
 
         final List<String> early = amended();
         early.add("TICK 9999");
@@ -65,7 +65,7 @@ public class ReplaceWindowUnitTest {
         final CoreScenarioRunner fired = unit.run(due);
         assertEquals(unit + ": the replace window fires at 10 s", 1, fired.engine().orders().replaceSlowCount());
         assertEquals(unit + ": re-armed 10 s past its deadline", (T0 + 2 * OrderEngine.REPLACE_DEADLINE_MS) * unit.scale,
-                fired.engine().orders().orders().get(1).replaceDeadlineMs);
+                fired.engine().orders().orders().get(1).replaceDeadlineUs);
 
         due.add("TICK 9999");
         assertEquals(unit + ": the re-armed window fired early", 1, unit.run(due).engine().orders().replaceSlowCount());

@@ -38,7 +38,7 @@ public class SnapshotEnvelopeAdoptionTest {
     }
 
     private static CoreClusteredService serviceWithRecorder(final int[] stops) {
-        final CoreClusteredService service = new CoreClusteredService();
+        final CoreClusteredService service = ApplierParityRig.bound(new CoreClusteredService());
         service.failFast = () -> stops[0]++;
         return service;
     }
@@ -63,7 +63,7 @@ public class SnapshotEnvelopeAdoptionTest {
 
     @Test
     public void aBarePayloadIsRefusedAndStopsTheNode() {
-        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         source.setEventSink(new NoopSink());
         fund(source);
         final ExpandableArrayBuffer bare = new ExpandableArrayBuffer();
@@ -77,12 +77,12 @@ public class SnapshotEnvelopeAdoptionTest {
 
     @Test
     public void aFlippedBitIsRefusedAndStopsTheNode() {
-        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         source.setEventSink(new NoopSink());
         fund(source);
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
         final int length = CoreClusteredService.encodeSnapshot(source, image, new SnapshotEnvelope());
-        final int victim = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 4 + 2 + 4 + 4 + 8 + 4; // account 7, available asset 0
+        final int victim = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4 + 8 + 4; // account 7, available asset 0
         image.putLong(victim, image.getLong(victim) ^ 1L);
         final int[] stops = new int[1];
         final CoreClusteredService reader = serviceWithRecorder(stops);
@@ -95,12 +95,12 @@ public class SnapshotEnvelopeAdoptionTest {
 
     @Test
     public void anImageThatBreaksTheLedgerInvariantIsRefusedAndStopsTheNode() {
-        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine source = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         source.setEventSink(new NoopSink());
         fund(source);
         final ExpandableArrayBuffer payload = new ExpandableArrayBuffer();
         final int payloadLength = BalanceSnapshotCodec.serialize(source, payload, SnapshotEnvelope.payloadOffset());
-        final int lockedOffset = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 4 + 2 + 4 + 4 + 8 + 4 + 8;
+        final int lockedOffset = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4 + 8 + 4 + 8;
         payload.putLong(lockedOffset, payload.getLong(lockedOffset) + 1); // locked != sum of holds
         final int length = new SnapshotEnvelope().seal(payload, payloadLength); // CRC is valid over the lie
         final int[] stops = new int[1];

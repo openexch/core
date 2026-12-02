@@ -182,7 +182,7 @@ public final class MeJournalReferenceTranslator {
                 .takerOrderId(swap ? trade.makerOrderId() : trade.takerOrderId()).takerUserId(trade.takerUserId())
                 .makerOrderId(swap ? trade.takerOrderId() : trade.makerOrderId()).makerUserId(trade.makerUserId())
                 .price(trade.price()).quantity(trade.quantity())
-                .meTimestampMs(trade.timestamp()).takerOmsOrderId(trade.takerOmsOrderId())
+                .meTimestampUs(trade.timestamp()).takerOmsOrderId(trade.takerOmsOrderId())
                 .makerOmsOrderId(trade.makerOmsOrderId()).meEpoch(egress(eg, js, ep, 2)).journalSeq(egress(eg, js, ep, 1));
         writeBool(HEADER + MeJournalTradeEncoder.takerIsBuyEncodingOffset(), trade.takerIsBuyRaw(), () -> e.takerIsBuy(
                 BoolFlag.get(trade.takerIsBuyRaw())));
@@ -212,7 +212,7 @@ public final class MeJournalReferenceTranslator {
                     .takerOrderId(swap ? trade.makerOrderId() : trade.takerOrderId()).takerUserId(trade.takerUserId())
                     .makerOrderId(swap ? trade.takerOrderId() : trade.makerOrderId()).makerUserId(trade.makerUserId())
                     .price(trade.price()).quantity(trade.quantity())
-                    .meTimestampMs(trade.timestamp()).takerOmsOrderId(trade.takerOmsOrderId())
+                    .meTimestampUs(trade.timestamp()).takerOmsOrderId(trade.takerOmsOrderId())
                     .makerOmsOrderId(trade.makerOmsOrderId()).meEpoch(egress(eg, js, ep, 2)).journalSeq(egress(eg, js, ep, 1));
             writeBool(base + MeJournalTradeBatchEncoder.TradesEncoder.takerIsBuyEncodingOffset(), trade.takerIsBuyRaw(),
                     () -> g.takerIsBuy(BoolFlag.get(trade.takerIsBuyRaw())));
@@ -247,7 +247,7 @@ public final class MeJournalReferenceTranslator {
         final long js = terminal.journalSeq();
         final long ep = terminal.meEpoch();
         e.egressSeq(egress(eg, js, ep, 0)).orderId(terminal.orderId()).userId(terminal.userId()).marketId(terminal.marketId())
-                .meTimestampMs(terminal.timestamp()).omsOrderId(terminal.omsOrderId()).meEpoch(egress(eg, js, ep, 2))
+                .meTimestampUs(terminal.timestamp()).omsOrderId(terminal.omsOrderId()).meEpoch(egress(eg, js, ep, 2))
                 .journalSeq(egress(eg, js, ep, 1));
         writeEnum(HEADER + MeJournalTerminalEncoder.statusEncodingOffset(), terminal.statusRaw(),
                 () -> e.status(OrderStatus.get(terminal.statusRaw())));
@@ -269,7 +269,7 @@ public final class MeJournalReferenceTranslator {
                 .userId(outcome.userId()).omsOrderId(outcome.omsOrderId()).oldOrderId(outcome.oldOrderId())
                 .price(outcome.price()).quantity(outcome.quantity()).budget(outcome.budget()).marketId(outcome.marketId())
                 .commandKind(outcome.commandKind()).orderType(outcome.orderType()).orderSide(outcome.orderSide())
-                .appliedPosition(outcome.appliedPosition()).meTimestampMs(outcome.timestamp()).orderId(outcome.orderId())
+                .appliedPosition(outcome.appliedPosition()).meTimestampUs(outcome.timestamp()).orderId(outcome.orderId())
                 .status(outcome.status()).reason(outcome.reason()).oldCancelled(outcome.oldCancelled())
                 .result(outcome.result()).meEpoch(egress(eg, js, ep, 2)).journalSeq(egress(eg, js, ep, 1));
         if (!FeedHarnessSeams.on(FeedHarnessSeams.DROP_64_TAIL)) {

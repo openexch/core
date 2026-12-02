@@ -69,7 +69,8 @@ public class CoreSessionAuthorityTest {
             ApplierParityRig.inject(service, "cluster",
                     new ApplierParityRig.StubCluster(Cluster.Role.LEADER, new HashMap<>()));
             service.failFast = () -> stops[0]++;
-            service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "stub cluster"); // a member's first term
+            service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
+            service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "stub cluster"); // a member's first term
             readiness = (NodeReadiness) ApplierParityRig.read(service, CoreClusteredService.class, "readiness");
             readiness.started();
             readiness.observe(1, 1, 1, Cluster.Role.LEADER, 100, 100, true, true, 0);
@@ -270,7 +271,7 @@ public class CoreSessionAuthorityTest {
             final RecordedLogFixture.Recording rec = fixture.record(64 * 1024, 1408, 0);
             final ClusterLogWriter w = rec.writer();
             final long t0 = 1_700_000_000_000L;
-            w.newLeadershipTerm(0, t0, 0, 0, rec.publication().sessionId(), TimeUnit.MILLISECONDS,
+            w.newLeadershipTerm(0, t0, 0, 0, rec.publication().sessionId(), TimeUnit.MICROSECONDS,
                     CoreReplayParityTest.APP_VERSION);
             w.sessionOpen(900, 7_000_000L, t0 + 1, 102, "aeron:udp?endpoint=localhost:20900",
                     SessionedLog.principalOf(SessionClass.ADMIN));
@@ -291,7 +292,7 @@ public class CoreSessionAuthorityTest {
                 final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
                 final ReplayContainer container = new ReplayContainer(CoreReplayParityTest.shadowEngine(applier),
                         CoreReplayParityTest.APP_VERSION, AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR,
-                        com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
+                        com.openexchange.core.TestClusterTime.US, ShadowTriggerListener.NONE);
                 container.genesis();
                 final Image image = fixture.replay(rec.recordingId(), 0, AeronArchive.NULL_LENGTH);
                 final ClusterLogReader reader = new ClusterLogReader(container, 16, 0);

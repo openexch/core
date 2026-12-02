@@ -335,7 +335,7 @@ public class LaneHaltTableTest {
     /** {payload offset, payload length} of section {@code id}, or null. */
     static int[] section(final byte[] img, final int id) {
         final UnsafeBuffer b = new UnsafeBuffer(img);
-        final int header = 8 + 7 * 8 + 1 + 4;
+        final int header = 8 + 7 * 8 + 1 + 1 + 4;
         final int count = b.getInt(header - 4);
         int pos = header;
         for (int i = 0; i < count; i++) {
@@ -467,7 +467,7 @@ public class LaneHaltTableTest {
         System.arraycopy(img, 0, cut, 0, s[0] - 6);
         System.arraycopy(img, after, cut, s[0] - 6, img.length - after);
         final UnsafeBuffer c = new UnsafeBuffer(cut);
-        c.putInt(8 + 7 * 8 + 1, c.getInt(8 + 7 * 8 + 1) - 1);
+        c.putInt(8 + 7 * 8 + 1 + 1, c.getInt(8 + 7 * 8 + 1 + 1) - 1);
         assertRefused(cut, "no FEED_HALTS section (12)");
         final byte[] v2 = image(V3Rig.preGenesis());
         // a section 12 spliced into an image taken before the genesis CoreConfig, in id order: before the limits record
@@ -480,7 +480,7 @@ public class LaneHaltTableTest {
         b.putShort(at, BalanceSnapshotCodec.SECTION_FEED_HALTS);
         b.putInt(at + 2, FeedState.HALT_SECTION_HEAD_BYTES);
         b.putByte(at + 6, (byte) 1);
-        b.putInt(8 + 7 * 8 + 1, b.getInt(8 + 7 * 8 + 1) + 1);
+        b.putInt(8 + 7 * 8 + 1 + 1, b.getInt(8 + 7 * 8 + 1 + 1) + 1);
         assertRefused(longer, "without a CoreConfig carries a FEED_HALTS section (12)");
     }
 

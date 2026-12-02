@@ -149,7 +149,7 @@ public class OrderCommandClusterTest {
                 .correlationId(corr).userId(userId).clientOrderIdHigh(0).clientOrderIdLow(requestLow)
                 .requestIdHigh(1).requestIdLow(requestLow).marketId(1).side(Side.BUY).orderType(OrderType.LIMIT)
                 .timeInForce(TimeInForce.GTC).price(100 * ONE).quantity(ONE).budget(0).stopPrice(0).trailingDelta(0)
-                .displayQty(0).expiresAtMs(0);
+                .displayQty(0).expiresAtUs(0);
         e.flags().clear();
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }

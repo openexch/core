@@ -31,7 +31,7 @@ import java.util.Map;
  * The requestId columns (migration V004) carry a deposit's or withdrawal's requestId as the journal does; a schema
  * without them parks the agent ({@link #missingColumns}), so V004 is applied before this build projects.
  *
- * Age-based retention (migration V003, {@code money_history_prune_v1}) deletes the oldest movements, never the newest:
+ * Age-based retention (migration V003, {@code money_history_prune_v2}) deletes the oldest movements, never the newest:
  * the high-water stays. {@link #prunedMark} is what that delete recorded, the one fact that lets the agent tell a row
  * retention deleted from a row that is lost.
  *
@@ -43,7 +43,7 @@ public final class PostgresMoneyJournalStore {
 
     private static final String INSERT_HEADER = """
             INSERT INTO money_journal
-                (journal_seq, log_position, movement_type, cluster_time_ms, user_id, asset_id, amount, balance_after,
+                (journal_seq, log_position, movement_type, cluster_time_us, user_id, asset_id, amount, balance_after,
                  trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy,
                  request_id_high, request_id_low)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -67,7 +67,7 @@ public final class PostgresMoneyJournalStore {
 
     /** Table -> its dumped columns in dump order (the first column, or two, are its primary key). */
     public static final Map<String, List<String>> CANONICAL_DUMP = Map.of(
-            "money_journal", List.of("journal_seq", "log_position", "movement_type", "cluster_time_ms", "user_id",
+            "money_journal", List.of("journal_seq", "log_position", "movement_type", "cluster_time_us", "user_id",
                     "asset_id", "amount", "balance_after", "trade_id", "market_id", "price", "quantity",
                     "buyer_user_id", "seller_user_id", "taker_is_buy", "request_id_high", "request_id_low"),
             "money_journal_leg", List.of("journal_seq", "leg_no", "user_id", "asset_id", "asset_role",
@@ -82,7 +82,7 @@ public final class PostgresMoneyJournalStore {
             "money_journal_leg", List.of());
 
     private static final String LOAD_HEADERS = """
-            SELECT journal_seq, log_position, movement_type, cluster_time_ms, user_id, asset_id, amount, balance_after,
+            SELECT journal_seq, log_position, movement_type, cluster_time_us, user_id, asset_id, amount, balance_after,
                    trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy,
                    request_id_high, request_id_low
             FROM money_journal WHERE journal_seq = ANY (?)
@@ -99,7 +99,7 @@ public final class PostgresMoneyJournalStore {
      * back below it, answers nothing.
      */
     private static final String PRUNED_MARK = """
-            SELECT p.through_seq, p.max_before_ms FROM money_journal_pruned p
+            SELECT p.through_seq, p.max_before_us FROM money_journal_pruned p
             WHERE p.singleton AND p.through_seq + 1 = (SELECT MIN(j.journal_seq) FROM money_journal j)
             """;
     /** SQLSTATE undefined_table: a schema older than V003 has no retention mark, so nothing was deleted by it. */
@@ -109,10 +109,10 @@ public final class PostgresMoneyJournalStore {
 
     /**
      * What age-based retention deleted: every journalSeq at or below {@code throughSeq} (a run without a hole from the
-     * first stored movement), each with a cluster time below {@code maxBeforeMs}, the greatest cutoff of a delete.
+     * first stored movement), each with a cluster time below {@code maxBeforeUs}, the greatest cutoff of a delete.
      * {@link #NONE} when nothing was deleted.
      */
-    public record PrunedMark(long throughSeq, long maxBeforeMs) {
+    public record PrunedMark(long throughSeq, long maxBeforeUs) {
         public static final PrunedMark NONE = new PrunedMark(0, 0);
 
         /**
@@ -121,7 +121,7 @@ public final class PostgresMoneyJournalStore {
          */
         public boolean covers(final MoneyJournalRecord r) {
             return r.journalSeq() >= 1 && r.journalSeq() <= throughSeq
-                    && (r.clusterTimeMs() == null || r.clusterTimeMs() < maxBeforeMs);
+                    && (r.clusterTimeUs() == null || r.clusterTimeUs() < maxBeforeUs);
         }
     }
 
@@ -290,7 +290,7 @@ public final class PostgresMoneyJournalStore {
         ps.setLong(1, r.journalSeq());
         ps.setLong(2, r.logPosition());
         ps.setShort(3, r.movementType());
-        setNullableLong(ps, 4, r.clusterTimeMs());
+        setNullableLong(ps, 4, r.clusterTimeUs());
         setNullableLong(ps, 5, r.userId());
         setNullableInt(ps, 6, r.assetId());
         setNullableLong(ps, 7, r.amount());

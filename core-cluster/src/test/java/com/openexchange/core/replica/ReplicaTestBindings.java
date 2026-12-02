@@ -23,7 +23,7 @@ public final class ReplicaTestBindings {
 
     /** The binding {@code core-cluster.jar replica} runs; {@code onCoreConfigFailure} is the lifecycle stop it calls. */
     public static ReplicaEngine production(final Runnable onCoreConfigFailure) {
-        return new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.MS, onCoreConfigFailure);
+        return new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.US, onCoreConfigFailure);
     }
 
     /** The live applier behind a binding from {@link #production} (read-only use by the tests). */

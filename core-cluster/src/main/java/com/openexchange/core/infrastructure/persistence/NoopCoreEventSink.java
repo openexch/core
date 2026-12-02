@@ -57,19 +57,19 @@ final class NoopCoreEventSink implements CoreEventSink {
 
     public void onOrderReject(long correlationId, long requestIdHigh, long requestIdLow, long userId, long orderId,
                               int marketId, int refTemplateId, CoreRejectReason reason, int meReason, long detail,
-                              long rejectedAtMs) { }
+                              long rejectedAtUs) { }
 
     public void onAdminAck(long correlationId, int refTemplateId, AdminResult result, int reason, long configVersion) { }
 
     public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                 long atMs, long logPosition, boolean toOrigin) { }
+                                 long atUs, long logPosition, boolean toOrigin) { }
 
     public void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId,
                            int marketId, OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount,
-                           long acceptedAtMs, long eventSeq) { }
+                           long acceptedAtUs, long eventSeq) { }
 
     public void onOrderEvent(long eventSeq, long logPosition, CoreOrderView order, EventKind kind, CoreRejectReason reason,
-                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtMs) { }
+                             long lastPrice, long lastQty, long tradeId, long holdRemaining, long updatedAtUs) { }
 
     public void onMeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,

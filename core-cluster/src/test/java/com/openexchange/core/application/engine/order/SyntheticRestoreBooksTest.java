@@ -39,7 +39,7 @@ public class SyntheticRestoreBooksTest {
     }
 
     private static CoreEngine restore(final byte[] image, final RecordingCoreSink sink) {
-        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         e.setEventSink(sink);
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, e);
         assertEquals(image.length, d.bytesConsumed);

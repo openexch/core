@@ -39,7 +39,7 @@ public class OrderSnapshotSectionsTest {
     }
 
     private static CoreEngine restore(final byte[] image) {
-        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         e.setEventSink(new RecordingCoreSink());
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, e);
         assertEquals(image.length, d.bytesConsumed);
@@ -70,7 +70,7 @@ public class OrderSnapshotSectionsTest {
         r.create(a);
         final CreateOrderCommand gtd = r.limit(2, 1, 0, 100 * ONE, 2 * ONE);
         gtd.timeInForce = 3;
-        gtd.expiresAtMs = r.now + 60_000;
+        gtd.expiresAtUs = r.now + 60_000;
         r.create(gtd);
         r.create(r.market(1, 1, 0, ONE, 0));
         r.cancel(1, 1); // CANCEL_PENDING flag on a dispatch-pending order rides the record

@@ -208,7 +208,7 @@ public class OrderEventReplayTest {
         for (int i = 0; i < n; i++) {
             final CreateOrderCommand c = r.limit(1 + (i % users), 1, 0, ONE, ONE);
             r.create(c);
-            r.advance(25); // 40 per second across the users, under every rate limit
+            r.advanceMs(25); // 40 per second across the users, under every rate limit
         }
         assertEquals("precondition: " + n + " events", n, r.engine.getEventSeq());
         return r;
@@ -235,7 +235,7 @@ public class OrderEventReplayTest {
         r.deposit(1, USD, 1_000_000 * ONE);
         for (int i = 0; i < 20; i++) {
             r.create(r.limit(1, 1, 0, ONE, ONE));
-            r.advance(100);
+            r.advanceMs(100);
         }
         final List<String> liveEvents = live(r.sink.events());
         final List<String> page = new ArrayList<>();
@@ -266,7 +266,7 @@ public class OrderEventReplayTest {
                 ask(r.orders, r.sink, 30, 1024, page));
         for (int i = 0; i < 25; i++) {
             r.create(r.limit(1, 1, 0, ONE, ONE));
-            r.advance(100);
+            r.advanceMs(100);
         }
         page.clear();
         final List<String> after = live(r.sink.events());

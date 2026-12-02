@@ -469,7 +469,7 @@ public class FeedCursorTest {
         final MeJournalTradeEncoder e = new MeJournalTradeEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
                 .egressSeq(r.egress + 1).tradeId(tradeId).marketId(V3Rig.MKT).takerOrderId(202).takerUserId(2)
                 .makerOrderId(101).makerUserId(1).price(100 * ONE).quantity(ONE / 4).takerIsBuy(BoolFlag.FALSE)
-                .meTimestampMs(r.now).takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(epoch).journalSeq(js);
+                .meTimestampUs(r.now).takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(epoch).journalSeq(js);
         r.buffer().putByte(MessageHeaderEncoder.ENCODED_LENGTH + MeJournalTradeEncoder.takerIsBuyEncodingOffset(),
                 (byte) takerIsBuyRaw);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
@@ -478,7 +478,7 @@ public class FeedCursorTest {
     private static int frame63(final V3Rig r, final long js, final int status, final int rejectReason) {
         final MeJournalTerminalEncoder e = new MeJournalTerminalEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
                 .egressSeq(r.egress + 1).orderId(101).userId(1).marketId(V3Rig.MKT).status(OrderStatus.CANCELLED)
-                .meTimestampMs(r.now).omsOrderId(1).meEpoch(EPOCH).journalSeq(js).rejectReason((short) rejectReason);
+                .meTimestampUs(r.now).omsOrderId(1).meEpoch(EPOCH).journalSeq(js).rejectReason((short) rejectReason);
         r.buffer().putByte(MessageHeaderEncoder.ENCODED_LENGTH + MeJournalTerminalEncoder.statusEncodingOffset(), (byte) status);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
@@ -487,7 +487,7 @@ public class FeedCursorTest {
         final MeCommandOutcomeEncoder e = new MeCommandOutcomeEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
                 .egressSeq(r.egress + 1).commandIdHigh(1).commandIdLow(0).userId(1).omsOrderId(1).oldOrderId(0).price(0)
                 .quantity(0).budget(0).marketId(V3Rig.MKT).commandKind((short) 0).orderType((short) 0).orderSide((short) 0)
-                .appliedPosition(0).meTimestampMs(r.now).orderId(101).status(0).reason(0).oldCancelled((short) oldCancelled)
+                .appliedPosition(0).meTimestampUs(r.now).orderId(101).status(0).reason(0).oldCancelled((short) oldCancelled)
                 .result(result).meEpoch(EPOCH).journalSeq(js).timeInForce((short) 0).expectedOldRemaining(0).ledgerSize(0)
                 .ledgerCapacity(0).behaviorVersion(2);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();

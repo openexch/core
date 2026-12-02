@@ -66,7 +66,7 @@ public class FeedPositionReportV7Test {
 
         // the wire: the publisher writes the same tail
         final Capture wire = new Capture();
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new CoreEventPublisher(wire, () -> false));
         V3Genesis.boot(engine, 1_000L);
         engine.onMeTerminal(9, 5, 101, 1, 1, 3, 0, 1_000L, 1, EPOCH, 1_000L);
@@ -86,7 +86,7 @@ public class FeedPositionReportV7Test {
 
         // v1: the initial tail, byte for byte
         final Capture v1 = new Capture();
-        final CoreEngine e1 = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine e1 = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         e1.setEventSink(new CoreEventPublisher(v1, () -> false));
         e1.reportFeedPosition(79L);
         final FeedPositionReportDecoder d1 = v1.last(FeedPositionReportDecoder.TEMPLATE_ID, FeedPositionReportV7Test::report);

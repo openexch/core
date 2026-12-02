@@ -92,11 +92,11 @@ public final class MoneyJournalWriterAgent implements Agent {
      * ring buffers entries in the meantime. Recording starts the moment this succeeds.
      */
     private boolean tryConnect() {
-        final long nowMs = System.currentTimeMillis();
-        if (nowMs - lastConnectAttemptMs < CONNECT_RETRY_BACKOFF_MS) {
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs - lastConnectAttemptMs < CONNECT_RETRY_BACKOFF_MS) {
             return false;
         }
-        lastConnectAttemptMs = nowMs;
+        lastConnectAttemptMs = wallMs;
         try {
             archive = AeronArchive.connect(archiveClientContext.get());
             publication = archive.addRecordedExclusivePublication(channel, streamId);
@@ -134,11 +134,11 @@ public final class MoneyJournalWriterAgent implements Agent {
 
     /** Periodic, change-gated stats line: the journal's high-water + bytes for operators/scrapers. */
     private void maybeLogStats() {
-        final long nowMs = System.currentTimeMillis();
-        if (nowMs - lastStatsMs < STATS_INTERVAL_MS) {
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs - lastStatsMs < STATS_INTERVAL_MS) {
             return;
         }
-        lastStatsMs = nowMs;
+        lastStatsMs = wallMs;
         final long entries = writtenEntries;
         if (entries != lastStatsEntries) {
             lastStatsEntries = entries;

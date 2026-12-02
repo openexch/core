@@ -81,8 +81,8 @@ public class SweepSurvivesStubRestoreClusterTest {
         }
     }
 
-    /** The GTD story up to the stub snapshot; returns {@code {pCm, expiresAtMs}} and the committed log. */
-    private record Setup(long pCm, long expiresAtMs, RecordedLog log) { }
+    /** The GTD story up to the stub snapshot; returns {@code {pCm, expiresAtUs}} and the committed log. */
+    private record Setup(long pCm, long expiresAtUs, RecordedLog log) { }
 
     private static void register(final ShadowClusterRig rig, final Client c, final SessionClass cls,
                                  final boolean settlements, final boolean orders, final boolean dispatch) {
@@ -110,9 +110,9 @@ public class SweepSurvivesStubRestoreClusterTest {
         s.admin.offer(enc.buf, enc.gateOpen(0xAD1L));
         rig.await(() -> s.admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 30_000,
                 () -> "the gate open must be accepted: " + s.admin.in.frames);
-        final long expiresAtMs = System.currentTimeMillis() + GTD_WINDOW_MS; // cluster time is epoch ms (K3)
+        final long expiresAtUs = (System.currentTimeMillis() + GTD_WINDOW_MS) * 1_000L; // cluster time is epoch us
         gateway.offer(enc.buf, enc.limit(0xA2L, USER, 2, 1, true, 100 * ShadowClusterRig.ONE, ShadowClusterRig.ONE,
-                TimeInForce.GTD, expiresAtMs));
+                TimeInForce.GTD, expiresAtUs));
         rig.await(() -> forwarder.in.count(f -> f.startsWith("DISPATCH seq=1 ") && f.contains("kind=CREATE")) > 0, 30_000,
                 () -> "the forwarder must receive the create: " + forwarder.in.frames);
         bridge.offer(enc.buf, enc.createApplied(ORDER_ID, USER, 1, LEG, ShadowClusterRig.GENESIS, 2));
@@ -123,7 +123,7 @@ public class SweepSurvivesStubRestoreClusterTest {
         s.deposits(6); // frames between the leg and the snapshot: the TAIL base lies after the leg
         final long pCm = s.snapshot();
         s.deposits(6);
-        return new Setup(pCm, expiresAtMs, s.log());
+        return new Setup(pCm, expiresAtUs, s.log());
     }
 
     /** After the restart: a forwarder and a gateway connect, the deadline passes, the CANCEL and its event arrive. */
@@ -135,7 +135,7 @@ public class SweepSurvivesStubRestoreClusterTest {
         final Client forwarder = rig.connect(SessionClass.FORWARDER, s.m);
         register(rig, forwarder, SessionClass.FORWARDER, false, false, true);
         assertTrue("the restart and reconnect finished before the deadline",
-                System.currentTimeMillis() < st.expiresAtMs() - 500);
+                System.currentTimeMillis() < st.expiresAtUs() / 1_000L - 500);
         // D5: the armed sweep id belongs to the CURRENT term (the restart elected a new one), checked before the deadline.
         // The sweep re-arms every SWEEP_PERIOD_MS while the GTD rests; an arm that ran before the new term event reached
         // the service carries the previous term, so the oracle waits for the current term's id over many re-arms (a
@@ -154,10 +154,10 @@ public class SweepSurvivesStubRestoreClusterTest {
                     / CoreLogApplier.TIMER_ID_TERM_STRIDE)) + ", the node is in term " + seen[2] + " (expected "
                     + seen[1] + ")");
         }
-        final long until = st.expiresAtMs() + 5_000;
+        final long until = st.expiresAtUs() / 1_000L + 5_000; // wall ms
         rig.await(() -> forwarder.in.count(f -> f.contains("kind=CANCEL") && f.contains(" order=" + ORDER_ID + " ")) > 0,
                 until - System.currentTimeMillis(), () -> "no CANCEL within " + (GTD_WINDOW_MS + 5_000) + " ms of the"
-                        + " create (deadline " + st.expiresAtMs() + "); forwarder frames " + forwarder.in.frames);
+                        + " create (deadline " + st.expiresAtUs() + "); forwarder frames " + forwarder.in.frames);
         rig.pumpMs(QUIET_AFTER_MS);
         final List<String> cancels = forwarder.in.frames.stream()
                 .filter(f -> f.contains("kind=CANCEL") && f.contains(" order=" + ORDER_ID + " ")).toList();
@@ -166,14 +166,16 @@ public class SweepSurvivesStubRestoreClusterTest {
         }
         final String cancel = cancels.get(0);
         final long at = Long.parseLong(cancel.substring(cancel.indexOf(" at=") + 4).trim());
-        assertTrue("no CANCEL before the deadline: " + cancel + " deadline " + st.expiresAtMs(), at >= st.expiresAtMs());
+        // at= is the frame's arrival on the test's wall clock (ms)
+        assertTrue("no CANCEL before the deadline: " + cancel + " deadline " + st.expiresAtUs() + " us",
+                at >= st.expiresAtUs() / 1_000L);
         rig.await(() -> !gwEvents.dispatched.isEmpty(), 10_000, () -> "the DISPATCHED event: " + gwEvents.frames);
         final long x = gwEvents.dispatched.get(0)[1];
         final RecordedLog log = s.log();
         LogFrame timer = null;
         for (final LogFrame f : log.frames()) {
             if (f.kind() == FrameKind.TIMER_EVENT && CoreLogApplier.isSweepTimerId(f.correlationId())
-                    && f.timestamp() >= st.expiresAtMs() && timer == null) {
+                    && f.timestamp() >= st.expiresAtUs() && timer == null) {
                 timer = f;
             }
         }
@@ -183,7 +185,7 @@ public class SweepSurvivesStubRestoreClusterTest {
             throw new AssertionError("cancel event logPosition " + x + " is not the TimerEvent frame end " + e);
         }
         System.out.println("[11.10] one CANCEL " + cancel + "; DISPATCHED logPosition " + x + " == sweep TimerEvent frame"
-                + " end " + e + " (ts " + timer.timestamp() + ", deadline " + st.expiresAtMs() + ")");
+                + " end " + e + " (ts " + timer.timestamp() + ", deadline " + st.expiresAtUs() + ")");
     }
 
     /** {@code rig.await} that answers false at the deadline instead of throwing. */

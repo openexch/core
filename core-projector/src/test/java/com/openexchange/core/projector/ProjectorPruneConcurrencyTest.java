@@ -18,7 +18,7 @@ import static org.junit.Assume.assumeTrue;
 
 /**
  * Age-based retention running against a working projector, on a real archive and a real Postgres. A thread calls
- * {@code money_history_prune_v1} in small batches with a rising cutoff, from the projector's first compare on, while
+ * {@code money_history_prune_v2} in small batches with a rising cutoff, from the projector's first compare on, while
  * the projector compares the journal's first 3000 records with their stored rows (a re-recorded journal) and inserts
  * 3000 new ones. The delete and the compare meet on the same rows; the projector must never park, the delete must never
  * fail, and what is left is exactly the journal above the mark.
@@ -40,7 +40,6 @@ public class ProjectorPruneConcurrencyTest {
     public void deletesWhileTheProjectorComparesAndInserts() throws Exception {
         assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
         procs.startPostgres();
-        procs.migrate("V003__money_history_retention.sql");
         try (InProcessJournalSource source = new InProcessJournalSource(procs);
              InProcessProjector p = new InProcessProjector(procs, "core", List.of(source.endpoint())).start()) {
             source.newRecording().publish(JournalRecords.range(1, FIRST));
@@ -58,7 +57,7 @@ public class ProjectorPruneConcurrencyTest {
                     }
                     while (!stop.get()) {
                         cutoff += 16; // the records' times are T0 + journalSeq: the delete moves with the compare
-                        try (ResultSet rs = st.executeQuery("SELECT journal_deleted FROM money_history_prune_v1("
+                        try (ResultSet rs = st.executeQuery("SELECT journal_deleted FROM money_history_prune_v2("
                                 + cutoff + ", 64)")) {
                             rs.next();
                             deleted.addAndGet(rs.getLong(1));

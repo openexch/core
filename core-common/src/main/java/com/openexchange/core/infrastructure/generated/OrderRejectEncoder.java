@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * ORIGIN reject for every ORIGIN-replyable ingress (refTemplateId names it, incl. 1/2/3 money commands under a class/gate reject). meReason = the ME OrderRejectReason when reason = ME_REJECTED, else 255. detail = the breached limit or offending value.
+ * ORIGIN reject for every ORIGIN-replyable ingress (refTemplateId names it, incl. 1/2/3 money commands under a class/gate reject). meReason = the ME OrderRejectReason when reason = ME_REJECTED, else 255. detail = the breached limit or offending value; on EXPIRED, the client's expiresAtUs exactly as sent (epoch microseconds of cluster time).
  */
 @SuppressWarnings("all")
 public final class OrderRejectEncoder
@@ -601,27 +601,27 @@ public final class OrderRejectEncoder
     }
 
 
-    public static int rejectedAtMsId()
+    public static int rejectedAtUsId()
     {
         return 11;
     }
 
-    public static int rejectedAtMsSinceVersion()
+    public static int rejectedAtUsSinceVersion()
     {
         return 0;
     }
 
-    public static int rejectedAtMsEncodingOffset()
+    public static int rejectedAtUsEncodingOffset()
     {
         return 56;
     }
 
-    public static int rejectedAtMsEncodingLength()
+    public static int rejectedAtUsEncodingLength()
     {
         return 8;
     }
 
-    public static String rejectedAtMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String rejectedAtUsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -631,22 +631,22 @@ public final class OrderRejectEncoder
         return "";
     }
 
-    public static long rejectedAtMsNullValue()
+    public static long rejectedAtUsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long rejectedAtMsMinValue()
+    public static long rejectedAtUsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long rejectedAtMsMaxValue()
+    public static long rejectedAtUsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public OrderRejectEncoder rejectedAtMs(final long value)
+    public OrderRejectEncoder rejectedAtUs(final long value)
     {
         buffer.putLong(offset + 56, value, BYTE_ORDER);
         return this;

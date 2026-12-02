@@ -204,7 +204,7 @@ final class V3CoreFuzzDriver {
             c.timeInForce = OrderEngine.TIF_FOK;
         } else if (t < 22) {
             c.timeInForce = OrderEngine.TIF_GTD;
-            c.expiresAtMs = r.now + 1_000 + rng.nextInt(20_000);
+            c.expiresAtUs = r.now + 1_000 + rng.nextInt(20_000);
         }
         if (retries) {
             sent.add(copy(c));
@@ -233,7 +233,7 @@ final class V3CoreFuzzDriver {
         k.stopPrice = c.stopPrice;
         k.trailingDelta = c.trailingDelta;
         k.displayQty = c.displayQty;
-        k.expiresAtMs = c.expiresAtMs;
+        k.expiresAtUs = c.expiresAtUs;
         k.flags = c.flags;
         return k;
     }
@@ -263,7 +263,7 @@ final class V3CoreFuzzDriver {
         CreateOrderCommand gtd = null;
         for (int i = sent.size() - 1; i >= 0 && i >= sent.size() - 40; i--) {
             final CreateOrderCommand c = sent.get(i);
-            if (c.timeInForce == OrderEngine.TIF_GTD && c.expiresAtMs > r.now) {
+            if (c.timeInForce == OrderEngine.TIF_GTD && c.expiresAtUs > r.now) {
                 gtd = c;
                 break;
             }
@@ -271,7 +271,7 @@ final class V3CoreFuzzDriver {
         if (gtd == null) {
             return;
         }
-        r.now = gtd.expiresAtMs + 1 + rng.nextInt(1_000);
+        r.now = gtd.expiresAtUs + 1 + rng.nextInt(1_000);
         core(() -> r.engine.sweep(r.now));
         retry(gtd);
     }
@@ -308,7 +308,7 @@ final class V3CoreFuzzDriver {
         final int storedReason = seen.reason & 0xFF;
         final boolean closed = r.engine.gate().state(V3Rig.MKT) != GateState.OPEN
                 || r.engine.gate().state(OrderEntryGate.GLOBAL) != GateState.OPEN;
-        final boolean pastDeadline = c.timeInForce == OrderEngine.TIF_GTD && c.expiresAtMs <= r.now;
+        final boolean pastDeadline = c.timeInForce == OrderEngine.TIF_GTD && c.expiresAtUs <= r.now;
         final long dispatchBefore = r.engine.getDispatchSeq();
         final int ordersBefore = r.engine.orders().orders().size();
         final long nextOrderBefore = r.engine.getNextOrderId();

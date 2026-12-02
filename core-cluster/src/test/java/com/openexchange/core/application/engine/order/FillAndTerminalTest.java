@@ -273,7 +273,7 @@ public class FillAndTerminalTest {
         final CreateOrderCommand buy = r.limit(1, MKT, 0, 100 * ONE, 10 * ONE);
         buy.clientOrderIdLow = 77;
         buy.timeInForce = OrderEngine.TIF_GTD;
-        buy.expiresAtMs = r.now + 60_000;
+        buy.expiresAtUs = r.now + 60_000;
         r.create(buy);
         r.create(r.limit(2, MKT, 1, 95 * ONE, 10 * ONE));
         f.ack(1, 1, LEG1);

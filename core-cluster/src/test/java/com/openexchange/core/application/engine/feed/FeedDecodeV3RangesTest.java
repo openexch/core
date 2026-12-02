@@ -54,7 +54,7 @@ public class FeedDecodeV3RangesTest {
         final MeCommandOutcomeEncoder e = new MeCommandOutcomeEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
                 .egressSeq(g).commandIdHigh(99).commandIdLow(0).userId(1).omsOrderId(99).oldOrderId(0).price(0).quantity(ONE)
                 .budget(0).marketId(1).commandKind((short) 0).orderType((short) 0).orderSide((short) 0).appliedPosition(g)
-                .meTimestampMs(r.now).orderId(0).status(-1).reason(0).oldCancelled((short) 0).result(2).meEpoch(EPOCH)
+                .meTimestampUs(r.now).orderId(0).status(-1).reason(0).oldCancelled((short) 0).result(2).meEpoch(EPOCH)
                 .journalSeq(r.cursor() + 1).timeInForce((short) 0).expectedOldRemaining(0).ledgerSize(0).ledgerCapacity(CAP)
                 .behaviorVersion(V3Genesis.ME_BEHAVIOR);
         mutate.accept(e);
@@ -108,7 +108,7 @@ public class FeedDecodeV3RangesTest {
         final MeJournalTradeEncoder e = new MeJournalTradeEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
                 .egressSeq(r.egress + 1).tradeId(r.engine.getLastAppliedTradeId() + 1).marketId(V3Rig.MKT).takerOrderId(202)
                 .takerUserId(2).makerOrderId(101).makerUserId(1).price(100 * ONE).quantity(ONE / 4).takerIsBuy(BoolFlag.FALSE)
-                .meTimestampMs(r.now).takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(EPOCH).journalSeq(r.cursor() + 1);
+                .meTimestampUs(r.now).takerOmsOrderId(2).makerOmsOrderId(1).meEpoch(EPOCH).journalSeq(r.cursor() + 1);
         mutate.accept(e);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
@@ -151,7 +151,7 @@ public class FeedDecodeV3RangesTest {
             final MeJournalTradeBatchEncoder.TradesEncoder g = e.tradesCount(1);
             g.next().egressSeq(r.egress + 1).tradeId(row == 0 ? 0 : 1).marketId(V3Rig.MKT).takerOrderId(row == 1 ? 0 : 202)
                     .takerUserId(2).makerOrderId(101).makerUserId(row == 2 ? 0 : 1).price(row == 3 ? 0 : 100 * ONE)
-                    .quantity(ONE / 4).takerIsBuy(BoolFlag.FALSE).meTimestampMs(r.now).takerOmsOrderId(2).makerOmsOrderId(1)
+                    .quantity(ONE / 4).takerIsBuy(BoolFlag.FALSE).meTimestampUs(r.now).takerOmsOrderId(2).makerOmsOrderId(1)
                     .meEpoch(EPOCH).journalSeq(c + 1);
             assertPoison(r, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), "62 entry row " + row);
         }
@@ -162,7 +162,7 @@ public class FeedDecodeV3RangesTest {
     private static int terminal(final V3Rig r, final Consumer<MeJournalTerminalEncoder> mutate) {
         final MeJournalTerminalEncoder e = new MeJournalTerminalEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
                 .egressSeq(r.egress + 1).orderId(101).userId(1).marketId(V3Rig.MKT).status(OrderStatus.CANCELLED)
-                .rejectReason((short) 0).meTimestampMs(r.now).omsOrderId(1).meEpoch(EPOCH).journalSeq(r.cursor() + 1);
+                .rejectReason((short) 0).meTimestampUs(r.now).omsOrderId(1).meEpoch(EPOCH).journalSeq(r.cursor() + 1);
         mutate.accept(e);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }

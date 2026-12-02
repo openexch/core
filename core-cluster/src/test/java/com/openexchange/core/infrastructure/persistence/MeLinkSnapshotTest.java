@@ -26,7 +26,7 @@ import static org.junit.Assert.assertTrue;
 public class MeLinkSnapshotTest {
 
     private static final long PX = 100 * ONE;
-    private static final int HEADER = 8 + 7 * 8 + 1 + 4;
+    private static final int HEADER = 8 + 7 * 8 + 1 + 1 + 4;
 
     /**
      * Orders 1..5: 1 live with its UP_TO; 2 dead, ORDER at RELEASE; 3 dead, ORPHAN_CANCEL; 4 REJECTED (leg 0) then C4: PARKED,
@@ -191,7 +191,7 @@ public class MeLinkSnapshotTest {
         // spliced in where section 11 belongs: before the limits record (13), which with the event ring ends the image
         final byte[] longer = FeedStateSnapshotTest.appendSection(img, BalanceSnapshotCodec.SECTION_ME_LINK, new byte[16]);
         final IllegalStateException e = assertThrows(IllegalStateException.class, () -> {
-            final CoreEngine x = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+            final CoreEngine x = new CoreEngine(com.openexchange.core.TestClusterTime.US);
             x.setEventSink(new RecordingCoreSink());
             BalanceSnapshotCodec.deserialize(new UnsafeBuffer(longer), 0, longer.length, x);
         });
@@ -212,7 +212,7 @@ public class MeLinkSnapshotTest {
         final UnsafeBuffer b = new UnsafeBuffer(img);
         assertEquals("one record", 1, b.getInt(s2[0]));
         final int rec = s2[0] + 4;
-        assertEquals("replaceDeadlineMs at long 32", o.replaceDeadlineMs, b.getLong(rec + 32 * 8));
+        assertEquals("replaceDeadlineUs at long 32", o.replaceDeadlineUs, b.getLong(rec + 32 * 8));
         assertEquals("pendingLegQty right after it", 2 * ONE, b.getLong(rec + 33 * 8));
         assertEquals("then pendingExpectedOldRemaining", ONE, b.getLong(rec + 34 * 8));
         assertEquals("then pendingClientOrderIdHigh, 0 until a new id is set", 0L, b.getLong(rec + 35 * 8));

@@ -8,7 +8,7 @@ package com.openexchange.core.domain;
  *
  * <p>Every argument is a function of the log: {@code journalSeq} is the engine's eventSeq, {@code epoch} the recorded
  * CoreConfig genesisId, {@code logPosition} the applying entry's position, and the ME cause ({@code liquidity},
- * {@code meEpoch}, {@code meJournalSeq}, {@code meLogPosition}, {@code meTimestampMs}) the fields of the ME record
+ * {@code meEpoch}, {@code meJournalSeq}, {@code meLogPosition}, {@code meTimestampUs}) the fields of the ME record
  * whose apply emitted the event, all zero when no ME record is being applied. Invoked synchronously on the service
  * thread; an implementation may block (lossless) but must never drop.</p>
  */
@@ -21,11 +21,11 @@ public interface OrderJournalSink {
 
     /** Nothing journaled (unit tests that do not look at the journal). */
     OrderJournalSink NO_OP = (journalSeq, epoch, logPosition, order, kind, reason, lastPrice, lastQty, tradeId, holdRemaining,
-                              updatedAtMs, meReason, liquidity, meEpoch, meJournalSeq, meLogPosition, meTimestampMs) -> {
+                              updatedAtUs, meReason, liquidity, meEpoch, meJournalSeq, meLogPosition, meTimestampUs) -> {
     };
 
     void onOrderEvent(long journalSeq, long epoch, long logPosition, CoreOrderView order, EventKind kind,
                       CoreRejectReason reason, long lastPrice, long lastQty, long tradeId, long holdRemaining,
-                      long updatedAtMs, int meReason, int liquidity, long meEpoch, long meJournalSeq, long meLogPosition,
-                      long meTimestampMs);
+                      long updatedAtUs, int meReason, int liquidity, long meEpoch, long meJournalSeq, long meLogPosition,
+                      long meTimestampUs);
 }

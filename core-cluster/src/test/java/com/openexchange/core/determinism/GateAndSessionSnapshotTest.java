@@ -36,7 +36,7 @@ public class GateAndSessionSnapshotTest {
     }
 
     private static CoreEngine restore(final byte[] image) {
-        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         e.setEventSink(new RecordingCoreSink());
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(
                 new org.agrona.concurrent.UnsafeBuffer(image), 0, image.length, e);
@@ -46,7 +46,7 @@ public class GateAndSessionSnapshotTest {
 
     @Test
     public void gatesSurviveRestoreAndGenesisIsSuspended() {
-        final CoreEngine a = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine a = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         a.setEventSink(new RecordingCoreSink());
         assertEquals(GateState.SUSPENDED, a.gate().state(OrderEntryGate.GLOBAL));
         assertEquals(GateReason.GENESIS, a.gate().reason(OrderEntryGate.GLOBAL));
@@ -62,7 +62,7 @@ public class GateAndSessionSnapshotTest {
 
     @Test
     public void sessionAuthoritiesSurviveRestoreInSessionIdOrder() {
-        final CoreEngine a = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine a = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         a.setEventSink(new RecordingCoreSink());
         a.sessions().open(30, ClusterPrincipal.anyUser(CoreSessionClasses.toKit(SessionClass.BRIDGE), 3).encode());
         a.sessions().open(10, ClusterPrincipal.forUsers(CoreSessionClasses.toKit(SessionClass.TREASURY), 4, 7, 9).encode());
@@ -92,7 +92,7 @@ public class GateAndSessionSnapshotTest {
         assertEquals(List.of(10L, 30L), b.sessions().sessionIds());
 
         // (R0, restored session): a row whose principal is unreadable is history from before session principals and refused
-        final CoreEngine c = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine c = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         c.setEventSink(new RecordingCoreSink());
         c.sessions().open(20, new byte[0]);
         final byte[] principalLess = bytes(c);

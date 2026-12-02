@@ -23,8 +23,8 @@ public interface CoreOrderView {
     long holdAmount();
     long clientOrderIdHigh();
     long clientOrderIdLow();
-    long createdAtMs();
-    long updatedAtMs();
+    long createdAtUs();
+    long updatedAtUs();
     /**
      * Money schema 11: the sum over this order's fills of price x filled quantity, each term
      * {@code FixedPoint.multiply(price, fillQty)} truncated to 10^-8 as the ledger computes it. Not the quote the ledger
@@ -45,7 +45,7 @@ public interface CoreOrderView {
     long budget();
     long displayQty();
     long hiddenQty();
-    long expiresAtMs();
+    long expiresAtUs();
     long trailingArmPrice();
     /** The order's attempt counter (slice/leg sequence on the wire). */
     int sliceSeq();

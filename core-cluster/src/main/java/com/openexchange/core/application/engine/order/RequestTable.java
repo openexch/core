@@ -38,7 +38,7 @@ public final class RequestTable {
         public long low;
         public long requestSeq;    // the deadline-index id
         public long fingerprint;
-        public long expiresAtMs;
+        public long expiresAtUs;
         public long orderId;       // decision payload (order id, or the money amount for deposits)
         public byte kind;
         public byte reason;        // CoreRejectReason / RejectReason code; 0 = accepted
@@ -74,11 +74,11 @@ public final class RequestTable {
     }
 
     /** Record a decision; returns the entry (its requestSeq is the deadline-index id for the TTL). */
-    public Entry put(final long userId, final long high, final long low, final long fingerprint, final long expiresAtMs,
+    public Entry put(final long userId, final long high, final long low, final long fingerprint, final long expiresAtUs,
                      final int kind, final long orderId, final int reason) {
         final Entry e = new Entry();
         e.userId = userId; e.high = high; e.low = low; e.requestSeq = nextRequestSeq++;
-        e.fingerprint = fingerprint; e.expiresAtMs = expiresAtMs; e.kind = (byte) kind; e.orderId = orderId; e.reason = (byte) reason;
+        e.fingerprint = fingerprint; e.expiresAtUs = expiresAtUs; e.kind = (byte) kind; e.orderId = orderId; e.reason = (byte) reason;
         insert(e);
         return e;
     }

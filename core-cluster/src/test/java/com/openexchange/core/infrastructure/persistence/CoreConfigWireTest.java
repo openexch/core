@@ -44,7 +44,7 @@ public class CoreConfigWireTest {
     private static final long LOT = ONE / 1_000;
 
     private static final class Rig {
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         final RecordingCoreSink sink = new RecordingCoreSink();
         final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[2048]);

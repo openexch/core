@@ -43,7 +43,7 @@ public class TermTimerIdAfterApplierTest {
         public void forEachClientSession(final Consumer<? super ClientSession> action) { }
         public boolean closeClientSession(final long id) { throw new UnsupportedOperationException(); }
         public long time() { return time; }
-        public TimeUnit timeUnit() { return TimeUnit.MILLISECONDS; }
+        public TimeUnit timeUnit() { return TimeUnit.MICROSECONDS; }
         public boolean scheduleTimer(final long correlationId, final long deadline) {
             scheduledIds.add(correlationId);
             return true;
@@ -68,7 +68,8 @@ public class TermTimerIdAfterApplierTest {
 
     private static CoreClusteredService leader(final StubCluster cluster) throws Exception {
         final CoreClusteredService service = new CoreClusteredService();
-        service.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "stub cluster"); // a member binds before its first entry
+        service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "stub cluster"); // a member binds before its first entry
         inject(service, "cluster", cluster);
         inject(service, "isLeader", true);
         inject(service, "idleStrategy", cluster.idleStrategy());
@@ -77,7 +78,7 @@ public class TermTimerIdAfterApplierTest {
     }
 
     private static void term(final CoreClusteredService service, final long termId, final long time) {
-        service.onNewLeadershipTermEvent(termId, 4_096, time, 0, 1, 7, TimeUnit.MILLISECONDS, 0);
+        service.onNewLeadershipTermEvent(termId, 4_096, time, 0, 1, 7, TimeUnit.MICROSECONDS, 0);
     }
 
     private static long drainId(final long term) {

@@ -274,7 +274,7 @@ public final class ProjectorAgent implements Runnable {
                     + (recording.isActive() ? " (ACTIVE, live-follow)" : " (stopped)"));
             try (Subscription replay = source.openReplay(recording)) {
                 final boolean liveFollow = recording.isActive();
-                final long connectDeadlineMs = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
+                final long connectGiveUpWallMs = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
                 long nextSourceCheckMs = System.currentTimeMillis() + SOURCE_CHECK_INTERVAL_MS;
                 long consumedAtLastCheck = NO_PRIOR_CHECK;
                 boolean imageWasLive = false;
@@ -301,7 +301,7 @@ public final class ProjectorAgent implements Runnable {
                             sourceStall("journal replay image lost on recording "
                                     + recording.recordingId());
                         }
-                        if (!imageWasLive && System.currentTimeMillis() > connectDeadlineMs) {
+                        if (!imageWasLive && System.currentTimeMillis() > connectGiveUpWallMs) {
                             // Replay accepted but no image ever arrived: dead source, not slow start.
                             sourceStall("journal replay never connected on recording "
                                     + recording.recordingId() + " within " + CONNECT_TIMEOUT_MS + "ms");
@@ -414,7 +414,7 @@ public final class ProjectorAgent implements Runnable {
                 kind = "deposit";
                 r = MoneyJournalRecord.deposit(depositDecoder.journalSeq(), depositDecoder.userId(),
                         depositDecoder.assetId(), depositDecoder.amount(), depositDecoder.balanceAfter(),
-                        depositDecoder.clusterTimeMs(), depositDecoder.logPosition(), depositDecoder.requestIdHigh(),
+                        depositDecoder.clusterTimeUs(), depositDecoder.logPosition(), depositDecoder.requestIdHigh(),
                         depositDecoder.requestIdLow());
             }
             case JournalWithdrawDecoder.TEMPLATE_ID -> {
@@ -422,7 +422,7 @@ public final class ProjectorAgent implements Runnable {
                 kind = "withdraw";
                 r = MoneyJournalRecord.withdraw(withdrawDecoder.journalSeq(), withdrawDecoder.userId(),
                         withdrawDecoder.assetId(), withdrawDecoder.amount(), withdrawDecoder.balanceAfter(),
-                        withdrawDecoder.clusterTimeMs(), withdrawDecoder.logPosition(), withdrawDecoder.requestIdHigh(),
+                        withdrawDecoder.clusterTimeUs(), withdrawDecoder.logPosition(), withdrawDecoder.requestIdHigh(),
                         withdrawDecoder.requestIdLow());
             }
             default -> {
@@ -434,7 +434,7 @@ public final class ProjectorAgent implements Runnable {
                         settleDecoder.takerIsBuy() == BoolFlag.TRUE,
                         settleDecoder.buyerBaseAfter(), settleDecoder.buyerQuoteAfter(),
                         settleDecoder.sellerBaseAfter(), settleDecoder.sellerQuoteAfter(),
-                        settleDecoder.clusterTimeMs(), settleDecoder.logPosition());
+                        settleDecoder.clusterTimeUs(), settleDecoder.logPosition());
             }
         }
         switch (filter.onRecord(r.journalSeq())) {
@@ -683,9 +683,9 @@ public final class ProjectorAgent implements Runnable {
     }
 
     private void maybeLogStatus() {
-        final long nowMs = System.currentTimeMillis();
-        if (nowMs - lastStatusLogMs >= STATUS_LOG_INTERVAL_MS) {
-            lastStatusLogMs = nowMs;
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs - lastStatusLogMs >= STATUS_LOG_INTERVAL_MS) {
+            lastStatusLogMs = wallMs;
             System.out.println("[PROJECTOR] " + state.render());
         }
     }

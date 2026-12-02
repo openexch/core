@@ -40,8 +40,8 @@ public class ReplicaIncompatibleVersionTest {
 
     /** A member log at this build's version: one term event, then a timer the replica applies. */
     static RecordedLog memberLog() {
-        return RecordedLog.builder().term(0, 1_000, CoreMemberCompat.MEMBER_COMPAT.appVersion()).timer(7, 1_001)
-                .build();
+        return RecordedLog.builder().term(0, 1_000, 0, 0, 1, java.util.concurrent.TimeUnit.MICROSECONDS,
+                CoreMemberCompat.MEMBER_COMPAT.appVersion()).timer(7, 1_001).build();
     }
 
     @Test(timeout = 120_000)
@@ -78,14 +78,14 @@ public class ReplicaIncompatibleVersionTest {
     @Test
     public void aReplicaOneLevelAheadFollows() {
         final List<String> refusals = new ArrayList<>();
-        ReplicaEngine binding = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.MS, () -> { },
+        ReplicaEngine binding = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.US, () -> { },
                 MemberCompat.of(OWN.generation(), OWN.level() + 1),
                 (own, other) -> refusals.add(own + "/" + other));
         if ("aeronDefault".equals(CONTROL)) {
             binding = aeronDefault(binding);
         }
         final ReplayContainer c = new ReplayContainer(binding.engine(), binding.appVersion(), binding.validator(),
-                com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
+                com.openexchange.core.TestClusterTime.US, ShadowTriggerListener.NONE);
         c.genesis();
         try {
             assertEquals(2, memberLog().replay(-1, Long.MAX_VALUE, c));
@@ -119,11 +119,11 @@ public class ReplicaIncompatibleVersionTest {
     /** Child: the production refusal on a real lifecycle, a binding at level {@code args[0]} of this generation. */
     public static void main(final String[] args) {
         final EngineLifecycle lifecycle = EngineLifecycle.install("Core replica", System.out::println);
-        final CoreShadowReplicaMain.Binding binding = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.MS, () -> { },
+        final CoreShadowReplicaMain.Binding binding = new CoreShadowReplicaMain.Binding(com.openexchange.core.TestClusterTime.US, () -> { },
                 MemberCompat.of(OWN.generation(), Integer.parseInt(args[0])),
                 MemberCompat.fatalOnRefusal(lifecycle, BuildInfo.of(CoreShadowReplicaMain.Binding.class)));
         final ReplayContainer c = new ReplayContainer(binding.engine(), binding.appVersion(), binding.validator(),
-                com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
+                com.openexchange.core.TestClusterTime.US, ShadowTriggerListener.NONE);
         c.genesis();
         final int[] applied = {0};
         try {

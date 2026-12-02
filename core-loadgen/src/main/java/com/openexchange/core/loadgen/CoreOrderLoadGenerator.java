@@ -1003,14 +1003,14 @@ public final class CoreOrderLoadGenerator {
             long logEnd = -1;
             long logEndNs = 0;
             while (!session.done()) {
-                final long now = System.nanoTime();
-                int work = session.tick(now);
+                final long nowNs = System.nanoTime();
+                int work = session.tick(nowNs);
                 work += g.pollEgress();
                 if (t != null) {
                     work += t.pollEgress();
                 }
-                if (now - lastKeepAliveNs > 250_000_000L) {
-                    lastKeepAliveNs = now;
+                if (nowNs - lastKeepAliveNs > 250_000_000L) {
+                    lastKeepAliveNs = nowNs;
                     g.sendKeepAlive();
                     if (t != null) {
                         t.sendKeepAlive();
@@ -1020,7 +1020,7 @@ public final class CoreOrderLoadGenerator {
                     logStart = logPosition(s.metricsUrl);
                     logStartNs = System.nanoTime();
                 }
-                if (s.metricsUrl != null && logEnd < 0 && session.steadyOver(now) && logStart >= 0) {
+                if (s.metricsUrl != null && logEnd < 0 && session.steadyOver(nowNs) && logStart >= 0) {
                     logEnd = logPosition(s.metricsUrl);
                     logEndNs = System.nanoTime();
                 }
@@ -1058,9 +1058,9 @@ public final class CoreOrderLoadGenerator {
     private static void openGate(final AeronCluster admin) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[128]);
         final int len = new OrderWire().gateOpen(b, 0xAD1L);
-        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        final long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (admin.offer(b, 0, len) <= 0) {
-            if (System.nanoTime() > deadline) {
+            if (System.nanoTime() > deadlineNs) {
                 throw new IllegalStateException("the gate OPEN was not accepted by the ingress within 10 s");
             }
             admin.pollEgress();

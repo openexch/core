@@ -139,15 +139,15 @@ public class OrderJournalStreamSchemaTest {
         @Override public long holdAmount() { return 10; }
         @Override public long clientOrderIdHigh() { return 0; }
         @Override public long clientOrderIdLow() { return 0; }
-        @Override public long createdAtMs() { return 1_000; }
-        @Override public long updatedAtMs() { return 1_000; }
+        @Override public long createdAtUs() { return 1_000; }
+        @Override public long updatedAtUs() { return 1_000; }
         @Override public long cumQuoteQty() { return 0; }
         @Override public long replaceClientOrderIdHigh() { return 0; }
         @Override public long replaceClientOrderIdLow() { return 0; }
         @Override public long budget() { return 0; }
         @Override public long displayQty() { return 0; }
         @Override public long hiddenQty() { return 0; }
-        @Override public long expiresAtMs() { return 0; }
+        @Override public long expiresAtUs() { return 0; }
         @Override public long trailingArmPrice() { return 0; }
         @Override public int sliceSeq() { return 0; }
     }

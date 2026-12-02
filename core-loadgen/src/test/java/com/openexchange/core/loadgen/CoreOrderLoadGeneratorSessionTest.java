@@ -63,7 +63,7 @@ public class CoreOrderLoadGeneratorSessionTest {
         final OrderAckEncoder e = new OrderAckEncoder().wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
                 .correlationId(0).requestIdHigh(0x77L).requestIdLow(requestLow).orderId(1000 + requestLow).userId(1)
                 .marketId(1).status(OrderStatus.PENDING_NEW).duplicate(duplicate ? BoolFlag.TRUE : BoolFlag.FALSE)
-                .holdAssetId(0).holdAmount(0).acceptedAtMs(0).eventSeq(0).filledQty(0).remainingQty(0).cumQuoteQty(0);
+                .holdAssetId(0).holdAmount(0).acceptedAtUs(0).eventSeq(0).filledQty(0).remainingQty(0).cumQuoteQty(0);
         session.onMessage(1, 0, b, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), null);
     }
 

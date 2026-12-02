@@ -58,7 +58,7 @@ public class DigestVectorTest {
         r.sellHits(1, V3Rig.ONE / 4);
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int len = BalanceSnapshotCodec.serialize(r.engine, buf, 0);
-        final int header = 8 + 7 * 8 + 1 + 4;
+        final int header = 8 + 7 * 8 + 1 + 1 + 4;
         int pos = header;
         for (int i = 0; i < buf.getInt(header - 4); i++) {
             final int id = buf.getShort(pos);

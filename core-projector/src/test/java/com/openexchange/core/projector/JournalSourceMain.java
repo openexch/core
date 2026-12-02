@@ -125,7 +125,7 @@ public final class JournalSourceMain {
         for (int i = 0; i < count; i++) {
             seq++;
             deposit.wrapAndApplyHeader(buffer, 0, header).journalSeq(seq).userId(1000 + seq).assetId(1)
-                    .amount(100_000_000L).balanceAfter(100_000_000L * seq).clusterTimeMs(1_700_000_000_000L + seq)
+                    .amount(100_000_000L).balanceAfter(100_000_000L * seq).clusterTimeUs(1_700_000_000_000L + seq)
                     .logPosition(4_096L * seq).requestIdHigh(0x5EEDL).requestIdLow(seq);
             final int length = MessageHeaderEncoder.ENCODED_LENGTH + deposit.encodedLength();
             while (pub.offer(buffer, 0, length) < 0) {

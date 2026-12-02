@@ -14,31 +14,31 @@ public final class MeCause {
     private long meEpoch;
     private long meJournalSeq;
     private long meLogPosition;
-    private long meTimestampMs;
+    private long meTimestampUs;
     private long takerOrderId;
     private long makerOrderId;
 
     /** A trade: the taker and maker core order ids decide liquidity. */
-    public void trade(final long meEpoch, final long meJournalSeq, final long egressSeq, final long meTimestampMs,
+    public void trade(final long meEpoch, final long meJournalSeq, final long egressSeq, final long meTimestampUs,
                       final long takerOmsOrderId, final long makerOmsOrderId) {
-        set(meEpoch, meJournalSeq, egressSeq, meTimestampMs);
+        set(meEpoch, meJournalSeq, egressSeq, meTimestampUs);
         this.takerOrderId = takerOmsOrderId;
         this.makerOrderId = makerOmsOrderId;
     }
 
     /** A terminal or an outcome: no liquidity. */
-    public void record(final long meEpoch, final long meJournalSeq, final long egressSeq, final long meTimestampMs) {
-        set(meEpoch, meJournalSeq, egressSeq, meTimestampMs);
+    public void record(final long meEpoch, final long meJournalSeq, final long egressSeq, final long meTimestampUs) {
+        set(meEpoch, meJournalSeq, egressSeq, meTimestampUs);
         this.takerOrderId = 0L;
         this.makerOrderId = 0L;
     }
 
-    private void set(final long meEpoch, final long meJournalSeq, final long egressSeq, final long meTimestampMs) {
+    private void set(final long meEpoch, final long meJournalSeq, final long egressSeq, final long meTimestampUs) {
         this.active = true;
         this.meEpoch = meEpoch;
         this.meJournalSeq = meJournalSeq;
         this.meLogPosition = egressSeq;
-        this.meTimestampMs = meTimestampMs;
+        this.meTimestampUs = meTimestampUs;
     }
 
     public void clear() {
@@ -46,7 +46,7 @@ public final class MeCause {
         meEpoch = 0L;
         meJournalSeq = 0L;
         meLogPosition = 0L;
-        meTimestampMs = 0L;
+        meTimestampUs = 0L;
         takerOrderId = 0L;
         makerOrderId = 0L;
     }
@@ -67,8 +67,8 @@ public final class MeCause {
         return meLogPosition;
     }
 
-    public long meTimestampMs() {
-        return meTimestampMs;
+    public long meTimestampUs() {
+        return meTimestampUs;
     }
 
     /** TAKER, MAKER or NONE for an event of {@code orderId}; only a FILL with a real trade carries liquidity. */

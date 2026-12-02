@@ -11,7 +11,7 @@ package com.openexchange.core.domain;
  * <p>{@code journalSeq} is assigned by the engine: dense, starts at 1, one per emitted record (epoch
  * rows included). {@code balanceAfter} values are the post-event (available + locked) TOTAL for the
  * (user, asset): the journal carries no hold/release events, and holds do not change totals, so
- * totals are the only self-consistent balance representation. {@code clusterTimeMs} is the cluster's
+ * totals are the only self-consistent balance representation. {@code clusterTimeUs} is the cluster's
  * deterministic log timestamp, never wall clock. A deposit or withdrawal carries the requestId of the command that
  * applied it, so a record found by (userId, requestId) proves the request was applied after the requestId table forgot it;
  * a record not found proves nothing (a dark journal, retention, a lagging reader). {@code logPosition} is the frame-end position of the log entry
@@ -28,13 +28,13 @@ public interface MoneyJournalSink {
 
         @Override
         public void onDeposit(long journalSeq, long userId, int assetId, long amount,
-                              long balanceAfter, long clusterTimeMs, long logPosition,
+                              long balanceAfter, long clusterTimeUs, long logPosition,
                               long requestIdHigh, long requestIdLow) {
         }
 
         @Override
         public void onWithdraw(long journalSeq, long userId, int assetId, long amount,
-                               long balanceAfter, long clusterTimeMs, long logPosition,
+                               long balanceAfter, long clusterTimeUs, long logPosition,
                                long requestIdHigh, long requestIdLow) {
         }
 
@@ -42,7 +42,7 @@ public interface MoneyJournalSink {
         public void onSettle(long journalSeq, long tradeId, int marketId, long price, long quantity,
                              long buyerUserId, long sellerUserId, boolean takerIsBuy,
                              long buyerBaseAfter, long buyerQuoteAfter,
-                             long sellerBaseAfter, long sellerQuoteAfter, long clusterTimeMs, long logPosition) {
+                             long sellerBaseAfter, long sellerQuoteAfter, long clusterTimeUs, long logPosition) {
         }
     };
 
@@ -60,11 +60,11 @@ public interface MoneyJournalSink {
      * Deposit or Withdraw), never in place of a real one.
      */
     void onDeposit(long journalSeq, long userId, int assetId, long amount,
-                   long balanceAfter, long clusterTimeMs, long logPosition, long requestIdHigh, long requestIdLow);
+                   long balanceAfter, long clusterTimeUs, long logPosition, long requestIdHigh, long requestIdLow);
 
     /** An applied withdrawal; the requestId as on {@link #onDeposit}. */
     void onWithdraw(long journalSeq, long userId, int assetId, long amount,
-                    long balanceAfter, long clusterTimeMs, long logPosition, long requestIdHigh, long requestIdLow);
+                    long balanceAfter, long clusterTimeUs, long logPosition, long requestIdHigh, long requestIdLow);
 
     /**
      * An applied settle, one record per trade (the projector explodes it to per-leg rows). The four
@@ -74,5 +74,5 @@ public interface MoneyJournalSink {
     void onSettle(long journalSeq, long tradeId, int marketId, long price, long quantity,
                   long buyerUserId, long sellerUserId, boolean takerIsBuy,
                   long buyerBaseAfter, long buyerQuoteAfter,
-                  long sellerBaseAfter, long sellerQuoteAfter, long clusterTimeMs, long logPosition);
+                  long sellerBaseAfter, long sellerQuoteAfter, long clusterTimeUs, long logPosition);
 }

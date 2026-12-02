@@ -69,8 +69,10 @@ public class CoreShadowEngineConformanceTest {
     @BeforeClass
     public static void recordTheSample() {
         fixture = new RecordedLogFixture();
+        // in milliseconds: the kit's conformance harness (ShadowEngineConformance, cluster-kit 0.1.43) sends its own
+        // term events in milliseconds, and its rules do not depend on the unit; the engines bind the sample's unit
         final CoreReplayParityTest.Written w = CoreReplayParityTest.write(fixture,
-                CoreReplayParityTest.coreSteps(SAMPLE_SEED, SAMPLE_FRAMES));
+                CoreReplayParityTest.coreSteps(SAMPLE_SEED, SAMPLE_FRAMES), java.util.concurrent.TimeUnit.MILLISECONDS);
         sample = RecordedLog.capture(fixture.replay(w.recordingId(), 0, AeronArchive.NULL_LENGTH), 0, w.stopPosition());
         assertEquals("one frame per step plus the term event", w.steps().size() + 1, sample.size());
     }
@@ -109,9 +111,10 @@ public class CoreShadowEngineConformanceTest {
         final List<CoreLogApplier> made = new ArrayList<>();
 
         CoreLogApplier fresh() {
-            final CoreLogApplier a = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> {
+            final CoreLogApplier a = new CoreLogApplier(() -> {
                 throw new AssertionError("the sample must not trip the node-local CoreConfig stop");
-            }));
+            });
+            a.bindClusterTime(java.util.concurrent.TimeUnit.MILLISECONDS, "the conformance sample's unit");
             a.setEventSink(sink);
             made.add(a);
             return a;

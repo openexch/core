@@ -38,7 +38,7 @@ public class OrderQueryAndSnapshotTest {
 
     private static final int T_REQUEST_ORDER_SNAPSHOT = 53;
     private static final int PAGE = 512;
-    /** Contract section 1 (amended 2026-10-26): 33 longs (pendingDispatchSeq, replaceDeadlineMs), 4 ints, 1 short, 6 bytes. */
+    /** Contract section 1 (amended 2026-10-26): 33 longs (pendingDispatchSeq, replaceDeadlineUs), 4 ints, 1 short, 6 bytes. */
     private static final int SECTION2_RECORD_BYTES = 37 * 8 + 4 * 4 + 2 + 6; // 288 -> 304 -> 320
 
     private static byte[] bytes(final CoreEngine e) {
@@ -50,7 +50,7 @@ public class OrderQueryAndSnapshotTest {
     }
 
     private static CoreEngine restore(final byte[] image) {
-        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         e.setEventSink(new RecordingCoreSink());
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, e);
         assertEquals(image.length, d.bytesConsumed);
@@ -166,7 +166,7 @@ public class OrderQueryAndSnapshotTest {
             for (int i = 0; i < batch; i++) {
                 r.create(r.limit(1, 1, 0, ONE, ONE));
             }
-            r.advance(RequestTable.DEFAULT_TTL_MS + 1_000);
+            r.advanceMs(RequestTable.DEFAULT_TTL_MS + 1_000);
             r.sweep();
         }
         assertEquals("rig precondition: 600 live orders for user 1", 600, r.orders.orders().openCount(1));
@@ -197,8 +197,8 @@ public class OrderQueryAndSnapshotTest {
 
     @Test
     public void section2RecordIs320BytesPerLiveOrder() {
-        // contract 1 (2026-10-26): CoreOrder gains pendingDispatchSeq and replaceDeadlineMs (288 B); adds
-        // pendingLegQty and pendingExpectedOldRemaining after replaceDeadlineMs: 304 B; snapshot layout v8 adds the
+        // contract 1 (2026-10-26): CoreOrder gains pendingDispatchSeq and replaceDeadlineUs (288 B); adds
+        // pendingLegQty and pendingExpectedOldRemaining after replaceDeadlineUs: 304 B; snapshot layout v8 adds the
         // pending clientOrderId (two longs): 320 B, every behaviour
         final OrderRig r = threeUsersFiveOrders();
         assertEquals("CoreOrder.SNAPSHOT_BYTES must be 37 longs + 4 ints + 1 short + 6 bytes",
@@ -215,7 +215,7 @@ public class OrderQueryAndSnapshotTest {
     /** Walk the v4 payload (tag, 7 scalars, flags byte, section count, sections) to section 2: {recordCount, sectionLength}. */
     private static int[] ordersSection(final byte[] image) {
         final UnsafeBuffer b = new UnsafeBuffer(image);
-        int pos = 8 * 8 + 1;
+        int pos = 8 * 8 + 1 + 1; // tag, 7 scalars, flags, cluster time unit
         final int sections = b.getInt(pos);
         pos += 4;
         for (int s = 0; s < sections; s++) {

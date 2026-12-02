@@ -264,20 +264,37 @@ final class ReplicaRig implements AutoCloseable {
         CoreRestoreRig.offer(tool.session, enc.buf, enc.deposit(99, 1, CoreRestoreRig.usd(), ShadowClusterRig.ONE), all);
         rig.await(() -> tool.in.lastDepositAckCorr == 99, 120_000, "the funding deposits must be applied");
         tool.corr = 100;
-        expiresAt = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1);
+        expiresAt = (System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1)) * 1_000L; // epoch us
         orders(users, 2 * users);
     }
 
-    /** {@code n} GATEWAY GTD limit orders over users {@code 1..users} expiring in a day, every one answered. */
+    /** {@code n} GATEWAY GTD limit orders over users {@code 1..users} expiring in a day, every one accepted. */
     void orders(final int users, final int n) {
         orders(users, n, expiresAt);
     }
 
     /**
-     * {@code n} GATEWAY GTD limit orders over users {@code 1..users} expiring at {@code expiresAtMs} (a near expiry
-     * makes the deadline sweep fire: TimerEvent frames in the log), every one answered.
+     * {@code n} GATEWAY GTD limit orders over users {@code 1..users} expiring at {@code expiresAtUs} (epoch
+     * microseconds of cluster time; a near expiry makes the deadline sweep fire: TimerEvent frames in the log), every
+     * one accepted: a reject fails the rig (an expiry in the past or in the wrong unit is refused EXPIRED at admission,
+     * and a batch answered only by rejects proves nothing about the sweep). Returns the batch's order ids
+     * {@code {first, last}}: ids are allocated in log order and this session is the only creator while it waits.
      */
-    void orders(final int users, final int n, final long expiresAtMs) {
+    long[] orders(final int users, final int n, final long expiresAtUs) {
+        final int acks0 = gw.in.acks;
+        final int rejects0 = gw.in.rejects;
+        send(users, n, expiresAtUs);
+        if (gw.in.rejects != rejects0 || gw.in.acks - acks0 != n) {
+            throw new AssertionError("every GTD create must be accepted: " + (gw.in.acks - acks0) + " acks and "
+                    + (gw.in.rejects - rejects0) + " rejects for " + n + " creates expiring at " + expiresAtUs
+                    + " us (first reject on the session: " + gw.in.firstReject + ")");
+        }
+        final long last = gw.in.lastAckOrderId;
+        return new long[] {last - n + 1, last};
+    }
+
+    /** {@code n} GATEWAY GTD limit orders, each answered (an ack or a reject). */
+    private void send(final int users, final int n, final long expiresAtUs) {
         final List<Session> all = rig.sessions();
         final int target = gw.in.acks + gw.in.rejects + n;
         for (int i = 0; i < n; i++) {
@@ -286,10 +303,42 @@ final class ReplicaRig implements AutoCloseable {
             final int market = CoreRestoreRig.marketOf(user);
             CoreRestoreRig.offer(gw.session, enc.buf, enc.limit(nextOrder, user, nextOrder, market, buy,
                     CoreRestoreRig.priceOf(market, buy, (int)(nextOrder % 7)), ShadowClusterRig.ONE / 10,
-                    TimeInForce.GTD, expiresAtMs), all);
+                    TimeInForce.GTD, expiresAtUs), all);
             nextOrder++;
         }
         rig.await(() -> gw.in.acks + gw.in.rejects >= target, 120_000, "every GTD create must be answered");
+    }
+
+    /**
+     * Every order of {@code batch} ({@link #orders(int, int, long)}'s ids) carries {@code expiresAtUs} and has been
+     * expired by the deadline sweep ({@code F_EXPIRY_REQUESTED}) on every live member, within {@code timeoutMs}.
+     */
+    void awaitExpired(final long[] batch, final long expiresAtUs, final long timeoutMs) {
+        final String[] last = {"not read"};
+        rig.await(() -> rig.live().stream().allMatch(m -> {
+            try {
+                for (long id = batch[0]; id <= batch[1]; id++) {
+                    final com.openexchange.core.application.engine.order.CoreOrder o =
+                            m.service.engine().orders().orders().get(id);
+                    if (o == null || o.expiresAtUs != expiresAtUs) {
+                        throw new AssertionError("order " + id + " on member " + m.id + " is not this batch's ("
+                                + (o == null ? "absent" : "expires at " + o.expiresAtUs) + ", batch " + expiresAtUs
+                                + ")");
+                    }
+                    if (!o.has(com.openexchange.core.application.engine.order.CoreOrder.F_EXPIRY_REQUESTED)) {
+                        last[0] = "order " + id + " on member " + m.id + " not expired yet";
+                        return false;
+                    }
+                }
+                return true;
+            } catch (final AssertionError wrong) {
+                throw wrong;
+            } catch (final RuntimeException stillApplying) {
+                return false; // read from the test thread while the service thread changes the map: read again
+            }
+        }), timeoutMs, () -> "the sweep must expire orders " + batch[0] + ".." + batch[1] + " on every live member: "
+                + last[0]);
+        System.out.println("[rig] the sweep expired orders " + batch[0] + ".." + batch[1] + " on every live member");
     }
 
     /**
@@ -371,11 +420,15 @@ final class ReplicaRig implements AutoCloseable {
         CoreRestoreRig.register(bridge.session, SessionClass.BRIDGE, true, false, all);
     }
 
-    /** Light traffic: deposits plus orders. */
+    /**
+     * Light traffic: deposits plus orders. Filler: the loops that grow a history with it outrun the per-user rate
+     * limit (1000 orders a minute), so its creates must be answered but may be refused; the batches a test relies on
+     * go through {@link #orders(int, int, long)}, which refuses any reject.
+     */
     void traffic(final int deposits, final int orders) {
         tool.deposits(deposits);
         if (orders > 0) {
-            orders(4, orders);
+            send(4, orders, expiresAt);
         }
     }
 
@@ -421,7 +474,7 @@ final class ReplicaRig implements AutoCloseable {
                 .archiveSegmentLength(Math.max(rig.segmentLength, 4 * 1024 * 1024))
                 // the profile's archive durability settings (the surefire environment carries every profile's values)
                 .archiveDurability(com.openexchange.cluster.ArchiveDurability.fromEnv())
-                .clusterTime(com.openexchange.core.TestClusterTime.MS)
+                .clusterTime(com.openexchange.core.TestClusterTime.US)
                 .testHooks(faults, EnumSet.noneOf(ReplicaNegativeControl.class));
     }
 

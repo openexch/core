@@ -69,18 +69,18 @@ public class CoreJournalProfilesTest {
         check(1, 1_001, MessageHeaderEncoder.ENCODED_LENGTH + opening.encodedLength());
 
         final JournalDepositEncoder deposit = new JournalDepositEncoder().wrapAndApplyHeader(buffer, 0, header);
-        deposit.journalSeq(2).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeMs(6).logPosition(1_002)
+        deposit.journalSeq(2).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeUs(6).logPosition(1_002)
                 .requestIdHigh(7).requestIdLow(8);
         check(2, 1_002, MessageHeaderEncoder.ENCODED_LENGTH + deposit.encodedLength());
 
         final JournalWithdrawEncoder withdraw = new JournalWithdrawEncoder().wrapAndApplyHeader(buffer, 0, header);
-        withdraw.journalSeq(3).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeMs(6).logPosition(1_003)
+        withdraw.journalSeq(3).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeUs(6).logPosition(1_003)
                 .requestIdHigh(7).requestIdLow(8);
         check(3, 1_003, MessageHeaderEncoder.ENCODED_LENGTH + withdraw.encodedLength());
 
         final JournalSettleEncoder settle = new JournalSettleEncoder().wrapAndApplyHeader(buffer, 0, header);
         settle.journalSeq(4).tradeId(9).marketId(1).price(2).quantity(3).buyerUserId(4).sellerUserId(5)
-                .buyerBaseAfter(6).buyerQuoteAfter(7).sellerBaseAfter(8).sellerQuoteAfter(9).clusterTimeMs(10)
+                .buyerBaseAfter(6).buyerQuoteAfter(7).sellerBaseAfter(8).sellerQuoteAfter(9).clusterTimeUs(10)
                 .logPosition(1_004);
         final int settleLength = MessageHeaderEncoder.ENCODED_LENGTH + settle.encodedLength();
         check(4, 1_004, settleLength);
@@ -106,7 +106,7 @@ public class CoreJournalProfilesTest {
     public void aVersionOneMoneyRecordHasNoLogPosition() throws Exception {
         final JournalDepositEncoder deposit = new JournalDepositEncoder().wrapAndApplyHeader(buffer, 0,
                 new MessageHeaderEncoder());
-        deposit.journalSeq(7).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeMs(6).logPosition(1_007);
+        deposit.journalSeq(7).userId(2).assetId(3).amount(4).balanceAfter(5).clusterTimeUs(6).logPosition(1_007);
         final int v1Block = JournalDepositEncoder.logPositionEncodingOffset();
         buffer.putShort(0, (short) v1Block, java.nio.ByteOrder.LITTLE_ENDIAN);
         buffer.putShort(6, (short) 1, java.nio.ByteOrder.LITTLE_ENDIAN);

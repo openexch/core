@@ -59,7 +59,7 @@ class OrderFuzzHarness {
         boolean meEnds;
         boolean expiryRequested;
         boolean replacePending;
-        long expiresAtMs;
+        long expiresAtUs;
         long pPrice;
         long pQty;
         long pDelta;
@@ -313,7 +313,7 @@ class OrderFuzzHarness {
         eq(bad, "attempt", m.attempt, o.attempt);
         eq(bad, "pendingKind", m.pendingKind, o.pendingKind);
         eq(bad, "pendingDispatchSeq", m.pendingDispatchSeq, o.pendingDispatchSeq);
-        eq(bad, "expiresAtMs", m.expiresAtMs, o.expiresAtMs);
+        eq(bad, "expiresAtUs", m.expiresAtUs, o.expiresAtUs);
         flag(bad, "DISPATCH_PENDING", m.dispatchPending, o.has(CoreOrder.F_DISPATCH_PENDING));
         flag(bad, "CANCEL_PENDING", m.cancelPending, o.has(CoreOrder.F_CANCEL_PENDING));
         flag(bad, "REPLACE_PENDING", m.replacePending, o.has(CoreOrder.F_REPLACE_PENDING));

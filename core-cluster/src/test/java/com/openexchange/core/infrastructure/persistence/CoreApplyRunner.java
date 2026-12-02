@@ -97,7 +97,7 @@ public final class CoreApplyRunner implements AutoCloseable {
         }
     }
 
-    private final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+    private final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
     private final RecordingCoreSink sink = new RecordingCoreSink();
     private final CoreSbeDemuxer demuxer;
     private final CoreFrames enc = new CoreFrames();
@@ -347,7 +347,7 @@ public final class CoreApplyRunner implements AutoCloseable {
      * digest uses this; production images keep the positions (the stream stitch needs them).
      */
     public static void maskEventPositions(final org.agrona.MutableDirectBuffer payload, final int offset, final int length) {
-        int p = offset + 8 + 7 * 8 + 1;
+        int p = offset + 8 + 7 * 8 + 1 + 1;
         final int sections = payload.getInt(p);
         p += 4;
         for (int i = 0; i < sections && p < offset + length; i++) {

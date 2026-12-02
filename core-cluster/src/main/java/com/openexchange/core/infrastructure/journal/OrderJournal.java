@@ -116,23 +116,23 @@ public final class OrderJournal implements OrderJournalSink {
     @Override
     public void onOrderEvent(final long journalSeq, final long epoch, final long logPosition, final CoreOrderView order,
                              final EventKind kind, final CoreRejectReason reason, final long lastPrice, final long lastQty,
-                             final long tradeId, final long holdRemaining, final long updatedAtMs, final int meReason,
+                             final long tradeId, final long holdRemaining, final long updatedAtUs, final int meReason,
                              final int liquidity, final long meEpoch, final long meJournalSeq, final long meLogPosition,
-                             final long meTimestampMs) {
+                             final long meTimestampUs) {
         encode(journalSeq, epoch, logPosition, order, kind, reason, lastPrice, lastQty, tradeId, holdRemaining,
-                updatedAtMs, meReason, liquidity, meEpoch, meJournalSeq, meLogPosition, meTimestampMs);
+                updatedAtUs, meReason, liquidity, meEpoch, meJournalSeq, meLogPosition, meTimestampUs);
         blockingWrite(journalSeq);
     }
 
     /** Encode one message into the scratch (package-private: the record tests read it). */
     void encode(final long journalSeq, final long epoch, final long logPosition, final CoreOrderView order,
                 final EventKind kind, final CoreRejectReason reason, final long lastPrice, final long lastQty,
-                final long tradeId, final long holdRemaining, final long updatedAtMs, final int meReason,
+                final long tradeId, final long holdRemaining, final long updatedAtUs, final int meReason,
                 final int liquidity, final long meEpoch, final long meJournalSeq, final long meLogPosition,
-                final long meTimestampMs) {
+                final long meTimestampUs) {
         bodyEncoder.wrap(body, 0);
         OrderEventRecordCodec.encode(bodyEncoder, journalSeq, logPosition, order, kind, reason, lastPrice, lastQty,
-                tradeId, holdRemaining, updatedAtMs, meReason, liquidity);
+                tradeId, holdRemaining, updatedAtUs, meReason, liquidity);
         encoder.wrapAndApplyHeader(scratch, 0, headerEncoder)
                 .journalSeq(journalSeq)
                 .epoch(epoch)
@@ -142,7 +142,7 @@ public final class OrderJournal implements OrderJournalSink {
                 .meEpoch(meEpoch)
                 .meJournalSeq(meJournalSeq)
                 .meLogPosition(meLogPosition)
-                .meTimestampMs(meTimestampMs)
+                .meTimestampUs(meTimestampUs)
                 // v2: written explicitly into the reused scratch, the values the OrderEvent body carries
                 .cumQuoteQty(order.cumQuoteQty())
                 .replaceClientOrderIdHigh(order.replaceClientOrderIdHigh())

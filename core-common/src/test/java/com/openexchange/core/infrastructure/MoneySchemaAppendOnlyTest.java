@@ -40,18 +40,33 @@ public class MoneySchemaAppendOnlyTest {
     private static final Path BASELINE = Path.of("src", "test", "resources", "sbe", "money-schema-v10.xml.baseline");
 
     /**
-     * The renames version 11 makes against the version 10 baseline, field by field: the ME timestamps carry their unit
-     * in the name. Version 10 never entered a published release set, so a name change inside version 11 is allowed,
-     * but only these, keyed {@code <message id>[/<group id>]:<field id>} with the old and the new name; the field keeps
-     * its position, id, type, offset and sinceVersion (the bytes are unchanged). Any other rename is still a violation,
-     * and a listed rename that the schemas do not show is one too.
+     * The renames version 11 makes against the version 10 baseline, field by field: every cluster instant carries its
+     * unit in the name, and the unit is microseconds (the ME timestamps, which had no unit in the name, and the core's
+     * own instants, which were named in ms). Version 10 never entered a published release set, so a name change inside
+     * version 11 is allowed, but only these, keyed {@code <message id>[/<group id>]:<field id>} with the old and the new
+     * name; the field keeps its position, id, type, offset and sinceVersion (the bytes are unchanged). Any other rename
+     * is still a violation, and a listed rename that the schemas do not show is one too. {@code requestTtlMs} (77, 118)
+     * is a duration named in ms and is not renamed.
      */
-    static final Map<String, String[]> V11_RENAMES = Map.of(
-            "6:4", new String[] {"timestamp", "meTimestampMs"},        // TerminalRelease
-            "61:11", new String[] {"meTimestamp", "meTimestampMs"},    // MeJournalTrade
-            "62/20:11", new String[] {"meTimestamp", "meTimestampMs"}, // MeJournalTradeBatch/trades
-            "63:6", new String[] {"meTimestamp", "meTimestampMs"},     // MeJournalTerminal
-            "64:15", new String[] {"meTimestamp", "meTimestampMs"});   // MeCommandOutcome
+    static final Map<String, String[]> V11_RENAMES = Map.ofEntries(
+            Map.entry("6:4", new String[] {"timestamp", "meTimestampUs"}),          // TerminalRelease
+            Map.entry("50:17", new String[] {"expiresAtMs", "expiresAtUs"}),        // CreateOrder
+            Map.entry("61:11", new String[] {"meTimestamp", "meTimestampUs"}),      // MeJournalTrade
+            Map.entry("62/20:11", new String[] {"meTimestamp", "meTimestampUs"}),   // MeJournalTradeBatch/trades
+            Map.entry("63:6", new String[] {"meTimestamp", "meTimestampUs"}),       // MeJournalTerminal
+            Map.entry("64:15", new String[] {"meTimestamp", "meTimestampUs"}),      // MeCommandOutcome
+            Map.entry("100:11", new String[] {"acceptedAtMs", "acceptedAtUs"}),     // OrderAck
+            Map.entry("101:11", new String[] {"rejectedAtMs", "rejectedAtUs"}),     // OrderReject
+            Map.entry("102:26", new String[] {"createdAtMs", "createdAtUs"}),       // OrderEvent
+            Map.entry("102:27", new String[] {"updatedAtMs", "updatedAtUs"}),
+            Map.entry("103/20:26", new String[] {"createdAtMs", "createdAtUs"}),    // OrderEventBatch/events
+            Map.entry("103/20:27", new String[] {"updatedAtMs", "updatedAtUs"}),
+            Map.entry("106/20:14", new String[] {"expiresAtMs", "expiresAtUs"}),    // OrderSnapshotBatch/orders
+            Map.entry("106/20:24", new String[] {"createdAtMs", "createdAtUs"}),
+            Map.entry("106/20:25", new String[] {"updatedAtMs", "updatedAtUs"}),
+            Map.entry("109:5", new String[] {"atMs", "atUs"}),                      // AdmissionState
+            Map.entry("115/20:26", new String[] {"createdAtMs", "createdAtUs"}),    // OrderEventsPage/events
+            Map.entry("115/20:27", new String[] {"updatedAtMs", "updatedAtUs"}));
 
     // ---------------------------------------------------------------------------------------------- the rule
 
@@ -279,17 +294,29 @@ public class MoneySchemaAppendOnlyTest {
         assertEquals(List.of(), violations(read(BASELINE), read(CURRENT), V11_RENAMES));
     }
 
-    /** Without the exception list the five ME timestamp renames are violations, each named. */
+    /** Without the exception list every listed rename is a violation, each named; nothing else is. */
     @Test
-    public void theFiveRenamesAreViolationsWithoutTheirExceptions() throws Exception {
+    public void theListedRenamesAreViolationsWithoutTheirExceptions() throws Exception {
         final List<String> v = violations(read(BASELINE), read(CURRENT));
         assertEquals(v.toString(), List.of(
-                "field TerminalRelease.timestamp moved (position 3 is now meTimestampMs)",
-                "field MeJournalTrade.meTimestamp moved (position 10 is now meTimestampMs)",
-                "field MeJournalTradeBatch.trades.meTimestamp moved (position 10 is now meTimestampMs)",
-                "field MeJournalTerminal.meTimestamp moved (position 5 is now meTimestampMs)",
-                "field MeCommandOutcome.meTimestamp moved (position 14 is now meTimestampMs)"),
-                v.stream().filter(s -> s.contains("Timestamp") || s.contains("timestamp")).toList());
+                "field TerminalRelease.timestamp moved (position 3 is now meTimestampUs)",
+                "field CreateOrder.expiresAtMs moved (position 16 is now expiresAtUs)",
+                "field MeJournalTrade.meTimestamp moved (position 10 is now meTimestampUs)",
+                "field MeJournalTradeBatch.trades.meTimestamp moved (position 10 is now meTimestampUs)",
+                "field MeJournalTerminal.meTimestamp moved (position 5 is now meTimestampUs)",
+                "field MeCommandOutcome.meTimestamp moved (position 14 is now meTimestampUs)",
+                "field OrderAck.acceptedAtMs moved (position 10 is now acceptedAtUs)",
+                "field OrderReject.rejectedAtMs moved (position 10 is now rejectedAtUs)",
+                "field OrderEvent.createdAtMs moved (position 25 is now createdAtUs)",
+                "field OrderEvent.updatedAtMs moved (position 26 is now updatedAtUs)",
+                "field OrderEventBatch.events.createdAtMs moved (position 25 is now createdAtUs)",
+                "field OrderEventBatch.events.updatedAtMs moved (position 26 is now updatedAtUs)",
+                "field OrderSnapshotBatch.orders.expiresAtMs moved (position 13 is now expiresAtUs)",
+                "field OrderSnapshotBatch.orders.createdAtMs moved (position 23 is now createdAtUs)",
+                "field OrderSnapshotBatch.orders.updatedAtMs moved (position 24 is now updatedAtUs)",
+                "field AdmissionState.atMs moved (position 4 is now atUs)",
+                "field OrderEventsPage.events.createdAtMs moved (position 25 is now createdAtUs)",
+                "field OrderEventsPage.events.updatedAtMs moved (position 26 is now updatedAtUs)"), v);
     }
 
     /** A rename not on the list still fails, also next to the listed ones; a listed one must not change its type. */
@@ -301,7 +328,7 @@ public class MoneySchemaAppendOnlyTest {
         assertTrue(violations(base, renamed, V11_RENAMES).contains(
                 "field Deposit.userId moved (position 1 is now accountId)"));
         final String current = read(CURRENT);
-        final String terminalTs = "<field name=\"meTimestampMs\"   id=\"4\" type=\"int64\"";
+        final String terminalTs = "<field name=\"meTimestampUs\"   id=\"4\" type=\"int64\"";
         final List<String> v = violations(base, once(current, terminalTs, terminalTs.replace("int64", "int32")),
                 V11_RENAMES);
         assertTrue(v.toString(), v.contains("field TerminalRelease.timestamp changed id, type, offset or sinceVersion"));
@@ -312,8 +339,8 @@ public class MoneySchemaAppendOnlyTest {
     public void aListedRenameThatDidNotHappenIsNamed() throws Exception {
         final String base = read(BASELINE);
         final List<String> v = violations(base, base, V11_RENAMES);
-        assertTrue(v.toString(), v.contains("rename 6:4 timestamp -> meTimestampMs is listed but not in the schemas"));
-        assertEquals(v.toString(), 5, v.size());
+        assertTrue(v.toString(), v.contains("rename 6:4 timestamp -> meTimestampUs is listed but not in the schemas"));
+        assertEquals(v.toString(), V11_RENAMES.size(), v.size());
     }
 
     /** The baseline is the released schema of the version right before the current one. */

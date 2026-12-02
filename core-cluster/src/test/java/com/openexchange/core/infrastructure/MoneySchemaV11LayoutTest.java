@@ -107,7 +107,7 @@ public class MoneySchemaV11LayoutTest {
         final String[] eventFields = {"eventSeq", "logPosition", "orderId", "userId", "marketId", "eventKind", "status", "reason",
             "side", "orderType", "timeInForce", "price", "stopPrice", "quantity", "filledQty", "remainingQty", "lastPrice",
             "lastQty", "tradeId", "meOrderId", "holdAssetId", "holdAmount", "holdRemaining", "clientOrderIdHigh",
-            "clientOrderIdLow", "createdAtMs", "updatedAtMs", "meReason", "liquidity", "cumQuoteQty",
+            "clientOrderIdLow", "createdAtUs", "updatedAtUs", "meReason", "liquidity", "cumQuoteQty",
             "replaceClientOrderIdHigh", "replaceClientOrderIdLow"};
         for (final String f : eventFields) {
             try {
@@ -436,7 +436,7 @@ public class MoneySchemaV11LayoutTest {
      */
     @Test
     public void v6ShapedFramesAreSchemaRejects() {
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new com.openexchange.core.determinism.RecordingCoreSink());
         com.openexchange.core.determinism.V3Genesis.boot(engine, 1L);
         final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
@@ -484,7 +484,7 @@ public class MoneySchemaV11LayoutTest {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[256]);
         final MeJournalTradeEncoder e = new MeJournalTradeEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
                 .egressSeq(1).tradeId(2).marketId(3).takerOrderId(4).takerUserId(5).makerOrderId(6).makerUserId(7)
-                .price(8).quantity(9).takerIsBuy(BoolFlag.TRUE).meTimestampMs(10).takerOmsOrderId(11).makerOmsOrderId(12)
+                .price(8).quantity(9).takerIsBuy(BoolFlag.TRUE).meTimestampUs(10).takerOmsOrderId(11).makerOmsOrderId(12)
                 .meEpoch(13).journalSeq(14);
         assertEquals(109, e.encodedLength());
         // the v6 layout (block 101): meEpoch was the last field at 93
@@ -504,7 +504,7 @@ public class MoneySchemaV11LayoutTest {
             {45, MeJournalTerminalDecoder.meEpochEncodingOffset(), 53, MeJournalTerminalDecoder.journalSeqEncodingOffset()},
             {24, FeedPositionReportDecoder.journalEnabledEncodingOffset(), 25, FeedPositionReportDecoder.meEpochEncodingOffset()},
             {15, AdmissionStateDecoder.logPositionEncodingOffset(), 23, AdmissionStateDecoder.gateReasonsEncodingOffset()},
-            {158, OrderEventDecoder.updatedAtMsEncodingOffset(), 166, OrderEventDecoder.meReasonEncodingOffset()},
+            {158, OrderEventDecoder.updatedAtUsEncodingOffset(), 166, OrderEventDecoder.meReasonEncodingOffset()},
             {79, MeDispatchDecoder.timeInForceEncodingOffset(), 80, MeDispatchDecoder.releaseScopeEncodingOffset()},
             {12, CoreConfigDecoder.behaviorVersionEncodingOffset(), 16, CoreConfigDecoder.genesisIdEncodingOffset()},
         };

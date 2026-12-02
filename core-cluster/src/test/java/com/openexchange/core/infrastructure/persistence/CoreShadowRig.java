@@ -133,7 +133,7 @@ final class CoreShadowRig {
         final RecordedLogFixture.Recording rec = fixture.record(TERM, MTU, initialPosition);
         final ClusterLogWriter w = rec.writer();
         final long t0 = steps.get(0).timestamp();
-        w.newLeadershipTerm(termId, t0, initialPosition, 0, rec.publication().sessionId(), TimeUnit.MILLISECONDS,
+        w.newLeadershipTerm(termId, t0, initialPosition, 0, rec.publication().sessionId(), TimeUnit.MICROSECONDS,
                 CoreReplayParityTest.APP_VERSION);
         long action = -1;
         for (int i = 0; i < steps.size(); i++) {
@@ -171,7 +171,7 @@ final class CoreShadowRig {
         Arm(final int appVersion) {
             applier.setEventSink(sink);
             container = new ReplayContainer(engine(applier), appVersion,
-                    AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR, com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
+                    AppVersionValidator.SEMANTIC_VERSIONING_VALIDATOR, com.openexchange.core.TestClusterTime.US, ShadowTriggerListener.NONE);
         }
 
         Arm genesis() {

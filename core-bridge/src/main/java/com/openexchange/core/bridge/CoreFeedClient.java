@@ -244,13 +244,13 @@ final class CoreFeedClient implements AutoCloseable, EgressListener {
         final long deadline = System.currentTimeMillis() + timeoutMs;
         long nextSendMs = 0;
         while (capturedPosition == null) {
-            final long nowMs = System.currentTimeMillis();
-            if (nowMs > deadline) {
+            final long wallMs = System.currentTimeMillis();
+            if (wallMs > deadline) {
                 throw new SessionClosedException("FeedPositionReport not received within " + timeoutMs + "ms");
             }
-            if (nowMs >= nextSendMs) {
+            if (wallMs >= nextSendMs) {
                 offerOnce(queryBuffer, length); // re-send is safe: read-only query
-                nextSendMs = nowMs + 500;
+                nextSendMs = wallMs + 500;
             }
             duty();
             idle.idle();
@@ -292,10 +292,10 @@ final class CoreFeedClient implements AutoCloseable, EgressListener {
         if (pendingRedeclare) {
             pendingRedeclare = !redeclareTransportState();
         }
-        final long nowMs = System.currentTimeMillis();
-        if (nowMs - lastKeepAliveMs >= KEEPALIVE_INTERVAL_MS) {
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs - lastKeepAliveMs >= KEEPALIVE_INTERVAL_MS) {
             cluster.sendKeepAlive();
-            lastKeepAliveMs = nowMs;
+            lastKeepAliveMs = wallMs;
         }
     }
 

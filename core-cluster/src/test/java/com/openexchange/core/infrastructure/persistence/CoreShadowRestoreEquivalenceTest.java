@@ -215,7 +215,7 @@ public class CoreShadowRestoreEquivalenceTest {
         final CoreLogApplier a = engines.get();
         final ShadowEngine engine = stampOff ? new ConstantStamp(a) : CoreReplayParityTest.shadowEngine(a);
         final ReplayContainer container = new ReplayContainer(engine, ShadowRestoreRunner.DEFAULT_APP_VERSION,
-                ShadowRestoreRunner.DEFAULT_VALIDATOR, com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
+                ShadowRestoreRunner.DEFAULT_VALIDATOR, com.openexchange.core.TestClusterTime.US, ShadowTriggerListener.NONE);
         container.genesis();
         final PositionedSink sink = engines.sinks.get(a);
         long timerOpenClose = 0;
@@ -255,7 +255,7 @@ public class CoreShadowRestoreEquivalenceTest {
     @Test
     public void everyPairOnTheStridesEndsWithTheBaselineBytesCursorAndPositionedEvents() {
         final Engines engines = new Engines();
-        final ShadowRestoreRunner.Report r = ShadowRestoreRunner.run(engines, log, com.openexchange.core.TestClusterTime.MS, STRIDE,
+        final ShadowRestoreRunner.Report r = ShadowRestoreRunner.run(engines, log, com.openexchange.core.TestClusterTime.US, STRIDE,
                 ShadowRestoreRunner.Variant.PRODUCTION, engines.probe());
         System.out.println("GREEN 11.1: " + r);
         assertTrue("every path exercised (C5): " + r, r.equal() > 0 && r.skip() > 0 && r.tail() > 0);
@@ -274,7 +274,7 @@ public class CoreShadowRestoreEquivalenceTest {
         final java.util.function.LongFunction<com.openexchange.cluster.log.SkipRule> lt = s -> (kind, end) ->
                 SkipWindow.isEngineMutating(kind) && end < s;
         CoreShadowRig.nc("11.1-a-gate-lt-container", "APPLY_INSIDE_IMAGE: SESSION_MESSAGE",
-                () -> ShadowRestoreRunner.run(engines, log, com.openexchange.core.TestClusterTime.MS, STRIDE,
+                () -> ShadowRestoreRunner.run(engines, log, com.openexchange.core.TestClusterTime.US, STRIDE,
                         ShadowRestoreRunner.Variant.PRODUCTION.withSkipRule(lt), engines.probe()));
         // the corpus dedupes by requestId (applying the frame at s twice changes nothing there); the 11.0 deposit story
         // carries no requestId, so a double apply of the frame at s is a real double credit
@@ -297,7 +297,7 @@ public class CoreShadowRestoreEquivalenceTest {
         final java.util.function.LongFunction<com.openexchange.cluster.log.SkipRule> noTimer = s -> (kind, end) ->
                 kind != FrameKind.TIMER_EVENT && SkipWindow.isEngineMutating(kind) && end <= s;
         CoreShadowRig.nc("11.1-b-gate-no-timer-container", "APPLY_INSIDE_IMAGE: TIMER_EVENT",
-                () -> ShadowRestoreRunner.run(engines, log, com.openexchange.core.TestClusterTime.MS, STRIDE,
+                () -> ShadowRestoreRunner.run(engines, log, com.openexchange.core.TestClusterTime.US, STRIDE,
                         ShadowRestoreRunner.Variant.PRODUCTION.withSkipRule(noTimer), engines.probe()));
         final RecordedLog expiries = CoreShadowRig.write(fixture, SessionedLog.from(CoreFrameStory.buildGtdExpiries(40)), -1,
                 0, 0).frames();
@@ -595,7 +595,7 @@ public class CoreShadowRestoreEquivalenceTest {
         assertTrue(replies.stream().anyMatch(r -> r.startsWith("UserBalances[correlationId=55001, userId=1")));
 
         final Engines engines = new Engines();
-        final ShadowRestoreRunner.Report r = ShadowRestoreRunner.run(engines, ringLog(), com.openexchange.core.TestClusterTime.MS, STRIDE,
+        final ShadowRestoreRunner.Report r = ShadowRestoreRunner.run(engines, ringLog(), com.openexchange.core.TestClusterTime.US, STRIDE,
                 ShadowRestoreRunner.Variant.PRODUCTION, engines.probe());
         assertTrue("every path exercised: " + r, r.equal() > 0 && r.skip() > 0 && r.tail() > 0);
         final int[] counts = MemberModel.run(ringLog(), STRIDE, SkipWindow::new);
@@ -623,7 +623,7 @@ public class CoreShadowRestoreEquivalenceTest {
     public void negativeControlCTailReaderDroppingTheSessionOpenPrincipal() {
         final Engines engines = new Engines();
         CoreShadowRig.nc("11.1-c-tail-drops-principal", "ENGINE_FAILED: onSessionOpen", () -> ShadowRestoreRunner.run(
-                engines, log, com.openexchange.core.TestClusterTime.MS, STRIDE, ShadowRestoreRunner.Variant.PRODUCTION.withTailDecorator(
+                engines, log, com.openexchange.core.TestClusterTime.US, STRIDE, ShadowRestoreRunner.Variant.PRODUCTION.withTailDecorator(
                         CoreShadowRestoreEquivalenceTest::dropPrincipal), engines.probe()));
     }
 
@@ -632,7 +632,7 @@ public class CoreShadowRestoreEquivalenceTest {
         final Engines engines = new Engines();
         // the baseline and every leg use the defective applier, so only the per-frame oracle can see it
         final Supplier<ShadowEngine> constant = () -> new ConstantStamp(engines.get());
-        final ShadowRestoreRunner.Report self = ShadowRestoreRunner.run(constant, log, com.openexchange.core.TestClusterTime.MS, STRIDE,
+        final ShadowRestoreRunner.Report self = ShadowRestoreRunner.run(constant, log, com.openexchange.core.TestClusterTime.US, STRIDE,
                 ShadowRestoreRunner.Variant.PRODUCTION, e -> engines.sinks.get(((ConstantStamp)e).d).rendered);
         System.out.println("[11.1-d] a constant stamp is self-consistent across the paths (" + self + "): the per-frame"
                 + " oracle is the one that must see it");
@@ -689,7 +689,7 @@ public class CoreShadowRestoreEquivalenceTest {
         Baseline() {
             final Engines engines = new Engines();
             final ReplayContainer c = new ReplayContainer(engines.get(), ShadowRestoreRunner.DEFAULT_APP_VERSION,
-                    ShadowRestoreRunner.DEFAULT_VALIDATOR, com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
+                    ShadowRestoreRunner.DEFAULT_VALIDATOR, com.openexchange.core.TestClusterTime.US, ShadowTriggerListener.NONE);
             c.genesis();
             final ExpandableArrayBuffer buf = new ExpandableArrayBuffer(1 << 20);
             long prev = -1;
@@ -719,7 +719,7 @@ public class CoreShadowRestoreEquivalenceTest {
     private static void restoreCandidate(final Baseline b, final long content, final long label, final long pCm) {
         final Engines engines = new Engines();
         final ReplayContainer c = new ReplayContainer(engines.get(), ShadowRestoreRunner.DEFAULT_APP_VERSION,
-                ShadowRestoreRunner.DEFAULT_VALIDATOR, com.openexchange.core.TestClusterTime.MS, ShadowTriggerListener.NONE);
+                ShadowRestoreRunner.DEFAULT_VALIDATOR, com.openexchange.core.TestClusterTime.US, ShadowTriggerListener.NONE);
         final byte[] img = b.image[b.index(content)];
         final UnsafeBuffer buffer = new UnsafeBuffer(img);
         final String where;

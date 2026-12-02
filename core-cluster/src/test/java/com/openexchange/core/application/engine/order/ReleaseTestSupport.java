@@ -193,7 +193,7 @@ public final class ReleaseTestSupport {
 
     /** Restore {@code image} into a fresh engine and run the restore invariants. */
     public static CoreEngine restore(final byte[] image) {
-        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         e.setEventSink(new RecordingCoreSink());
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, e);
         e.verifyRestoredInvariants();

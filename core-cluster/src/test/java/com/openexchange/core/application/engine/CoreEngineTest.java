@@ -31,7 +31,7 @@ public class CoreEngineTest {
 
     /** An engine past its genesis (behaviour 4 recorded, feed bound, GLOBAL open); the genesis events are not recorded. */
     private void newEngine() {
-        engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new RecordingCoreSink());
         V3Genesis.boot(engine, TS);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);

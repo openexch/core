@@ -11,5 +11,5 @@ ORDEREVENT seq=1 order=1 u=1 market=1 kind=ACCEPTED status=PENDING_NEW reason=NO
 ORDERACK corr=22 order=1 u=1 market=1 status=PENDING_NEW dup=1 holdAsset=0 hold=10000000000 seq=1 filledQty=0 remainingQty=100000000 cumQuoteQty=0
 ORDERACK corr=23 order=1 u=1 market=1 status=PENDING_NEW dup=1 holdAsset=0 hold=10000000000 seq=1 filledQty=0 remainingQty=100000000 cumQuoteQty=0
 ORDERACK corr=24 order=1 u=1 market=1 status=PENDING_NEW dup=1 holdAsset=0 hold=10000000000 seq=1 filledQty=0 remainingQty=100000000 cumQuoteQty=0
-ORDERREJECT corr=25 u=1 order=0 market=1 ref=50 reason=EXPIRED detail=1700000001000
+ORDERREJECT corr=25 u=1 order=0 market=1 ref=50 reason=EXPIRED detail=1700000001000000
 ORDERREJECT corr=26 u=1 order=0 market=1 ref=50 reason=REQUEST_ID_PAYLOAD_MISMATCH detail=1

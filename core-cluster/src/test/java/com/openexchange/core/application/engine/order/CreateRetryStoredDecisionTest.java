@@ -139,7 +139,7 @@ public class CreateRetryStoredDecisionTest {
         final OrderRig r = rig();
         final CreateOrderCommand c = r.limit(1, MARKET, 0, PRICE, ONE);
         c.timeInForce = 3; // GTD
-        c.expiresAtMs = r.now + 1_000;
+        c.expiresAtUs = r.now + 1_000;
         final CoreEngineEvent.OrderAck first = accept(r, c);
         r.advance(2_000);
         if (sweep) {
@@ -266,7 +266,7 @@ public class CreateRetryStoredDecisionTest {
         assertEquals(CoreRejectReason.UNKNOWN_MARKET, r.reject().reason());
         final CreateOrderCommand expired = r.limit(1, MARKET, 0, PRICE, ONE);
         expired.timeInForce = 3;
-        expired.expiresAtMs = r.now; // not above cluster time
+        expired.expiresAtUs = r.now; // not above cluster time
         r.markNow();
         r.create(expired);
         assertEquals(CoreRejectReason.EXPIRED, r.reject().reason());

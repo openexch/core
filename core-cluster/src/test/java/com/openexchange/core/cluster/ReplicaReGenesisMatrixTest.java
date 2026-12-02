@@ -631,8 +631,8 @@ public class ReplicaReGenesisMatrixTest {
                     + f.leadershipTermId() + " timestamp " + f.timestamp());
         }
         System.out.println("[regenesis] " + cell + ": " + frames.size() + " frame(s) past the test-read stop; newest frame"
-                + " timestamp " + maxTs + " vs first replica stop wall " + tail.stoppedAtMs() + " and re-genesis wall "
-                + tail.regenesisAtMs() + ": " + (maxTs <= tail.stoppedAtMs() ? "OLD history (recorded before the first"
+                + " timestamp " + maxTs + " us vs first replica stop wall " + tail.stoppedAtMs() + " ms and re-genesis wall "
+                + tail.regenesisAtMs() + " ms: " + (maxTs / 1_000L <= tail.stoppedAtMs() ? "OLD history (recorded before the first"
                 + " replica's backup closed)" : "NOT before the first replica stopped"));
     }
 

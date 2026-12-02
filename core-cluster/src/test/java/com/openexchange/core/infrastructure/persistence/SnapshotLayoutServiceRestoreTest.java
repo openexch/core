@@ -27,7 +27,7 @@ public class SnapshotLayoutServiceRestoreTest {
 
     /** An engine on the next build at behaviour 5, the behaviour that adopts v9. */
     private static CoreEngine atBehaviourFive() {
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(NoopCoreEventSink.INSTANCE);
         V3Genesis.boot(engine, NOW);
         engine.coreConfig().setSupportedBehaviorVersions(NEXT_BEHAVIORS);
@@ -42,7 +42,7 @@ public class SnapshotLayoutServiceRestoreTest {
 
     /** A service standing for the next build. */
     private static CoreClusteredService nextBuildService(final int[] stops) {
-        final CoreClusteredService service = new CoreClusteredService(SnapshotModeSettings.defaults());
+        final CoreClusteredService service = ApplierParityRig.bound(new CoreClusteredService(SnapshotModeSettings.defaults()));
         service.failFast = () -> stops[0]++;
         service.applier().useLayouts(NEXT_BUILD);
         service.engine().coreConfig().setSupportedBehaviorVersions(NEXT_BEHAVIORS);

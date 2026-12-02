@@ -122,11 +122,11 @@ public final class OrderJournalWriterAgent implements Agent {
     }
 
     private boolean tryConnect() {
-        final long nowMs = System.currentTimeMillis();
-        if (nowMs - lastConnectAttemptMs < CONNECT_RETRY_BACKOFF_MS) {
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs - lastConnectAttemptMs < CONNECT_RETRY_BACKOFF_MS) {
             return false;
         }
-        lastConnectAttemptMs = nowMs;
+        lastConnectAttemptMs = wallMs;
         try {
             archive = AeronArchive.connect(archiveClientContext.get());
             publication = archive.addRecordedExclusivePublication(channel, streamId);
@@ -218,11 +218,11 @@ public final class OrderJournalWriterAgent implements Agent {
     }
 
     private void maybeLogStats() {
-        final long nowMs = System.currentTimeMillis();
-        if (nowMs - lastStatsMs < STATS_INTERVAL_MS) {
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs - lastStatsMs < STATS_INTERVAL_MS) {
             return;
         }
-        lastStatsMs = nowMs;
+        lastStatsMs = wallMs;
         final long seq = journal.recordedSeq();
         if (seq != lastStatsSeq) {
             lastStatsSeq = seq;

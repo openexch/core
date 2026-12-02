@@ -923,27 +923,27 @@ public final class OrderSnapshotBatchDecoder
         }
 
 
-        public static int expiresAtMsId()
+        public static int expiresAtUsId()
         {
             return 14;
         }
 
-        public static int expiresAtMsSinceVersion()
+        public static int expiresAtUsSinceVersion()
         {
             return 0;
         }
 
-        public static int expiresAtMsEncodingOffset()
+        public static int expiresAtUsEncodingOffset()
         {
             return 72;
         }
 
-        public static int expiresAtMsEncodingLength()
+        public static int expiresAtUsEncodingLength()
         {
             return 8;
         }
 
-        public static String expiresAtMsMetaAttribute(final MetaAttribute metaAttribute)
+        public static String expiresAtUsMetaAttribute(final MetaAttribute metaAttribute)
         {
             if (MetaAttribute.PRESENCE == metaAttribute)
             {
@@ -953,22 +953,22 @@ public final class OrderSnapshotBatchDecoder
             return "";
         }
 
-        public static long expiresAtMsNullValue()
+        public static long expiresAtUsNullValue()
         {
             return -9223372036854775808L;
         }
 
-        public static long expiresAtMsMinValue()
+        public static long expiresAtUsMinValue()
         {
             return -9223372036854775807L;
         }
 
-        public static long expiresAtMsMaxValue()
+        public static long expiresAtUsMaxValue()
         {
             return 9223372036854775807L;
         }
 
-        public long expiresAtMs()
+        public long expiresAtUs()
         {
             return buffer.getLong(offset + 72, BYTE_ORDER);
         }
@@ -1433,27 +1433,27 @@ public final class OrderSnapshotBatchDecoder
         }
 
 
-        public static int createdAtMsId()
+        public static int createdAtUsId()
         {
             return 24;
         }
 
-        public static int createdAtMsSinceVersion()
+        public static int createdAtUsSinceVersion()
         {
             return 0;
         }
 
-        public static int createdAtMsEncodingOffset()
+        public static int createdAtUsEncodingOffset()
         {
             return 144;
         }
 
-        public static int createdAtMsEncodingLength()
+        public static int createdAtUsEncodingLength()
         {
             return 8;
         }
 
-        public static String createdAtMsMetaAttribute(final MetaAttribute metaAttribute)
+        public static String createdAtUsMetaAttribute(final MetaAttribute metaAttribute)
         {
             if (MetaAttribute.PRESENCE == metaAttribute)
             {
@@ -1463,48 +1463,48 @@ public final class OrderSnapshotBatchDecoder
             return "";
         }
 
-        public static long createdAtMsNullValue()
+        public static long createdAtUsNullValue()
         {
             return -9223372036854775808L;
         }
 
-        public static long createdAtMsMinValue()
+        public static long createdAtUsMinValue()
         {
             return -9223372036854775807L;
         }
 
-        public static long createdAtMsMaxValue()
+        public static long createdAtUsMaxValue()
         {
             return 9223372036854775807L;
         }
 
-        public long createdAtMs()
+        public long createdAtUs()
         {
             return buffer.getLong(offset + 144, BYTE_ORDER);
         }
 
 
-        public static int updatedAtMsId()
+        public static int updatedAtUsId()
         {
             return 25;
         }
 
-        public static int updatedAtMsSinceVersion()
+        public static int updatedAtUsSinceVersion()
         {
             return 0;
         }
 
-        public static int updatedAtMsEncodingOffset()
+        public static int updatedAtUsEncodingOffset()
         {
             return 152;
         }
 
-        public static int updatedAtMsEncodingLength()
+        public static int updatedAtUsEncodingLength()
         {
             return 8;
         }
 
-        public static String updatedAtMsMetaAttribute(final MetaAttribute metaAttribute)
+        public static String updatedAtUsMetaAttribute(final MetaAttribute metaAttribute)
         {
             if (MetaAttribute.PRESENCE == metaAttribute)
             {
@@ -1514,22 +1514,22 @@ public final class OrderSnapshotBatchDecoder
             return "";
         }
 
-        public static long updatedAtMsNullValue()
+        public static long updatedAtUsNullValue()
         {
             return -9223372036854775808L;
         }
 
-        public static long updatedAtMsMinValue()
+        public static long updatedAtUsMinValue()
         {
             return -9223372036854775807L;
         }
 
-        public static long updatedAtMsMaxValue()
+        public static long updatedAtUsMaxValue()
         {
             return 9223372036854775807L;
         }
 
-        public long updatedAtMs()
+        public long updatedAtUs()
         {
             return buffer.getLong(offset + 152, BYTE_ORDER);
         }
@@ -1638,8 +1638,8 @@ public final class OrderSnapshotBatchDecoder
             builder.append("displayQty=");
             builder.append(this.displayQty());
             builder.append('|');
-            builder.append("expiresAtMs=");
-            builder.append(this.expiresAtMs());
+            builder.append("expiresAtUs=");
+            builder.append(this.expiresAtUs());
             builder.append('|');
             builder.append("holdAssetId=");
             builder.append(this.holdAssetId());
@@ -1668,11 +1668,11 @@ public final class OrderSnapshotBatchDecoder
             builder.append("budget=");
             builder.append(this.budget());
             builder.append('|');
-            builder.append("createdAtMs=");
-            builder.append(this.createdAtMs());
+            builder.append("createdAtUs=");
+            builder.append(this.createdAtUs());
             builder.append('|');
-            builder.append("updatedAtMs=");
-            builder.append(this.updatedAtMs());
+            builder.append("updatedAtUs=");
+            builder.append(this.updatedAtUs());
             builder.append('|');
             builder.append("cumQuoteQty=");
             builder.append(this.cumQuoteQty());

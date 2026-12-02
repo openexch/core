@@ -182,7 +182,7 @@ public class TriggerLifecycleTest {
         final TriggerRig t = TriggerRig.quoted(PX, 101 * ONE);
         final CreateOrderCommand c = t.stopLoss(2, SELL, 99 * ONE, ONE);
         c.timeInForce = OrderEngine.TIF_GTD;
-        c.expiresAtMs = t.r.now + 5_000L;
+        c.expiresAtUs = t.r.now + 5_000L;
         final long id = t.admit(c);
         assertEquals("precondition: one GTD deadline", 1, gtdDeadlines(t.r));
 

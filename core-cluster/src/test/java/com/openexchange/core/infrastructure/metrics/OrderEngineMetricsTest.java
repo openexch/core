@@ -150,7 +150,8 @@ public class OrderEngineMetricsTest {
         assertEquals(px - 3 * V3Rig.ONE, series(m, "core_market_best_bid{market=\"1\"}"));
         assertEquals(px + 3 * V3Rig.ONE, series(m, "core_market_best_ask{market=\"1\"}"));
         assertEquals("the trade id stays at the last positive trade", 5L, series(m, "core_market_last_trade_id{market=\"1\"}"));
-        assertEquals("cluster time of the last applied tick", oe.market(1).lastTickTs, series(m, "core_market_tick_cluster_ms{market=\"1\"}"));
+        assertEquals("cluster time of the last applied tick, in ms (floored from microseconds)", oe.market(1).lastTickTs / 1_000L,
+                series(m, "core_market_tick_cluster_ms{market=\"1\"}"));
         assertTrue("the applied tick moved the cluster time", oe.market(1).lastTickTs > 0L);
         for (int k = 2; k <= 5; k++) {
             for (final String g : new String[] {"book_version", "best_bid", "best_ask", "last_trade_id", "tick_cluster_ms"}) {

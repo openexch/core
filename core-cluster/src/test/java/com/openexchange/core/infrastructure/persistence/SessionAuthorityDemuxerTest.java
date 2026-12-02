@@ -42,7 +42,7 @@ public class SessionAuthorityDemuxerTest {
     private static final long TS = 1_000L;
 
     private static final class Rig implements CoreSbeDemuxer.TransportHooks {
-        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         final RecordingCoreSink sink = new RecordingCoreSink();
         final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[512]);

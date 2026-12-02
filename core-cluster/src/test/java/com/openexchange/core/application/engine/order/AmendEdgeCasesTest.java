@@ -31,6 +31,7 @@ import static com.openexchange.core.application.engine.order.AmendSupport.ME_REJ
 import static com.openexchange.core.application.engine.order.AmendSupport.NEW_LEG;
 import static com.openexchange.core.application.engine.order.AmendSupport.PRICE;
 import static com.openexchange.core.application.engine.order.AmendSupport.REPLACE_WINDOW_MS;
+import static com.openexchange.core.application.engine.order.AmendSupport.REPLACE_WINDOW_US;
 import static com.openexchange.core.application.engine.order.OrderRig.ONE;
 import static com.openexchange.core.application.engine.order.OrderRig.USD;
 import static org.junit.Assert.assertArrayEquals;
@@ -75,7 +76,7 @@ public class AmendEdgeCasesTest {
     }
 
     private static CoreEngine restore(final byte[] image) {
-        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.MS);
+        final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         e.setEventSink(new RecordingCoreSink());
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, e);
         assertEquals(image.length, d.bytesConsumed);
@@ -492,7 +493,7 @@ public class AmendEdgeCasesTest {
         assertEquals(total, r.orders.orders().size());
     }
 
-    // contract section 1 (replaceDeadlineMs derives the REPLACE entry) / lifecycle C16: an open window survives the codec
+    // contract section 1 (replaceDeadlineUs derives the REPLACE entry) / lifecycle C16: an open window survives the codec
     @Test
     public void openReplaceWindowSurvivesACodecRoundTrip() {
         final AmendSupport s = AmendSupport.base();
@@ -500,14 +501,14 @@ public class AmendEdgeCasesTest {
         final long t0 = r.now;
         s.amend(1, 1, PRICE, 2 * ONE);
         final CoreOrder a = s.order(1);
-        assertEquals("precondition: window open with its deadline", t0 + REPLACE_WINDOW_MS, a.replaceDeadlineMs);
+        assertEquals("precondition: window open with its deadline", t0 + REPLACE_WINDOW_US, a.replaceDeadlineUs);
         final byte[] image = bytes(r.engine);
 
         final CoreEngine b = restore(image);
         final OrderEngine ob = b.orders();
         final CoreOrder o = ob.orders().get(1);
         assertNotNull("order 1 restored", o);
-        assertEquals("replaceDeadlineMs", a.replaceDeadlineMs, o.replaceDeadlineMs);
+        assertEquals("replaceDeadlineUs", a.replaceDeadlineUs, o.replaceDeadlineUs);
         assertEquals("pendingHoldDelta", a.pendingHoldDelta, o.pendingHoldDelta);
         assertEquals("pendingHoldTarget", a.pendingHoldTarget, o.pendingHoldTarget);
         assertEquals("oldLegId", a.oldLegId, o.oldLegId);
@@ -520,7 +521,7 @@ public class AmendEdgeCasesTest {
         assertTrue(o.has(CoreOrder.F_DISPATCH_PENDING));
         assertEquals(OrderStatus.PENDING_REPLACE.code(), o.status);
         assertEquals(LEG, o.currentLegId);
-        assertEquals("one KIND_REPLACE entry rebuilt at the deadline", List.of((t0 + REPLACE_WINDOW_MS) + ":1"), replaceEntries(b));
+        assertEquals("one KIND_REPLACE entry rebuilt at the deadline", List.of((t0 + REPLACE_WINDOW_US) + ":1"), replaceEntries(b));
         assertEquals(replaceEntries(r.engine), replaceEntries(b));
         final Account ab = b.account(1);
         assertEquals("the top-up rides the hold", 200 * ONE, ab.holdRemaining(1));
@@ -529,13 +530,13 @@ public class AmendEdgeCasesTest {
         assertArrayEquals("bytes are a function of state", image, bytes(b));
 
         // the restored engine fires replaceSlowCount once at the deadline and re-arms (3.8 #14), like the original
-        r.advance(REPLACE_WINDOW_MS);
+        r.advanceMs(REPLACE_WINDOW_MS);
         r.sweep();
         b.sweep(r.now);
         assertEquals("restored: fired once", 1, ob.replaceSlowCount());
         assertEquals("original: fired once", 1, r.orders.replaceSlowCount());
-        assertEquals("re-armed at deadline + 10 s", t0 + 2 * REPLACE_WINDOW_MS, ob.orders().get(1).replaceDeadlineMs);
-        assertEquals(List.of((t0 + 2 * REPLACE_WINDOW_MS) + ":1"), replaceEntries(b));
+        assertEquals("re-armed at deadline + 10 s", t0 + 2 * REPLACE_WINDOW_US, ob.orders().get(1).replaceDeadlineUs);
+        assertEquals(List.of((t0 + 2 * REPLACE_WINDOW_US) + ":1"), replaceEntries(b));
         assertEquals(replaceEntries(r.engine), replaceEntries(b));
         assertArrayEquals("both engines agree byte for byte after the fire", bytes(r.engine), bytes(b));
 
@@ -555,7 +556,7 @@ public class AmendEdgeCasesTest {
         assertEquals(2 * ONE, resolved.quantity);
         assertEquals(200 * ONE, resolved.holdAmount);
         assertEquals(OrderStatus.NEW.code(), resolved.status);
-        assertEquals(0L, resolved.replaceDeadlineMs);
+        assertEquals(0L, resolved.replaceDeadlineUs);
         assertEquals("deadline removed on both", 0, replaceEntries(b).size());
         assertEquals(0, replaceEntries(r.engine).size());
         assertArrayEquals("both engines agree byte for byte after the resolution", bytes(r.engine), bytes(b));

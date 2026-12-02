@@ -144,7 +144,7 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         }
         if (rng.nextInt(4) == 0) {
             c.timeInForce = OrderEngine.TIF_GTD;
-            c.expiresAtMs = r.now + 500 + rng.nextInt(3_000);
+            c.expiresAtUs = r.now + 500 + rng.nextInt(3_000);
         }
         opText = "STOP type=" + type + " u=" + u + " side=" + side + " qty=" + qty + " stop=" + c.stopPrice + " px=" + c.price
                 + " delta=" + c.trailingDelta + " budget=" + c.budget + " tif=" + c.timeInForce + " quote=" + bid + "/" + ask;
@@ -495,7 +495,7 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         final long at = r.now + dt;
         final List<Long> expiring = new ArrayList<>();
         r.orders.orders().forEachByOrderId(o -> {
-            if (o.status == ST_PENDING_TRIGGER && !o.has(CoreOrder.F_QUARANTINED) && o.expiresAtMs > 0 && o.expiresAtMs <= at) { // quarantine freezes
+            if (o.status == ST_PENDING_TRIGGER && !o.has(CoreOrder.F_QUARANTINED) && o.expiresAtUs > 0 && o.expiresAtUs <= at) { // quarantine freezes
                 expiring.add(o.orderId);
             }
         });

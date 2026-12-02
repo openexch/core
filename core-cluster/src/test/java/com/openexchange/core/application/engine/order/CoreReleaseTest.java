@@ -198,7 +198,7 @@ public class CoreReleaseTest {
         // EXPIRED (GTD cancel, attempt 1)
         r = funded();
         final CreateOrderCommand gtd = tif(r.limit(1, 0, PX, ONE), OrderEngine.TIF_GTD);
-        gtd.expiresAtMs = r.now + 1_000;
+        gtd.expiresAtUs = r.now + 1_000;
         h = r.create(gtd);
         r.ack(h, 0, 101);
         r.now += 2_000;
@@ -231,7 +231,7 @@ public class CoreReleaseTest {
             stop.stopPrice = 105 * ONE;
             if (expire) {
                 stop.timeInForce = OrderEngine.TIF_GTD;
-                stop.expiresAtMs = r.now + 1_000;
+                stop.expiresAtUs = r.now + 1_000;
             }
             h = r.create(stop);
             r.mark();
@@ -334,7 +334,7 @@ public class CoreReleaseTest {
         final MeJournalTerminalEncoder e = new MeJournalTerminalEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
                 .egressSeq(++r.egress).orderId(leg).userId(1).marketId(V3Rig.MKT)
                 .status(com.openexchange.core.infrastructure.generated.OrderStatus.CANCELLED).rejectReason((short) 0)
-                .meTimestampMs(r.now).omsOrderId(oms).meEpoch(V3Rig.EPOCH).journalSeq(js);
+                .meTimestampUs(r.now).omsOrderId(oms).meEpoch(V3Rig.EPOCH).journalSeq(js);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 
@@ -342,7 +342,7 @@ public class CoreReleaseTest {
         final MeJournalTradeEncoder e = new MeJournalTradeEncoder().wrapAndApplyHeader(r.buffer(), 0, r.header())
                 .egressSeq(++r.egress).tradeId(r.engine.getLastAppliedTradeId() + 1).marketId(V3Rig.MKT).takerOrderId(202)
                 .takerUserId(2).makerOrderId(makerLeg).makerUserId(1).price(PX).quantity(ONE / 4).takerIsBuy(BoolFlag.FALSE)
-                .meTimestampMs(r.now).takerOmsOrderId(2).makerOmsOrderId(makerOms).meEpoch(V3Rig.EPOCH).journalSeq(js);
+                .meTimestampUs(r.now).takerOmsOrderId(2).makerOmsOrderId(makerOms).meEpoch(V3Rig.EPOCH).journalSeq(js);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 

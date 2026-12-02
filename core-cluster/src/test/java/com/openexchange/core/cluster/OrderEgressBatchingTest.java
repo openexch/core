@@ -62,7 +62,7 @@ public class OrderEgressBatchingTest {
                 .timeInForce(com.openexchange.core.infrastructure.generated.TimeInForce.GTC)
                 .price(100).stopPrice(0).quantity(5).filledQty(0).remainingQty(5).lastPrice(0).lastQty(0).tradeId(0)
                 .meOrderId(0).holdAssetId(0).holdAmount(500).holdRemaining(500).clientOrderIdHigh(0).clientOrderIdLow(seq)
-                .createdAtMs(1).updatedAtMs(2);
+                .createdAtUs(1).updatedAtUs(2);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 
