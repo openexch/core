@@ -24,7 +24,7 @@ public final class MainTree {
      * The core the harness is graded against (cluster-tools {@code money_schema_ref}): provenance. A runtime branch
      * commit, so it need not be in this clone's history (a squash merge never puts it on main; CI clones shallow).
      */
-    public static final String MONEY_SCHEMA_REF = "6d77359d813a866f818bcbc190d4d38de336ad29";
+    public static final String MONEY_SCHEMA_REF = "59637e9fcec9de87d16d6e6ef7ab18105d429840";
 
     /**
      * The guard: {@link #id} of {@link #MONEY_SCHEMA_REF}'s {@code src/main} trees. A function of file paths and blob
@@ -32,7 +32,7 @@ public final class MainTree {
      * lock-pinned harness carries it as {@code main_tree_ref_id}.
      */
     public static final String MONEY_SCHEMA_MAIN_TREE_ID =
-            "9d5b5115e202cc96ea79d8613a0545e15ffeaea24ab46fb72dd9141699851107";
+            "2eecf4d4b2a46940ba65a32c33036749971c2777e28f9f3f73efdb3c616aa55b";
 
     private MainTree() {
     }

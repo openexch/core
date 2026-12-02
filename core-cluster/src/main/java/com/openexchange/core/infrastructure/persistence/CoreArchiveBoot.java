@@ -7,8 +7,8 @@ import com.openexchange.cluster.ArchiveLossAck;
 import com.openexchange.cluster.ArchiveRole;
 import com.openexchange.cluster.BuildInfo;
 import com.openexchange.cluster.LogExtent;
+import com.openexchange.core.infrastructure.MediaDriverProbe;
 import io.aeron.Aeron;
-import io.aeron.CommonContext;
 import io.aeron.archive.client.AeronArchive;
 import io.aeron.cluster.ClusterMember;
 import io.aeron.cluster.ConsensusModule;
@@ -148,20 +148,9 @@ public final class CoreArchiveBoot implements AutoCloseable {
                                                                 final String aeronDirectoryName,
                                                                 final Consumer<String> log) {
         return () -> {
-            boolean active;
-            try {
-                active = CommonContext.isDriverActive(new File(aeronDirectoryName), 1_000, s -> { });
-            } catch (final io.aeron.exceptions.DriverTimeoutException e) {
-                active = false; // cnc.dat created but not yet initialised: a driver still starting
-            } catch (final Exception e) {
-                // Aeron 1.54 maps cnc.dat after its existence check and rethrows the file error unchecked: a driver
-                // restarting on the directory deleted it in between. Anything else is not a starting driver.
-                if (!(e instanceof java.nio.file.NoSuchFileException)) {
-                    throw e;
-                }
-                active = false;
-            }
-            if (!active) {
+            // a driver still starting, or restarting on the directory (its old cnc.dat deleted as it is probed),
+            // is not active
+            if (!MediaDriverProbe.active(new File(aeronDirectoryName), 1_000)) {
                 log.accept("[ARCHIVE-TAIL] peer log starts not read: no media driver at " + aeronDirectoryName);
                 return null;
             }

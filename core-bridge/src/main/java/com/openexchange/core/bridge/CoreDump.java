@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.bridge;
 
+import com.openexchange.core.infrastructure.MediaDriverProbe;
 import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
@@ -18,7 +19,6 @@ import io.aeron.cluster.client.AeronCluster;
 import io.aeron.cluster.client.EgressListener;
 import io.aeron.driver.MediaDriver;
 import io.aeron.driver.ThreadingMode;
-import io.aeron.exceptions.DriverTimeoutException;
 import io.aeron.logbuffer.Header;
 import org.agrona.CloseHelper;
 import org.agrona.DirectBuffer;
@@ -163,11 +163,8 @@ public final class CoreDump {
 
     /** True when the driver at {@code dir} has a cnc.dat with a fresh heartbeat (a dead driver's file is not enough). */
     private static boolean externalDriverActive(final String dir) {
-        try {
-            return CommonContext.isDriverActive(new File(dir), new CommonContext().driverTimeoutMs(), ignored -> { });
-        } catch (final DriverTimeoutException e) {
-            return false; // cnc.dat created but not initialised yet
-        }
+        // not initialised yet, or deleted by a driver restarting on the directory: not active
+        return MediaDriverProbe.active(new File(dir), new CommonContext().driverTimeoutMs());
     }
 
     /** Encode + offer the three read-only requests, retrying past backpressure within the deadline. */
