@@ -18,7 +18,9 @@ import java.io.IOException;
  * dir, SHARED threading - the projector is backoff-idle by nature, it must never busy-spin on the shared box), in
  * production the external aeronmd at AERON_DIR ({@code PROJECTOR_DRIVER_MODE=external}); then one
  * {@link ProjectorAgent} thread and the metrics server. A setting it cannot use, or no active external driver within
- * the driver wait, exits 1 before anything starts. Resumable purely from the Postgres high-water: safe to kill and
+ * the driver wait, exits 1 before anything starts. Then the money schema ({@link ProjectorSchema}): the packaged
+ * migrations the database does not record yet are applied; a database that disagrees with this jar refuses the start
+ * (exit 78). Resumable purely from the Postgres high-water: safe to kill and
  * restart at any time (idempotent ON CONFLICT), and a duplicate instance is safe too (both converge
  * on the same rows), just wasteful.
  */
@@ -48,6 +50,11 @@ public final class ProjectorMain {
         try {
             run(lifecycle);
         } catch (final Throwable t) {
+            // The money schema refused (the database and this jar disagree, or the database refused a migration):
+            // exit 78 with its one line, never restarted (the first recorded stop wins, so startupFailed keeps 78).
+            if (t instanceof ProjectorSchema.Refused refused) {
+                lifecycle.fatal(refused.exitCode(), refused.getMessage());
+            }
             // A refused setting, no active external driver within the wait, an unreachable Postgres: exit 1.
             lifecycle.startupFailed(t);
         }
@@ -80,6 +87,17 @@ public final class ProjectorMain {
         hikariConfig.setConnectionTimeout(5000);
         hikariConfig.setPoolName("projector-pg");
         final HikariDataSource dataSource = new HikariDataSource(hikariConfig);
+        // The money schema before anything reads or writes it: the packaged migrations the database does not record
+        // yet, under the appliers' advisory lock (ProjectorSchema). A disagreement refuses the start (exit 78).
+        try (java.sql.Connection connection = dataSource.getConnection()) {
+            ProjectorSchema.migrate(connection, ProjectorSchema.packaged(), System.out::println);
+        } catch (final java.sql.SQLException e) {
+            dataSource.close();
+            throw new IllegalStateException("money schema: no connection to " + config.postgresUrl + ": " + e, e);
+        } catch (final RuntimeException e) {
+            dataSource.close();
+            throw e;
+        }
         MediaDriver driver = null;
         ProjectorMetricsServer metricsServer = null;
         Thread thread = null;

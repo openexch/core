@@ -102,14 +102,19 @@ final class ProjectorProcesses implements AutoCloseable {
     }
 
     /**
-     * A throwaway cluster: trust auth, TCP on 127.0.0.1 only, socket in its own dir, {@link #PROJECTOR_MIGRATIONS}
-     * applied to "core".
+     * A throwaway cluster: trust auth, TCP on 127.0.0.1 only, socket in its own dir, the packaged migrations applied to
+     * "core" the way the projector applies them at its start ({@link ProjectorSchema}, recorded).
      */
     int startPostgres() throws Exception {
-        return startPostgres(PROJECTOR_MIGRATIONS);
+        final int port = startPostgres(List.of());
+        applySchema("core");
+        return port;
     }
 
-    /** {@link #startPostgres()} with {@code migrations} applied to "core", in that order. */
+    /**
+     * {@link #startPostgres()} with {@code migrations} run on "core" by psql, in that order, and not recorded: a schema
+     * for the in-process agent's tests (a projector process refuses a database migrated this way).
+     */
     int startPostgres(final List<String> migrations) throws Exception {
         final Path bin = pgBin();
         assertTrue("no PostgreSQL server binaries", bin != null);
@@ -143,7 +148,7 @@ final class ProjectorProcesses implements AutoCloseable {
     }
 
     /**
-     * The migrations every throwaway database gets, in deploy order: the tables (V001), the movements view (V002),
+     * The packaged migrations, in deploy order: the tables (V001), the movements view (V002),
      * retention (V003), the requestId columns (V004) and the microsecond cluster time (V005, which renames what V001 to
      * V003 created and refuses a history that holds a time, so it runs on the empty database).
      */
@@ -151,13 +156,23 @@ final class ProjectorProcesses implements AutoCloseable {
             "V002__balance_movements_view.sql", "V003__money_history_retention.sql",
             "V004__money_journal_request_id.sql", "V005__cluster_time_us.sql");
 
-    /** A further database {@code name} on the running throwaway cluster, with {@link #PROJECTOR_MIGRATIONS} applied. */
+    /** A further database {@code name} on the running throwaway cluster, with the packaged migrations applied. */
     void createDatabase(final String name) throws Exception {
+        createEmptyDatabase(name);
+        applySchema(name);
+    }
+
+    /** A further, empty database {@code name} on the running throwaway cluster. */
+    void createEmptyDatabase(final String name) throws Exception {
         final Path root = dir("projector-pg-db-");
         run(root.resolve("createdb.log"), psql(pgPort, "postgres", "-v", "ON_ERROR_STOP=1", "-c",
                 "CREATE DATABASE " + name));
-        for (final String file : PROJECTOR_MIGRATIONS) {
-            migrate(name, file);
+    }
+
+    /** The packaged migrations applied to {@code database} as the projector applies them at its start. */
+    ProjectorSchema.Outcome applySchema(final String database) throws Exception {
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(jdbcUrl(database), "core", "")) {
+            return ProjectorSchema.migrate(c, ProjectorSchema.packaged(), System.out::println);
         }
     }
 
@@ -452,6 +467,21 @@ final class ProjectorProcesses implements AutoCloseable {
         final Map<String, String> env = pb.environment();
         env.put("PROJECTOR_POSTGRES_URL", jdbcUrl(database));
         env.put("PROJECTOR_CORE_JOURNAL_ARCHIVES", "localhost:" + source.controlPort);
+        final Path log = base.resolve("projector-" + System.nanoTime() + ".log");
+        final Process p = start(pb, log);
+        track(Path.of("/dev/shm/aeron-projector-" + p.pid()));
+        return new Projector(p, log);
+    }
+
+    /**
+     * The production projector on database {@code database} with no source (an archive endpoint nobody serves): for the
+     * cases decided at its start, before it reads a journal.
+     */
+    Projector projectorOnDatabase(final Path base, final Map<String, String> extraEnv, final String database)
+            throws Exception {
+        final ProcessBuilder pb = projectorBuilder(base, extraEnv);
+        pb.environment().put("PROJECTOR_POSTGRES_URL", jdbcUrl(database));
+        pb.environment().put("PROJECTOR_CORE_JOURNAL_ARCHIVES", "localhost:" + freePort());
         final Path log = base.resolve("projector-" + System.nanoTime() + ".log");
         final Process p = start(pb, log);
         track(Path.of("/dev/shm/aeron-projector-" + p.pid()));

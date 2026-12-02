@@ -212,8 +212,8 @@ public final class ProjectorAgent implements Runnable {
         state.connectedToPg = true;
         if (!missing.isEmpty()) {
             park("SCHEMA", "*** HALTED - MONEY PROJECTION SCHEMA INCOMPLETE *** the database lacks " + missing
-                    + ", which this build writes: apply the packaged migrations in order (V004 adds the requestId "
-                    + "columns), then restart the projector. Nothing is projected.");
+                    + ", which this build writes: the projector applies its packaged migrations at its start "
+                    + "(ProjectorSchema), so the schema changed under it; restart it. Nothing is projected.");
             return;
         }
         final long hwm = store.highWater();
