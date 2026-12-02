@@ -28,7 +28,6 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.net.HttpURLConnection;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -201,7 +200,7 @@ public class ShadowRestoreExternalDriverProcessTest {
     public void aStartupPullAndARunningPullerOnAnExternalDriverWithFixedEndpoints() throws Exception {
         org.junit.Assume.assumeTrue("the external-driver pull rows run only with -Dcore.pull.external=true",
                 Boolean.getBoolean("core.pull.external"));
-        final Node node = new Node("pull-external-", 50800);
+        final Node node = new Node("pull-external-", 30800);
         final int srcPort = freePort();
         final Path srcDir = dir("pull-external-source-");
         final Path srcAeron = shmDir("pull-external-source-aeron-");
@@ -335,7 +334,7 @@ public class ShadowRestoreExternalDriverProcessTest {
         final boolean producerNone = "PRODUCER_NONE".equals(System.getProperty("core.producer.nc", ""));
         System.setProperty("cluster.port.stride", Integer.toString(ClusterPorts.SHARED_HOST_STRIDE));
         ClusterPorts.resetStrideForTest();
-        final int portBase = 58400;
+        final int portBase = 18400;
         final List<Node> nodes = List.of(new Node("producer-external-0-", portBase, 0, 2),
                 new Node("producer-external-1-", portBase, 1, 2));
         final Map<String, String> env = Map.of("SHADOW_PRODUCER", producerNone ? "none" : "designated-follower",
@@ -1382,10 +1381,8 @@ public class ShadowRestoreExternalDriverProcessTest {
         return d;
     }
 
-    private static int freePort() throws IOException {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
+    private static int freePort() {
+        return com.openexchange.core.TestPorts.port();
     }
 
     private static void deleteTree(final Path root) throws IOException {

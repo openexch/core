@@ -167,7 +167,7 @@ public class ReplicaSelfCheckTest {
         }
     }
 
-    private static final int PORT_BASE_NC_IDLE = 35200;
+    private static final int PORT_BASE_NC_IDLE = 15200;
     /** The drop is bounded by the setting plus the follower's status period and one sample. */
     private static final long FLIP_MARGIN_MS = 2_000;
 

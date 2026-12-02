@@ -49,14 +49,14 @@ public class ArchiveReplayCapClusterTest {
 
     @Test
     public void aFollowerCatchesUpWhileReadersHoldTheirWholeBudgetOnTheLeader() throws Exception {
-        story(32300, false);
+        story(12300, false);
     }
 
     /** Control: readers past their budget (every slot of the leader) leave the follower's catch-up no slot. */
     @Test
     public void controlReadersPastTheirBudgetStarveTheFollower() throws Exception {
         try {
-            story(32500, true);
+            story(12500, true);
         } catch (final AssertionError expected) {
             assertTrue(expected.getMessage(), expected.getMessage().startsWith("follower catch-up starved by reader replays"));
             System.out.println("[replay-cap] control: " + expected.getMessage());

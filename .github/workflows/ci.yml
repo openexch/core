@@ -52,6 +52,7 @@ jobs:
       profile: ${{ steps.plan.outputs.profile }}
       shards: ${{ steps.plan.outputs.shards }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      m2-key: ${{ steps.m2.outputs.cache-primary-key }}
     steps:
       - uses: actions/checkout@v7
 
@@ -60,7 +61,19 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: maven
+
+      # The Maven repository every job of this run resolves from, keyed on the pom files. This job is the only one
+      # that fills and saves it: on a key it has not seen it warms the repository with everything the test jobs
+      # resolve (below) and saves it; the test, nightly and publish jobs restore it and never save. Without this each
+      # cluster shard resolved its plugins from Maven Central on its own, and one throttled or failed download (HTTP
+      # 429, "absent") failed a shard before any test ran.
+      - name: Restore the Maven repository
+        id: m2
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-repo-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-repo-${{ runner.os }}-
 
       # com.match:match-common (the ME wire and ME journal SBE classes) resolves from
       # GitHub Packages at the version pinned in pom.xml: no more checking out match
@@ -90,6 +103,28 @@ jobs:
         run: mvn -B -s .mvn-settings.xml clean package -DskipTests
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Only for a pom hash with no saved repository yet. dependency:go-offline resolves every module's plugins and
+      # dependencies under the profiles the test jobs run (in the same reactor as package, so the modules resolve
+      # each other from target/). Surefire resolves its JUnit Platform provider only when a test runs, which
+      # go-offline never sees, so one fast class runs here; the ls fails the job if that ever stops fetching it,
+      # rather than leaving every shard to download it again.
+      - name: Warm the Maven repository for the test jobs
+        if: steps.m2.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mvn -B -s .mvn-settings.xml package -Pci-diagnostics,fast dependency:go-offline \
+            -Dtest=FixedPointTest -Dsurefire.failIfNoSpecifiedTests=false
+          ls ~/.m2/repository/org/apache/maven/surefire/surefire-junit-platform
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Save the Maven repository
+        if: steps.m2.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.m2.outputs.cache-primary-key }}
 
       # A pull request's image-check job builds the container image from this jar.
       - name: Keep the engine jar for the image check
@@ -124,7 +159,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: maven
+
+      # The compile job's Maven repository (see "Restore the Maven repository" there). Restored, never saved here.
+      - name: Restore the Maven repository
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ needs.compile.outputs.m2-key }}
+          restore-keys: maven-repo-${{ runner.os }}-
 
       # A member refuses to boot when the kernel grants its log channel less socket buffer than configured
       # (TRANSPORT_LOG_SO_RCVBUF / TRANSPORT_LOG_SO_SNDBUF, 16m by default; process tests boot members).
@@ -205,7 +247,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: maven
+
+      # The compile job's Maven repository (see "Restore the Maven repository" there). Restored, never saved here.
+      - name: Restore the Maven repository
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ needs.compile.outputs.m2-key }}
+          restore-keys: maven-repo-${{ runner.os }}-
 
       - name: Kernel socket buffer limits for the log channel
         run: |
@@ -296,6 +345,8 @@ jobs:
 
   # Nightly harness: flagged tests that are too slow for the PR gate. Only on the schedule.
   nightly-harness:
+    # compile: the key of the Maven repository this job restores.
+    needs: [compile]
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -310,7 +361,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: maven
+
+      # The compile job's Maven repository (see "Restore the Maven repository" there). Restored, never saved here.
+      - name: Restore the Maven repository
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ needs.compile.outputs.m2-key }}
+          restore-keys: maven-repo-${{ runner.os }}-
 
       - name: Kernel socket buffer limits for the log channel
         run: |
@@ -357,6 +415,8 @@ jobs:
   # sweep) and the rig's deposit identity under a leader kill. A job of its own so each nightly job stays under its
   # timeout.
   nightly-shadow:
+    # compile: the key of the Maven repository this job restores.
+    needs: [compile]
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -371,7 +431,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: maven
+
+      # The compile job's Maven repository (see "Restore the Maven repository" there). Restored, never saved here.
+      - name: Restore the Maven repository
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ needs.compile.outputs.m2-key }}
+          restore-keys: maven-repo-${{ runner.os }}-
 
       # The log channel defaults to 16m socket buffers; the member boot probe refuses a kernel that grants less.
       - name: Kernel socket buffer limits for the log channel
@@ -465,7 +532,8 @@ jobs:
   # A job here rather than its own workflow so `needs` is a real gate: two
   # workflows cannot depend on each other.
   publish:
-    needs: [build, security]
+    # compile for the key of the Maven repository it restores (build already waits for it).
+    needs: [compile, build, security]
     # Opt-in per repo. Publishing needs an S3 bucket and an OIDC role that do not
     # exist in a fresh clone or a fork, and a workflow that hard-fails on absent
     # infrastructure turns main red for a reason unrelated to the code. Turn it on
@@ -507,7 +575,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: maven
+
+      # The compile job's Maven repository (see "Restore the Maven repository" there). Restored, never saved here.
+      - name: Restore the Maven repository
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ needs.compile.outputs.m2-key }}
+          restore-keys: maven-repo-${{ runner.os }}-
 
       # -DbuildSha is not decoration. The jar's manifest carries it, every
       # bundle's manifest copies it from there, and a replay uses it to find the

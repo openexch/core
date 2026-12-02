@@ -181,7 +181,7 @@ public class OffBoxRetentionClusterTest {
 
     @Test(timeout = 900_000)
     public void noMemberPurgesPastItsOwnWatermarkAndEveryHoldRecovers() throws Exception {
-        try (Story s = new Story(56000, "offbox-required", OffBoxWatermark.Mode.REQUIRED).start()) {
+        try (Story s = new Story(16000, "offbox-required", OffBoxWatermark.Mode.REQUIRED).start()) {
             final ShadowClusterRig rig = s.rig;
 
             // 1. no watermark anywhere: snapshots pile up and nobody purges anything
@@ -305,7 +305,7 @@ public class OffBoxRetentionClusterTest {
      */
     @Test(timeout = 600_000)
     public void controlAMemberThatDoesNotApplyTheBoundPassesItsWatermark() throws Exception {
-        try (Story s = new Story(56300, "offbox-control", OffBoxWatermark.Mode.REPORT).start()) {
+        try (Story s = new Story(16300, "offbox-control", OffBoxWatermark.Mode.REPORT).start()) {
             s.set(at(1), 0, 1, 2);
             try {
                 s.loadUntilSnapshotsReach(base(4));

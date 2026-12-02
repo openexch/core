@@ -20,7 +20,7 @@ import static org.junit.Assert.assertFalse;
  */
 public class DrainBeltAfterElectionClusterTest {
 
-    private static final int PORT_BASE = 34000;
+    private static final int PORT_BASE = 14000;
     /** E7c: the liveness tick bound. */
     static final long TICK_BOUND_MS = 1_000;
 

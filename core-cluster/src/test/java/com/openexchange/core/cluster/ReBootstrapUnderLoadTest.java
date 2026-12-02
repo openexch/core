@@ -34,7 +34,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class ReBootstrapUnderLoadTest {
 
-    private static final int PORT_BASE = 60000; // members 60000..60200, the replica slot 60300
+    private static final int PORT_BASE = 20000; // members 20000..20200, the replica slot 20300
     /**
      * 1 MiB log segments on the 1m term, so the members' logs purge within the row. Not the 64k term of the unloaded
      * rows: under the load the designated follower's window guard skips every ALIGNED on a 64k term (W = 32k), and the

@@ -31,7 +31,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class ShadowClusterRigDepositIdentityTest {
 
-    private static final int PORT_BASE = 41_000;
+    private static final int PORT_BASE = 21_000;
 
     @Test
     public void aLeaderKillBetweenTwoDepositBatchesCreditsEachDepositOnce() throws Exception {

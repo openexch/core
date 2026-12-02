@@ -32,7 +32,6 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import java.io.File;
-import java.net.DatagramSocket;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -67,11 +66,7 @@ public class CoreShadowRoundTripTest {
     private static int baselineEventsAtAction;
 
     static int freeUdpPort() {
-        try (DatagramSocket s = new DatagramSocket(0)) {
-            return s.getLocalPort();
-        } catch (final java.io.IOException e) {
-            throw new IllegalStateException(e);
-        }
+        return com.openexchange.core.TestPorts.port();
     }
 
     @BeforeClass

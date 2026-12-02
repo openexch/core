@@ -7,7 +7,6 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.File;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -55,10 +54,9 @@ public class RecordingLogStandbyGuardTest {
         }
     }
 
-    private static int freePort() throws Exception {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
+    /** A port base (stride 0) whose member ports are all free: see {@link com.openexchange.core.TestPorts#base}. */
+    private static int freePort() {
+        return com.openexchange.core.TestPorts.base();
     }
 
     private ClusterConfig config(final Path base) throws Exception {

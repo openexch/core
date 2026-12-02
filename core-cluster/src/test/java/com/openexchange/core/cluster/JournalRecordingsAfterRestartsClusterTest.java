@@ -22,7 +22,7 @@ public class JournalRecordingsAfterRestartsClusterTest {
 
     @Test
     public void fiveRestartsLeaveAtMostTwoOrderJournalRecordingsWithBytes() throws Exception {
-        try (RetentionStory s = new RetentionStory(37100, "cjr-restarts", "journal.retention.order", "readers",
+        try (RetentionStory s = new RetentionStory(17100, "cjr-restarts", "journal.retention.order", "readers",
                 "journal.retention.poll.ms", "1000").boot(700)) {
             final Reader reader = s.new Reader(order(), "oe-projector");
             s.setAll(order(), "oe-projector", 0);

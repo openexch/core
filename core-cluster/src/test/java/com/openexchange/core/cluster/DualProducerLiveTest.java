@@ -40,7 +40,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class DualProducerLiveTest {
 
-    private static final int PORT_BASE = 63800;
+    private static final int PORT_BASE = 23800;
     private static final int SEGMENT = 64 * 1024;
     private static final long PERIOD_MS = 1000;
     private static final long ALARM_MS = 3_000;

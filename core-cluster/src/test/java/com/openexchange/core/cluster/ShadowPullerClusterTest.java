@@ -41,7 +41,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class ShadowPullerClusterTest {
 
-    private static final int PORT_BASE = 48000;
+    private static final int PORT_BASE = 28000;
     private static final long PERIOD_MS = 1000;
     private static final int DEPOSITS_BEFORE = 900;
     private static final int DEPOSITS_AFTER = 120;

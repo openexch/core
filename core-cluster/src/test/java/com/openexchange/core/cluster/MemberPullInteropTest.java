@@ -30,7 +30,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class MemberPullInteropTest {
 
-    private static final int PORT_BASE = 52000;
+    private static final int PORT_BASE = 12000;
     private static final int SEGMENT = 64 * 1024;
     private static final long PERIOD_MS = 1000;
 

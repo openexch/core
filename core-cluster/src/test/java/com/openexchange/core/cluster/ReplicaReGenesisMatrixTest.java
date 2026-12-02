@@ -53,10 +53,10 @@ import static org.junit.Assert.assertTrue;
  */
 public class ReplicaReGenesisMatrixTest {
 
-    private static final int PORT_BASE_KEPT_SHORTER = 40800;
-    private static final int PORT_BASE_KEPT_LONGER = 37200;
-    private static final int PORT_BASE_WIPED_SHORTER = 40200;
-    private static final int PORT_BASE_WIPED_LONGER = 37800;
+    private static final int PORT_BASE_KEPT_SHORTER = 20800;
+    private static final int PORT_BASE_KEPT_LONGER = 17200;
+    private static final int PORT_BASE_WIPED_SHORTER = 20200;
+    private static final int PORT_BASE_WIPED_LONGER = 17800;
     private static final long REGENESIS = 0x2EED5EEDL;
     /** The old history's length before p1 in a SHORTER cell, so the new history's first snapshot lies below it. */
     private static final long OLD_HISTORY_BYTES = 4L * 1024 * 1024;
@@ -201,11 +201,11 @@ public class ReplicaReGenesisMatrixTest {
 
     // ------------------------------------------------------------------- a running replica across a re-genesis
 
-    static final int PORT_BASE_RUNNING_FOLLOWS = 44400;
-    static final int PORT_BASE_RUNNING_FOLLOWS_NC_GENESIS = 45000;
-    static final int PORT_BASE_RUNNING_FOLLOWS_NC_PURGE = 45600;
-    private static final int PORT_BASE_RUNNING_PAST = 46200;
-    private static final int PORT_BASE_RUNNING_PAST_NC = 46800;
+    static final int PORT_BASE_RUNNING_FOLLOWS = 24400;
+    static final int PORT_BASE_RUNNING_FOLLOWS_NC_GENESIS = 25000;
+    static final int PORT_BASE_RUNNING_FOLLOWS_NC_PURGE = 25600;
+    private static final int PORT_BASE_RUNNING_PAST = 26200;
+    private static final int PORT_BASE_RUNNING_PAST_NC = 26800;
     static final long REGENESIS_RUNNING = 0x3EED5EEDL;
 
     /**
@@ -215,8 +215,8 @@ public class ReplicaReGenesisMatrixTest {
      */
     static final int WINDOW_A_ATTEMPTS = 3;
 
-    private static final int PORT_BASE_GENESIS_START = 51000;
-    private static final int PORT_BASE_GENESIS_START_NC = 51600;
+    private static final int PORT_BASE_GENESIS_START = 31000;
+    private static final int PORT_BASE_GENESIS_START_NC = 31600;
     private static final long REGENESIS_GENESIS_START = 0x4EED5EEDL;
 
     /**

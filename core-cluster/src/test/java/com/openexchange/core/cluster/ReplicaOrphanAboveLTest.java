@@ -20,7 +20,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class ReplicaOrphanAboveLTest {
 
-    private static final int PORT_BASE = 39000;
+    private static final int PORT_BASE = 19000;
     /** {@code ClusteredServiceContainer.Configuration.SNAPSHOT_STREAM_ID_DEFAULT}, in REPLICA_SNAPSHOT_STREAM_IDS. */
     private static final int SERVICE_SNAPSHOT_STREAM = 106;
 

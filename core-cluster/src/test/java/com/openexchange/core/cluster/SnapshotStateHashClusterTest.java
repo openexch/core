@@ -29,8 +29,8 @@ import static org.junit.Assert.fail;
  */
 public class SnapshotStateHashClusterTest {
 
-    private static final int PORT_BASE = 43800;
-    private static final int CONTROL_PORT_BASE = 44100;
+    private static final int PORT_BASE = 23800;
+    private static final int CONTROL_PORT_BASE = 24100;
     private static final long READY_TIMEOUT_MS = 120_000;
 
     /** One member's snapshot identity as its {@code /metrics} renders it, both values from one scrape. */

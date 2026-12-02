@@ -39,9 +39,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class ReplicaPartialCopyTest {
 
-    private static final int PORT_BASE_A = 41400;
-    private static final int PORT_BASE_B = 42000;
-    private static final int PORT_BASE_C = 42600;
+    private static final int PORT_BASE_A = 21400;
+    private static final int PORT_BASE_B = 22000;
+    private static final int PORT_BASE_C = 22600;
     private static final long REGENESIS = 0x2EED5EEDL;
     private static final long OLD_HISTORY_BYTES = 4L * 1024 * 1024;
     /** (a) and (c): above the time the test keeps the backup wedged plus one backup cycle (verify-wait floor 36 000). */
