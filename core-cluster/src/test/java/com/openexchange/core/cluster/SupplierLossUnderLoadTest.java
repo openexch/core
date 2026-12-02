@@ -30,7 +30,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class SupplierLossUnderLoadTest {
 
-    private static final int PORT_BASE = 57600; // members 57600..57800, the replica slots 57900, 58000
+    private static final int PORT_BASE = 17600; // members 17600..17800, the replica slots 17900, 18000
     private static final long CONTROL_COOLDOWN_MS = 30_000;
 
     @Test(timeout = 1_800_000)

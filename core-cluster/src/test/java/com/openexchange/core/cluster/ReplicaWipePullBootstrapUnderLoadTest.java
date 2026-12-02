@@ -32,7 +32,7 @@ import static org.junit.Assume.assumeTrue;
  */
 public class ReplicaWipePullBootstrapUnderLoadTest {
 
-    private static final int PORT_BASE = 59400; // members 59400..59600, the replica slot 59700
+    private static final int PORT_BASE = 19400; // members 19400..19600, the replica slot 19700
     /**
      * 1 MiB log segments on the 1m term, so the members' logs purge within the row. Not the 64k term of the unloaded
      * rows: under the load the designated follower's window guard skips every ALIGNED on a 64k term (W = 32k), and the

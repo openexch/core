@@ -25,7 +25,7 @@ import static org.junit.Assert.assertNull;
  */
 public class ShadowProducerNeverOnLeaderTest {
 
-    private static final int PORT_BASE = 62600;
+    private static final int PORT_BASE = 22600;
     private static final long HOLD_MS = 15_000;
 
     @Test

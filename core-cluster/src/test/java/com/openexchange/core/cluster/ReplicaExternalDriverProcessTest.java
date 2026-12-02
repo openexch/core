@@ -74,9 +74,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class ReplicaExternalDriverProcessTest {
 
-    private static final int PORT_BASE = 33000; // members 33000/33100/33200, the replica at slot 3 (33300)
-    private static final int PORT_BASE_HOLD = 47400;
-    private static final int PORT_BASE_PULL = 55400; // members 55400/55500/55600, the replica at slot 3 (55700)
+    private static final int PORT_BASE = 13000; // members 13000/13100/13200, the replica at slot 3 (13300)
+    private static final int PORT_BASE_HOLD = 27400;
+    private static final int PORT_BASE_PULL = 15400; // members 15400/15500/15600, the replica at slot 3 (15700)
     private static final int PORT_BASE_LOAD = 26000; // members 26000/26100/26200, the replica at slot 3 (26300)
     private static final int PULL_SEGMENT = 64 * 1024;
     private static final long REBOOTSTRAP_WAIT_MS = 300_000;
@@ -552,10 +552,8 @@ public class ReplicaExternalDriverProcessTest {
                 + m1.id);
     }
 
-    private static int freeUdp() throws IOException {
-        try (java.net.DatagramSocket s = new java.net.DatagramSocket(0)) {
-            return s.getLocalPort();
-        }
+    private static int freeUdp() {
+        return com.openexchange.core.TestPorts.port();
     }
 
     /** The child's exit status, pumping the test's cluster sessions while it runs. */

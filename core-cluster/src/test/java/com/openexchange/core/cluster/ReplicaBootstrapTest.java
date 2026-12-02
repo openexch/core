@@ -56,7 +56,7 @@ public class ReplicaBootstrapTest {
     private static final int PORT_BASE_RESTART = 29800;
     private static final int PORT_BASE_REFUSALS = 30400;
     private static final int PORT_BASE_PRUNED = 31000;
-    private static final int PORT_BASE_PULL = 49600;
+    private static final int PORT_BASE_PULL = 15200;
     private static final int SEGMENT = 64 * 1024;
 
     @Test(timeout = 900_000)
@@ -434,7 +434,7 @@ public class ReplicaBootstrapTest {
         }
     }
 
-    private static final int PORT_BASE_REGENESIS = 34600;
+    private static final int PORT_BASE_REGENESIS = 14600;
     private static final long REGENESIS = 0x2EED5EEDL;
 
     /** The cluster genesis refusal, before any frame of the new history is applied. */

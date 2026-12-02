@@ -27,7 +27,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class ReplicaLagUnderLoadTest {
 
-    private static final int PORT_BASE = 57000; // members 57000..57200, the replica slots 57300, 57400
+    private static final int PORT_BASE = 17000; // members 17000..17200, the replica slots 17300, 17400
 
     @Test(timeout = 1_800_000)
     public void theReplicaStaysInsideTheTermUnderLoadAndTheSamplerSeesAPause() throws Exception {

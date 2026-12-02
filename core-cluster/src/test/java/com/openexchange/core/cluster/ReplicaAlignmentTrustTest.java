@@ -33,9 +33,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class ReplicaAlignmentTrustTest {
 
-    private static final int PORT_BASE_RESTART = 36600;
-    private static final int PORT_BASE_MUTATED = 38400;
-    private static final int PORT_BASE_LAGGING = 39600;
+    private static final int PORT_BASE_RESTART = 16600;
+    private static final int PORT_BASE_MUTATED = 18400;
+    private static final int PORT_BASE_LAGGING = 19600;
     /**
      * Lagging row: the stall bound (a setting; the smallest one the rig's backup cycle allows, 2 x 12 000 +
      * 12 000) and the slow apply that makes the catch-up outlast it twice.

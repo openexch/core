@@ -30,7 +30,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class ClusterTimeUnitBootClusterTest {
 
-    private static final int PORT_BASE = 45_100;
+    private static final int PORT_BASE = 25_100;
 
     private static void awaitBound(final ShadowClusterRig rig, final ShadowClusterRig.Member m) {
         rig.await(() -> m.service.clusterTimeSource() != null, 30_000,

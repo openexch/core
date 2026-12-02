@@ -46,7 +46,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class OracleMismatchTest {
 
-    private static final int PORT_BASE = 43200;
+    private static final int PORT_BASE = 23200;
     /** The smallest verify wait the rig's backup cycle allows (2 x 12 000 + the 12 000 cool-down). */
     private static final long VERIFY_WAIT_MS = 2 * 12_000 + ReplicaConfig.DEFAULT_BACKUP_COOLDOWN_MS;
     private static final long LATCH_WAIT_MS = 120_000;

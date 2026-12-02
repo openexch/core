@@ -37,7 +37,7 @@ import static org.junit.Assume.assumeTrue;
  */
 public class LeaderLossSupplierPromotionTest {
 
-    private static final int PORT_BASE = 58200; // members 58200..58400, the replica slot 58500
+    private static final int PORT_BASE = 18200; // members 18200..18400, the replica slot 18500
     private static final long QUERY_INTERVAL_MS = 13_000;
     private static final long SLACK_MS = Long.getLong("core.lag.promotion.slack.ms", 5_000);
     private static final boolean CONTROL = "QUERY_INTERVAL_DEFAULT".equals(System.getProperty("core.lag.nc", ""));

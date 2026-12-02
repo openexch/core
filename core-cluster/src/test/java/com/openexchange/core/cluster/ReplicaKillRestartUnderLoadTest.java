@@ -30,7 +30,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class ReplicaKillRestartUnderLoadTest {
 
-    private static final int PORT_BASE = 58800; // members 58800..59000, the replica slot 59100
+    private static final int PORT_BASE = 18800; // members 18800..19000, the replica slot 19100
 
     @Test(timeout = 1_800_000)
     public void aKilledReplicaRestoresItsLocalShadowAndIsReadyAfterTheNextSnapshot() throws Exception {

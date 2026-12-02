@@ -281,17 +281,17 @@ public class RestoreAfterJournalPurgeClusterTest {
 
     @Test
     public void aSkipThatWasLegalBeforeThePurgeIsStillTaken() throws Exception {
-        story(37300, Path.SKIP);
+        story(17300, Path.SKIP);
     }
 
     @Test
     public void aTailRestoreAfterThePurgeDeclaresNoHole() throws Exception {
-        story(37400, Path.TAIL);
+        story(17400, Path.TAIL);
     }
 
     @Test
     public void aFullImageRestoreAfterThePurgeDeclaresNoHole() throws Exception {
-        story(37500, Path.FULL_IMAGE);
+        story(17500, Path.FULL_IMAGE);
     }
 
     /** Control: without tail cover the retention deletes the recording the restore rules read their tail from. */
@@ -299,7 +299,7 @@ public class RestoreAfterJournalPurgeClusterTest {
     public void controlTailCoverOffMakesTheRestoreTailFall() throws Exception {
         JournalRetention.Seams.tailCoverOff = true;
         try {
-            story(37600, Path.SKIP);
+            story(17600, Path.SKIP);
         } catch (final AssertionError expected) {
             assertTrue(expected.getMessage(), expected.getMessage().startsWith("journal tail fell from 1700 to "));
             System.out.println("NC T10 tail cover off -> " + expected.getMessage());

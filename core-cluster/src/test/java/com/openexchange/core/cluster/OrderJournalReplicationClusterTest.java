@@ -263,14 +263,14 @@ public class OrderJournalReplicationClusterTest {
      */
     @Test
     public void twoClustersFedOneLogJournalByteEqualOnAllSixMembers() throws Exception {
-        twoClusters(32700, "order-journal-two", null);
+        twoClusters(12700, "order-journal-two", null);
     }
 
     /** Control: a member-local value (the member id) in the unused high bits of liquidity. */
     @Test
     public void controlAMemberLocalValueMakesTheJournalsDiffer() throws Exception {
         try {
-            twoClusters(33500, "order-journal-two-member", (rigPort, member, boot) -> l -> l | ((member + 1) << 2));
+            twoClusters(13500, "order-journal-two-member", (rigPort, member, boot) -> l -> l | ((member + 1) << 2));
         } catch (final AssertionError expected) {
             assertTrue(expected.getMessage(), expected.getMessage().startsWith("order journal differs between members"));
             System.out.println("[order-journal two clusters] control: " + expected.getMessage());
@@ -286,7 +286,7 @@ public class OrderJournalReplicationClusterTest {
     @Test
     public void controlAClusterLocalValueMakesTheTwoClustersDiffer() throws Exception {
         try {
-            twoClusters(35400, "order-journal-two-cluster", (rigPort, member, boot) -> l -> l | ((rigPort / 100 % 16) << 2));
+            twoClusters(15400, "order-journal-two-cluster", (rigPort, member, boot) -> l -> l | ((rigPort / 100 % 16) << 2));
         } catch (final AssertionError expected) {
             assertTrue(expected.getMessage(),
                     expected.getMessage().startsWith("order journal differs between members: member B0"));

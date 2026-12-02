@@ -249,7 +249,7 @@ public class OrderJournalRestoreClusterTest {
      */
     @Test
     public void aSkipOnlyMemberOnAPurgedLogTakesTheSkipAndDeclaresTheHole() throws Exception {
-        try (StubStory s = new StubStory(34800, "order-journal-skip-only", StubStory.shadow())) {
+        try (StubStory s = new StubStory(14800, "order-journal-skip-only", StubStory.shadow())) {
             final Wiring w = new Wiring(s);
             try {
                 s.start(true);
@@ -385,13 +385,13 @@ public class OrderJournalRestoreClusterTest {
 
     @Test
     public void aReGenesisOnTheSameArchiveNeverMakesASkipLookSafe() throws Exception {
-        regenesisRow(34200, false);
+        regenesisRow(14200, false);
     }
 
     @Test
     public void controlEpochFilterOffPassesTheSkipOnAPreviousGenesis() throws Exception {
         try {
-            regenesisRow(34400, true);
+            regenesisRow(14400, true);
         } catch (final AssertionError expected) {
             assertTrue(expected.getMessage(), expected.getMessage().startsWith("skip-safe passed on a previous genesis"));
             System.out.println("[order-journal regenesis] control: " + expected.getMessage());
@@ -495,7 +495,7 @@ public class OrderJournalRestoreClusterTest {
     @Test
     public void controlASnapshotThatWaitsOnTheJournalIsCaught() throws Exception {
         try {
-            holeRow(34700, false, false, true);
+            holeRow(14700, false, false, true);
         } catch (final AssertionError expected) {
             assertTrue(expected.getMessage(), expected.getMessage().startsWith("snapshot waited on the order journal"));
             System.out.println("[order-journal hole] control: " + expected.getMessage());

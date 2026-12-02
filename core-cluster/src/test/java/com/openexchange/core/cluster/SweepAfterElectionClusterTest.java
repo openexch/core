@@ -16,7 +16,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class SweepAfterElectionClusterTest {
 
-    private static final int PORT_BASE = 36000;
+    private static final int PORT_BASE = 16000;
     /** {@code CoreClusteredService.SWEEP_PERIOD_MS}. */
     static final long SWEEP_PERIOD_MS = 100;
     /** The interval plus scheduling slack: the sweep must fire within this after the new term is applied. */

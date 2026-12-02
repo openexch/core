@@ -44,7 +44,7 @@ import static org.junit.Assume.assumeTrue;
  */
 public class ShadowProducerGuardTest {
 
-    private static final int PORT_BASE = 62000;
+    private static final int PORT_BASE = 22000;
 
     private static boolean nightly() {
         return Boolean.getBoolean("core.producer.guard.nightly");

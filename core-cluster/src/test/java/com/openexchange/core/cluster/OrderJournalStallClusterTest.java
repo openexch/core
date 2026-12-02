@@ -232,7 +232,7 @@ public class OrderJournalStallClusterTest {
 
     @Test
     public void aStalledOrderJournalClosesReadinessAndTheMemberCatchesUp() throws Exception {
-        story(31900, 50, false, true);
+        story(11900, 50, false, true);
     }
 
     /**
@@ -242,7 +242,7 @@ public class OrderJournalStallClusterTest {
     @Test
     public void controlAlarmOffReadsReadyWhileBlocked() throws Exception {
         try {
-            story(32100, 100, true, false); // the first follower round (nothing recorded, ring far below) decides
+            story(12100, 100, true, false); // the first follower round (nothing recorded, ring far below) decides
         } catch (final AssertionError expected) {
             assertTrue(expected.getMessage(),
                     expected.getMessage().startsWith("member with a stalled order journal reads ready"));

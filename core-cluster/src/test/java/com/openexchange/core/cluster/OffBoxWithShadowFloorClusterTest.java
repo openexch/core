@@ -151,14 +151,14 @@ public class OffBoxWithShadowFloorClusterTest {
 
     @Test(timeout = 600_000)
     public void thePurgeTakesTheLowestOfTheShadowFloorTheRetentionFloorAndTheOffBoxPosition() throws Exception {
-        story(57000, "offbox-shadow-floor", OffBoxWatermark.Mode.REQUIRED);
+        story(17000, "offbox-shadow-floor", OffBoxWatermark.Mode.REQUIRED);
     }
 
     /** The control: the off-box position is not applied on the leader's remote-floor path, and it purges past it. */
     @Test(timeout = 600_000)
     public void controlTheOffBoxPositionIgnoredOnTheLeadersRemoteFloorPath() throws Exception {
         try {
-            story(57300, "offbox-shadow-floor-control", OffBoxWatermark.Mode.REPORT);
+            story(17300, "offbox-shadow-floor-control", OffBoxWatermark.Mode.REPORT);
         } catch (final AssertionError expected) {
             assertTrue(String.valueOf(expected.getMessage()), expected.getMessage() != null
                     && expected.getMessage().startsWith("member 0: log start ")

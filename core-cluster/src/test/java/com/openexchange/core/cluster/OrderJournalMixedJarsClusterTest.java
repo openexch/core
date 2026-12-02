@@ -140,7 +140,7 @@ public class OrderJournalMixedJarsClusterTest {
 
     @Test
     public void aLaggingJarLeavesItsHoleAndAWholeClusterRollLeavesTheSameHoleOnEveryMember() throws Exception {
-        try (ShadowClusterRig rig = new ShadowClusterRig(33900, "order-journal-mixed-jars")) {
+        try (ShadowClusterRig rig = new ShadowClusterRig(13900, "order-journal-mixed-jars")) {
             final Jars jars = new Jars(rig);
             try {
                 rig.bootAll();

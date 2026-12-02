@@ -40,8 +40,8 @@ import static org.junit.Assume.assumeTrue;
  */
 public class CoreOrderLoadGeneratorSmokeTest {
 
-    private static final int PORT_BASE_ONE = 41_400;
-    private static final int PORT_BASE_THREE = 41_800;
+    private static final int PORT_BASE_ONE = 21_400;
+    private static final int PORT_BASE_THREE = 21_800;
 
     private static void requireSmoke() {
         assumeTrue("nightly smoke: -Dcore.loadgen.smoke=true", Boolean.getBoolean("core.loadgen.smoke"));
