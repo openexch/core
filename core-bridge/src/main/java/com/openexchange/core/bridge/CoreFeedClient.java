@@ -22,9 +22,11 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongConsumer;
 
 /**
- * The bridge's core session: offers translated Settle/TerminalRelease commands as
- * cluster ingress (BLOCKING — the journal is lossless, so the bridge waits, never drops)
- * and answers the resume protocol (QueryFeedPosition -> FeedPositionReport).
+ * A core session for feed-stream ingress: offers already-encoded feed frames (MeJournalTrade,
+ * MeJournalTradeBatch, MeJournalTerminal) as cluster ingress (BLOCKING — the journal is lossless,
+ * so the sender waits, never drops) and answers the resume protocol (QueryFeedPosition ->
+ * FeedPositionReport). The production settlement bridge is the C++ {@code ct-bridge}; CoreDump and
+ * CoreSetMoneyJournal share this class's ingress endpoint parsing.
  *
  * Session death surfaces as {@link SessionClosedException}: the bridge's response is always
  * the same — tear down the epoch, reconnect, re-query, rebuild the filter. Statelessness
@@ -93,10 +95,10 @@ final class CoreFeedClient implements AutoCloseable, EgressListener {
                 .aeronDirectoryName(aeronDirectoryName)
                 // mtu MUST match the core cluster ingress (TransportConfig.mtuLength(), default 8192)
                 // and every other core client (8k). At the default 1408 a full
-                // v5 SettleBatch (~4.4KB, 64 trades) fragments and the cluster ingress never takes the
-                // fragmented frame, so the bridge's keepalives — sharing this publication — cannot land
-                // either and the session times out (-4). Single trades and terminals stay under 1408,
-                // so this only bites on backlog catch-up: the exact outage-recovery path (2026-09-02).
+                // MeJournalTradeBatch (64 trades, about 7 KB) fragments and the cluster ingress never takes
+                // the fragmented frame, so the keepalives — sharing this publication — cannot land either
+                // and the session times out (-4). Single trades and terminals stay under 1408, so this only
+                // bites on backlog catch-up: the exact outage-recovery path (2026-09-02).
                 .ingressChannel("aeron:udp?term-length=4m|mtu=8192")
                 .ingressEndpoints(ingressEndpoints(config.coreClusterAddresses, config.corePortBase))
                 .egressChannel("aeron:udp?endpoint=" + config.coreEgressEndpoint + "|term-length=4m")

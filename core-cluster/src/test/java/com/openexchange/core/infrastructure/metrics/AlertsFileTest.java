@@ -15,7 +15,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * {@code grafana/alerts.yml} and {@code prometheus.yml}: the scrape job, the
- * {@code rule_files} reference, every alert of the contract table, and every expression naming a registered series.
+ * {@code rule_files} reference, every alert of the contract table, and every expression naming a series the node
+ * registers: the order engine's registrar or the service's own {@code /metrics} body.
  */
 public class AlertsFileTest {
 
@@ -36,10 +37,12 @@ public class AlertsFileTest {
         final String alerts = Files.readString(GRAFANA.resolve("alerts.yml"));
         for (final String name : new String[] {"FeedDuplicateMismatch", "FeedUnverifiedNoLaneBehind", "FeedUnverifiedLong", "FeedLatched",
                 "GlobalGateClosed", "MeLinkFault", "MeCapacityWhileOpen", "ReleaseBacklogParked", "DispatchStuck", "ReleasePathStuck",
-                "MeCapacityParked", "CoreTickEpochDrops", "CoreTickInvalid"}) {
+                "MeCapacityParked", "CoreTickEpochDrops", "CoreTickInvalid", "CoreIngressUnknownTemplate"}) {
             assertTrue("alert " + name, alerts.contains("alert: " + name));
         }
-        final Map<String, Long> registered = OrderEngineMetricsTest.scrape(V3Rig.open().engine.metricsView());
+        final java.util.Set<String> registered = new java.util.HashSet<>(
+                OrderEngineMetricsTest.scrape(V3Rig.open().engine.metricsView()).keySet());
+        registered.addAll(serviceSeries());
         final TreeSet<String> named = new TreeSet<>();
         final Matcher m = Pattern.compile("\\bcore_[a-z_]+").matcher(alerts.replaceAll("(?m)^\\s*#.*$", "")
                 .replaceAll("summary: \".*\"", ""));
@@ -48,8 +51,36 @@ public class AlertsFileTest {
         }
         assertTrue("the expressions name series", named.size() > 15);
         for (final String s : named) {
-            assertTrue("alerts.yml names " + s + ", which the registrar does not register", registered.containsKey(s));
+            assertTrue("alerts.yml names " + s + ", which the node does not register", registered.contains(s));
         }
+    }
+
+    /** The series names of the service's own {@code /metrics} body (unlabelled lines). */
+    private static java.util.Set<String> serviceSeries() {
+        final java.util.Set<String> out = new java.util.HashSet<>();
+        final String body = com.openexchange.core.infrastructure.persistence.ServiceProbe.metrics(
+                new com.openexchange.core.infrastructure.persistence.CoreClusteredService());
+        for (final String line : body.split("\n")) {
+            if (line.startsWith("core_")) {
+                final int end = line.indexOf(line.contains("{") ? '{' : ' ');
+                out.add(line.substring(0, end));
+            }
+        }
+        return out;
+    }
+
+    /** A sender still on a removed template is a silent drop: the unknown-template counter is what alerts on it. */
+    @Test
+    public void anUnknownTemplateWarns() throws Exception {
+        final String alerts = Files.readString(GRAFANA.resolve("alerts.yml")).replaceAll("(?m)^\\s*#.*$", "");
+        final int at = alerts.indexOf("alert: CoreIngressUnknownTemplate");
+        assertTrue("alert CoreIngressUnknownTemplate present", at >= 0);
+        final int next = alerts.indexOf("- alert:", at + 5);
+        final String block = alerts.substring(at, next < 0 ? alerts.length() : next);
+        assertTrue(block, block.contains("expr: increase(core_ingress_unknown_template_total[5m]) > 0"));
+        assertTrue(block, block.contains("severity: warning"));
+        assertTrue("core_ingress_unknown_template_total is registered", serviceSeries().contains(
+                "core_ingress_unknown_template_total"));
     }
 
     @Test

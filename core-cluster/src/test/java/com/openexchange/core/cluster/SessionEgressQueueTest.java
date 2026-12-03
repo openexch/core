@@ -5,6 +5,8 @@ import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateEncoder;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositAckEncoder;
+import com.openexchange.core.infrastructure.generated.HoldSnapshotBatchDecoder;
+import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryEncoder;
 import com.openexchange.core.infrastructure.generated.SettlementAppliedBatchDecoder;
 import com.openexchange.core.infrastructure.generated.SettlementAppliedEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
@@ -409,6 +411,43 @@ public class SessionEgressQueueTest {
             entries.add(new long[] {u.userId(), u.available()});
         }
         return entries.toArray(new long[0][]);
+    }
+
+    /**
+     * HoldSnapshotEntry is a four-field staged type (orderId, userId, assetId, remaining): a run of entries leaves as one
+     * HoldSnapshotBatch with every field of every entry in order, the widest staging the queue does since HoldAck went.
+     */
+    @Test
+    public void holdSnapshotEntriesCoalesceIntoOneBatchWithEveryField() {
+        final ScriptedSession session = new ScriptedSession(7);
+        final SessionEgressQueue queue = new SessionEgressQueue(session);
+        final HoldSnapshotEntryEncoder enc = new HoldSnapshotEntryEncoder();
+        final int n = 5;
+        for (int i = 1; i <= n; i++) {
+            enc.wrapAndApplyHeader(frame, 0, sbeHeader).orderId(1_000L + i).userId(70_000L + i).assetId(i % 6)
+                    .remaining(Long.MAX_VALUE - i);
+            assertTrue(queue.append(frame, 0, MessageHeaderEncoder.ENCODED_LENGTH + enc.encodedLength()));
+        }
+
+        queue.drainAll();
+
+        assertEquals("five entries leave as ONE batch frame", 1, session.deliveredFrames.size());
+        final UnsafeBuffer buf = new UnsafeBuffer(session.deliveredFrames.get(0));
+        sbeHeaderDec.wrap(buf, 0);
+        assertEquals(HoldSnapshotBatchDecoder.TEMPLATE_ID, sbeHeaderDec.templateId());
+        final HoldSnapshotBatchDecoder batch = new HoldSnapshotBatchDecoder().wrapAndApplyHeader(buf, 0, sbeHeaderDec);
+        final HoldSnapshotBatchDecoder.HoldsDecoder holds = batch.holds();
+        assertEquals(n, holds.count());
+        int i = 0;
+        for (final HoldSnapshotBatchDecoder.HoldsDecoder h : holds) {
+            i++;
+            assertEquals("orderId " + i, 1_000L + i, h.orderId());
+            assertEquals("userId " + i, 70_000L + i, h.userId());
+            assertEquals("assetId " + i, i % 6, h.assetId());
+            assertEquals("remaining " + i, Long.MAX_VALUE - i, h.remaining());
+        }
+        assertEquals(n, i);
+        assertTrue(queue.isEmpty());
     }
 
     @Test

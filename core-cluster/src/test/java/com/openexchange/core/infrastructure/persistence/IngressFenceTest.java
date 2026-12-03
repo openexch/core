@@ -17,6 +17,7 @@ import com.openexchange.core.infrastructure.generated.DepositEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderType;
+import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder;
 import com.openexchange.core.infrastructure.generated.Side;
 import com.openexchange.core.infrastructure.generated.TimeInForce;
@@ -286,23 +287,84 @@ public class IngressFenceTest {
 
     /**
      * Money schema 12 removed Hold 3, Release 4, Settle 5, TerminalRelease 6, InitTradeHighWater 30 and SettleBatch 33:
-     * a frame naming one is an unknown template, counted and dropped for every authority, the trusted one included.
+     * a frame naming one is an unknown template for every authority (the trusted path, BRIDGE, TOOL, ADMIN, GATEWAY),
+     * before and after the genesis. Each is counted once, nothing is emitted, and the feed cursor, the consume
+     * position, the balances and a live order's hold do not move.
      */
     @Test
-    public void theTemplatesSchema12RemovedAreUnknown() {
-        final Rig r = funded();
+    public void theTemplatesSchema12RemovedAreUnknownForEveryAuthorityBeforeAndAfterTheGenesis() {
         final int[] removed = {3, 4, 5, 6, 30, 33};
-        for (final int templateId : removed) {
-            final int len = r.withdraw(1, 0, 100);
-            r.buf.putShort(2, (short) templateId, ByteOrder.LITTLE_ENDIAN);
-            r.dispatch(len);
+        final SessionClass[] classes = {null, SessionClass.BRIDGE, SessionClass.TOOL, SessionClass.ADMIN, SessionClass.GATEWAY};
+        for (final boolean genesis : new boolean[] {false, true}) {
+            for (final SessionClass cls : classes) {
+                final String where = (cls == null ? "trusted" : cls.name()) + (genesis ? " after" : " before") + " the genesis";
+                final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
+                final RecordingCoreSink sink = new RecordingCoreSink();
+                engine.setEventSink(sink);
+                final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
+                if (genesis) {
+                    // past the genesis and the ME bind, GLOBAL open, user 1 funded and one resting order holding USD
+                    V3Genesis.boot(engine, TS);
+                    engine.gate().clearAll(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL);
+                    final DepositCommand d = new DepositCommand();
+                    d.reset();
+                    d.setUserId(1);
+                    d.setAssetId(0);
+                    d.setAmount(1_000_000_000L);
+                    engine.applyCommand(CoreEngine.CMD_DEPOSIT, d, TS);
+                    final com.openexchange.core.domain.commands.CreateOrderCommand c =
+                            new com.openexchange.core.domain.commands.CreateOrderCommand();
+                    c.reset();
+                    c.userId = 1;
+                    c.marketId = 1;
+                    c.side = 0;
+                    c.price = 100_000_000L;
+                    c.quantity = 100_000_000L;
+                    c.requestIdHigh = 0xF3L;
+                    c.requestIdLow = 1;
+                    engine.orders().applyCreate(c, TS);
+                    assertEquals(where + ": fixture, the order's hold", 1, engine.account(1).holdCount());
+                }
+                final long session = 90L;
+                if (cls != null) {
+                    engine.sessions().open(session, com.openexchange.cluster.auth.ClusterPrincipal.anyUser(
+                            com.openexchange.core.auth.CoreSessionClasses.toKit(cls), 9).encode());
+                }
+                final int events = sink.events().size();
+                final long cursor = engine.feed().lastAppliedJournalSeq();
+                final long consumed = engine.getConsumePosition();
+                final long tradeId = engine.getLastAppliedTradeId();
+                final int accounts = engine.accountCount();
+                final long available = genesis ? engine.account(1).available(0) : 0L;
+                final long locked = genesis ? engine.account(1).locked(0) : 0L;
+                final UnsafeBuffer buf = new UnsafeBuffer(new byte[256]);
+                for (final int templateId : removed) {
+                    final int len = HEADER + new WithdrawEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
+                            .correlationId(5).userId(1).assetId(0).amount(100).requestIdHigh(0).requestIdLow(0)
+                            .encodedLength();
+                    buf.putShort(2, (short) templateId, ByteOrder.LITTLE_ENDIAN);
+                    if (cls == null) {
+                        demuxer.dispatchTrusted(buf, 0, len, TS);
+                    } else {
+                        demuxer.dispatch(session, buf, 0, len, TS);
+                    }
+                }
+                assertEquals(where, removed.length, demuxer.unknownTemplateCount());
+                assertEquals(where, 0, demuxer.decodeRejectCount());
+                assertEquals(where, 0, demuxer.applyErrorCount());
+                assertEquals(where + ": no egress", events, sink.events().size());
+                assertEquals(where + ": feed cursor", cursor, engine.feed().lastAppliedJournalSeq());
+                assertEquals(where + ": consume position", consumed, engine.getConsumePosition());
+                assertEquals(where + ": trade high-water", tradeId, engine.getLastAppliedTradeId());
+                assertEquals(where + ": accounts", accounts, engine.accountCount());
+                if (genesis) {
+                    assertEquals(where + ": available", available, engine.account(1).available(0));
+                    assertEquals(where + ": locked", locked, engine.account(1).locked(0));
+                    assertEquals(where + ": the order's hold stands", 1, engine.account(1).holdCount());
+                    assertEquals(where + ": hold remaining", locked, engine.account(1).holdRemaining(1L));
+                }
+            }
         }
-        assertEquals(removed.length, r.demuxer.unknownTemplateCount());
-        assertEquals(0, r.demuxer.decodeRejectCount());
-        assertEquals(0, r.demuxer.applyErrorCount());
-        assertTrue(r.events().isEmpty());
-        assertEquals(1_000_000_000L, r.engine.account(1).available(0));
-        assertEquals(0, r.engine.account(1).locked(0));
     }
 
     @Test

@@ -97,3 +97,11 @@ groups:
         labels: {severity: page}
         annotations:
           summary: "A malformed, crossed or unknown-market MarketTick reached the core (no correct forwarder sends one)"
+
+      # Money schema 12 removed Hold 3, Release 4, Settle 5, TerminalRelease 6, InitTradeHighWater 30 and SettleBatch 33:
+      # a frame naming one is an unknown template, dropped and counted with no reply, so the sender only shows up here.
+      - alert: CoreIngressUnknownTemplate
+        expr: increase(core_ingress_unknown_template_total[5m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "The core dropped ingress frames of a template money schema 12 does not define: an old client is sending a removed template (Hold, Release, Settle, TerminalRelease, SettleBatch, InitTradeHighWater)"
