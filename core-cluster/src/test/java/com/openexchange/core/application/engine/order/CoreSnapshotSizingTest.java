@@ -59,7 +59,7 @@ public class CoreSnapshotSizingTest {
     private static final int HEADER_BYTES = 8 + 7 * 8 + 1 + 1 + 4;      // tag, 7 scalars, flags, unit, sectionCount
     private static final int SECTION_HEADER_BYTES = 2 + 4;
     private static final int ACCOUNT_ROW_BYTES = 8 + 4 + 6 * 16 + 4;    // userId, numAssets, 6 x (avail, locked), numHolds
-    private static final int HOLD_ROW_BYTES = 8 + 4 + 8 + 1;
+    private static final int HOLD_ROW_BYTES = 8 + 4 + 8;               // orderId, assetId, remaining (v9)
     // 288 -> 304 (pendingLegQty, pendingExpectedOldRemaining) -> 320 (pendingClientOrderIdHigh, pendingClientOrderIdLow)
     private static final int ORDER_BYTES = 320;
     private static final int USER_RISK_BYTES = 80;
@@ -402,7 +402,7 @@ public class CoreSnapshotSizingTest {
         final long[] sum = new long[Asset.count()];
         e.forEachAccount(a -> {
             Arrays.fill(sum, 0L);
-            a.forEachHold((orderId, assetId, remaining, oms) -> {
+            a.forEachHold((orderId, assetId, remaining) -> {
                 sum[assetId] += remaining;
                 holds[0]++;
             });
@@ -432,8 +432,6 @@ public class CoreSnapshotSizingTest {
 
         public void onDepositAck(long c, long u, int a, long amt, long n, boolean dup) { }
         public void onWithdrawAck(long c, long u, int a, long amt, long n, boolean dup) { }
-        public void onHoldAck(long c, long o, long u, int a, long amt) { }
-        public void onHoldReject(long c, long o, long u, int a, long amt, RejectReason r) { }
         public void onBalanceUpdate(long u, int a, long av, long lk) { }
         public void onSettlementApplied(long t, long b, long s) { }
         public void onWithdrawReject(long c, long u, int a, long amt, RejectReason r) { }

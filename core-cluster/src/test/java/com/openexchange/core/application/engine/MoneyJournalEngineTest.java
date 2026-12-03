@@ -276,7 +276,7 @@ public class MoneyJournalEngineTest {
                 e -> on(e, () -> deposit(200, USD, FixedPoint.fromDouble(60_000.0))),
                 e -> on(e, () -> deposit(100, USD, FixedPoint.fromDouble(5.0))),
                 e -> on(e, () -> setJournal(true)),
-                e -> on(e, () -> externalHold(100, -1, BTC, FixedPoint.fromDouble(1.0))), // a hold journals nothing
+                e -> on(e, () -> sellHold(100, FixedPoint.fromDouble(1.0))),        // an order's hold journals nothing
                 e -> on(e, () -> deposit(300, USD, FixedPoint.fromDouble(100.0))),        // the epoch precedes it
                 e -> on(e, () -> withdraw(200, USD, FixedPoint.fromDouble(400.0))),
                 e -> on(e, () -> setJournal(false)),
@@ -336,14 +336,19 @@ public class MoneyJournalEngineTest {
         }
     }
 
-    private void externalHold(final long userId, final long orderId, final int assetId, final long amount) {
-        final com.openexchange.core.domain.commands.HoldCommand c = new com.openexchange.core.domain.commands.HoldCommand();
+    /** A GTC LIMIT SELL of {@code qty} BTC on market 1 by {@code userId}: the create takes the hold. One per story. */
+    private void sellHold(final long userId, final long qty) {
+        final CreateOrderCommand c = new CreateOrderCommand();
         c.reset();
-        c.setUserId(userId);
-        c.setOrderId(orderId);
-        c.setAssetId(assetId);
-        c.setAmount(amount);
-        engine.applyCommand(CoreEngine.CMD_HOLD, c, TS);
+        c.userId = userId;
+        c.marketId = 1;
+        c.side = 1;
+        c.price = FixedPoint.fromDouble(60_000.0);
+        c.quantity = qty;
+        c.requestIdHigh = 0x5E11L;
+        c.requestIdLow = 1L;
+        engine.orders().applyCreate(c, TS);
+        assertEquals("the order took its hold", qty, engine.account(userId).locked(BTC));
     }
 
     @Test

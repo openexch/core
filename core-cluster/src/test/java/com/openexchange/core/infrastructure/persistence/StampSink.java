@@ -56,16 +56,6 @@ final class StampSink implements CoreEventSink {
         recording.onWithdrawAck(c, u, a, amt, n, dup);
     }
 
-    public void onHoldAck(long c, long o, long u, int a, long amt) {
-        call();
-        recording.onHoldAck(c, o, u, a, amt);
-    }
-
-    public void onHoldReject(long c, long o, long u, int a, long amt, RejectReason r) {
-        call();
-        recording.onHoldReject(c, o, u, a, amt, r);
-    }
-
     public void onBalanceUpdate(long u, int a, long av, long l) {
         call();
         recording.onBalanceUpdate(u, a, av, l);

@@ -13,8 +13,8 @@ public final class CoreConfigReportEncoder
     public static final int BLOCK_LENGTH = 59;
     public static final int TEMPLATE_ID = 118;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 11;
-    public static final String SEMANTIC_VERSION = "0.11";
+    public static final int SCHEMA_VERSION = 12;
+    public static final String SEMANTIC_VERSION = "0.12";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final CoreConfigReportEncoder parentMessage = this;

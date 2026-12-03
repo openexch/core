@@ -17,7 +17,6 @@ import com.openexchange.core.infrastructure.generated.RegisterSessionDecoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
 import com.openexchange.core.infrastructure.generated.RequestOrderSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
-import com.openexchange.core.infrastructure.generated.SettleBatchDecoder;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
@@ -102,7 +101,6 @@ public class ReplicaClassTest {
 
     private static int[] groupEntryBlocks(final int templateId) {
         switch (templateId) {
-            case SettleBatchDecoder.TEMPLATE_ID: return new int[] {SettleBatchDecoder.SettlesDecoder.sbeBlockLength()};
             case MeJournalTradeBatchDecoder.TEMPLATE_ID: return new int[] {MeJournalTradeBatchDecoder.TradesDecoder.sbeBlockLength()};
             case MeCommandReleaseDecoder.TEMPLATE_ID: return new int[] {MeCommandReleaseDecoder.ReleasesDecoder.sbeBlockLength()};
             case CoreConfigDecoder.TEMPLATE_ID:

@@ -108,11 +108,11 @@ public class IncompatibleConfigExitSeamTest {
             case "incompatible" -> {
                 // the ADOPT records behaviour 4; this jar stands in for a later one that no longer runs it
                 service.engine().coreConfig().setSupportedBehaviorVersions(5);
-                dispatch(service, new WireVersionFrames().coreConfig(11, 0x70L, 1, 4, 11));
+                dispatch(service, new WireVersionFrames().coreConfig(12, 0x70L, 1, 4, 12));
             }
             case "markets" -> {
                 // a config this jar runs (behaviour and ceiling) whose market table differs from the compiled one
-                final byte[] frame = new WireVersionFrames().coreConfig(11, 0x70L, 1, 4, 11);
+                final byte[] frame = new WireVersionFrames().coreConfig(12, 0x70L, 1, 4, 12);
                 dispatch(service, marketsChanged(frame));
             }
             case "fault" -> {

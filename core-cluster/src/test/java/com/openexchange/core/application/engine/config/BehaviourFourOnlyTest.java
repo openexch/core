@@ -452,7 +452,7 @@ public class BehaviourFourOnlyTest {
         applier.restore(image, image.capacity());
     }
 
-    /** A v8 image with sections {@code ids} removed (the section count lowered, everything else byte for byte). */
+    /** A v9 image with sections {@code ids} removed (the section count lowered, everything else byte for byte). */
     private static byte[] strip(final byte[] image, final short... ids) {
         final UnsafeBuffer b = new UnsafeBuffer(image);
         final int head = 8 + 7 * 8 + 1 + 1;
@@ -485,7 +485,7 @@ public class BehaviourFourOnlyTest {
         return out.toByteArray();
     }
 
-    /** The payload offset of section {@code id} in a v8 image. */
+    /** The payload offset of section {@code id} in a v9 image. */
     private static int sectionPayload(final byte[] image, final short id) {
         final UnsafeBuffer b = new UnsafeBuffer(image);
         final int head = 8 + 7 * 8 + 1 + 1;

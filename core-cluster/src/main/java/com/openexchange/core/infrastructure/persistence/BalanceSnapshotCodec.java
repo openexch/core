@@ -32,13 +32,14 @@ import org.agrona.MutableDirectBuffer;
  * behaviour switch that adopts the newer one is recorded. An image whose tag is not the one its own recorded
  * behaviour writes is refused.</p>
  *
- * <p><b>PAYLOAD v8 (the v7 layout with 320-byte order records in section 2, the pending clientOrderId of a replace
- * window appended, and 192-byte money-schema v11 OrderEvent records in section 14; v7 was the v6 layout with the wire
- * ceiling in section 8; v6 was the v5 layout plus section 13, the limits record, and section 14, the order-event replay
- * ring; v8 is written by behaviour 4, the only behaviour and the only layout this build carries; v4 to v7 are retired
- * and refused; an image recorded under any other behaviour is refused):</b></p>
+ * <p><b>PAYLOAD v9 (the v8 layout with 20-byte hold records in section 1: the OMS-owned release flag byte is gone;
+ * v8 was the v7 layout with 320-byte order records in section 2, the pending clientOrderId of a replace window
+ * appended, and 192-byte money-schema v11 OrderEvent records in section 14; v7 was the v6 layout with the wire ceiling
+ * in section 8; v6 was the v5 layout plus section 13, the limits record, and section 14, the order-event replay ring;
+ * v9 is written by behaviour 4, the only behaviour and the only layout this build carries; v4 to v8 are retired and
+ * refused; an image recorded under any other behaviour is refused):</b></p>
  * <pre>
- *   [layoutTag          : long]   // LAYOUT_V8_TAG (-8)
+ *   [layoutTag          : long]   // LAYOUT_V9_TAG (-9)
  *   [lastAppliedTradeId : long]
  *   [consumePosition    : long]
  *   [journalSeq         : long]
@@ -54,8 +55,7 @@ import org.agrona.MutableDirectBuffer;
  *     [sectionId : short][sectionLength : int][payload : sectionLength bytes]
  * </pre>
  * Section 1 ACCOUNTS: {@code [numAccounts:int]} then per account {@code userId:long, numAssets:int,
- * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long,
- * omsManagedRelease:byte) x numHolds}. A reader refuses an id it does not know. Sections 8 and 10 to 12 are written
+ * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long) x numHolds}. A reader refuses an id it does not know. Sections 8 and 10 to 12 are written
  * once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has none of them);
  * sections 13 and 14 are mandatory on every image.
  *
@@ -93,6 +93,11 @@ public final class BalanceSnapshotCodec {
      * the 192-byte money-schema v11 OrderEvent; refuses v7 (the v8 cutover is a clean genesis).
      */
     public static final long LAYOUT_V8_TAG = -8L;
+    /**
+     * The layout tag after the hold record (section 1) lost its OMS-owned release flag byte (20 bytes per hold); refuses
+     * v8 (the v9 cutover is a clean genesis).
+     */
+    public static final long LAYOUT_V9_TAG = -9L;
 
     public static final short SECTION_ACCOUNTS = 1;
     public static final short SECTION_ORDERS = 2;
@@ -138,11 +143,13 @@ public final class BalanceSnapshotCodec {
     /** Section 11 head and entry sizes. */
     public static final int ME_LINK_HEAD_BYTES = 16;
     public static final int ME_LINK_ENTRY_BYTES = 56;
+    /** Section 1 hold record: orderId, assetId, remaining. */
+    public static final int HOLD_BYTES = 8 + 4 + 8;
 
     /** The header's cluster time unit byte: the unit every time field of the image is in. */
     public static final byte UNIT_MILLISECONDS = 1;
     public static final byte UNIT_MICROSECONDS = 2;
-    /** The offset of the unit byte in a v8 payload: the tag, seven scalars, the flags byte. */
+    /** The offset of the unit byte in a v9 payload: the tag, seven scalars, the flags byte. */
     public static final int UNIT_OFFSET = 8 + 7 * 8 + 1;
 
     private static final int FLAG_JOURNAL_ENABLED = 1;
@@ -161,15 +168,15 @@ public final class BalanceSnapshotCodec {
         long peekEventSeq(DirectBuffer src, int payloadOffset, int payloadLength);
     }
 
-    private static final Layout V8 = new Layout() {
+    private static final Layout V9 = new Layout() {
         @Override
         public int write(final CoreEngine engine, final MutableDirectBuffer dst, final int offset) {
-            return serializeV8(engine, dst, offset);
+            return serializeV9(engine, dst, offset);
         }
 
         @Override
         public Decoded read(final DirectBuffer src, final int offset, final int length, final CoreEngine engine) {
-            return deserializeV8(src, offset, length, engine);
+            return deserializeV9(src, offset, length, engine);
         }
 
         @Override
@@ -182,14 +189,15 @@ public final class BalanceSnapshotCodec {
     };
 
     /**
-     * The layouts this build carries. v8 is written by behaviour 4, the only behaviour this build runs (an image taken
+     * The layouts this build carries. v9 is written by behaviour 4, the only behaviour this build runs (an image taken
      * before the genesis CoreConfig is written in the layout of the behaviour the genesis records, see
      * {@link #layoutBehavior}). The next layout joins as the current one with the behaviour version that adopts it, and
-     * v8 becomes the previous one: read, and still written below that behaviour.
+     * v9 becomes the previous one: read, and still written below that behaviour.
      */
     public static final SnapshotLayouts<Layout> LAYOUTS = SnapshotLayouts.<Layout>of("balance snapshot")
-            .current(8, LAYOUT_V8_TAG,
-                    com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, V8)
+            .current(9, LAYOUT_V9_TAG,
+                    com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, V9)
+            .retired(8, LAYOUT_V8_TAG)
             .retired(7, LAYOUT_V7_TAG)
             .retired(6, LAYOUT_V6_TAG)
             .retired(5, LAYOUT_V5_TAG)
@@ -280,7 +288,7 @@ public final class BalanceSnapshotCodec {
     }
 
     /**
-     * The cluster time unit a v8 payload's header names, without decoding the image (a self-check binds its scratch
+     * The cluster time unit a v9 payload's header names, without decoding the image (a self-check binds its scratch
      * engine to it). A payload too short for the header, of another layout, or with a byte that is not a unit is
      * refused by name.
      */
@@ -289,7 +297,7 @@ public final class BalanceSnapshotCodec {
             throw new IllegalStateException("balance snapshot payload too short for its cluster time unit: " + length);
         }
         final long tag = src.getLong(offset);
-        if (tag != LAYOUT_V8_TAG) {
+        if (tag != LAYOUT_V9_TAG) {
             throw new IllegalStateException("balance snapshot layout tag " + tag + " carries no cluster time unit byte");
         }
         return unitOf(src.getByte(offset + UNIT_OFFSET));
@@ -308,10 +316,10 @@ public final class BalanceSnapshotCodec {
         }
     }
 
-    private static int serializeV8(CoreEngine engine, MutableDirectBuffer dst, int offset) {
+    private static int serializeV9(CoreEngine engine, MutableDirectBuffer dst, int offset) {
         final int[] pos = {offset};
 
-        dst.putLong(pos[0], LAYOUT_V8_TAG);
+        dst.putLong(pos[0], LAYOUT_V9_TAG);
         pos[0] += 8;
         dst.putLong(pos[0], engine.getLastAppliedTradeId());
         pos[0] += 8;
@@ -459,15 +467,13 @@ public final class BalanceSnapshotCodec {
             }
             dst.putInt(pos[0], account.holdCount());
             pos[0] += 4;
-            account.forEachHoldByOrderId((orderId, assetId, remaining, omsManagedRelease) -> {
+            account.forEachHoldByOrderId((orderId, assetId, remaining) -> {
                 dst.putLong(pos[0], orderId);
                 pos[0] += 8;
                 dst.putInt(pos[0], assetId);
                 pos[0] += 4;
                 dst.putLong(pos[0], remaining);
                 pos[0] += 8;
-                dst.putByte(pos[0], (byte) (omsManagedRelease ? 1 : 0));
-                pos[0] += 1;
             });
         });
         dst.putInt(lengthSlot, pos[0] - bodyStart);
@@ -1115,16 +1121,16 @@ public final class BalanceSnapshotCodec {
         return decoded;
     }
 
-    private static Decoded deserializeV8(DirectBuffer src, int offset, int length, CoreEngine engine) {
+    private static Decoded deserializeV9(DirectBuffer src, int offset, int length, CoreEngine engine) {
         final int end = offset + length;
         int pos = offset;
         if (length < 8 + 7 * 8 + 1 + 1 + 4) {
-            throw new IllegalStateException("balance snapshot payload too short for the v8 layout: " + length);
+            throw new IllegalStateException("balance snapshot payload too short for the v9 layout: " + length);
         }
         final long tag = src.getLong(pos);
         pos += 8;
-        if (tag != LAYOUT_V8_TAG) {
-            throw new IllegalStateException("balance snapshot layout tag " + tag + " handed to the v8 reader");
+        if (tag != LAYOUT_V9_TAG) {
+            throw new IllegalStateException("balance snapshot layout tag " + tag + " handed to the v9 reader");
         }
         final long lastAppliedTradeId = src.getLong(pos);
         pos += 8;
@@ -1306,7 +1312,7 @@ public final class BalanceSnapshotCodec {
         if (!configured && haltsSection) {
             throw new IllegalStateException("balance snapshot without a CoreConfig carries a FEED_HALTS section (12)");
         }
-        // Sections 13 and 14 are mandatory on every behaviour: an image without them is not a v8 image
+        // Sections 13 and 14 are mandatory on every behaviour: an image without them is not a v9 image
         if (!limitsSection) {
             throw new IllegalStateException("balance snapshot has no LIMITS section (13)");
         }
@@ -1411,7 +1417,7 @@ public final class BalanceSnapshotCodec {
             }
             final int numHolds = src.getInt(pos);
             pos += 4;
-            if (numHolds < 0 || limit - pos < numHolds * 21) {
+            if (numHolds < 0 || limit - pos < numHolds * HOLD_BYTES) {
                 throw new IllegalStateException("balance snapshot ACCOUNTS section: account " + userId
                         + " declares " + numHolds + " holds");
             }
@@ -1422,9 +1428,7 @@ public final class BalanceSnapshotCodec {
                 pos += 4;
                 final long remaining = src.getLong(pos);
                 pos += 8;
-                final boolean omsManagedRelease = src.getByte(pos) != 0;
-                pos += 1;
-                account.restoreHold(orderId, assetId, remaining, omsManagedRelease);
+                account.restoreHold(orderId, assetId, remaining);
             }
             holdTotal += numHolds;
         }

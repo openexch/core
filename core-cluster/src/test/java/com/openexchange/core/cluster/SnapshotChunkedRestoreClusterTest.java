@@ -4,21 +4,21 @@ package com.openexchange.core.cluster;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndDecoder;
-import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder;
+import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
 import io.aeron.archive.client.AeronArchive;
 import io.aeron.cluster.ClusteredMediaDriver;
 import io.aeron.cluster.RecordingLog;
 import com.openexchange.core.infrastructure.generated.SessionClass;
+import com.openexchange.core.infrastructure.generated.TimeInForce;
 import io.aeron.cluster.client.AeronCluster;
 import io.aeron.cluster.client.EgressListener;
 import io.aeron.cluster.service.ClusteredServiceContainer;
@@ -58,16 +58,19 @@ public class SnapshotChunkedRestoreClusterTest {
     private static final int MAX_MESSAGE_LENGTH = SNAPSHOT_TERM_LENGTH / 8;
     private static final int PORT_BASE = 19500; // disjoint from boot smoke (19300) and cadence (19400)
     private static final int USERS = 1500;
-    private static final int HOLDS = 500;        // users 1..HOLDS carry one hold each
+    private static final int WITHDRAWALS = 500;  // users 1..WITHDRAWALS withdraw once each
+    /** Users USERS - HOLDERS + 1 .. USERS rest one BUY each: the image carries HOLDERS order holds. */
+    private static final int HOLDERS = 200;
+    private static final int DOGE_USD = 5;
     private static final long FILLER_USER = 1L;  // in range, so the expected entry count stays USERS
     private static final long TIMEOUT_MS = 90_000;
-    private static final long HOLD_AMOUNT = FixedPoint.fromDouble(0.5);
+    private static final long WITHDRAW_AMOUNT = FixedPoint.fromDouble(0.5);
     private static final long UNIT = FixedPoint.fromDouble(1.0);
 
     private final UnsafeBuffer ingress = new UnsafeBuffer(new byte[256]);
     private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
     private final DepositEncoder depositEnc = new DepositEncoder();
-    private final HoldEncoder holdEnc = new HoldEncoder();
+    private final WithdrawEncoder withdrawEnc = new WithdrawEncoder();
     private final RequestBalanceSnapshotEncoder balanceReqEnc = new RequestBalanceSnapshotEncoder();
     private final RequestHoldSnapshotEncoder holdReqEnc = new RequestHoldSnapshotEncoder();
 
@@ -157,14 +160,23 @@ public class SnapshotChunkedRestoreClusterTest {
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
             client = connect(hosts, aeronDir, replies);
 
-            // Fund USERS accounts and hold on the first HOLDS of them (external holds, negative orderIds). correlationId 0 = no ack frame
-            // needed; the state is read back over the wire at the end, through the same log.
+            // Fund USERS accounts and withdraw from the first WITHDRAWALS of them. correlationId 0 = no ack frame needed;
+            // the state is read back over the wire at the end, through the same log.
             for (long user = 1; user <= USERS; user++) {
                 deposit(client, user, UNIT * user, 0L);
             }
-            for (long user = 1; user <= HOLDS; user++) {
-                hold(client, -user, user, HOLD_AMOUNT, (user & 1) == 1); // external: the core owns orderIds >= 1
+            for (long user = 1; user <= WITHDRAWALS; user++) {
+                withdraw(client, user, WITHDRAW_AMOUNT);
             }
+            // the last funding deposit acked: every deposit before it is applied before the orders below
+            deposit(client, USERS, UNIT, 40L);
+            awaitDepositAck(client, replies, 40L);
+            // HOLDERS resting orders, each holding USD: the TOOL session closes while the order sessions run (no
+            // keep-alive starves) and comes back for the snapshot steps
+            CloseHelper.quietClose(client);
+            client = null;
+            restOrders(hosts, aeronDir);
+            client = connect(hosts, aeronDir, replies);
 
             int fillerDeposits = 0;
             final File clusterDir = node.cfg.consensusModuleContext().clusterDir();
@@ -251,21 +263,13 @@ public class SnapshotChunkedRestoreClusterTest {
 
             request(client, 43L, false);
             awaitReply(client, replies, 43L, false);
-            assertEquals("outstanding holds after restart", HOLDS, replies.holdEntries);
+            assertEquals("outstanding order holds after restart", HOLDERS, replies.holdEntries);
 
-            // FILLER_USER (=1): deposited 1 + fillerDeposits units, holds 0.5, now deposits 1 more.
+            // FILLER_USER (=1): deposited 1 + fillerDeposits units, withdrew 0.5, now deposits 1 more.
             deposit(client, FILLER_USER, UNIT, 44L);
-            final long ackDeadline = System.currentTimeMillis() + 20_000;
-            while (replies.depositAckCorrelation != 44L) {
-                if (System.currentTimeMillis() > ackDeadline) {
-                    fail("no DepositAck for correlationId 44 after restart");
-                }
-                if (client.pollEgress() == 0) {
-                    Thread.sleep(1);
-                }
-            }
-            final long expectedAvailable = UNIT * (1 + fillerDeposits + 1) - HOLD_AMOUNT;
-            assertEquals("user 1 available after restart = snapshot balance + log tail + new deposit - hold",
+            awaitDepositAck(client, replies, 44L);
+            final long expectedAvailable = UNIT * (1 + fillerDeposits + 1) - WITHDRAW_AMOUNT;
+            assertEquals("user 1 available after restart = snapshot balance + log tail + new deposit - withdrawal",
                     expectedAvailable, replies.depositAckNewAvailable);
             System.out.println("[TEST] restored over a chunked snapshot: " + replies.balanceEntries
                     + " balances, " + replies.holdEntries + " holds, user 1 available "
@@ -280,6 +284,77 @@ public class SnapshotChunkedRestoreClusterTest {
             System.clearProperty("snapshot.interval.minutes");
             System.clearProperty("transport.snapshot.term.length");
         }
+    }
+
+    private static void awaitDepositAck(final AeronCluster client, final Replies replies, final long correlationId)
+            throws InterruptedException {
+        final long ackDeadline = System.currentTimeMillis() + 20_000;
+        while (replies.depositAckCorrelation != correlationId) {
+            if (System.currentTimeMillis() > ackDeadline) {
+                fail("no DepositAck for correlationId " + correlationId);
+            }
+            if (client.pollEgress() == 0) {
+                Thread.sleep(1);
+            }
+        }
+    }
+
+    /**
+     * Rests one GTC LIMIT BUY of 0.1 DOGE below the base for each of the last HOLDERS users: the BRIDGE binds the ME
+     * epoch, the ADMIN opens the global gate, the GATEWAY creates. No ME runs, so every order stays pending with the
+     * hold its create took.
+     */
+    private static void restOrders(final List<String> hosts, final String aeronDir) throws InterruptedException {
+        final CoreRestoreRig.Session bridge = session(hosts, aeronDir, SessionClass.BRIDGE);
+        final CoreRestoreRig.Session admin = session(hosts, aeronDir, SessionClass.ADMIN);
+        final CoreRestoreRig.Session gateway = session(hosts, aeronDir, SessionClass.GATEWAY);
+        final List<CoreRestoreRig.Session> all = List.of(bridge, admin, gateway);
+        try {
+            CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, all);
+            CoreRestoreRig.bindMe(bridge, ShadowClusterRig.GENESIS, all);
+            final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+            CoreRestoreRig.offer(admin, enc.buf, enc.gateOpen(0xAD1L), all);
+            CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0,
+                    System.currentTimeMillis() + TIMEOUT_MS, "the ADMIN gate open must be ACCEPTED");
+            CoreRestoreRig.register(gateway, SessionClass.GATEWAY, false, false, all);
+            for (int i = 0; i < HOLDERS; i++) {
+                final long user = USERS - HOLDERS + 1 + i;
+                CoreRestoreRig.offer(gateway, enc.buf, enc.limit(i + 1, user, i + 1, DOGE_USD, true,
+                        CoreRestoreRig.priceOf(DOGE_USD, true, 0), UNIT / 10, TimeInForce.GTC, 0L), all);
+            }
+            CoreRestoreRig.await(all, () -> gateway.in.acks + gateway.in.rejects >= HOLDERS,
+                    System.currentTimeMillis() + TIMEOUT_MS, "every create answered");
+            assertEquals("no create refused: " + gateway.in.firstReject, 0, gateway.in.rejects);
+        } finally {
+            for (final CoreRestoreRig.Session s : all) {
+                CloseHelper.quietClose(s.client);
+            }
+        }
+    }
+
+    /** A rig session of {@code cls} on this test's node (its port base, its 64 KiB ingress term). */
+    private static CoreRestoreRig.Session session(final List<String> hosts, final String aeronDir, final SessionClass cls)
+            throws InterruptedException {
+        final CoreRestoreRig.Listener in = new CoreRestoreRig.Listener();
+        final long deadline = System.currentTimeMillis() + 60_000;
+        RuntimeException last = null;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                return new CoreRestoreRig.Session(AeronCluster.connect(new AeronCluster.Context()
+                        .credentialsSupplier(TestAuth.credentials(cls))
+                        .egressListener(in)
+                        .egressChannel("aeron:udp?endpoint=localhost:0")
+                        .ingressChannel("aeron:udp?term-length=64k")
+                        .aeronDirectoryName(aeronDir)
+                        .ingressEndpoints(ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                                ClusterConfig.CLIENT_FACING_PORT_OFFSET))
+                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(10))), in);
+            } catch (final RuntimeException e) {
+                last = e;
+                Thread.sleep(250);
+            }
+        }
+        throw new IllegalStateException("could not connect a " + cls + " session", last);
     }
 
     private static Node boot(final List<String> hosts, final File baseDir, final String aeronDir) {
@@ -339,12 +414,10 @@ public class SnapshotChunkedRestoreClusterTest {
         offer(client, MessageHeaderEncoder.ENCODED_LENGTH + depositEnc.encodedLength());
     }
 
-    private void hold(final AeronCluster client, final long orderId, final long user, final long amount,
-                      final boolean omsManagedRelease) {
-        holdEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
-                .correlationId(0L).orderId(orderId).userId(user).assetId(Asset.USD.id()).amount(amount)
-                .omsManagedRelease(omsManagedRelease ? BoolFlag.TRUE : BoolFlag.FALSE);
-        offer(client, MessageHeaderEncoder.ENCODED_LENGTH + holdEnc.encodedLength());
+    private void withdraw(final AeronCluster client, final long user, final long amount) {
+        withdrawEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
+                .correlationId(0L).userId(user).assetId(Asset.USD.id()).amount(amount).requestIdHigh(0).requestIdLow(0);
+        offer(client, MessageHeaderEncoder.ENCODED_LENGTH + withdrawEnc.encodedLength());
     }
 
     private void request(final AeronCluster client, final long correlationId, final boolean balances) {

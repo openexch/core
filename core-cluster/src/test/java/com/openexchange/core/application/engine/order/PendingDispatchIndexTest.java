@@ -43,8 +43,6 @@ public class PendingDispatchIndexTest {
         long lastHead;
         public void onDepositAck(long a, long b, int c, long d, long e, boolean f) { }
         public void onWithdrawAck(long a, long b, int c, long d, long e, boolean f) { }
-        public void onHoldAck(long a, long b, long c, int d, long e) { }
-        public void onHoldReject(long a, long b, long c, int d, long e, RejectReason f) { }
         public void onBalanceUpdate(long a, int b, long c, long d) { }
         public void onSettlementApplied(long a, long b, long c) { }
         public void onWithdrawReject(long a, long b, int c, long d, RejectReason e) { }

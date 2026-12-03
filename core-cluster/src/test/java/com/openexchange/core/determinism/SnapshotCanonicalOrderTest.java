@@ -2,9 +2,7 @@
 package com.openexchange.core.determinism;
 
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.domain.commands.HoldCommand;
 import com.openexchange.core.domain.commands.DepositCommand;
-import com.openexchange.core.domain.commands.ReleaseCommand;
 import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
 import org.agrona.ExpandableArrayBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -31,16 +29,16 @@ public class SnapshotCanonicalOrderTest {
     @Test
     public void snapshotBytesAreAFunctionOfStateNotHistory() {
         // A: reaches the state the long way: 40 holds placed, 36 released. Removals leave the hold
-        // map compacted and grown, exactly as a long-lived account looks in production. The ledger's own
-        // holds are external (negative orderId: the core owns every orderId >= 1).
+        // map compacted and grown, exactly as a long-lived account looks in production. The holds are placed and
+        // released on the account aggregate, the internal mechanism every order's hold goes through.
         final CoreEngine a = freshEngine();
         deposit(a, 100L, 0, 10_000_000L);
         for (long order = 1; order <= 40; order++) {
-            hold(a, 100L, -order, 0, 1_000L);
+            hold(a, 100L, order, 0, 1_000L);
         }
         for (long order = 1; order <= 40; order++) {
             if (order % 10 != 0) {
-                release(a, 100L, -order);
+                release(a, 100L, order);
             }
         }
         // the history really happened: 4 holds stand, 36 were released (an empty engine would pass the byte check)
@@ -109,19 +107,10 @@ public class SnapshotCanonicalOrderTest {
     }
 
     private static void hold(CoreEngine engine, long userId, long orderId, int assetId, long amount) {
-        final HoldCommand c = new HoldCommand();
-        c.setUserId(userId);
-        c.setOrderId(orderId);
-        c.setAssetId(assetId);
-        c.setAmount(amount);
-        engine.applyCommand(CoreEngine.CMD_HOLD, c, 1_000L);
+        assertEquals(com.openexchange.core.domain.RejectReason.NONE, engine.account(userId).hold(orderId, assetId, amount));
     }
 
     private static void release(CoreEngine engine, long userId, long orderId) {
-        final ReleaseCommand c = new ReleaseCommand();
-        c.setUserId(userId);
-        c.setOrderId(orderId);
-        c.setAmount(-1L);
-        engine.applyCommand(CoreEngine.CMD_RELEASE, c, 1_000L);
+        engine.account(userId).release(orderId, -1L);
     }
 }

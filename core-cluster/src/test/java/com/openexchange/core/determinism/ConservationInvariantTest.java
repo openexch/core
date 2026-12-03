@@ -71,10 +71,10 @@ public class ConservationInvariantTest {
     @Test
     public void holdDoesNotChangePerAssetTotal() {
         CoreScenarioRunner r = CoreScenarioRunner.newRunner();
-        r.execAll(List.of("V3GENESIS", "DEPOSIT u=1 asset=0 amt=1000.0"));
+        r.execAll(List.of("V3GENESIS", "GATE market=0 open=1", "DEPOSIT u=1 asset=0 amt=1000.0"));
         long[] before = perAssetTotal(r.engine());
         assertEquals(FixedPoint.fromDouble(1000.0), before[Asset.USD.id()]);
-        r.execAll(List.of("HOLD order=-1 u=1 asset=0 amt=600.0"));
+        r.execAll(List.of("CREATE u=1 market=1 side=0 type=0 px=600.0 qty=1.0 rid=1")); // the order's hold
         assertEquals("the hold applied", FixedPoint.fromDouble(600.0), r.engine().account(1).locked(Asset.USD.id()));
         assertArrayEquals("hold must move avail->locked, not change the total", before, perAssetTotal(r.engine()));
         assertStructural(r.engine(), "hold");
@@ -146,7 +146,7 @@ public class ConservationInvariantTest {
     static void assertStructural(CoreEngine e, String ctx) {
         e.forEachAccount(acc -> {
             long[] sumHold = new long[N];
-            acc.forEachHold((orderId, assetId, remaining, omsManagedRelease) -> sumHold[assetId] += remaining);
+            acc.forEachHold((orderId, assetId, remaining) -> sumHold[assetId] += remaining);
             for (int a = 0; a < N; a++) {
                 assertTrue(ctx + ": available>=0 (user " + acc.userId() + " asset " + a + ")", acc.available(a) >= 0);
                 assertTrue(ctx + ": locked>=0 (user " + acc.userId() + " asset " + a + ")", acc.locked(a) >= 0);

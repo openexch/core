@@ -3,8 +3,6 @@ package com.openexchange.core.infrastructure.publisher;
 
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
-import com.openexchange.core.infrastructure.generated.HoldAckBatchEncoder;
-import com.openexchange.core.infrastructure.generated.HoldAckDecoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotBatchEncoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
@@ -43,7 +41,7 @@ import org.agrona.concurrent.UnsafeBuffer;
  * immediately reuses for the next event.</p>
  *
  * <p><b>v5 batch coalescing.</b> The drain no longer offers every queued frame as-is: a run of
- * consecutive same-type frames of the four high-rate egress types (BalanceUpdate, HoldAck,
+ * consecutive same-type frames of the three high-rate money egress types (BalanceUpdate,
  * SettlementApplied, HoldSnapshotEntry) leaves as ONE batch frame (BalanceUpdateBatch and friends),
  * capped at {@link #BATCH_CAP} entries. A batch flushes when the type changes, the cap is hit, or the
  * drain cycle ends — so cross-type ORDER is exactly the queue order, and latency is never held waiting
@@ -72,10 +70,10 @@ public final class SessionEgressQueue {
     static final int DRAIN_LIMIT = 256;
     /** Max entries coalesced into one egress batch frame. */
     public static final int BATCH_CAP = 128;
-    /** Widest batch entry is HoldAck (36B); header 8 + group dimension 4 + slack, rounded up. */
+    /** Widest staged batch entry is 28B (BalanceUpdate, HoldSnapshotEntry); header 8 + group dimension 4 + slack. */
     static final int BATCH_SCRATCH_CAPACITY = 8192;
-    /** Max fields any batchable entry carries (HoldAck: correlationId, orderId, userId, assetId, amount). */
-    private static final int MAX_ENTRY_FIELDS = 5;
+    /** Max fields any staged batch entry carries (BalanceUpdate, HoldSnapshotEntry: four). */
+    private static final int MAX_ENTRY_FIELDS = 4;
 
     private final ClientSession session;
     private final ExpandableRingBuffer pending =
@@ -85,7 +83,7 @@ public final class SessionEgressQueue {
 
     // ---- batch coalescing state (service thread only, like everything else here) ----
     // Staged entries of the currently-open batch, decoded from their single frames: column-major,
-    // stagedFields[f][i] = field f of entry i. One generic staging block serves all four batchable
+    // stagedFields[f][i] = field f of entry i. One generic staging block serves all three staged
     // types because none has more than MAX_ENTRY_FIELDS fields; assetId (int32) rides in a long.
     private final long[][] stagedFields = new long[MAX_ENTRY_FIELDS][BATCH_CAP];
     /** Single-form templateId of the open batch; 0 = no batch open. */
@@ -109,12 +107,10 @@ public final class SessionEgressQueue {
 
     private final MessageHeaderDecoder frameHeaderDecoder = new MessageHeaderDecoder();
     private final BalanceUpdateDecoder balanceUpdateDecoder = new BalanceUpdateDecoder();
-    private final HoldAckDecoder holdAckDecoder = new HoldAckDecoder();
     private final SettlementAppliedDecoder settlementAppliedDecoder = new SettlementAppliedDecoder();
     private final HoldSnapshotEntryDecoder holdSnapshotEntryDecoder = new HoldSnapshotEntryDecoder();
     private final MessageHeaderEncoder batchHeaderEncoder = new MessageHeaderEncoder();
     private final BalanceUpdateBatchEncoder balanceUpdateBatchEncoder = new BalanceUpdateBatchEncoder();
-    private final HoldAckBatchEncoder holdAckBatchEncoder = new HoldAckBatchEncoder();
     private final SettlementAppliedBatchEncoder settlementAppliedBatchEncoder = new SettlementAppliedBatchEncoder();
     private final HoldSnapshotBatchEncoder holdSnapshotBatchEncoder = new HoldSnapshotBatchEncoder();
 
@@ -320,7 +316,7 @@ public final class SessionEgressQueue {
     }
 
     /**
-     * The single-form templateId if this frame is one of the four batch-coalesced egress types on OUR
+     * The single-form templateId if this frame is one of the batch-coalesced egress types on OUR
      * schema, else 0. The schemaId check is not paranoia: this queue also carries whatever bytes a test
      * or a future foreign frame appends, and a foreign frame that aliased a batchable templateId would
      * be silently re-encoded into garbage.
@@ -336,7 +332,6 @@ public final class SessionEgressQueue {
         final int templateId = frameHeaderDecoder.templateId();
         switch (templateId) {
             case BalanceUpdateDecoder.TEMPLATE_ID:
-            case HoldAckDecoder.TEMPLATE_ID:
             case SettlementAppliedDecoder.TEMPLATE_ID:
             case HoldSnapshotEntryDecoder.TEMPLATE_ID:
                 return templateId;
@@ -368,14 +363,6 @@ public final class SessionEgressQueue {
                 stagedFields[1][i] = balanceUpdateDecoder.assetId();
                 stagedFields[2][i] = balanceUpdateDecoder.available();
                 stagedFields[3][i] = balanceUpdateDecoder.locked();
-            }
-            case HoldAckDecoder.TEMPLATE_ID -> {
-                holdAckDecoder.wrapAndApplyHeader(buffer, offset, frameHeaderDecoder);
-                stagedFields[0][i] = holdAckDecoder.correlationId();
-                stagedFields[1][i] = holdAckDecoder.orderId();
-                stagedFields[2][i] = holdAckDecoder.userId();
-                stagedFields[3][i] = holdAckDecoder.assetId();
-                stagedFields[4][i] = holdAckDecoder.amount();
             }
             case SettlementAppliedDecoder.TEMPLATE_ID -> {
                 settlementAppliedDecoder.wrapAndApplyHeader(buffer, offset, frameHeaderDecoder);
@@ -433,20 +420,6 @@ public final class SessionEgressQueue {
                             .locked(stagedFields[3][i]);
                 }
                 return MessageHeaderEncoder.ENCODED_LENGTH + balanceUpdateBatchEncoder.encodedLength();
-            }
-            case HoldAckDecoder.TEMPLATE_ID -> {
-                final HoldAckBatchEncoder.AcksEncoder g = holdAckBatchEncoder
-                        .wrapAndApplyHeader(batchScratch, 0, batchHeaderEncoder)
-                        .acksCount(count);
-                for (int i = 0; i < count; i++) {
-                    g.next()
-                            .correlationId(stagedFields[0][i])
-                            .orderId(stagedFields[1][i])
-                            .userId(stagedFields[2][i])
-                            .assetId((int) stagedFields[3][i])
-                            .amount(stagedFields[4][i]);
-                }
-                return MessageHeaderEncoder.ENCODED_LENGTH + holdAckBatchEncoder.encodedLength();
             }
             case SettlementAppliedDecoder.TEMPLATE_ID -> {
                 final SettlementAppliedBatchEncoder.SettlementsEncoder g = settlementAppliedBatchEncoder

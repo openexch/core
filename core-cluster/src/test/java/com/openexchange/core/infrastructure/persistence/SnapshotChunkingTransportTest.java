@@ -6,7 +6,6 @@ import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.commands.DepositCommand;
-import com.openexchange.core.domain.commands.HoldCommand;
 import io.aeron.Aeron;
 import io.aeron.ExclusivePublication;
 import io.aeron.FragmentAssembler;
@@ -139,12 +138,11 @@ public class SnapshotChunkingTransportTest {
                             orig.account(user).locked(a), restored.account(user).locked(a));
                 }
                 assertEquals("hold remaining user=" + user,
-                        orig.account(user).holdRemaining(-(user * 10)), restored.account(user).holdRemaining(-(user * 10)));
+                        orig.account(user).holdRemaining(user * 10), restored.account(user).holdRemaining(user * 10));
                 assertEquals("hold remaining user=" + user + " second",
-                        orig.account(user).holdRemaining(-(user * 10 + 1)), restored.account(user).holdRemaining(-(user * 10 + 1)));
-                assertEquals("omsManagedRelease user=" + user,
-                        orig.account(user).isOmsManagedRelease(-(user * 10 + 1)),
-                        restored.account(user).isOmsManagedRelease(-(user * 10 + 1)));
+                        orig.account(user).holdRemaining(user * 10 + 1), restored.account(user).holdRemaining(user * 10 + 1));
+                assertEquals("hold asset user=" + user + " second",
+                        orig.account(user).holdAssetId(user * 10 + 1), restored.account(user).holdAssetId(user * 10 + 1));
             }
             System.out.println("[TEST] ledger snapshot " + pos + " B sent in " + chunks + " chunk(s) of <= "
                     + maxLen + " B, reassembled byte-identical, " + ACCOUNTS + " accounts restored.");
@@ -158,7 +156,6 @@ public class SnapshotChunkingTransportTest {
         e.setEventSink(NOOP);
         com.openexchange.core.determinism.V3Genesis.adopt(e, 1L); // nothing applies before the genesis
         final DepositCommand dep = new DepositCommand();
-        final HoldCommand hold = new HoldCommand();
         for (long user = 1; user <= ACCOUNTS; user++) {
             dep.reset();
             dep.setCorrelationId(0L); dep.setUserId(user); dep.setAssetId(QUOTE); dep.setAmount(1_000_000_000L * user);
@@ -166,15 +163,10 @@ public class SnapshotChunkingTransportTest {
             dep.reset();
             dep.setCorrelationId(0L); dep.setUserId(user); dep.setAssetId(BASE); dep.setAmount(5_000_000L + user);
             e.applyCommand(CoreEngine.CMD_DEPOSIT, dep, 1L);
-            hold.reset();
-            // external holds (orderId <= 0): the core owns every orderId >= 1
-            hold.setCorrelationId(0L); hold.setOrderId(-(user * 10)); hold.setUserId(user); hold.setAssetId(QUOTE);
-            hold.setAmount(250_000_000L); hold.setOmsManagedRelease(false);
-            e.applyCommand(CoreEngine.CMD_HOLD, hold, 1L);
-            hold.reset();
-            hold.setCorrelationId(0L); hold.setOrderId(-(user * 10 + 1)); hold.setUserId(user); hold.setAssetId(BASE);
-            hold.setAmount(1_000_000L); hold.setOmsManagedRelease(true);
-            e.applyCommand(CoreEngine.CMD_HOLD, hold, 1L);
+            // two holds per account, placed on the aggregate: the transport carries the ledger's bytes, whichever
+            // orders took them
+            e.account(user).hold(user * 10, QUOTE, 250_000_000L);
+            e.account(user).hold(user * 10 + 1, BASE, 1_000_000L);
         }
         e.setLastAppliedTradeId(TRADE_HIGH_WATER);
         e.setConsumePosition(CONSUME_POSITION);
@@ -199,8 +191,6 @@ public class SnapshotChunkingTransportTest {
     private static final CoreEventSink NOOP = new CoreEventSink() {
         public void onDepositAck(long c, long u, int a, long amt, long n, boolean dup) { }
         public void onWithdrawAck(long c, long u, int a, long amt, long n, boolean dup) { }
-        public void onHoldAck(long c, long o, long u, int a, long amt) { }
-        public void onHoldReject(long c, long o, long u, int a, long amt, RejectReason r) { }
         public void onBalanceUpdate(long u, int a, long av, long lk) { }
         public void onSettlementApplied(long t, long b, long s) { }
         public void onWithdrawReject(long c, long u, int a, long amt, RejectReason r) { }

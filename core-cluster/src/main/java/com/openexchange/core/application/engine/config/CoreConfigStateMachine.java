@@ -33,10 +33,10 @@ public final class CoreConfigStateMachine {
     /** The highest money-schema version this jar decodes; a recorded ceiling above it stops this node. */
     public static final int SUPPORTED_MAX_WIRE_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
     /**
-     * The lowest wire ceiling a config may record: the jar floor (money schema 11). A lower ceiling would drop every
+     * The lowest wire ceiling a config may record: the jar floor (money schema 12). A lower ceiling would drop every
      * frame the floor admits.
      */
-    public static final int MIN_MAX_WIRE_VERSION = 11;
+    public static final int MIN_MAX_WIRE_VERSION = 12;
     public static final int SCALE = 8;
     private static final int MAX_SYMBOL = 16;
     private static final int MAX_CODE = 8;

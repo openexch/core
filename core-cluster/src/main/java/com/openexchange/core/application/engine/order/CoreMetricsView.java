@@ -82,8 +82,6 @@ public final class CoreMetricsView {
     public long legZeroRefused() { return o().legZeroRefusedCount(); }
     public long fillUnknownOrder() { return o().fillUnknownOrderCount(); }
     public long terminalWithPendingCreate() { return o().terminalWithPendingCreateCount(); }
-    public long coreOrderHoldRefused() { return engine.coreOrderHoldRefusedCount(); }
-    public long coreOrderReleaseRefused() { return engine.coreOrderReleaseRefusedCount(); }
 
     // Gauges
     public long meLedgerSize() { return o().meLedgerSize(); }

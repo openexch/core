@@ -22,7 +22,7 @@ import com.openexchange.core.domain.SettleRejectReason;
  */
 public sealed interface CoreEngineEvent
         permits CoreEngineEvent.Balance, CoreEngineEvent.DepositAck, CoreEngineEvent.WithdrawAck,
-                CoreEngineEvent.HoldAck, CoreEngineEvent.HoldReject, CoreEngineEvent.WithdrawReject,
+                CoreEngineEvent.WithdrawReject,
                 CoreEngineEvent.Settled, CoreEngineEvent.BalanceSnapshotEnd,
                 CoreEngineEvent.HoldSnapshotEntry, CoreEngineEvent.HoldSnapshotEnd,
                 CoreEngineEvent.FeedPositionReport, CoreEngineEvent.SettleFault,
@@ -59,24 +59,6 @@ public sealed interface CoreEngineEvent
         @Override
         public String render() {
             return String.format("BALANCE u=%d asset=%d avail=%d locked=%d", userId, assetId, available, locked);
-        }
-    }
-
-    record HoldAck(long correlationId, long orderId, long userId, int assetId, long amount)
-            implements CoreEngineEvent {
-        @Override
-        public String render() {
-            return String.format("HOLDACK corr=%d order=%d u=%d asset=%d amt=%d",
-                    correlationId, orderId, userId, assetId, amount);
-        }
-    }
-
-    record HoldReject(long correlationId, long orderId, long userId, int assetId, long amount, RejectReason reason)
-            implements CoreEngineEvent {
-        @Override
-        public String render() {
-            return String.format("HOLDREJECT corr=%d order=%d u=%d asset=%d amt=%d reason=%s",
-                    correlationId, orderId, userId, assetId, amount, reason.name());
         }
     }
 

@@ -3,15 +3,13 @@ package com.openexchange.core.cluster;
 
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
+import com.openexchange.core.infrastructure.generated.WithdrawAckDecoder;
+import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
-import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldAckBatchDecoder;
-import com.openexchange.core.infrastructure.generated.HoldAckDecoder;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
@@ -55,7 +53,7 @@ import static org.junit.Assert.assertTrue;
  *   <li>B's balance-snapshot query: entries + terminator reach B alone (the entries are ordinary
  *       BalanceUpdate frames — the query-reply context is what separates them from the live stream);
  *       a subsequent deposit's live update still reaches both, proving live vs reply separation.</li>
- *   <li>A's Hold: the HoldAck reaches A alone; the hold's BalanceUpdate reaches both.</li>
+ *   <li>A's Withdraw: the WithdrawAck reaches A alone; the withdrawal's BalanceUpdate reaches both.</li>
  *   <li>C's balance-snapshot query: the full reply (entries + terminator) reaches C even though its
  *       mask holds neither BALANCES nor SNAPSHOTS — replies to a session's own commands bypass the
  *       subscription gate, which narrows BROADCAST alone. Meanwhile no reply frame reaches the
@@ -64,7 +62,7 @@ import static org.junit.Assert.assertTrue;
  * </ol>
  *
  * <p>Assertions are decode-level (template + correlation) and batch-aware: since schema v5 the drain
- * coalesces BalanceUpdate/HoldAck runs into batch frames, so a lone update may arrive as a batch of
+ * coalesces BalanceUpdate runs into batch frames, so a lone update may arrive as a batch of
  * one. Negative assertions ride on per-session egress ORDER: an ack is enqueued before its balance
  * update, so once a session has seen the update, the ack can no longer be in flight for it.</p>
  */
@@ -83,16 +81,15 @@ public class RequestOriginEgressClusterTest {
         final AtomicInteger snapshotEnds = new AtomicInteger();
         final AtomicLong lastSnapshotEndCorrelation = new AtomicLong(-1);
         final AtomicInteger lastSnapshotEndEntryCount = new AtomicInteger(-1);
-        final AtomicInteger holdAcks = new AtomicInteger(); // singles + batch entries
-        final AtomicLong lastHoldAckCorrelation = new AtomicLong(-1);
+        final AtomicInteger withdrawAcks = new AtomicInteger();
+        final AtomicLong lastWithdrawAckCorrelation = new AtomicLong(-1);
 
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
         private final DepositAckDecoder depositAck = new DepositAckDecoder();
         private final BalanceUpdateDecoder balance = new BalanceUpdateDecoder();
         private final BalanceUpdateBatchDecoder balanceBatch = new BalanceUpdateBatchDecoder();
         private final BalanceSnapshotEndDecoder snapshotEnd = new BalanceSnapshotEndDecoder();
-        private final HoldAckDecoder holdAck = new HoldAckDecoder();
-        private final HoldAckBatchDecoder holdAckBatch = new HoldAckBatchDecoder();
+        private final WithdrawAckDecoder withdrawAck = new WithdrawAckDecoder();
 
         @Override
         public void onMessage(long clusterSessionId, long timestamp, DirectBuffer buffer,
@@ -127,17 +124,10 @@ public class RequestOriginEgressClusterTest {
                     lastSnapshotEndEntryCount.set(snapshotEnd.entryCount());
                     snapshotEnds.incrementAndGet();
                     break;
-                case HoldAckDecoder.TEMPLATE_ID:
-                    holdAck.wrapAndApplyHeader(buffer, offset, header);
-                    lastHoldAckCorrelation.set(holdAck.correlationId());
-                    holdAcks.incrementAndGet();
-                    break;
-                case HoldAckBatchDecoder.TEMPLATE_ID:
-                    holdAckBatch.wrapAndApplyHeader(buffer, offset, header);
-                    for (final HoldAckBatchDecoder.AcksDecoder a : holdAckBatch.acks()) {
-                        lastHoldAckCorrelation.set(a.correlationId());
-                        holdAcks.incrementAndGet();
-                    }
+                case WithdrawAckDecoder.TEMPLATE_ID:
+                    withdrawAck.wrapAndApplyHeader(buffer, offset, header);
+                    lastWithdrawAckCorrelation.set(withdrawAck.correlationId());
+                    withdrawAcks.incrementAndGet();
                     break;
                 default:
                     break;
@@ -232,21 +222,20 @@ public class RequestOriginEgressClusterTest {
             assertEquals(0, egressA.snapshotEnds.get());
             assertEquals(0, egressB.depositAcks.get());
 
-            // ---- (c) A's hold: HoldAck to A only, the hold's BalanceUpdate to both ----
-            offer(a, encodeHold(7777L, -7777L, USER_A, Asset.USD.id(), FixedPoint.fromDouble(25.0))); // external hold
-            pumpUntil(() -> egressA.holdAcks.get() >= 1
+            // ---- (c) A's withdrawal: WithdrawAck to A only, the withdrawal's BalanceUpdate to both ----
+            offer(a, encodeWithdraw(7777L, USER_A, Asset.USD.id(), FixedPoint.fromDouble(25.0)));
+            pumpUntil(() -> egressA.withdrawAcks.get() >= 1
                             && egressA.balanceUpdateEntries.get() >= 3
                             && egressB.balanceUpdateEntries.get() >= 4,
-                    "hold ack to A + balance update to both", a, b);
-            assertEquals(7777L, egressA.lastHoldAckCorrelation.get());
-            assertEquals("foreign HoldAck must not reach B", 0, egressB.holdAcks.get());
-            assertEquals(1, egressA.holdAcks.get());
+                    "withdraw ack to A + balance update to both", a, b);
+            assertEquals(7777L, egressA.lastWithdrawAckCorrelation.get());
+            assertEquals("foreign WithdrawAck must not reach B", 0, egressB.withdrawAcks.get());
+            assertEquals(1, egressA.withdrawAcks.get());
             final long avail125 = FixedPoint.fromDouble(125.0);
-            final long locked25 = FixedPoint.fromDouble(25.0);
             assertEquals(avail125, egressA.lastAvailable.get());
             assertEquals(avail125, egressB.lastAvailable.get());
-            assertEquals(locked25, egressA.lastLocked.get());
-            assertEquals(locked25, egressB.lastLocked.get());
+            assertEquals(0L, egressA.lastLocked.get());
+            assertEquals(0L, egressB.lastLocked.get());
 
             // ---- (d) narrow subscription: replies bypass the mask, the mask still narrows broadcast ----
             clientC = connect(egressC, aeronDir, hosts);
@@ -261,7 +250,7 @@ public class RequestOriginEgressClusterTest {
             assertEquals("reply entries reach the asker despite its mask",
                     1, egressC.balanceUpdateEntries.get());
             assertEquals(avail125, egressC.lastAvailable.get());
-            assertEquals(locked25, egressC.lastLocked.get());
+            assertEquals(0L, egressC.lastLocked.get());
 
             // C's own deposit: the ack (origin-routed) reaches C; the live update broadcasts to the
             // full-subscribed pair and must NOT reach C. Then A deposits: same shape from the other side.
@@ -295,7 +284,7 @@ public class RequestOriginEgressClusterTest {
                     2, egressC.balanceUpdateEntries.get());
             assertEquals(avail140, egressC.lastAvailable.get());
             assertEquals("no foreign ack reached C", 1, egressC.depositAcks.get());
-            assertEquals(0, egressC.holdAcks.get());
+            assertEquals(0, egressC.withdrawAcks.get());
         } finally {
             CloseHelper.quietClose(clientA);
             CloseHelper.quietClose(clientB);
@@ -338,7 +327,7 @@ public class RequestOriginEgressClusterTest {
     private final UnsafeBuffer ingress = new UnsafeBuffer(new byte[256]);
     private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
     private final DepositEncoder depositEnc = new DepositEncoder();
-    private final HoldEncoder holdEnc = new HoldEncoder();
+    private final WithdrawEncoder withdrawEnc = new WithdrawEncoder();
     private final RequestBalanceSnapshotEncoder balanceSnapshotEnc = new RequestBalanceSnapshotEncoder();
     private final SubscribeEncoder subscribeEnc = new SubscribeEncoder();
 
@@ -348,12 +337,11 @@ public class RequestOriginEgressClusterTest {
         return MessageHeaderEncoder.ENCODED_LENGTH + depositEnc.encodedLength();
     }
 
-    /** The loadgen's hold shape: correlationId == orderId (one id, several roles). */
-    private int encodeHold(long correlationId, long orderId, long userId, int assetId, long amount) {
-        holdEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
-                .correlationId(correlationId).orderId(orderId).userId(userId).assetId(assetId)
-                .amount(amount).omsManagedRelease(BoolFlag.FALSE);
-        return MessageHeaderEncoder.ENCODED_LENGTH + holdEnc.encodedLength();
+    private int encodeWithdraw(long correlationId, long userId, int assetId, long amount) {
+        withdrawEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
+                .correlationId(correlationId).userId(userId).assetId(assetId).amount(amount).requestIdHigh(0)
+                .requestIdLow(0);
+        return MessageHeaderEncoder.ENCODED_LENGTH + withdrawEnc.encodedLength();
     }
 
     private int encodeRequestBalanceSnapshot(long correlationId) {

@@ -28,9 +28,6 @@ import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.SettlementService;
 import com.openexchange.core.domain.commands.DepositCommand;
-import com.openexchange.core.domain.commands.HoldCommand;
-import com.openexchange.core.domain.commands.InitTradeHighWaterCommand;
-import com.openexchange.core.domain.commands.ReleaseCommand;
 import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
 import com.openexchange.core.domain.commands.SettleCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
@@ -69,9 +66,6 @@ public final class CoreEngine {
 
     public static final int CMD_DEPOSIT = 0;
     public static final int CMD_WITHDRAW = 1;
-    public static final int CMD_HOLD = 2;
-    public static final int CMD_RELEASE = 3;
-    public static final int CMD_INIT_HIGH_WATER = 5;
     public static final int CMD_SET_MONEY_JOURNAL = 6;
 
     private static final Logger LOG = Logger.getLogger(CoreEngine.class);
@@ -237,15 +231,12 @@ public final class CoreEngine {
         observeLogTime(timestamp);
         // Every money command needs a recorded CoreConfig; arming the money journal moves nothing and is allowed
         // before it (the genesis arms the journal first)
-        if (type != CMD_SET_MONEY_JOURNAL && type != CMD_INIT_HIGH_WATER && refuseUnconfigured()) {
+        if (type != CMD_SET_MONEY_JOURNAL && refuseUnconfigured()) {
             return;
         }
         switch (type) {
             case CMD_DEPOSIT:         applyDeposit((DepositCommand) command, timestamp); break;
             case CMD_WITHDRAW:        applyWithdraw((WithdrawCommand) command, timestamp); break;
-            case CMD_HOLD:            applyHold((HoldCommand) command); break;
-            case CMD_RELEASE:         applyRelease((ReleaseCommand) command); break;
-            case CMD_INIT_HIGH_WATER: applyInitHighWater((InitTradeHighWaterCommand) command); break;
             case CMD_SET_MONEY_JOURNAL: applySetMoneyJournal((SetMoneyJournalCommand) command); break;
             default: throw new IllegalArgumentException("unknown command type " + type);
         }
@@ -354,49 +345,6 @@ public final class CoreEngine {
         } else {
             sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(), r);
         }
-    }
-
-    private void applyHold(HoldCommand c) {
-        if (!validAsset(c.getAssetId())) {
-            return; // never a throw, never an account
-        }
-        if (c.getOrderId() >= 1) {
-            // The core owns every orderId >= 1; the engine guard for every caller (no reply)
-            coreOrderHoldRefusedCount++;
-            return;
-        }
-        Account a = accounts.get(c.getUserId());
-        if (a == null) {
-            sink.onHoldReject(c.getCorrelationId(), c.getOrderId(), c.getUserId(), c.getAssetId(), c.getAmount(),
-                    c.getAmount() <= 0 ? RejectReason.INVALID_AMOUNT : RejectReason.INSUFFICIENT_FUNDS);
-            return;
-        }
-        RejectReason r = a.hold(c.getOrderId(), c.getAssetId(), c.getAmount(), c.isOmsManagedRelease());
-        if (r.accepted()) {
-            sink.onHoldAck(c.getCorrelationId(), c.getOrderId(), c.getUserId(), c.getAssetId(), c.getAmount());
-            sink.onBalanceUpdate(c.getUserId(), c.getAssetId(), a.available(c.getAssetId()), a.locked(c.getAssetId()));
-        } else {
-            sink.onHoldReject(c.getCorrelationId(), c.getOrderId(), c.getUserId(), c.getAssetId(), c.getAmount(), r);
-        }
-    }
-
-    private void applyRelease(ReleaseCommand c) {
-        Account a = accounts.get(c.getUserId());
-        if (a == null) {
-            return; // unknown user: nothing held
-        }
-        if (c.getOrderId() >= 1) {
-            // A core order's hold has ONE release owner, terminalize, live or
-            // dead; the engine guard for every caller (no reply, nothing moves)
-            coreOrderReleaseRefusedCount++;
-            return;
-        }
-        int assetId = a.holdAssetId(c.getOrderId());
-        if (assetId < 0) {
-            return; // no such hold: idempotent no-op (already released / never held)
-        }
-        a.release(c.getOrderId(), c.getAmount());
-        sink.onBalanceUpdate(c.getUserId(), assetId, a.available(assetId), a.locked(assetId));
     }
 
     /**
@@ -563,25 +511,14 @@ public final class CoreEngine {
     }
 
     /**
-     * InitTradeHighWater: always refused. The primer seeded the settlement high-water of the legacy settle path; it would
-     * break the dense tradeId the feed cursor relies on (3.4), and that path is gone. Emits no egress; the refusal is
-     * logged at WARN with the values, the audit line a rare operator action deserves.
-     */
-    private void applyInitHighWater(InitTradeHighWaterCommand c) {
-        LOG.warn("InitTradeHighWater REFUSED: requested tradeId=%d consumePosition=%d (the primer is not served)",
-                c.getTradeId(), c.getConsumePosition());
-    }
-
-    /**
      * Arm or disarm the money journal cluster-wide. Applied from the log, so every replica flips at the
      * same position and a replay flips there too — the property that lets a bundle reproduce the ledger
      * it captured rather than a ledger that merely resembles it.
      *
      * <p>Idempotent, emits no egress, and never touches {@code journalSeq}: re-arming a journal that has
      * already written resumes at its high-water, so sequences are neither reused nor gapped across an
-     * off/on cycle. Logged at WARN with the value, like the other rare operator-driven primer
-     * ({@link #applyInitHighWater}), since the absence of this line is how an operator learns their
-     * command never reached the log.</p>
+     * off/on cycle. Logged at WARN with the value, since the absence of this line is how an operator learns
+     * their command never reached the log.</p>
      */
     private void applySetMoneyJournal(SetMoneyJournalCommand c) {
         if (journalEnabled == c.isEnabled()) {
@@ -650,7 +587,7 @@ public final class CoreEngine {
         final int[] entryCount = {0};
         forEachAccountByUserId(a -> {
             final long userId = a.userId();
-            a.forEachHoldByOrderId((orderId, assetId, remaining, omsManagedRelease) -> {
+            a.forEachHoldByOrderId((orderId, assetId, remaining) -> {
                 sink.onHoldSnapshotEntry(orderId, userId, assetId, remaining);
                 entryCount[0]++;
             });
@@ -884,7 +821,7 @@ public final class CoreEngine {
                 return;
             }
             java.util.Arrays.fill(sumHold, 0L);
-            acc.forEachHold((orderId, assetId, remaining, oms) -> {
+            acc.forEachHold((orderId, assetId, remaining) -> {
                 if (assetId >= 0 && assetId < assets) {
                     sumHold[assetId] += remaining;
                 }
@@ -1273,11 +1210,6 @@ public final class CoreEngine {
     // ---- the ME feed ----
 
     private final FeedState feed = new FeedState();
-    /** The legacy settle templates (Settle 5, TerminalRelease 6, SettleBatch 33), refused (7.2 row 3). Node-local. */
-    private long v5MoneyRefusedCount;
-    /** Hold 3 / Release 4 naming {@code orderId >= 1}, refused (demuxer step or engine guard). */
-    private long coreOrderHoldRefusedCount;
-    private long coreOrderReleaseRefusedCount;
 
     private static final int V_APPLY = 0;
     private static final int V_DUPLICATE = 1;
@@ -1327,38 +1259,6 @@ public final class CoreEngine {
         }
         unconfiguredRefusedCount++;
         return true;
-    }
-
-    public long v5MoneyRefusedCount() {
-        return v5MoneyRefusedCount;
-    }
-
-    public long coreOrderHoldRefusedCount() {
-        return coreOrderHoldRefusedCount;
-    }
-
-    public long coreOrderReleaseRefusedCount() {
-        return coreOrderReleaseRefusedCount;
-    }
-
-    /** The demuxer's 7.2 row 3 step: a legacy settle template refused, for every authority. */
-    public void refuseV5Money(final int templateId, final long correlationId, final long userId, final int classCode) {
-        v5MoneyRefusedCount++;
-        rejectUnauthorised(templateId, correlationId, userId, CoreRejectReason.UNAUTHORIZED_CLASS, classCode);
-    }
-
-    /**
-     * The demuxer's step for Hold 3 / Release 4 from TOOL or ADMIN (the trusted path included) naming
-     * {@code orderId >= 1}: counted and refused with the ORIGIN {@code OrderReject{UNAUTHORIZED_CLASS}}; nothing
-     * applies.
-     */
-    public void refuseCoreOrderMoney(final int templateId, final long correlationId, final long userId, final int classCode) {
-        if (templateId == 3) {
-            coreOrderHoldRefusedCount++;
-        } else {
-            coreOrderReleaseRefusedCount++;
-        }
-        rejectUnauthorised(templateId, correlationId, userId, CoreRejectReason.UNAUTHORIZED_CLASS, classCode);
     }
 
     /** MeJournalTrade 61. Returns true on APPLY and DUPLICATE, false on REFUSE (a 62 batch stops at the first false). */

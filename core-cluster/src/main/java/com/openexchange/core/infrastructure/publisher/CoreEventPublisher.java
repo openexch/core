@@ -40,8 +40,6 @@ import com.openexchange.core.infrastructure.generated.BalanceUpdateEncoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.DepositAckEncoder;
 import com.openexchange.core.infrastructure.generated.FeedPositionReportEncoder;
-import com.openexchange.core.infrastructure.generated.HoldAckEncoder;
-import com.openexchange.core.infrastructure.generated.HoldRejectEncoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEndEncoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
@@ -155,8 +153,6 @@ public final class CoreEventPublisher implements CoreEventSink {
 
     private final DepositAckEncoder depositAckEncoder = new DepositAckEncoder();
     private final WithdrawAckEncoder withdrawAckEncoder = new WithdrawAckEncoder();
-    private final HoldAckEncoder holdAckEncoder = new HoldAckEncoder();
-    private final HoldRejectEncoder holdRejectEncoder = new HoldRejectEncoder();
     private final BalanceUpdateEncoder balanceUpdateEncoder = new BalanceUpdateEncoder();
     private final SettlementAppliedEncoder settlementAppliedEncoder = new SettlementAppliedEncoder();
     private final WithdrawRejectEncoder withdrawRejectEncoder = new WithdrawRejectEncoder();
@@ -223,21 +219,6 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .correlationId(correlationId).userId(userId).assetId(assetId).amount(amount).newAvailable(newAvailable)
                 .duplicate(duplicate ? BoolFlag.TRUE : BoolFlag.FALSE);
         flush(withdrawAckEncoder.encodedLength(), CH_ACKS, Routing.ORIGIN);
-    }
-
-    @Override
-    public void onHoldAck(long correlationId, long orderId, long userId, int assetId, long amount) {
-        holdAckEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
-                .correlationId(correlationId).orderId(orderId).userId(userId).assetId(assetId).amount(amount);
-        flush(holdAckEncoder.encodedLength(), CH_ACKS, Routing.ORIGIN);
-    }
-
-    @Override
-    public void onHoldReject(long correlationId, long orderId, long userId, int assetId, long amount, RejectReason reason) {
-        holdRejectEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
-                .correlationId(correlationId).orderId(orderId).userId(userId).assetId(assetId)
-                .amount(amount).reason(toSbe(reason));
-        flush(holdRejectEncoder.encodedLength(), CH_ACKS, Routing.ORIGIN);
     }
 
     /**

@@ -42,16 +42,6 @@ public final class RecordingCoreSink implements CoreEventSink {
     }
 
     @Override
-    public void onHoldAck(long correlationId, long orderId, long userId, int assetId, long amount) {
-        events.add(new CoreEngineEvent.HoldAck(correlationId, orderId, userId, assetId, amount));
-    }
-
-    @Override
-    public void onHoldReject(long correlationId, long orderId, long userId, int assetId, long amount, RejectReason reason) {
-        events.add(new CoreEngineEvent.HoldReject(correlationId, orderId, userId, assetId, amount, reason));
-    }
-
-    @Override
     public void onBalanceUpdate(long userId, int assetId, long available, long locked) {
         events.add(new CoreEngineEvent.Balance(userId, assetId, available, locked));
     }

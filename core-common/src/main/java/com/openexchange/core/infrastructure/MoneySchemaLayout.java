@@ -21,15 +21,9 @@ public final class MoneySchemaLayout {
 
     private static final int[] ROOT_1 = {0, 28, 6, 44}; // Deposit
     private static final int[] ROOT_2 = {0, 28, 6, 44}; // Withdraw
-    private static final int[] ROOT_3 = {0, 37}; // Hold
-    private static final int[] ROOT_4 = {0, 24}; // Release
-    private static final int[] ROOT_5 = {0, 69}; // Settle
-    private static final int[] ROOT_6 = {0, 32}; // TerminalRelease
     private static final int[] ROOT_7 = {0, 8}; // QueryFeedPosition
     private static final int[] ROOT_8 = {0, 8}; // RequestBalanceSnapshot
     private static final int[] ROOT_9 = {0, 8}; // RequestHoldSnapshot
-    private static final int[] ROOT_10 = {0, 36}; // HoldAck
-    private static final int[] ROOT_11 = {0, 37}; // HoldReject
     private static final int[] ROOT_12 = {0, 28}; // BalanceUpdate
     private static final int[] ROOT_13 = {0, 24}; // SettlementApplied
     private static final int[] ROOT_14 = {0, 29, 6, 30}; // WithdrawReject
@@ -42,17 +36,12 @@ public final class MoneySchemaLayout {
     private static final int[] ROOT_21 = {0, 44}; // SettleFault
     private static final int[] ROOT_22 = {5, 0}; // BalanceUpdateBatch
     private static final int[] ENTRY_22_10 = {5, 28}; // BalanceUpdateBatch.updates
-    private static final int[] ROOT_23 = {5, 0}; // HoldAckBatch
-    private static final int[] ENTRY_23_10 = {5, 36}; // HoldAckBatch.acks
     private static final int[] ROOT_24 = {5, 0}; // SettlementAppliedBatch
     private static final int[] ENTRY_24_10 = {5, 24}; // SettlementAppliedBatch.settlements
     private static final int[] ROOT_25 = {5, 0}; // HoldSnapshotBatch
     private static final int[] ENTRY_25_10 = {5, 28}; // HoldSnapshotBatch.holds
-    private static final int[] ROOT_30 = {0, 16}; // InitTradeHighWater
     private static final int[] ROOT_31 = {3, 12}; // Subscribe
     private static final int[] ROOT_32 = {4, 9}; // SetMoneyJournal
-    private static final int[] ROOT_33 = {5, 0}; // SettleBatch
-    private static final int[] ENTRY_33_10 = {5, 69}; // SettleBatch.settles
     private static final int[] ROOT_50 = {6, 115}; // CreateOrder
     private static final int[] ROOT_51 = {6, 56}; // CancelOrder
     private static final int[] ROOT_52 = {6, 56, 11, 72}; // AmendOrder
@@ -146,15 +135,9 @@ public final class MoneySchemaLayout {
         switch (templateId) {
             case 1: return ROOT_1;
             case 2: return ROOT_2;
-            case 3: return ROOT_3;
-            case 4: return ROOT_4;
-            case 5: return ROOT_5;
-            case 6: return ROOT_6;
             case 7: return ROOT_7;
             case 8: return ROOT_8;
             case 9: return ROOT_9;
-            case 10: return ROOT_10;
-            case 11: return ROOT_11;
             case 12: return ROOT_12;
             case 13: return ROOT_13;
             case 14: return ROOT_14;
@@ -166,13 +149,10 @@ public final class MoneySchemaLayout {
             case 20: return ROOT_20;
             case 21: return ROOT_21;
             case 22: return ROOT_22;
-            case 23: return ROOT_23;
             case 24: return ROOT_24;
             case 25: return ROOT_25;
-            case 30: return ROOT_30;
             case 31: return ROOT_31;
             case 32: return ROOT_32;
-            case 33: return ROOT_33;
             case 50: return ROOT_50;
             case 51: return ROOT_51;
             case 52: return ROOT_52;
@@ -225,10 +205,8 @@ public final class MoneySchemaLayout {
     private static int[] entry(final int key) {
         switch (key) {
             case (22 << 8) | 10: return ENTRY_22_10;
-            case (23 << 8) | 10: return ENTRY_23_10;
             case (24 << 8) | 10: return ENTRY_24_10;
             case (25 << 8) | 10: return ENTRY_25_10;
-            case (33 << 8) | 10: return ENTRY_33_10;
             case (62 << 8) | 20: return ENTRY_62_20;
             case (67 << 8) | 20: return ENTRY_67_20;
             case (70 << 8) | 10: return ENTRY_70_10;

@@ -2,17 +2,11 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.infrastructure.generated.DepositDecoder;
-import com.openexchange.core.infrastructure.generated.HoldDecoder;
-import com.openexchange.core.infrastructure.generated.InitTradeHighWaterDecoder;
 import com.openexchange.core.infrastructure.generated.QueryFeedPositionDecoder;
-import com.openexchange.core.infrastructure.generated.ReleaseDecoder;
 import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotDecoder;
 import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotDecoder;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalDecoder;
-import com.openexchange.core.infrastructure.generated.SettleBatchDecoder;
-import com.openexchange.core.infrastructure.generated.SettleDecoder;
 import com.openexchange.core.infrastructure.generated.SubscribeDecoder;
-import com.openexchange.core.infrastructure.generated.TerminalReleaseDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawDecoder;
 import org.junit.Test;
 
@@ -47,12 +41,6 @@ public class CoreSbeDemuxerQueryTest {
     public void mutatingCommandsAreNot() {
         assertFalse(CoreSbeDemuxer.isQuery(DepositDecoder.TEMPLATE_ID));
         assertFalse(CoreSbeDemuxer.isQuery(WithdrawDecoder.TEMPLATE_ID));
-        assertFalse(CoreSbeDemuxer.isQuery(HoldDecoder.TEMPLATE_ID));
-        assertFalse(CoreSbeDemuxer.isQuery(ReleaseDecoder.TEMPLATE_ID));
-        assertFalse(CoreSbeDemuxer.isQuery(SettleDecoder.TEMPLATE_ID));
-        assertFalse(CoreSbeDemuxer.isQuery(SettleBatchDecoder.TEMPLATE_ID));
-        assertFalse(CoreSbeDemuxer.isQuery(TerminalReleaseDecoder.TEMPLATE_ID));
-        assertFalse(CoreSbeDemuxer.isQuery(InitTradeHighWaterDecoder.TEMPLATE_ID));
         assertFalse(CoreSbeDemuxer.isQuery(SetMoneyJournalDecoder.TEMPLATE_ID));
         // Subscribe never reaches the demuxer (handled at the service boundary), but a bug that let
         // it through must not also flip the query context.

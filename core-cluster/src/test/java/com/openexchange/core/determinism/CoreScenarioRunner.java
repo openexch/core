@@ -4,8 +4,6 @@ package com.openexchange.core.determinism;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.commands.DepositCommand;
-import com.openexchange.core.domain.commands.HoldCommand;
-import com.openexchange.core.domain.commands.ReleaseCommand;
 import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
 import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
@@ -41,8 +39,6 @@ import java.util.Map;
  *   SWEEP                                  run the deadline sweep at the current time
  *   DEPOSIT  u=100 asset=0 amt=1000.0 [rid= corr=]
  *   WITHDRAW u=100 asset=0 amt=50.0 [rid= corr=]
- *   HOLD     order=1 u=100 asset=0 amt=600.0
- *   RELEASE  order=1 u=100 [amt=..]        (no amt = release full residual)
  *   SET_JOURNAL 1                          arm (1) / disarm (0) the money journal, via the log
  *   GATE market=0 open=1                   order-entry gate (ADMIN); RISKCFG market= ver= [maxOpen= perSec= perMin= collarBps= slipBps= ...]
  *   BREAKER market= trip=1|0 ; MARKETTICK market= bid= ask= ver= [last= lastTradeId=]
@@ -245,12 +241,6 @@ public final class CoreScenarioRunner {
                 break;
             case "WITHDRAW":
                 engine.applyCommand(CoreEngine.CMD_WITHDRAW, buildWithdraw(kv), clock.now());
-                break;
-            case "HOLD":
-                engine.applyCommand(CoreEngine.CMD_HOLD, buildHold(kv), clock.now());
-                break;
-            case "RELEASE":
-                engine.applyCommand(CoreEngine.CMD_RELEASE, buildRelease(kv), clock.now());
                 break;
             case "QUERY_FEED":
                 // Read-only feed-position query: emit the journal consume position + settlement high-water
@@ -540,25 +530,6 @@ public final class CoreScenarioRunner {
             c.setRequestIdLow(reqLong(kv, "rid"));
             c.setCorrelationId(optLong(kv, "corr", 0L));
         }
-        return c;
-    }
-
-    private HoldCommand buildHold(Map<String, String> kv) {
-        HoldCommand c = new HoldCommand();
-        c.setOrderId(reqLong(kv, "order"));
-        c.setUserId(reqLong(kv, "u"));
-        c.setAssetId(reqInt(kv, "asset"));
-        c.setAmount(reqAmount(kv, "amt"));
-        c.setOmsManagedRelease("1".equals(kv.get("omsManaged")));
-        return c;
-    }
-
-    private ReleaseCommand buildRelease(Map<String, String> kv) {
-        ReleaseCommand c = new ReleaseCommand();
-        c.setOrderId(reqLong(kv, "order"));
-        c.setUserId(reqLong(kv, "u"));
-        // No amt = release the full residual (sentinel -1).
-        c.setAmount(kv.containsKey("amt") ? FixedPoint.fromDouble(Double.parseDouble(kv.get("amt"))) : -1L);
         return c;
     }
 

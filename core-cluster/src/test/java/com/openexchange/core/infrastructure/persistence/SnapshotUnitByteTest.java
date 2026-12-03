@@ -18,7 +18,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The cluster time unit byte of a snapshot image (layout v8, after the flags byte): the unit of every time field in the
+ * The cluster time unit byte of a snapshot image (layout v9, after the flags byte): the unit of every time field in the
  * image, written from the engine's bound unit. A restore into an engine bound to another unit, or into an engine with
  * no unit bound, is refused by name before any state is applied; a byte that is not a cluster time unit is refused by
  * name. Aeron's own snapshot marker covers only Aeron's snapshots; the shadow images, the replica's start image and

@@ -47,7 +47,7 @@ public class ApplierOwnershipGuardTest {
             "recordedMaxWireVersion", // the wire ceiling gauge
             "recordedBehaviorVersion", // the capability tokens of /ready (S4)
             "getSettleFaultCount", "getExhaustedHoldsReaped", "getSettleRejectCount",
-            "unconfiguredRefusedCount", "v5MoneyRefusedCount", "adoptOnNonVirginRefusedCount", // refusal counters
+            "unconfiguredRefusedCount", "adoptOnNonVirginRefusedCount", // refusal counters
             "getLastLogTime", "sessions().size", "gate().state", "deadlines().size", "deadlines().isEmpty",
             "forEachAccountByUserId", "orders().orders", "metricsView"); // The read-only metrics view
     /** Engine members that are sub-component accessors: the access is judged one call deeper. */

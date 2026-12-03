@@ -9,13 +9,24 @@ import com.openexchange.core.infrastructure.generated.AdminResult;
 import com.openexchange.core.infrastructure.generated.CoreConfigEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
+import com.openexchange.core.infrastructure.generated.ConfigDecision;
+import com.openexchange.core.infrastructure.generated.CreateOrderEncoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldAckBatchDecoder;
-import com.openexchange.core.infrastructure.generated.HoldAckDecoder;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
+import com.openexchange.core.infrastructure.generated.EgressChannelsEncoder;
+import com.openexchange.core.infrastructure.generated.FeedPositionReportDecoder;
+import com.openexchange.core.infrastructure.generated.GateReason;
+import com.openexchange.core.infrastructure.generated.GateState;
+import com.openexchange.core.infrastructure.generated.MeEngineConfigEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
+import com.openexchange.core.infrastructure.generated.OrderAckDecoder;
+import com.openexchange.core.infrastructure.generated.OrderEntryGateEncoder;
+import com.openexchange.core.infrastructure.generated.OrderType;
+import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
+import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
+import com.openexchange.core.infrastructure.generated.Side;
+import com.openexchange.core.infrastructure.generated.TimeInForce;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import io.aeron.cluster.ClusteredMediaDriver;
@@ -68,11 +79,15 @@ public class CoreDumpDriverModeTest {
     private static final String TOOL_SECRET = "44".repeat(32);
     /** The ADMIN key that sends the genesis CoreConfig: under behaviour 4 no deposit applies before it. */
     private static final String ADMIN_SECRET = "55".repeat(32);
+    /** The BRIDGE key that binds the ME epoch (the gate opens only on a bound epoch). */
+    private static final String BRIDGE_SECRET = "66".repeat(32);
+    /** The GATEWAY key that rests USER_B's order: its hold is the dump's hold row. */
+    private static final String GATEWAY_SECRET = "77".repeat(32);
+    /** The genesis id the genesis CoreConfig records and the ME bind names. */
+    private static final long GENESIS_ID = 0x5EEDL;
     private static final int CORE_PORT_BASE = 24600;
     private static final long USER_A = 700001L;
     private static final long USER_B = 700002L;
-    /** An external hold: negative, since the core owns orderIds >= 1 and refuses a Hold naming one. */
-    private static final long ORDER = -31L;
 
     /** The driver choice as the tool takes it; the ignored-switch build replaces it with embedded. */
     private static final UnaryOperator<CoreDumpDriver> REAL_BUILD = d -> d;
@@ -93,7 +108,8 @@ public class CoreDumpDriverModeTest {
         tmp = new File(System.getProperty("java.io.tmpdir"), "coredump-driver-" + CORE_PORT_BASE);
         IoUtil.delete(tmp, true);
         System.setProperty(com.openexchange.core.auth.CoreAuth.POLICY.keysProperty(),
-                "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*");
+                "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*;3:BRIDGE:" + BRIDGE_SECRET
+                        + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*");
 
         final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), CORE_PORT_BASE,
                 new CoreClusteredService());
@@ -125,8 +141,23 @@ public class CoreDumpDriverModeTest {
             funding.deposit(USER_A, Asset.BTC.id(), FixedPoint.fromDouble(1.5));
             funding.deposit(USER_B, Asset.USD.id(), FixedPoint.fromDouble(50000.0));
             funding.awaitAtLeast(funding.balanceUpdates, 2, "deposit balance updates");
-            funding.hold(ORDER, USER_B, Asset.USD.id(), FixedPoint.fromDouble(1000.0));
-            funding.awaitAtLeast(funding.holdAcks, 1, "hold ack");
+        }
+        // one resting order of USER_B: bind the ME epoch, open the gate, then the create takes the order's hold
+        try (FundingClient bridge = new FundingClient(clusterDriverDir, SessionClass.BRIDGE, 3, BRIDGE_SECRET)) {
+            bridge.register(SessionClass.BRIDGE);
+            bridge.awaitAtLeast(bridge.registered, 1, "the BRIDGE RegisterSession accepted");
+            bridge.bindMe();
+            bridge.awaitAtLeast(bridge.boundReports, 1, "a feed report naming the bound epoch");
+        }
+        try (FundingClient admin = new FundingClient(clusterDriverDir, SessionClass.ADMIN, 1, ADMIN_SECRET)) {
+            admin.gateOpen();
+            admin.awaitAtLeast(admin.gateAccepted, 1, "the global gate OPEN accepted");
+        }
+        try (FundingClient gateway = new FundingClient(clusterDriverDir, SessionClass.GATEWAY, 4, GATEWAY_SECRET)) {
+            gateway.register(SessionClass.GATEWAY);
+            gateway.awaitAtLeast(gateway.registered, 1, "the GATEWAY RegisterSession accepted");
+            gateway.restingBuy(USER_B, FixedPoint.fromDouble(40000.0), FixedPoint.fromDouble(0.01));
+            gateway.awaitAtLeast(gateway.orderAcks, 1, "the create acked");
         }
     }
 
@@ -176,7 +207,9 @@ public class CoreDumpDriverModeTest {
         final String external = dumpExternal(ignoreSwitch ? SWITCH_IGNORED : REAL_BUILD);
 
         assertTrue(embedded, embedded.contains("{\"userId\":" + USER_A + ",\"assetId\":" + Asset.BTC.id()));
-        assertTrue(embedded, embedded.contains("{\"orderId\":" + ORDER + ",\"userId\":" + USER_B));
+        assertTrue(embedded, embedded.contains("{\"userId\":" + USER_B + ",\"assetId\":" + Asset.USD.id()));
+        assertTrue("USER_B's order holds 400 USD: " + embedded, embedded.contains("{\"orderId\":1,\"userId\":" + USER_B
+                + ",\"assetId\":" + Asset.USD.id() + ",\"remaining\":" + FixedPoint.fromDouble(400.0) + "}"));
         assertEquals("the same snapshot in both driver modes", embedded, external);
     }
 
@@ -192,16 +225,18 @@ public class CoreDumpDriverModeTest {
      */
     private static final class FundingClient implements AutoCloseable {
         final AtomicInteger balanceUpdates = new AtomicInteger();
-        final AtomicInteger holdAcks = new AtomicInteger();
         final AtomicInteger adopted = new AtomicInteger();
+        final AtomicInteger registered = new AtomicInteger();
+        final AtomicInteger gateAccepted = new AtomicInteger();
+        final AtomicInteger boundReports = new AtomicInteger();
+        final AtomicInteger orderAcks = new AtomicInteger();
+        private final FeedPositionReportDecoder feedReport = new FeedPositionReportDecoder();
         private final AdminAckDecoder adminAck = new AdminAckDecoder();
         private final AeronCluster cluster;
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
         private final BalanceUpdateBatchDecoder balanceBatch = new BalanceUpdateBatchDecoder();
-        private final HoldAckBatchDecoder holdAckBatch = new HoldAckBatchDecoder();
         private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
         private final DepositEncoder depositEnc = new DepositEncoder();
-        private final HoldEncoder holdEnc = new HoldEncoder();
         private final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
 
         FundingClient(final String aeronDir, final SessionClass cls, final int keyId, final String secret) {
@@ -226,18 +261,26 @@ public class CoreDumpDriverModeTest {
                     balanceBatch.wrapAndApplyHeader(buffer, offset, header);
                     balanceUpdates.addAndGet(balanceBatch.updates().count());
                     break;
-                case HoldAckDecoder.TEMPLATE_ID:
-                    holdAcks.incrementAndGet();
-                    break;
-                case HoldAckBatchDecoder.TEMPLATE_ID:
-                    holdAckBatch.wrapAndApplyHeader(buffer, offset, header);
-                    holdAcks.addAndGet(holdAckBatch.acks().count());
-                    break;
                 case AdminAckDecoder.TEMPLATE_ID:
                     adminAck.wrapAndApplyHeader(buffer, offset, header);
                     if (adminAck.refTemplateId() == CoreConfigEncoder.TEMPLATE_ID && adminAck.result() == AdminResult.ADOPTED) {
                         adopted.incrementAndGet();
                     }
+                    if (adminAck.refTemplateId() == RegisterSessionEncoder.TEMPLATE_ID && adminAck.result() != AdminResult.REJECTED) {
+                        registered.incrementAndGet();
+                    }
+                    if (adminAck.refTemplateId() == OrderEntryGateEncoder.TEMPLATE_ID && adminAck.result() == AdminResult.ACCEPTED) {
+                        gateAccepted.incrementAndGet();
+                    }
+                    break;
+                case FeedPositionReportDecoder.TEMPLATE_ID:
+                    feedReport.wrapAndApplyHeader(buffer, offset, header);
+                    if (feedReport.meEpoch() == GENESIS_ID) {
+                        boundReports.incrementAndGet();
+                    }
+                    break;
+                case OrderAckDecoder.TEMPLATE_ID:
+                    orderAcks.incrementAndGet();
                     break;
                 default:
                     break;
@@ -247,7 +290,7 @@ public class CoreDumpDriverModeTest {
         /** The genesis CoreConfig: the compiled market and asset tables, configVersion 1 at behaviour 4. */
         void genesis() {
             final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
-                    .correlationId(0x70).configVersion(1).behaviorVersion(4).genesisId(0x5EEDL)
+                    .correlationId(0x70).configVersion(1).behaviorVersion(4).genesisId(GENESIS_ID)
                     .maxWireVersion(MessageHeaderEncoder.SCHEMA_VERSION);
             final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
             for (final Market d : Market.ALL) {
@@ -261,16 +304,49 @@ public class CoreDumpDriverModeTest {
             offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 
+        /** RegisterSession as {@code cls}, acks and control only. */
+        void register(final SessionClass cls) {
+            final RegisterSessionEncoder e = new RegisterSessionEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
+                    .correlationId(0x80).sessionClass(cls).readerKind((short) 0)
+                    .resumable(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE).identity(0).sourceEpoch(0);
+            final EgressChannelsEncoder ch = e.channels().clear();
+            ch.acks(true).control(true);
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+        }
+
+        /** The ME's FRESH engine config at journalSeq 1 binding GENESIS_ID, then a feed position query behind it. */
+        void bindMe() {
+            final MeEngineConfigEncoder e = new MeEngineConfigEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
+                    .egressSeq(1).journalSeq(1).meEpoch(GENESIS_ID).configVersion(1).behaviorVersion(2)
+                    .ledgerCapacity(Integer.MAX_VALUE).maxWireVersion(12).decision(ConfigDecision.FRESH);
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+            final QueryFeedPositionEncoder q = new QueryFeedPositionEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
+                    .correlationId(0x51);
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + q.encodedLength());
+        }
+
+        /** ADMIN: the global gate OPEN. */
+        void gateOpen() {
+            final OrderEntryGateEncoder e = new OrderEntryGateEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
+                    .correlationId(0x73).marketId(0).state(GateState.OPEN).reason(GateReason.ADMIN);
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+        }
+
+        /** GATEWAY: a GTC LIMIT BUY on BTC-USD that rests (no ME runs here). */
+        void restingBuy(final long userId, final long price, final long qty) {
+            final CreateOrderEncoder e = new CreateOrderEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
+                    .correlationId(0x50).userId(userId).clientOrderIdHigh(0).clientOrderIdLow(1).requestIdHigh(0x5EL)
+                    .requestIdLow(1).marketId(Market.BTC_USD.marketId()).side(Side.BUY).orderType(OrderType.LIMIT)
+                    .timeInForce(TimeInForce.GTC).price(price).quantity(qty).budget(0).stopPrice(0).trailingDelta(0)
+                    .displayQty(0).expiresAtUs(0);
+            e.flags().clear();
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+        }
+
         void deposit(final long userId, final int assetId, final long amount) {
             depositEnc.wrapAndApplyHeader(buf, 0, headerEnc)
                     .correlationId(0).userId(userId).assetId(assetId).amount(amount).requestIdHigh(0).requestIdLow(0);
             offer(MessageHeaderEncoder.ENCODED_LENGTH + depositEnc.encodedLength());
-        }
-
-        void hold(final long orderId, final long userId, final int assetId, final long amount) {
-            holdEnc.wrapAndApplyHeader(buf, 0, headerEnc)
-                    .correlationId(0).orderId(orderId).userId(userId).assetId(assetId).amount(amount);
-            offer(MessageHeaderEncoder.ENCODED_LENGTH + holdEnc.encodedLength());
         }
 
         private void offer(final int length) {

@@ -1251,7 +1251,7 @@ final class ShadowClusterRig implements AutoCloseable {
             "journalSeq", "lastLogTime", "nextOrderId", "eventSeq", "dispatchSeq"};
 
     /**
-     * Where two enveloped v8 images differ: the payload header fields by name (a vs b), then each section whose
+     * Where two enveloped v9 images differ: the payload header fields by name (a vs b), then each section whose
      * bytes differ, with its first differing offset inside the section. Diagnostic text for a failed equality.
      */
     static String imageDiff(final byte[] a, final byte[] b) {

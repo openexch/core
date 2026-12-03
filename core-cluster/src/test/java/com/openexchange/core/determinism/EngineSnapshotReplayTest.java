@@ -17,7 +17,7 @@ import static org.junit.Assert.assertTrue;
  * "restart") and assert the captured event streams are byte-identical. Balances, holds, and the
  * settlement high-water must flow continuously across the restart.
  *
- * <p>Behaviour 4: every case runs past the genesis; a ledger hold is external (a negative orderId); a settlement is a
+ * <p>Behaviour 4: every case runs past the genesis; a hold is a core order's own (taken at the create); a settlement is a
  * trade between two core orders journalled by the ME (bound epoch, exactly-next journalSeq) and a residual is released
  * when the order ends. Each case also names the lines its run must produce, so a refused stream cannot pass as two
  * identical empty outputs.</p>
@@ -29,10 +29,13 @@ public class EngineSnapshotReplayTest {
         List<String> a = List.of(
                 "CLOCK 1000",
                 "V3GENESIS",
+                "GATE market=0 open=1",
                 "DEPOSIT u=100 asset=0 amt=1000.0",
-                "HOLD order=-1 u=100 asset=0 amt=600.0");
+                "CREATE u=100 market=1 side=0 type=0 px=600.0 qty=1.0 rid=1",
+                "MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301");
         List<String> b = List.of(
-                "RELEASE order=-1 u=100");
+                "CANCEL u=100 order=1 rid=2",
+                "METERMINAL order=1 leg=101 status=3 seq=3 jseq=3 epoch=24301");
         assertSnapshotTransparent(a, b, "BALANCE u=100 asset=0 avail=40000000000 locked=60000000000",
                 "BALANCE u=100 asset=0 avail=100000000000 locked=0");
     }
@@ -78,10 +81,11 @@ public class EngineSnapshotReplayTest {
         List<String> a = List.of(
                 "CLOCK 1000",
                 "V3GENESIS",
+                "GATE market=0 open=1",
                 "DEPOSIT u=100 asset=0 amt=1000.0",
-                "HOLD order=-1 u=100 asset=0 amt=400.0");
+                "CREATE u=100 market=1 side=0 type=0 px=400.0 qty=1.0 rid=1");
         List<String> b = List.of(
-                "HOLD order=-2 u=100 asset=0 amt=200.0");
+                "CREATE u=100 market=1 side=0 type=0 px=200.0 qty=1.0 rid=2");
 
         String noSnap = CoreScenarioRunner.runLines(concat(a, b));
         String withSnaps = CoreScenarioRunner.runLines(concat(a, Arrays.asList("SNAPSHOT", "SNAPSHOT"), b));
@@ -95,8 +99,9 @@ public class EngineSnapshotReplayTest {
         List<String> a = List.of("CLOCK 1000");
         List<String> b = List.of(
                 "V3GENESIS",
+                "GATE market=0 open=1",
                 "DEPOSIT u=100 asset=0 amt=1000.0",
-                "HOLD order=-1 u=100 asset=0 amt=600.0");
+                "CREATE u=100 market=1 side=0 type=0 px=600.0 qty=1.0 rid=1");
         assertSnapshotTransparent(a, b, "BALANCE u=100 asset=0 avail=40000000000 locked=60000000000");
     }
 

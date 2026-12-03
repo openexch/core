@@ -4,9 +4,6 @@ package com.openexchange.core.cluster;
 import com.openexchange.core.cluster.CoreRestoreRig.Encoders;
 import com.openexchange.core.cluster.ShadowClusterRig.Client;
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
-import com.openexchange.core.infrastructure.generated.BoolFlag;
-import com.openexchange.core.infrastructure.generated.HoldEncoder;
-import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import com.openexchange.cluster.auth.ClusterAuthenticator;
@@ -135,11 +132,9 @@ public class ReplicaBackupAuthorityTest {
             }
             final Encoders enc = new Encoders();
             replicaClient.offer(enc.buf, enc.deposit(0x7D1L, 4242, CoreRestoreRig.usd(), ShadowClusterRig.ONE));
-            final UnsafeBuffer hold = new UnsafeBuffer(new byte[128]);
-            final HoldEncoder h = new HoldEncoder().wrapAndApplyHeader(hold, 0, new MessageHeaderEncoder())
-                    .correlationId(0x7D2L).orderId(-0x7D2L).userId(4242).assetId(CoreRestoreRig.usd())
-                    .amount(ShadowClusterRig.ONE).omsManagedRelease(BoolFlag.FALSE);
-            replicaClient.offer(hold, MessageHeaderEncoder.ENCODED_LENGTH + h.encodedLength());
+            final Encoders withdrawEnc = new Encoders();
+            replicaClient.offer(withdrawEnc.buf, withdrawEnc.withdraw(0x7D2L, 4242, CoreRestoreRig.usd(),
+                    ShadowClusterRig.ONE, 0L, 0x7D2L));
             final UnsafeBuffer reg = new UnsafeBuffer(new byte[128]);
             replicaClient.offer(reg, TestAuth.encodeRegisterSession(reg, 0x7D3L, SessionClass.GATEWAY, true, true,
                     true, true, true, true, true, true));
@@ -155,7 +150,7 @@ public class ReplicaBackupAuthorityTest {
             assertTrue("the RegisterSession asserting GATEWAY from a REPLICA principal was accepted: "
                             + replicaClient.in.frames,
                     replicaClient.in.count(f -> f.startsWith("ADMINACK ref=80 result=REJECTED")) > 0);
-            assertTrue("the REPLICA Deposit/Hold reply is UNAUTHORIZED_CLASS: " + replicaClient.in.firstReject,
+            assertTrue("the REPLICA Deposit/Withdraw reply is UNAUTHORIZED_CLASS: " + replicaClient.in.firstReject,
                     String.valueOf(replicaClient.in.firstReject).contains("reason=UNAUTHORIZED_CLASS"));
             for (int i = 0; i < live.size(); i++) {
                 assertEquals("member " + live.get(i).id + ": REPLICA ingress moved the ledger", accountsBefore[i],
@@ -163,7 +158,7 @@ public class ReplicaBackupAuthorityTest {
                 assertEquals("member " + live.get(i).id + ": unauthorised count", unauthorisedBefore[i] + 2,
                         live.get(i).service.demuxer().unauthorisedCount());
             }
-            System.out.println("[backup-authority] REPLICA ingress: Deposit and Hold UNAUTHORIZED_CLASS on every member,"
+            System.out.println("[backup-authority] REPLICA ingress: Deposit and Withdraw UNAUTHORIZED_CLASS on every member,"
                     + " RegisterSession(GATEWAY) REJECTED, account counts unchanged");
             System.out.println("GREEN backup-authority");
         }

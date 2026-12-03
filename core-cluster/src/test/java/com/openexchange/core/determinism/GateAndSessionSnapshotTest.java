@@ -106,12 +106,15 @@ public class GateAndSessionSnapshotTest {
     @Test
     public void theSpliceRunnerStillHoldsWithGateAndSessionSections() {
         // No DSL verbs touch gates or sessions yet; the sections must simply ride every cut unchanged.
-        // Past the behaviour-4 genesis (before it the money lines are refused and both streams are empty); the ledger's own
-        // hold is external (negative orderId)
-        final List<String> lines = List.of("CLOCK 1000", "V3GENESIS", "DEPOSIT u=1 asset=0 amt=10.0",
-                "HOLD order=-1 u=1 asset=0 amt=4.0", "RELEASE order=-1 u=1");
+        // Past the behaviour-4 genesis (before it the money lines are refused and both streams are empty); the hold is
+        // a core order's own, released by its cancel's terminal
+        final List<String> lines = List.of("CLOCK 1000", "V3GENESIS", "GATE market=0 open=1", "DEPOSIT u=1 asset=0 amt=10.0",
+                "CREATE u=1 market=1 side=0 type=0 px=4.0 qty=1.0 rid=1",
+                "MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301",
+                "CANCEL u=1 order=1 rid=2", "METERMINAL order=1 leg=101 status=3 seq=3 jseq=3 epoch=24301");
         final String out = CoreScenarioRunner.runLines(lines);
-        for (final String must : new String[] {"DEPOSITACK corr=0 u=1 asset=0", "HOLDACK corr=0 order=-1 u=1 asset=0",
+        for (final String must : new String[] {"DEPOSITACK corr=0 u=1 asset=0",
+                "BALANCE u=1 asset=0 avail=600000000 locked=400000000",
                 "BALANCE u=1 asset=0 avail=1000000000 locked=0"}) {
             assertTrue("the lines must apply ('" + must + "'); the rendered output was:\n" + out, out.contains(must));
         }
