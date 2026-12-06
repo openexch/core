@@ -939,7 +939,12 @@ public final class CoreOrderLoadGenerator {
         if (v == null || v.isBlank()) {
             throw new Refused(flag + " needs " + env);
         }
-        return com.openexchange.core.auth.CoreCredentials.fromSpec(v.trim());
+        try {
+            return com.openexchange.core.auth.CoreCredentials.fromSpec(v.trim(), env);
+        } catch (final IllegalArgumentException e) {
+            // the kit's message names env and never carries the value; no cause chained
+            throw new Refused(e.getMessage());
+        }
     }
 
     private static int run(final Settings s, final com.openexchange.core.auth.CoreCredentials gw,

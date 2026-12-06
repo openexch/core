@@ -185,7 +185,7 @@ public final class ProjectorAgent implements Runnable {
     @Override
     public void run() {
         System.out.println("[PROJECTOR] starting: aeJournalArchives=" + config.journalArchiveEndpoints
-                + " pg=" + config.postgresUrl + " haltOnGap=" + config.haltOnGap
+                + " pg=" + ProjectorConfig.redactUrl(config.postgresUrl) + " haltOnGap=" + config.haltOnGap
                 + " idleMode=" + idleMode.name().toLowerCase(java.util.Locale.ROOT));
         while (running) {
             if (state.halted) {

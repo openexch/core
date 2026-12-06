@@ -103,6 +103,57 @@ public final class ProjectorConfig {
                 Long.parseLong(envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))));
     }
 
+    /** What {@link #redactUrl} puts in place of a userinfo or a password value. */
+    public static final String REDACTED = "***";
+
+    /**
+     * {@code url} as it may be printed: the userinfo ({@code user:pass@}, up to the last {@code @} before the query)
+     * and the value of every query parameter whose name ends in {@code password} (case ignored, so
+     * {@code sslpassword} too) replaced by {@value #REDACTED}. A URL with neither comes back unchanged.
+     */
+    public static String redactUrl(final String url) {
+        if (url == null) {
+            return null;
+        }
+        final int scheme = url.indexOf("://");
+        final int query = url.indexOf('?', scheme < 0 ? 0 : scheme + 3);
+        final int beforeQuery = query < 0 ? url.length() : query;
+        final StringBuilder out = new StringBuilder(url.length());
+        boolean changed = false;
+        int from = 0;
+        if (scheme >= 0) {
+            final int start = scheme + 3;
+            final int at = url.lastIndexOf('@', beforeQuery - 1);
+            if (at >= start) {
+                out.append(url, 0, start).append(REDACTED);
+                from = at;
+                changed = true;
+            }
+        }
+        out.append(url, from, beforeQuery);
+        if (query >= 0) {
+            final int fragment = url.indexOf('#', query);
+            final int end = fragment < 0 ? url.length() : fragment;
+            out.append('?');
+            final String[] params = url.substring(query + 1, end).split("&", -1);
+            for (int i = 0; i < params.length; i++) {
+                final String param = params[i];
+                final int eq = param.indexOf('=');
+                if (i > 0) {
+                    out.append('&');
+                }
+                if (eq >= 0 && param.substring(0, eq).toLowerCase(java.util.Locale.ROOT).endsWith("password")) {
+                    out.append(param, 0, eq + 1).append(REDACTED);
+                    changed = true;
+                } else {
+                    out.append(param);
+                }
+            }
+            out.append(url, end, url.length());
+        }
+        return changed ? out.toString() : url;
+    }
+
     private static String envOr(final String key, final String fallback) {
         final String v = System.getenv(key);
         return v == null || v.isBlank() ? fallback : v;

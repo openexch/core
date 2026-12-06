@@ -44,11 +44,12 @@ public final class T1Session implements EgressListener, AutoCloseable {
     public static T1Session connect(final Map<String, String> env, final String keyVar) throws InterruptedException {
         final CoreCredentials credentials;
         try {
-            credentials = CoreCredentials.fromSpec(need(env, keyVar));
+            credentials = CoreCredentials.fromSpec(need(env, keyVar), keyVar);
         } catch (FeedHarnessMain.Exit e) {
             throw e;
         } catch (RuntimeException e) {
-            throw new FeedHarnessMain.Exit(FeedHarnessMain.CONFIG, "H5: " + keyVar + " is malformed: " + e.getMessage());
+            // the kit's message already names keyVar and never carries the value; no cause chained
+            throw new FeedHarnessMain.Exit(FeedHarnessMain.CONFIG, "H5: " + e.getMessage());
         }
         return new T1Session(need(env, "T1_AERON_DIR"), need(env, "T1_CORE_INGRESS"), credentials);
     }
