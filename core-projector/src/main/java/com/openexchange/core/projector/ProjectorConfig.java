@@ -73,6 +73,7 @@ public final class ProjectorConfig {
             final int metricsPort,
             final String localHost,
             final long gapUnfilledParkMs) {
+        requireNoCredentialInUrl(postgresUrl);
         if (gapUnfilledParkMs <= 0) {
             throw new IllegalArgumentException("PROJECTOR_GAP_UNFILLED_PARK_MS must be > 0, got " + gapUnfilledParkMs);
         }
@@ -101,6 +102,28 @@ public final class ProjectorConfig {
                 Integer.parseInt(envOr("PROJECTOR_METRICS_PORT", "9601")),
                 envOr("PROJECTOR_LOCAL_HOST", "localhost"),
                 Long.parseLong(envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))));
+    }
+
+    /** The refusal of a PROJECTOR_POSTGRES_URL that may carry a credential; never contains any byte of the URL. */
+    static final String URL_CREDENTIAL_REFUSAL = "PROJECTOR_POSTGRES_URL may carry a credential (it contains an @, or"
+            + " password after the ?); it is refused before any connection. Set the user in PROJECTOR_POSTGRES_USER"
+            + " and the password in PROJECTOR_POSTGRES_PASSWORD or PROJECTOR_POSTGRES_PASSWORD_FILE";
+
+    /**
+     * Refuses a PostgreSQL URL that may carry a credential, before any pool or driver sees it (the driver and the
+     * pool print the URL as given). Deliberately crude, it over-refuses: an {@code @} anywhere, or {@code password}
+     * (any case) anywhere after the first {@code ?}. Masking instead would mean re-implementing the driver's parser.
+     * A URL that passes is printed as configured.
+     */
+    static void requireNoCredentialInUrl(final String url) {
+        if (url == null) {
+            return;
+        }
+        final int query = url.indexOf('?');
+        if (url.indexOf('@') >= 0
+                || (query >= 0 && url.substring(query + 1).toLowerCase(java.util.Locale.ROOT).contains("password"))) {
+            throw new IllegalArgumentException(URL_CREDENTIAL_REFUSAL);
+        }
     }
 
     private static String envOr(final String key, final String fallback) {

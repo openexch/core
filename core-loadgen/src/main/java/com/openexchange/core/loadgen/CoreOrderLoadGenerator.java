@@ -916,7 +916,12 @@ public final class CoreOrderLoadGenerator {
         com.openexchange.core.auth.CoreCredentials adminCred = null;
         try {
             s = Settings.parse(args);
-            gw = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
+            try {
+                gw = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
+            } catch (final IllegalArgumentException e) {
+                // the kit's message names the setting and never carries the value; no cause chained
+                throw new Refused(e.getMessage());
+            }
             if (gw == null) {
                 throw new Refused("no GATEWAY credential: set CORE_AUTH_CREDENTIAL");
             }
@@ -939,7 +944,12 @@ public final class CoreOrderLoadGenerator {
         if (v == null || v.isBlank()) {
             throw new Refused(flag + " needs " + env);
         }
-        return com.openexchange.core.auth.CoreCredentials.fromSpec(v.trim());
+        try {
+            return com.openexchange.core.auth.CoreCredentials.fromSpec(v.trim(), env);
+        } catch (final IllegalArgumentException e) {
+            // the kit's message names env and never carries the value; no cause chained
+            throw new Refused(e.getMessage());
+        }
     }
 
     private static int run(final Settings s, final com.openexchange.core.auth.CoreCredentials gw,

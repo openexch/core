@@ -604,9 +604,10 @@ public final class ReplicaSettings {
         }
         final ClusterCredentials c;
         try {
-            c = ClusterCredentials.fromSpec(spec);
+            c = ClusterCredentials.fromSpec(spec, env + " (-D" + prop + ")");
         } catch (final IllegalArgumentException e) {
-            throw new IllegalStateException(env + " (-D" + prop + ") is malformed: " + e.getMessage());
+            // the kit's message is complete and never carries the value; no cause, a printed stack trace shows it
+            throw new IllegalStateException(e.getMessage());
         }
         if (c.sessionClass() != ClusterSessionClass.REPLICA) {
             throw new IllegalStateException(env + " claims class " + c.sessionClass() + " (keyId " + c.keyId()

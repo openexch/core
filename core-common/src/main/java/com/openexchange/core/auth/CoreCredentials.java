@@ -38,6 +38,14 @@ public final class CoreCredentials {
         return new CoreCredentials(ClusterCredentials.fromSpec(spec));
     }
 
+    /**
+     * {@link #fromSpec(String)} with {@code setting} naming the value in a refusal, for example {@code "T1_KEY"}.
+     * The kit's message is complete and never carries the value: rethrow it as it stands, without chaining it.
+     */
+    public static CoreCredentials fromSpec(final String spec, final String setting) {
+        return new CoreCredentials(ClusterCredentials.fromSpec(spec, setting));
+    }
+
     /** From {@code -Dcore.auth.credential}, else {@code CORE_AUTH_CREDENTIAL}; null when neither is set. */
     public static CoreCredentials fromEnvironment() {
         final ClusterCredentials c = ClusterCredentials.fromEnvironment(CoreAuth.POLICY);
