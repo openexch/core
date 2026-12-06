@@ -916,7 +916,12 @@ public final class CoreOrderLoadGenerator {
         com.openexchange.core.auth.CoreCredentials adminCred = null;
         try {
             s = Settings.parse(args);
-            gw = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
+            try {
+                gw = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
+            } catch (final IllegalArgumentException e) {
+                // the kit's message names the setting and never carries the value; no cause chained
+                throw new Refused(e.getMessage());
+            }
             if (gw == null) {
                 throw new Refused("no GATEWAY credential: set CORE_AUTH_CREDENTIAL");
             }

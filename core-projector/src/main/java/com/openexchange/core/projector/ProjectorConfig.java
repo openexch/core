@@ -73,6 +73,7 @@ public final class ProjectorConfig {
             final int metricsPort,
             final String localHost,
             final long gapUnfilledParkMs) {
+        requireNoCredentialInUrl(postgresUrl);
         if (gapUnfilledParkMs <= 0) {
             throw new IllegalArgumentException("PROJECTOR_GAP_UNFILLED_PARK_MS must be > 0, got " + gapUnfilledParkMs);
         }
@@ -103,55 +104,26 @@ public final class ProjectorConfig {
                 Long.parseLong(envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))));
     }
 
-    /** What {@link #redactUrl} puts in place of a userinfo or a password value. */
-    public static final String REDACTED = "***";
+    /** The refusal of a PROJECTOR_POSTGRES_URL that may carry a credential; never contains any byte of the URL. */
+    static final String URL_CREDENTIAL_REFUSAL = "PROJECTOR_POSTGRES_URL may carry a credential (it contains an @, or"
+            + " password after the ?); it is refused before any connection. Set the user in PROJECTOR_POSTGRES_USER"
+            + " and the password in PROJECTOR_POSTGRES_PASSWORD or PROJECTOR_POSTGRES_PASSWORD_FILE";
 
     /**
-     * {@code url} as it may be printed: the userinfo ({@code user:pass@}, up to the last {@code @} before the query)
-     * and the value of every query parameter whose name ends in {@code password} (case ignored, so
-     * {@code sslpassword} too) replaced by {@value #REDACTED}. A URL with neither comes back unchanged.
+     * Refuses a PostgreSQL URL that may carry a credential, before any pool or driver sees it (the driver and the
+     * pool print the URL as given). Deliberately crude, it over-refuses: an {@code @} anywhere, or {@code password}
+     * (any case) anywhere after the first {@code ?}. Masking instead would mean re-implementing the driver's parser.
+     * A URL that passes is printed as configured.
      */
-    public static String redactUrl(final String url) {
+    static void requireNoCredentialInUrl(final String url) {
         if (url == null) {
-            return null;
+            return;
         }
-        final int scheme = url.indexOf("://");
-        final int query = url.indexOf('?', scheme < 0 ? 0 : scheme + 3);
-        final int beforeQuery = query < 0 ? url.length() : query;
-        final StringBuilder out = new StringBuilder(url.length());
-        boolean changed = false;
-        int from = 0;
-        if (scheme >= 0) {
-            final int start = scheme + 3;
-            final int at = url.lastIndexOf('@', beforeQuery - 1);
-            if (at >= start) {
-                out.append(url, 0, start).append(REDACTED);
-                from = at;
-                changed = true;
-            }
+        final int query = url.indexOf('?');
+        if (url.indexOf('@') >= 0
+                || (query >= 0 && url.substring(query + 1).toLowerCase(java.util.Locale.ROOT).contains("password"))) {
+            throw new IllegalArgumentException(URL_CREDENTIAL_REFUSAL);
         }
-        out.append(url, from, beforeQuery);
-        if (query >= 0) {
-            final int fragment = url.indexOf('#', query);
-            final int end = fragment < 0 ? url.length() : fragment;
-            out.append('?');
-            final String[] params = url.substring(query + 1, end).split("&", -1);
-            for (int i = 0; i < params.length; i++) {
-                final String param = params[i];
-                final int eq = param.indexOf('=');
-                if (i > 0) {
-                    out.append('&');
-                }
-                if (eq >= 0 && param.substring(0, eq).toLowerCase(java.util.Locale.ROOT).endsWith("password")) {
-                    out.append(param, 0, eq + 1).append(REDACTED);
-                    changed = true;
-                } else {
-                    out.append(param);
-                }
-            }
-            out.append(url, end, url.length());
-        }
-        return changed ? out.toString() : url;
     }
 
     private static String envOr(final String key, final String fallback) {

@@ -93,7 +93,7 @@ public final class ProjectorMain {
             ProjectorSchema.migrate(connection, ProjectorSchema.packaged(), System.out::println);
         } catch (final java.sql.SQLException e) {
             dataSource.close();
-            throw new IllegalStateException("money schema: no connection to " + ProjectorConfig.redactUrl(config.postgresUrl) + ": " + e, e);
+            throw new IllegalStateException("money schema: no connection to " + config.postgresUrl + ": " + e, e);
         } catch (final RuntimeException e) {
             dataSource.close();
             throw e;
