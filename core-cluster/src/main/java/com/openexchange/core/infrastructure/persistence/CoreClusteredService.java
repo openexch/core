@@ -72,6 +72,7 @@ public final class CoreClusteredService implements ClusteredService {
 
     {
         // The replicated registration decides; these are its leader-local transport effects.
+        applier.setConfigAppliedListener(this::onConfigApplied);
         applier.setTransportHooks(new CoreSbeDemuxer.TransportHooks() {
             public void onSessionRegistered(final long sessionId, final int channelMask, final boolean resumable) {
                 if (!isLeader || cluster == null) {
@@ -356,6 +357,89 @@ public final class CoreClusteredService implements ClusteredService {
      */
     void archiveBoot(final CoreArchiveBoot boot) {
         this.archiveBoot = boot;
+    }
+
+    // ---------------------------------------------------------------- config-status.json (node-local, decides nothing)
+
+    /**
+     * This member's config-status writer: its own thread writes {@code config-status.json} into the cluster directory
+     * from values the apply thread builds out of replicated state. Started in onStart before the snapshot load; null
+     * before that or when it could not start. Nothing in the cluster reads the file back.
+     */
+    private volatile com.openexchange.core.infrastructure.status.ConfigStatusWriter configStatusWriter;
+    /** Config-status values this thread could not hand over (no writer, or building the value threw). */
+    private volatile long configStatusDropped;
+    /** Accepted config entries this thread has seen (apply thread only; tells a restore whether its tail applied one). */
+    private long configAppliedEntries;
+
+    /** Test seam: the writer this service hands its values to instead of the one onStart starts. */
+    void configStatusWriter(final com.openexchange.core.infrastructure.status.ConfigStatusWriter writer) {
+        this.configStatusWriter = writer;
+    }
+
+    com.openexchange.core.infrastructure.status.ConfigStatusWriter configStatusWriter() {
+        return configStatusWriter;
+    }
+
+    /** Failed or dropped config-status writes on this member (the writer's failures and values never handed over). */
+    long configStatusFailures() {
+        final com.openexchange.core.infrastructure.status.ConfigStatusWriter w = configStatusWriter;
+        return configStatusDropped + (w == null ? 0L : w.failures());
+    }
+
+    /**
+     * Apply thread, after an accepted config entry: the recorded config with that entry's position and cluster time,
+     * handed to the writer. Never throws into the apply (the engine is not affected by anything here).
+     */
+    private void onConfigApplied(final com.openexchange.core.domain.CoreConfigReportView recorded, final long logPosition,
+                                 final long timestamp) {
+        configAppliedEntries++;
+        submitConfigStatus(recorded, timestamp, logPosition);
+    }
+
+    /**
+     * After a snapshot load: the recorded config the image restored, when no tail entry of the load already applied
+     * one. The snapshot does not carry the entry that last changed the config, so {@code appliedAt} and
+     * {@code logPosition} are written as null (unknown), never as the image's own position or time.
+     */
+    private void submitRestoredConfigStatus() {
+        submitConfigStatus(engine.configReport(), null, null);
+    }
+
+    /** {@code timestamp} in the cluster's time unit, as the log carries it. */
+    private void submitConfigStatus(final com.openexchange.core.domain.CoreConfigReportView recorded, final Long timestamp,
+                                    final Long logPosition) {
+        try {
+            final com.openexchange.core.infrastructure.status.ConfigStatus status =
+                    com.openexchange.core.infrastructure.status.ConfigStatus.of(recorded, timestamp, logPosition);
+            if (status == null) {
+                return; // nothing recorded: a virgin member writes nothing
+            }
+            final com.openexchange.core.infrastructure.status.ConfigStatusWriter w = configStatusWriter;
+            if (w == null) {
+                configStatusDropped++;
+                return;
+            }
+            w.submit(status);
+        } catch (final Throwable t) {
+            configStatusDropped++;
+            System.err.println("[CONFIG-STATUS] not handed to the writer: " + t);
+        }
+    }
+
+    /** onStart, before the snapshot load: this member's writer on its cluster directory (loud, never fatal). */
+    private void startConfigStatusWriter(final Cluster cluster) {
+        if (configStatusWriter != null) {
+            return;
+        }
+        try {
+            configStatusWriter = com.openexchange.core.infrastructure.status.ConfigStatusWriter.start(
+                    cluster.context().clusterDir().toPath(), memberId(),
+                    () -> com.openexchange.cluster.BuildInfo.of(CoreClusteredService.class).build());
+        } catch (final Throwable t) {
+            System.err.println("CORE CRITICAL: the config-status writer did not start: no config-status.json on this"
+                    + " member: " + t);
+        }
     }
 
     /** The archive boot's series, rendered per scrape (the loss gauge reads the flag file each time). */
@@ -670,6 +754,7 @@ public final class CoreClusteredService implements ClusteredService {
                 balanceFeed != null ? balanceFeed::onBalanceUpdate
                         : CoreEventPublisher.LiveBalanceTap.NONE);
         applier.setEventSink(livePublisher);
+        startConfigStatusWriter(cluster);
         if (snapshotImage != null) {
             // The container read the unit from the snapshot before onStart: bound (or the member halts) before the
             // image or a shadow tail is applied. Without a snapshot the first term event, which precedes every
@@ -770,6 +855,13 @@ public final class CoreClusteredService implements ClusteredService {
                         () -> orderJournal == null ? -1 : orderJournal.lagAtSnapshotEvents())
                 .gauge("core_archive_replays_active", "Replays active on this member's archive (the replay-count probe)",
                         this::archiveReplaysActive)
+                .counter("core_config_status_writes_total",
+                        "config-status.json files this member wrote (after a snapshot load and each accepted config entry)",
+                        () -> { final var w = configStatusWriter; return w == null ? 0L : w.writes(); })
+                .counter("core_config_status_write_failures_total",
+                        "config-status.json writes that failed or were never handed to the writer (the cluster is not"
+                                + " affected; the file is stale until the next config entry)",
+                        this::configStatusFailures)
                 .counter("core_settle_faults_total",
                         "Settle legs that could not draw fully from their order hold (MUST be alerted on)",
                         engine::getSettleFaultCount)
@@ -2091,6 +2183,10 @@ public final class CoreClusteredService implements ClusteredService {
         if (nodeEndpoint != null) {
             nodeEndpoint.stop();
         }
+        final com.openexchange.core.infrastructure.status.ConfigStatusWriter statusWriter = configStatusWriter;
+        if (statusWriter != null) {
+            statusWriter.close(); // writes what is pending, then stops its thread
+        }
         if (snapshotArchive != null) {
             try {
                 snapshotArchive.close();
@@ -2161,6 +2257,14 @@ public final class CoreClusteredService implements ClusteredService {
      * refused like any other corruption; there is no legacy pass-through (clean genesis).
      */
     void restoreFromImage(final DirectBuffer image, final int imageLength) {
+        final long appliedBefore = configAppliedEntries;
+        restoreImage(image, imageLength);
+        if (configAppliedEntries == appliedBefore) {
+            submitRestoredConfigStatus(); // a tail that applied a config entry already handed over the newer value
+        }
+    }
+
+    private void restoreImage(final DirectBuffer image, final int imageLength) {
         try {
             // The envelope first (magic, version, length, CRC32C), then the first payload long decides.
             if (imageLength <= 0) {

@@ -194,6 +194,27 @@ public final class CoreEngine {
         this.sink = sink;
     }
 
+    /** Node-local: told after each accepted config command (never replicated state; NONE by default). */
+    private com.openexchange.core.domain.ConfigAppliedListener configAppliedListener =
+            com.openexchange.core.domain.ConfigAppliedListener.NONE;
+
+    public void setConfigAppliedListener(final com.openexchange.core.domain.ConfigAppliedListener listener) {
+        this.configAppliedListener = listener == null ? com.openexchange.core.domain.ConfigAppliedListener.NONE : listener;
+    }
+
+    /**
+     * The recorded config changed at the current entry (an accepted CoreConfig, CoreLimitsSet or RiskConfigSet): tell
+     * the node-local listener, with this entry's position and timestamp. Reads only; called after the change.
+     */
+    public void configApplied(final long timestamp) {
+        configAppliedListener.onConfigApplied(configReport, logPosition, timestamp);
+    }
+
+    /** A live read-only view of the recorded config (the one RequestCoreConfig answers from). */
+    public com.openexchange.core.domain.CoreConfigReportView configReport() {
+        return configReport;
+    }
+
     /**
      * Wire this node's journal sink — where its records are written. Node-local: it does NOT decide
      * whether journaling happens, which is replicated state driven by {@link #CMD_SET_MONEY_JOURNAL}.
@@ -1001,6 +1022,7 @@ public final class CoreEngine {
                 || decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.SWITCH) {
             sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.CORE, 0, version, logPosition);
             crossCheckConfigOrFail(decision.name());
+            configApplied(timestamp);
         }
     }
 
@@ -1041,6 +1063,7 @@ public final class CoreEngine {
         orders.eventRing().resize(orderEventRingCapacity);
         sink.onAdminAck(correlationId, 77, AdminResult.ACCEPTED, 0, limits.version());
         sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.LIMITS, 0, limits.version(), logPosition);
+        configApplied(timestamp);
     }
 
     /** Restore the limits record (snapshot section); the ring section that follows carries its own capacity. */

@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openexchange.core.infrastructure.status;
+
+import com.openexchange.core.domain.CoreConfigReportView;
+
+import java.util.List;
+
+/**
+ * An immutable copy of the core's recorded config, as one {@code config-status.json} carries it: built on the apply
+ * thread from replicated state only (the recorded CoreConfig, the per-market risk records, the limits record) plus the
+ * position and cluster time it is valid at, then handed to the {@link ConfigStatusWriter} thread. Not the gate, not
+ * the breaker (state, not config), no balances, no user data. Rows ascend by id, as the recorded config keeps them.
+ *
+ * @param appliedAt   the cluster timestamp (the cluster's time unit) of the entry that applied the config; null when
+ *                    unknown (after a snapshot load: the snapshot does not carry that entry)
+ * @param logPosition the frame-end log position of that entry; null when unknown, as {@code appliedAt}
+ */
+public record ConfigStatus(long genesisId, long configVersion, long behaviourVersion, Long appliedAt,
+                           Long logPosition, List<AssetRow> assets, List<MarketRow> markets, List<RiskRow> risk,
+                           long limitsVersion, long requestTtlMs, int requestPerUserCap, int orderEventRingCapacity) {
+
+    public record AssetRow(int assetId, String code, int scale) { }
+
+    public record MarketRow(int marketId, String symbol, int baseAssetId, int quoteAssetId, long tickSize, long minPrice,
+                            long maxPrice, long lotSize) { }
+
+    /** The per-market risk row as RequestCoreConfig reports it. */
+    public record RiskRow(int marketId, long riskConfigVersion, long minQuantity, long maxQuantity, long minNotional,
+                          long maxNotional) { }
+
+    public ConfigStatus {
+        assets = List.copyOf(assets);
+        markets = List.copyOf(markets);
+        risk = List.copyOf(risk);
+    }
+
+    /**
+     * Copy the recorded config out of {@code view} (read only, on the thread that owns it). Null when no CoreConfig is
+     * recorded: a virgin member writes nothing.
+     */
+    public static ConfigStatus of(final CoreConfigReportView view, final Long appliedAt, final Long logPosition) {
+        if (view.configVersion() == 0L) {
+            return null;
+        }
+        final int assetCount = view.assetCount();
+        final AssetRow[] assets = new AssetRow[assetCount];
+        for (int i = 0; i < assetCount; i++) {
+            assets[i] = new AssetRow(view.assetId(i), view.assetCode(i), view.assetScale(i));
+        }
+        final int marketCount = view.marketCount();
+        final MarketRow[] markets = new MarketRow[marketCount];
+        final RiskRow[] risk = new RiskRow[marketCount];
+        for (int i = 0; i < marketCount; i++) {
+            markets[i] = new MarketRow(view.marketId(i), view.symbol(i), view.baseAssetId(i), view.quoteAssetId(i),
+                    view.tickSize(i), view.minPrice(i), view.maxPrice(i), view.lotSize(i));
+            risk[i] = new RiskRow(view.marketId(i), view.riskConfigVersion(i), view.minQuantity(i), view.maxQuantity(i),
+                    view.minNotional(i), view.maxNotional(i));
+        }
+        return new ConfigStatus(view.genesisId(), view.configVersion(), view.behaviorVersion(), appliedAt,
+                logPosition, List.of(assets), List.of(markets), List.of(risk), view.limitsVersion(), view.requestTtlMs(),
+                view.requestPerUserCap(), view.orderEventRingCapacity());
+    }
+}
