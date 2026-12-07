@@ -8,13 +8,16 @@ import java.util.function.UnaryOperator;
 /**
  * The settings retired by the rename of the engine to core, in ONE table shared by every process entry point (member,
  * replica, bridge and its tools, projector, load generator, feed harness CLI). A retired name that is still set means a
- * deployment was written for the old names: the process refuses to start (exit 1) with one line naming the old and the
+ * deployment was written for the old names: the process refuses to start (exit 78) with one line naming the old and the
  * new name, before it reads any setting. There is no dual read and no fallback: the old name is never honoured.
  *
  * <p>An entry counts as set when the variable or property is present at all, an empty value included (an empty
  * {@code ASSETS_NODE_PORT=} line is still a deployment written for the old names).</p>
  */
 public final class RetiredSettings {
+
+    /** The exit status of a refused setting (cluster-kit's {@code EngineLifecycle.EXIT_CONFIG}, sysexits EX_CONFIG). */
+    public static final int EXIT_CONFIG = 78;
 
     /** Where a retired name lives. */
     public enum Kind {
@@ -111,7 +114,7 @@ public final class RetiredSettings {
     }
 
     /**
-     * The entry-point guard: prints the refusal on stderr and exits 1 when a retired environment variable or system
+     * The entry-point guard: prints the refusal on stderr and exits 78 when a retired environment variable or system
      * property is set. Call it first in {@code main}, before any setting is read.
      */
     public static void refuseRetired(final String process) {
@@ -128,7 +131,8 @@ public final class RetiredSettings {
         if (refusal != null) {
             System.err.println(refusal);
             System.err.flush();
-            System.exit(1);
+            // a refused setting: exit 78 (EX_CONFIG), which the units never restart
+            System.exit(EXIT_CONFIG);
         }
     }
 

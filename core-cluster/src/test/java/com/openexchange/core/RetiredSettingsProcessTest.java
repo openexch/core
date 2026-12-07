@@ -21,7 +21,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The retired-name guard on the real entry point: {@code com.openexchange.core.Main} in a child JVM with a retired
- * environment variable, then with a retired system property, exits 1 with exactly the one refusal line on stderr and
+ * environment variable, then with a retired system property, exits 78 with exactly the one refusal line on stderr and
  * starts nothing. The source check proves every other process entry point calls the same guard first.
  */
 public class RetiredSettingsProcessTest {
@@ -50,7 +50,7 @@ public class RetiredSettingsProcessTest {
     @Test
     public void aRetiredEnvironmentVariableRefusesTheMemberWithOneLine() throws Exception {
         final Run r = run(Map.of("ASSETS_ROLE", "member"), List.of());
-        assertEquals("exit code; stderr=" + r.err, 1, r.exit);
+        assertEquals("exit code; stderr=" + r.err, 78, r.exit);
         assertTrue("stderr: " + r.err, r.err.strip().matches(TIME + Pattern.quote(ENV_LINE)));
         assertEquals("nothing started: stdout=" + r.out, "", r.out.strip());
     }
@@ -58,7 +58,7 @@ public class RetiredSettingsProcessTest {
     @Test
     public void aRetiredSystemPropertyRefusesTheMemberWithOneLine() throws Exception {
         final Run r = run(Map.of(), List.of("-Dassets.node.port=9790"));
-        assertEquals("exit code; stderr=" + r.err, 1, r.exit);
+        assertEquals("exit code; stderr=" + r.err, 78, r.exit);
         assertTrue("stderr: " + r.err, r.err.strip().matches(TIME + Pattern.quote(PROPERTY_LINE)));
         assertEquals("nothing started: stdout=" + r.out, "", r.out.strip());
     }

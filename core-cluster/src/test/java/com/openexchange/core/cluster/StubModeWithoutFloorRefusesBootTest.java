@@ -27,7 +27,7 @@ import static org.junit.Assert.assertTrue;
  *
  * <p>Process level (child JVMs on the production entry point {@code com.openexchange.core.Main}, embedded driver,
  * single member): {@code SNAPSHOT_MODE=shadow} + {@code SNAPSHOT_PRUNE_ENABLED=true} + {@code SHADOW_FLOOR_ENABLED=false}
- * exits 1 before any Aeron component (no {@code aeron.dir} created) with the text; {@code SNAPSHOT_PRUNE_ENABLED=
+ * exits 78 before any Aeron component (no {@code aeron.dir} created) with the text; {@code SNAPSHOT_PRUNE_ENABLED=
  * false} boots; {@code SNAPSHOT_MODE=bogus} is refused with the 3.5 text; the test-only override
  * {@code -Doxs.shadow.floor.unchecked=true} lets the misconfiguration through (the control's door).</p>
  *
@@ -150,10 +150,10 @@ public class StubModeWithoutFloorRefusesBootTest {
     }
 
     @Test
-    public void stubModeWithPruneAndNoFloorExitsOneBeforeAnyAeronComponent() throws Exception {
+    public void stubModeWithPruneAndNoFloorExits78BeforeAnyAeronComponent() throws Exception {
         final Run r = engine("nofloor", Map.of("SNAPSHOT_MODE", "shadow", "SNAPSHOT_PRUNE_ENABLED", "true",
                 "SHADOW_FLOOR_ENABLED", "false"), List.of(), false);
-        assertEquals("exit 1: " + r.out, 1, r.exit);
+        assertEquals("exit 78: " + r.out, 78, r.exit);
         assertFalse("the guard runs before any Aeron component: " + r.out, r.aeronComponents);
         assertTrue(r.out, r.out.contains("CORE BOOT GUARD: SNAPSHOT_MODE=shadow needs ShadowFloor on the pruner or"
                 + " SNAPSHOT_PRUNE_ENABLED=false"));
@@ -171,7 +171,7 @@ public class StubModeWithoutFloorRefusesBootTest {
     @Test
     public void anUnknownSnapshotModeIsRefusedBeforeAnyAeronComponent() throws Exception {
         final Run r = engine("bogus", Map.of("SNAPSHOT_MODE", "bogus"), List.of(), false);
-        assertEquals("exit 1: " + r.out, 1, r.exit);
+        assertEquals("exit 78: " + r.out, 78, r.exit);
         assertFalse("refused before any Aeron component: " + r.out, r.aeronComponents);
         assertTrue(r.out, r.out.contains("SNAPSHOT_MODE 'bogus' (expected off|shadow)"));
     }
@@ -185,7 +185,7 @@ public class StubModeWithoutFloorRefusesBootTest {
     @Test
     public void anUnknownSnapshotModeCarriesTheBootGuardPrefix() throws Exception {
         final Run r = engine("bogus-prefix", Map.of("SNAPSHOT_MODE", "bogus"), List.of(), false);
-        assertEquals("exit 1: " + r.out, 1, r.exit);
+        assertEquals("exit 78: " + r.out, 78, r.exit);
         assertFalse("refused before any Aeron component: " + r.out, r.aeronComponents);
         assertTrue("the refusal text with the boot guard prefix: " + grep(r.out, "bogus"),
                 r.out.contains("CORE BOOT GUARD: SNAPSHOT_MODE 'bogus' (expected off|shadow)"));

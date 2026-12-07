@@ -65,6 +65,10 @@ public final class AeronCluster {
                 // and manual step. Nothing on disk was changed. The first recorded stop wins, so startupFailed below
                 // prints the trace and keeps 78.
                 lifecycle.fatal(refused.exitCode(), refused.line());
+            } else if (t instanceof StandbySnapshotBootGuard.Refused refused
+                    && refused.exitCode() == EngineLifecycle.EXIT_CONFIG) {
+                // a refused setting of the boot guard (CORE BOOT GUARD, already printed): exit 78, never restarted
+                lifecycle.fatal(refused.exitCode(), refused.getMessage());
             } else if (t instanceof ClusterMembership.Refused refused) {
                 // CLUSTER_NODE / CLUSTER_ADDRESSES / CLUSTER_PORT_BASE / BASE_DIR missing, ambiguous or malformed:
                 // exit 78, never restarted
@@ -86,7 +90,7 @@ public final class AeronCluster {
         final int nodeId = membership.nodeId();
         final List<String> hostAddresses = membership.hosts();
         // guard row 1 (D1): the 3.5 settings are parsed under the boot guard FIRST, so a bad value is refused with
-        // the "CORE BOOT GUARD: " prefix and exit 1 before the service, the journal runtime or any Aeron component
+        // the "CORE BOOT GUARD: " prefix and exit 78 before the service, the journal runtime or any Aeron component
         // exists. The service takes the parsed settings; it never re-reads the environment.
         final SnapshotModeSettings snapshotModeSettings = StubModeBootGuard.enforce();
         // guard row 6: the log channel settings, the driver directory bound and the kernel's grant of the log socket
