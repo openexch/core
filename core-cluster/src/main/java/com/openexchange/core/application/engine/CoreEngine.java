@@ -207,7 +207,20 @@ public final class CoreEngine {
      * the node-local listener, with this entry's position and timestamp. Reads only; called after the change.
      */
     public void configApplied(final long timestamp) {
-        configAppliedListener.onConfigApplied(configReport, logPosition, timestamp);
+        try {
+            configAppliedListener.onConfigApplied(configReport, logPosition, timestamp);
+        } catch (final Throwable t) {
+            // node-local: a listener fault never fails an apply; counted and logged, nothing replicated changes
+            configAppliedListenerFailures++;
+            LOG.warn("config-applied listener failed at logPosition=%d: %s", logPosition, t);
+        }
+    }
+
+    /** Listener calls that threw (node-local; the apply went on). */
+    private long configAppliedListenerFailures;
+
+    public long configAppliedListenerFailures() {
+        return configAppliedListenerFailures;
     }
 
     /** A live read-only view of the recorded config (the one RequestCoreConfig answers from). */
@@ -258,7 +271,7 @@ public final class CoreEngine {
         switch (type) {
             case CMD_DEPOSIT:         applyDeposit((DepositCommand) command, timestamp); break;
             case CMD_WITHDRAW:        applyWithdraw((WithdrawCommand) command, timestamp); break;
-            case CMD_SET_MONEY_JOURNAL: applySetMoneyJournal((SetMoneyJournalCommand) command); break;
+            case CMD_SET_MONEY_JOURNAL: applySetMoneyJournal((SetMoneyJournalCommand) command, timestamp); break;
             default: throw new IllegalArgumentException("unknown command type " + type);
         }
     }
@@ -541,7 +554,7 @@ public final class CoreEngine {
      * off/on cycle. Logged at WARN with the value, since the absence of this line is how an operator learns
      * their command never reached the log.</p>
      */
-    private void applySetMoneyJournal(SetMoneyJournalCommand c) {
+    private void applySetMoneyJournal(SetMoneyJournalCommand c, long timestamp) {
         if (journalEnabled == c.isEnabled()) {
             LOG.warn("SetMoneyJournal: already %s (journalSeq=%d) — no change",
                     journalEnabled ? "ENABLED" : "DISABLED", journalSeq);
@@ -550,6 +563,7 @@ public final class CoreEngine {
         journalEnabled = c.isEnabled();
         LOG.warn("SetMoneyJournal APPLIED: money journal %s (journalSeq=%d, correlationId=%d)",
                 journalEnabled ? "ENABLED" : "DISABLED", journalSeq, c.getCorrelationId());
+        configApplied(timestamp);
     }
 
     // ---- read-only snapshot queries (leader answers; deterministic; no state mutation) ----
@@ -1120,6 +1134,7 @@ public final class CoreEngine {
         @Override public long maxQuantity(final int index) { return orders.market(market(index).marketId()).maxQuantity; }
         @Override public long minNotional(final int index) { return orders.market(market(index).marketId()).minNotional; }
         @Override public long maxNotional(final int index) { return orders.market(market(index).marketId()).maxNotional; }
+        @Override public boolean moneyJournalEnabled() { return journalEnabled; }
         @Override public long riskConfigVersion(final int index) { return orders.market(market(index).marketId()).configVersion; }
         @Override public int priceCollarBps(final int index) { return orders.market(market(index).marketId()).priceCollarBps; }
         @Override public int maxOrdersPerSec(final int index) { return orders.market(market(index).marketId()).maxOrdersPerSec; }

@@ -36,7 +36,7 @@ public class ConfigStatusWriterTest {
     public TemporaryFolder tmp = new TemporaryFolder();
 
     static ConfigStatus status(final long configVersion, final Long logPosition) {
-        return new ConfigStatus(0x5EEDL, configVersion, 4, 13, logPosition == null ? null : 1_700_000_000_000_000L, logPosition,
+        return new ConfigStatus(0x5EEDL, configVersion, 4, 13, true, logPosition == null ? null : 1_700_000_000_000_000L, logPosition,
                 List.of(new ConfigStatus.AssetRow(0, "USD", 8), new ConfigStatus.AssetRow(1, "BTC", 8)),
                 List.of(new ConfigStatus.MarketRow(1, "BTC-USD", 1, 0, 100, 100, 100_000_000_000_000L, 1_000)),
                 List.of(new ConfigStatus.RiskRow(1, 3, 1, Long.MAX_VALUE, 0, Long.MAX_VALUE, 2_000, 100,
@@ -62,7 +62,7 @@ public class ConfigStatusWriterTest {
         assertEquals("\"-9007199254740992\"", ConfigStatusJson.integer(-(1L << 53)));
         assertEquals("\"9223372036854775807\"", ConfigStatusJson.integer(Long.MAX_VALUE));
         assertEquals("{\"format\":\"oe-config-status/1\",\"engine\":\"core\",\"member\":2,\"build\":\"b\\\"1\\\\x\","
-                        + "\"genesisId\":24301,\"configVersion\":7,\"behaviourVersion\":4,\"maxWireVersion\":13,"
+                        + "\"genesisId\":24301,\"configVersion\":7,\"behaviourVersion\":4,\"maxWireVersion\":13,\"moneyJournalEnabled\":true,"
                         + "\"appliedAt\":1700000000000000,"
                         + "\"logPosition\":640,\"writtenAt\":99,"
                         + "\"assets\":[{\"assetId\":0,\"code\":\"USD\",\"scale\":8},{\"assetId\":1,\"code\":\"BTC\",\"scale\":8}],"
@@ -240,6 +240,18 @@ public class ConfigStatusWriterTest {
         } finally {
             never.countDown();
         }
+    }
+
+    @Test
+    public void aSubmitAfterCloseIsCountedAndNotWritten() throws Exception {
+        final Path dir = tmp.newFolder().toPath();
+        final ConfigStatusWriter w = new ConfigStatusWriter(dir, 0, () -> "b", () -> 1L, ConfigStatusWriter.ATOMIC);
+        w.close();
+        w.submit(status(1, 64L));
+        assertEquals(1, w.failures());
+        assertEquals("submit after close", w.lastFailure());
+        Thread.sleep(50);
+        assertFalse(Files.exists(dir.resolve(ConfigStatusWriter.FILE_NAME)));
     }
 
     @Test

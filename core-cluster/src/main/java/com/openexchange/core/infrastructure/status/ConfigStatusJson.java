@@ -32,6 +32,7 @@ public final class ConfigStatusJson {
         num(b, "configVersion", s.configVersion()).append(',');
         num(b, "behaviourVersion", s.behaviourVersion()).append(',');
         num(b, "maxWireVersion", s.maxWireVersion()).append(',');
+        key(b, "moneyJournalEnabled").append(s.moneyJournalEnabled()).append(',');
         nullable(b, "appliedAt", s.appliedAt()).append(',');
         nullable(b, "logPosition", s.logPosition()).append(',');
         num(b, "writtenAt", writtenAtMicros).append(',');

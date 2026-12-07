@@ -59,6 +59,7 @@ public final class ConfigStatusWriter implements AutoCloseable {
     private volatile String lastFailure;
     private volatile String lastWritten;
     private volatile boolean running = true;
+    private volatile boolean closed;
     private final Thread thread;
 
     /**
@@ -83,6 +84,11 @@ public final class ConfigStatusWriter implements AutoCloseable {
 
     /** Apply thread: hand over the newest value. Never blocks, never throws for a non-null value. */
     public void submit(final ConfigStatus status) {
+        if (closed) {
+            failures.incrementAndGet(); // after close nothing is written: counted, never queued
+            lastFailure = "submit after close";
+            return;
+        }
         pending.set(Objects.requireNonNull(status, "status"));
         submitted.incrementAndGet();
         LockSupport.unpark(thread);
@@ -171,6 +177,7 @@ public final class ConfigStatusWriter implements AutoCloseable {
      */
     @Override
     public void close() {
+        closed = true;
         running = false;
         LockSupport.unpark(thread);
         try {
@@ -194,12 +201,12 @@ public final class ConfigStatusWriter implements AutoCloseable {
             while (buf.hasRemaining()) {
                 ch.write(buf);
             }
+            try {
+                Files.setPosixFilePermissions(tmp, MODE_0644); // before the fsync, so the mode is durable with the bytes
+            } catch (final UnsupportedOperationException notPosix) {
+                // a file system without POSIX modes keeps its default
+            }
             ch.force(true);
-        }
-        try {
-            Files.setPosixFilePermissions(tmp, MODE_0644);
-        } catch (final UnsupportedOperationException notPosix) {
-            // a file system without POSIX modes keeps its default
         }
         Files.move(tmp, dir.resolve(FILE_NAME), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         try (FileChannel d = FileChannel.open(dir, StandardOpenOption.READ)) {

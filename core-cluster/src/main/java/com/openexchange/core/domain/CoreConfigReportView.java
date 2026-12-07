@@ -31,6 +31,9 @@ public interface CoreConfigReportView {
 
     int gateReasons();
 
+    /** The replicated money-journal switch (SetMoneyJournal). */
+    boolean moneyJournalEnabled();
+
     int marketCount();
 
     int marketId(int index);

@@ -369,6 +369,8 @@ public final class CoreClusteredService implements ClusteredService {
     private volatile com.openexchange.core.infrastructure.status.ConfigStatusWriter configStatusWriter;
     /** Config-status values this thread could not hand over (no writer, or building the value threw). */
     private volatile long configStatusDropped;
+    /** Failures of writers this member closed (onTerminate), so the counter never goes back. */
+    private volatile long configStatusClosedFailures;
     /** Accepted config entries this thread has seen (apply thread only; tells a restore whether its tail applied one). */
     private long configAppliedEntries;
 
@@ -381,10 +383,14 @@ public final class CoreClusteredService implements ClusteredService {
         return configStatusWriter;
     }
 
-    /** Failed or dropped config-status writes on this member (the writer's failures and values never handed over). */
+    /**
+     * Failed or dropped config-status writes on this member: the writers' failures, values never handed over, and
+     * listener calls the engine caught.
+     */
     long configStatusFailures() {
         final com.openexchange.core.infrastructure.status.ConfigStatusWriter w = configStatusWriter;
-        return configStatusDropped + (w == null ? 0L : w.failures());
+        return configStatusDropped + configStatusClosedFailures + (w == null ? 0L : w.failures())
+                + engine.configAppliedListenerFailures();
     }
 
     /**
@@ -2185,7 +2191,9 @@ public final class CoreClusteredService implements ClusteredService {
         }
         final com.openexchange.core.infrastructure.status.ConfigStatusWriter statusWriter = configStatusWriter;
         if (statusWriter != null) {
-            statusWriter.close(); // writes what is pending, then stops its thread
+            configStatusWriter = null; // a later onStart starts a new writer
+            statusWriter.close(); // writes what is pending (bounded wait), then stops its thread
+            configStatusClosedFailures += statusWriter.failures(); // the count survives the writer
         }
         if (snapshotArchive != null) {
             try {

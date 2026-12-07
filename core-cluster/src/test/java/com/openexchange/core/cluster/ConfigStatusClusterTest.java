@@ -6,12 +6,16 @@ import com.openexchange.core.cluster.ShadowClusterRig.Member;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import com.openexchange.core.infrastructure.status.ConfigStatusWriter;
+import com.openexchange.cluster.shadow.ProducerKind;
+import com.openexchange.cluster.testkit.RecordedLog;
+import com.openexchange.core.infrastructure.persistence.TestShadowProducer;
 import org.junit.Test;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Predicate;
@@ -186,6 +190,94 @@ public class ConfigStatusClusterTest {
             for (final Member m : rig.live()) {
                 assertTrue("member " + m.id + " halts " + m.halts, m.halts.isEmpty());
             }
+        }
+    }
+
+    /** An ADMIN RiskConfigSet for {@code market} at {@code version} (minQuantity 7); returns its length in enc.buf. */
+    private static int risk(final CoreRestoreRig.Encoders enc, final long corr, final int market, final long version) {
+        return new com.openexchange.core.infrastructure.generated.RiskConfigSetEncoder()
+                .wrapAndApplyHeader(enc.buf, 0, new com.openexchange.core.infrastructure.generated.MessageHeaderEncoder())
+                .correlationId(corr).configVersion(version).marketId(market).minQuantity(7).maxQuantity(1_000_000)
+                .minNotional(10).maxNotional(20_000_000).priceCollarBps(1_500).maxOrdersPerSec(40)
+                .maxOrdersPerMin(400).maxOpenOrders(90).maxPositionPerMarket(5_000_000)
+                .marketBuySlippageBps(300).encodedLength()
+                + com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.ENCODED_LENGTH;
+    }
+
+    private static int nextProducerId = 1;
+
+    /** Restart {@code f} from the shadow at {@code p} with its file removed; returns its new document. */
+    private static String restoreFrom(final ShadowClusterRig rig, final Member f, final RecordedLog log, final long p,
+                                      final int expectedPath, final String what) throws IOException {
+        final TestShadowProducer.Written w = rig.producer(f).produce(
+                new TestShadowProducer.Who(ProducerKind.FOLLOWER, nextProducerId++), log, p);
+        assertTrue(w.toString(), w.ok());
+        rig.kill(f);
+        Files.deleteIfExists(file(f));
+        rig.restart(f);
+        rig.awaitReady(f, 120_000);
+        assertTrue(f.halts.toString(), f.halts.isEmpty());
+        assertEquals(what + ": core_restore_path", expectedPath, ServiceProbe.rcs(f.service, "core_restore_path"));
+        rig.await(() -> read(f) != null && ServiceProbe.configStatusIdle(f.service), 60_000,
+                () -> what + ": the restored member writes its file");
+        final String doc = read(f);
+        System.out.println("[config-status] " + what + " (P_s=" + p + "): " + doc);
+        return doc;
+    }
+
+    /**
+     * Stub mode: a follower restored through TAIL with a RiskConfigSet inside the replayed tail writes that entry's
+     * value with its position and time (equal to the leader's file); through SKIP and EQUAL (no config entry after the
+     * shadow) it writes the restored config with the applying entry unknown.
+     */
+    @Test
+    public void theShadowRestorePathsWriteTheTailEntryOrTheRestoredConfig() throws Exception {
+        try (ShadowClusterRig rig = new ShadowClusterRig(PORT_BASE + 300, "config-status-shadow")) {
+            for (final Member m : rig.members) {
+                m.settings = StubStory.shadow();
+            }
+            rig.bootAll();
+            final Member leader = rig.awaitLeader(null);
+            final Member f = rig.followerOtherThan(leader, null);
+            final Member g = rig.followerOtherThan(leader, f);
+            final Client admin = rig.connect(SessionClass.ADMIN, g);
+            rig.adopt(admin);
+            final Client tool = rig.connect(SessionClass.TOOL, g);
+            tool.deposits(300);
+            final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+            admin.offer(enc.buf, risk(enc, 0x61L, 3, 5));
+            final String riskRow = "{\"marketId\":3,\"riskConfigVersion\":5,\"minQuantity\":7,";
+            final Map<Integer, String> afterRisk = awaitAll(rig, d -> d.contains(riskRow), "after RiskConfigSet");
+            assertEqualAcrossMembers(afterRisk, "stub mode, after RiskConfigSet");
+            final String leaderDoc = afterRisk.get(leader.id);
+            final java.util.regex.Matcher pm = java.util.regex.Pattern.compile("\"logPosition\":(\\d+),").matcher(leaderDoc);
+            assertTrue(leaderDoc, pm.find());
+            final long riskPos = Long.parseLong(pm.group(1));
+            tool.deposits(20);
+            final long pCm = rig.snapshotAll();
+            tool.deposits(80);
+            rig.awaitImagesEqual(f, leader, 60_000);
+            assertEquals("no config entry after the risk one", leaderDoc, read(leader));
+
+            final RecordedLog log = rig.captureCommitted(f);
+            final long[] pos = log.positions();
+            final int ir = Arrays.binarySearch(pos, riskPos);
+            final int cm = Arrays.binarySearch(pos, pCm);
+            assertTrue("the RiskConfigSet is a frame before P_cm: " + ir + " " + cm, ir >= 3 && cm > ir && cm + 6 < pos.length);
+
+            // TAIL: the shadow sits before the RiskConfigSet, so the tail replays it
+            final String tail = restoreFrom(rig, f, log, pos[ir - 3], 4, "TAIL");
+            assertEquals("TAIL: the tail entry's value, position and time, as the leader wrote them", shared(leaderDoc),
+                    shared(tail));
+
+            // SKIP and EQUAL: no config entry after the shadow
+            final String config = leaderDoc.substring(leaderDoc.indexOf("\"assets\""));
+            final String skip = restoreFrom(rig, f, log, pos[cm + 6], 3, "SKIP");
+            assertTrue(skip, skip.contains("\"appliedAt\":null,\"logPosition\":null,"));
+            assertEquals("SKIP: the restored config", config, skip.substring(skip.indexOf("\"assets\"")));
+            final String equal = restoreFrom(rig, f, log, pCm, 2, "EQUAL");
+            assertTrue(equal, equal.contains("\"appliedAt\":null,\"logPosition\":null,"));
+            assertEquals("EQUAL: the restored config", config, equal.substring(equal.indexOf("\"assets\"")));
         }
     }
 }

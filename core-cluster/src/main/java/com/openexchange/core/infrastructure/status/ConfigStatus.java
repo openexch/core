@@ -7,8 +7,8 @@ import java.util.List;
 
 /**
  * An immutable copy of the core's recorded config, as one {@code config-status.json} carries it: built on the apply
- * thread from replicated state only (every field of the recorded CoreConfig, of each market's RiskConfigSet record and of
- * the limits record) plus the
+ * thread from replicated state only (every field of the recorded CoreConfig, of each market's RiskConfigSet record, of
+ * the limits record and the money-journal switch) plus the
  * position and cluster time it is valid at, then handed to the {@link ConfigStatusWriter} thread. Not the gate, not
  * the breaker (state, not config), no balances, no user data. Rows ascend by id, as the recorded config keeps them.
  *
@@ -17,7 +17,7 @@ import java.util.List;
  * @param logPosition the frame-end log position of that entry; null when unknown, as {@code appliedAt}
  */
 public record ConfigStatus(long genesisId, long configVersion, long behaviourVersion, long maxWireVersion,
-                           Long appliedAt, Long logPosition, List<AssetRow> assets, List<MarketRow> markets,
+                           boolean moneyJournalEnabled, Long appliedAt, Long logPosition, List<AssetRow> assets, List<MarketRow> markets,
                            List<RiskRow> risk,
                            long limitsVersion, long requestTtlMs, int requestPerUserCap, int orderEventRingCapacity) {
 
@@ -62,7 +62,7 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
                     view.marketBuySlippageBps(i));
         }
         return new ConfigStatus(view.genesisId(), view.configVersion(), view.behaviorVersion(), view.maxWireVersion(),
-                appliedAt, logPosition, List.of(assets), List.of(markets), List.of(risk), view.limitsVersion(),
+                view.moneyJournalEnabled(), appliedAt, logPosition, List.of(assets), List.of(markets), List.of(risk), view.limitsVersion(),
                 view.requestTtlMs(),
                 view.requestPerUserCap(), view.orderEventRingCapacity());
     }

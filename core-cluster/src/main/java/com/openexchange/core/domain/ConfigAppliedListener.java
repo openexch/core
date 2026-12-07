@@ -3,8 +3,9 @@ package com.openexchange.core.domain;
 
 /**
  * Node-local port: told on the apply thread each time an accepted config command changed the recorded config (the
- * genesis CoreConfig and every later accepted CoreConfig, CoreLimitsSet or RiskConfigSet). It decides nothing and
- * nothing it does reaches replicated state; an implementation must not throw and must not block (the apply thread
+ * genesis CoreConfig and every later accepted CoreConfig, CoreLimitsSet, RiskConfigSet or SetMoneyJournal change). It decides nothing and
+ * nothing it does reaches replicated state; an implementation must not block (a throw is caught and counted by the
+ * engine) (the apply thread
  * waits for it). Never called on order or money traffic, on a refused, duplicate or stale config, or on a restore.
  */
 @FunctionalInterface

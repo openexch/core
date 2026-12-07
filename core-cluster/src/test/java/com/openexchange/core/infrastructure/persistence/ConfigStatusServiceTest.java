@@ -69,11 +69,18 @@ public class ConfigStatusServiceTest {
      */
     static String expected(final int member, final long configVersion, final Long appliedAt, final Long logPosition,
                            final String[][] risk, final long limitsVersion, final long ttl, final int cap, final int ring) {
+        return expected(member, configVersion, false, appliedAt, logPosition, risk, limitsVersion, ttl, cap, ring);
+    }
+
+    static String expected(final int member, final long configVersion, final boolean journal, final Long appliedAt,
+                           final Long logPosition, final String[][] risk, final long limitsVersion, final long ttl,
+                           final int cap, final int ring) {
         final StringBuilder b = new StringBuilder();
         b.append("{\"format\":\"oe-config-status/1\",\"engine\":\"core\",\"member\":").append(member)
                 .append(",\"build\":\"").append(BUILD).append("\",\"genesisId\":").append(V3Genesis.GENESIS_ID)
                 .append(",\"configVersion\":").append(configVersion).append(",\"behaviourVersion\":4,\"maxWireVersion\":")
                 .append(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION)
+                .append(",\"moneyJournalEnabled\":").append(journal)
                 .append(",\"appliedAt\":")
                 .append(appliedAt).append(",\"logPosition\":").append(logPosition).append(",\"writtenAt\":").append(WRITTEN_AT)
                 .append(",\"assets\":[");
@@ -401,5 +408,52 @@ public class ConfigStatusServiceTest {
         assertEquals(null, r.service.configStatusWriter());
         r.v3(); // the genesis is applied all the same, and the value it could not hand over is counted
         assertEquals(1L, r.series("core_config_status_write_failures_total"));
+    }
+
+    private static byte[] setMoneyJournal(final long corr, final boolean on) {
+        final byte[] out = new byte[64];
+        final org.agrona.concurrent.UnsafeBuffer buf = new org.agrona.concurrent.UnsafeBuffer(out);
+        final com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder e =
+                new com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder().wrapAndApplyHeader(buf, 0,
+                        new com.openexchange.core.infrastructure.generated.MessageHeaderEncoder()).correlationId(corr)
+                        .enabled(on ? com.openexchange.core.infrastructure.generated.BoolFlag.TRUE
+                                : com.openexchange.core.infrastructure.generated.BoolFlag.FALSE);
+        return Arrays.copyOf(out, com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.ENCODED_LENGTH
+                + e.encodedLength());
+    }
+
+    /** The money-journal switch is replicated config: a change rewrites the file, a no-op does not. */
+    @Test
+    public void theMoneyJournalSwitchIsWrittenOnEachChange() throws Exception {
+        final Fixture f = new Fixture();
+        try {
+            f.adopt();
+            long submitted = f.writer.submitted();
+            f.rig.now += 1_000;
+            final long pOn = f.admin(setMoneyJournal(f.rig.nextCorr(), true));
+            assertTrue("the switch is on", f.rig.engine().isMoneyJournalEnabled());
+            assertEquals("SetMoneyJournal on", ++submitted, f.writer.submitted());
+            assertEquals(expected(-1, 1, true, f.rig.now, pOn, allGenesisRisk(), 0, 900_000, 256, 65_536), f.file());
+            f.admin(setMoneyJournal(f.rig.nextCorr(), true)); // no change
+            assertEquals("a SetMoneyJournal that changes nothing writes nothing", submitted, f.writer.submitted());
+            f.rig.now += 1_000;
+            final long pOff = f.admin(setMoneyJournal(f.rig.nextCorr(), false));
+            assertEquals(++submitted, f.writer.submitted());
+            assertEquals(expected(-1, 1, false, f.rig.now, pOff, allGenesisRisk(), 0, 900_000, 256, 65_536), f.file());
+        } finally {
+            f.close();
+        }
+    }
+
+    /** A listener that throws never fails the apply: the config is recorded and the throw is counted. */
+    @Test
+    public void aThrowingListenerNeverFailsAnApply() {
+        final com.openexchange.core.application.engine.CoreEngine engine =
+                ApplierParityRig.bound(new CoreClusteredService()).engine();
+        engine.setEventSink(new SnapshotEnvelopeAdoptionTest.NoopSink());
+        engine.setConfigAppliedListener((view, position, timestamp) -> { throw new IllegalStateException("injected"); });
+        V3Genesis.adopt(engine, 10);
+        assertTrue("the genesis is recorded", engine.configured());
+        assertEquals("the throw is counted", 1L, engine.configAppliedListenerFailures());
     }
 }
