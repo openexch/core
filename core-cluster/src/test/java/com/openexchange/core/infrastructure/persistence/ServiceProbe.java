@@ -51,6 +51,15 @@ public final class ServiceProbe {
         return ServiceThreadProbes.run(service, () -> image(service), timeoutMs);
     }
 
+    /**
+     * Runs {@code read} on a running member's service thread between callbacks (as {@link #imageOnServiceThread}), so a
+     * read of the engine's state never races an apply.
+     */
+    public static <T> T onServiceThread(final CoreClusteredService service,
+                                        final java.util.concurrent.Callable<T> read, final long timeoutMs) {
+        return ServiceThreadProbes.run(service, read, timeoutMs);
+    }
+
     /** The service's {@code cluster.logPosition()}: in {@code onTakeSnapshot} the position of the SNAPSHOT action. */
     public static long logPosition(final CoreClusteredService service) {
         return ((io.aeron.cluster.service.Cluster)field(service, "cluster")).logPosition();

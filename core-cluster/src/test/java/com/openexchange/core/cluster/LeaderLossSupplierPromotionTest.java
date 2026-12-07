@@ -31,10 +31,16 @@ import static org.junit.Assert.assertTrue;
  *       stays 0, the resets do not move, the supplier is unchanged and the applied position passes the commit position
  *       at the stop (the lag continues).</li>
  * </ol>
- * Before each stop the generator is held until nothing is in flight and the members' commit positions have settled
- * ({@link ReplicaLoadRig#holdLoadUntilQuiet}): the appointed winner needs the vote of a member whose log is not
- * ahead of its own. The load resumes right after the stop, so the election and the recovery run under load. The
- * winner is asserted: another winner is a failure, never a skip.
+ * <p>Each stop happens at a quiet moment, on purpose. Before it the generator is held until nothing is in flight and
+ * every live member's commit position reads the same value right after a commit ({@link ReplicaLoadRig#holdLoadUntilQuiet}),
+ * so the two remaining members' logs end at the same position. The reason: in Aeron's {@code Election.canvass} a member
+ * appointed to another ({@code appointedLeaderId}) returns before it can nominate itself, so the only possible
+ * candidate is the one member left that is not appointed away, and it needs the other one. That member nominates only
+ * when its log is not behind the other's canvass position ({@code ClusterMember.isQuorumCandidate}), and the other
+ * refuses it the vote when its own log is ahead ({@code Election.onRequestVote}, {@code compareLog}). With the load
+ * running at the stop the appointed-away member can be ahead, and then no leader is elected at all. With equal logs the named winner is the only possible outcome. The load
+ * resumes right after the stop, so the election and the recovery still run under load. The winner is asserted:
+ * another winner is a failure, never a skip.</p>
  *
  * <p>The recovery bound of (i) follows Aeron's {@code ClusterBackupAgent} with the FOLLOWER source: a response from a
  * member that leads is refused, that member is excluded and the backup resets with a full cool-down; the query cycle

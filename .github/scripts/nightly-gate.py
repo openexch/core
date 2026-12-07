@@ -7,8 +7,14 @@ while a renamed class ran nothing, a Class#method filter matched no method, or a
 skipped itself. This script reads the step's surefire reports and fails on any of these:
 
   - a class of the list with no TEST-<class>.xml report (it ran nothing),
-  - a class whose report holds no test case, or a Class#method entry with no test case of that name,
-  - any skipped test case in the reports (each one is named with its message).
+  - a class whose report holds no test case, or a Class#method entry with no test case of that name (a
+    parameterized case m[...] counts for Class#m),
+  - any skipped test case, or a test suite whose skipped count is above 0 (each skipped case is named with its
+    message),
+  - any flaky test case (a failure or error that passed on a rerun: flakyFailure, flakyError).
+
+Reports are keyed by fully qualified class name; a list entry without a package matches the class of that simple
+name in any package, and an entry with a package matches only that class.
 
 Usage: nightly-gate.py --dir core-cluster/target/surefire-reports --tests '<the -Dtest value>'
 The caller empties the reports directory before the step, so the reports are this step's only.
@@ -26,35 +32,56 @@ def main() -> int:
     ap.add_argument("--tests", required=True)
     args = ap.parse_args()
 
-    # every report of the step, keyed by the simple class name (the -Dtest list names simple classes)
-    cases = {}
+    # every report of the step, keyed by the fully qualified class name of its file
+    suites = {}
     for path in sorted(glob.glob(os.path.join(args.dir, "TEST-*.xml"))):
         suite = ET.parse(path).getroot()
         fqcn = os.path.basename(path)[len("TEST-"):-len(".xml")]
-        cases.setdefault(fqcn.rsplit(".", 1)[-1], []).extend(suite.iter("testcase"))
+        suites[fqcn] = suite
+
+    def reports_of(cls):
+        if "." in cls:
+            return [f for f in suites if f == cls]
+        return [f for f in suites if f == cls or f.endswith("." + cls)]
+
+    def method_matches(name, method):
+        return name == method or (name or "").startswith(method + "[")
 
     problems = []
     for entry in [t.strip() for t in args.tests.split(",") if t.strip()]:
         cls, _, method = entry.partition("#")
-        cls = cls.rsplit(".", 1)[-1]
-        if cls not in cases:
+        found = reports_of(cls)
+        if not found:
             problems.append(f"{entry}: no surefire report (the class ran nothing)")
-        elif not cases[cls]:
+            continue
+        cases = [c for f in found for c in suites[f].iter("testcase")]
+        if not cases:
             problems.append(f"{entry}: the report holds no test case")
-        elif method and not any(c.get("name") == method for c in cases[cls]):
+        elif method and not any(method_matches(c.get("name"), method) for c in cases):
             problems.append(f"{entry}: no test case named {method}")
 
     skipped = 0
-    for cls, tcs in sorted(cases.items()):
-        for c in tcs:
+    flaky = 0
+    for fqcn, suite in sorted(suites.items()):
+        suite_skipped = int(suite.get("skipped") or 0)
+        case_skipped = 0
+        for c in suite.iter("testcase"):
             s = c.find("skipped")
             if s is not None:
-                skipped += 1
+                case_skipped += 1
                 message = (s.get("message") or s.text or "").strip()
-                problems.append(f"{cls}#{c.get('name')} SKIPPED: {message or '(no message)'}")
+                problems.append(f"{fqcn}#{c.get('name')} SKIPPED: {message or '(no message)'}")
+            for kind in ("flakyFailure", "flakyError"):
+                for f in c.findall(kind):
+                    flaky += 1
+                    message = (f.get("message") or f.get("type") or "").strip()
+                    problems.append(f"{fqcn}#{c.get('name')} FLAKY ({kind}): {message or '(no message)'}")
+        if suite_skipped > case_skipped:
+            problems.append(f"{fqcn}: the suite reports {suite_skipped} skipped, {case_skipped} named in its cases")
+        skipped += max(suite_skipped, case_skipped)
 
-    total = sum(len(v) for v in cases.values())
-    print(f"nightly gate: {len(cases)} classes, {total} test cases, {skipped} skipped")
+    total = sum(len(list(s.iter("testcase"))) for s in suites.values())
+    print(f"nightly gate: {len(suites)} classes, {total} test cases, {skipped} skipped, {flaky} flaky")
     for p in problems:
         print(f"::error::{p}")
     return 1 if problems else 0

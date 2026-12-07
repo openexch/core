@@ -4,7 +4,12 @@ package com.openexchange.core.cluster;
 import com.openexchange.core.cluster.CoreRestoreRig.Encoders;
 import com.openexchange.core.cluster.ShadowClusterRig.Client;
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
+import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.order.CoreOrder;
+import com.openexchange.core.domain.Account;
+import com.openexchange.core.domain.Asset;
 import com.openexchange.core.infrastructure.generated.SessionClass;
+import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import com.openexchange.core.loadgen.CoreOrderLoadGenerator;
 import com.openexchange.core.loadgen.LatencyTracks;
 import org.junit.Test;
@@ -33,7 +38,9 @@ import static org.junit.Assume.assumeTrue;
  *       commits what the generator offers; once commands were offered and the commit position moved on, the rest of the
  *       leader is stopped and a follower (a running member, so the sessions carry over to its term) wins. The commands
  *       of that window are committed and unanswered: they are re-offered once with their requestIds and every command
- *       is answered (a re-offer of an applied command is answered with its stored decision). No command offered in the
+ *       is answered (a re-offer of an applied command is answered with its stored decision). Then the members' images
+ *       are equal and their money state is that of each command applied once ({@link #appliedOnce}). No command
+ *       offered in the
  *       window is a failure with that reason, never a pass. Control {@code -Dcore.loadgen.nc=REOFFER_OFF}: the
  *       unanswered tail shows, {@code unacked tail after the election: <n>}.</li>
  * </ul>
@@ -201,13 +208,89 @@ public class CoreOrderLoadGeneratorSmokeTest {
             System.out.println("[loadgen-election] " + r + "; new leader " + next.id + "; roles " + rig.roles());
             assertTrue("no election observed by the generator", r.elections() > 0);
             assertTrue("no command stranded by the election although " + offeredInWindow[0] + " frames were offered"
-                    + " to the leader while it could commit nothing: " + r, r.unansweredAtElections() > 0);
+                    + " while the leader's consensus module committed them and its service could not answer: " + r, r.unansweredAtElections() > 0);
             if (r.unanswered() > 0) {
                 throw new AssertionError("unacked tail after the election: " + r.unanswered());
             }
             assertTrue("re-offered " + r.reoffered(), r.reoffered() > 0);
             assertEquals("every command answered (rejects by reason " + r.rejectsByReason() + ")", r.issued(),
                     r.acks() + r.rejects());
+            // money: every member holds one state, and it is the state of each command applied once
+            for (final Member m : rig.live()) {
+                if (m.id != next.id) {
+                    rig.awaitImagesEqual(next, m, 60_000);
+                }
+            }
+            final String money = ServiceProbe.onServiceThread(next.service, () -> appliedOnce(next.service.engine(), s),
+                    ShadowClusterRig.IMAGE_PROBE_MS);
+            System.out.println("[loadgen-election] money: " + money);
+            assertTrue("the money state is not that of each command applied once: " + money,
+                    money.startsWith("OK"));
         }
+    }
+
+    /**
+     * The money state of a run whose orders never cross (no trade), with each command applied once: every user holds
+     * exactly its two prefund deposits (USD and its market's base asset) as available plus locked; each asset's locked
+     * amount is the sum of the user's holds on it; each hold belongs to a live order of that user, on the order's hold
+     * asset, of the order's hold amount; no two live orders of a user share a client order id (a create applied twice
+     * would add an order, or a hold, the single application does not); and the live orders not cancelled are the
+     * generator's open orders. Returns {@code OK} and the counts, or the violations.
+     */
+    static String appliedOnce(final CoreEngine e, final CoreOrderLoadGenerator.Settings s) {
+        final java.util.List<String> bad = new java.util.ArrayList<>();
+        final int assets = Asset.count();
+        final java.util.Map<Long, java.util.Set<Long>> clientIds = new java.util.HashMap<>();
+        final long[] live = {0, 0}; // {live orders, of which a cancel is pending}
+        e.orders().orders().forEachByOrderId(o -> {
+            live[0]++;
+            if ((o.stateFlags & CoreOrder.F_CANCEL_PENDING) != 0) {
+                live[1]++;
+            }
+            if (!clientIds.computeIfAbsent(o.userId, u -> new java.util.HashSet<>()).add(o.clientOrderIdLow)) {
+                bad.add("user " + o.userId + ": two live orders of client order id " + o.clientOrderIdLow);
+            }
+        });
+        long holds = 0;
+        for (long u = s.firstUser; u < s.firstUser + s.users; u++) {
+            final Account a = e.account(u);
+            if (a == null) {
+                bad.add("user " + u + ": no account");
+                continue;
+            }
+            final int base = 1 + (int)(u % s.markets); // the generator's base asset of the user's market
+            final long[] lockedByHolds = new long[assets];
+            final long user = u;
+            a.forEachHold((orderId, assetId, remaining) -> {
+                lockedByHolds[assetId] += remaining;
+                final CoreOrder o = e.orders().orders().get(orderId);
+                if (o == null || o.userId != user) {
+                    bad.add("user " + user + ": hold " + orderId + " (" + remaining + ") without a live order");
+                } else if (o.holdAssetId != assetId || o.holdAmount != remaining) {
+                    bad.add("user " + user + ": hold " + orderId + " asset " + assetId + " remaining " + remaining
+                            + ", the order's hold asset " + o.holdAssetId + " amount " + o.holdAmount);
+                }
+            });
+            holds += a.holdCount();
+            for (int asset = 0; asset < assets; asset++) {
+                final long expected = asset == 0 ? s.prefundUsd : asset == base ? s.prefundBase : 0;
+                if (a.available(asset) + a.locked(asset) != expected) {
+                    bad.add("user " + u + " asset " + asset + ": available " + a.available(asset) + " + locked "
+                            + a.locked(asset) + " != the prefund " + expected);
+                }
+                if (a.locked(asset) != lockedByHolds[asset]) {
+                    bad.add("user " + u + " asset " + asset + ": locked " + a.locked(asset) + " != its holds "
+                            + lockedByHolds[asset]);
+                }
+            }
+        }
+        if (live[0] - live[1] != s.openOrders) {
+            bad.add("live orders without a pending cancel " + (live[0] - live[1]) + " != the generator's open orders "
+                    + s.openOrders);
+        }
+        final String counts = "users " + s.users + ", live orders " + live[0] + " (cancel pending " + live[1]
+                + "), holds " + holds;
+        return bad.isEmpty() ? "OK " + counts : bad.size() + " violations (" + counts + "): "
+                + String.join("; ", bad.subList(0, Math.min(20, bad.size())));
     }
 }
