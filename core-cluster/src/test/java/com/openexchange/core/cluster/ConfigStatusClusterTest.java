@@ -149,6 +149,14 @@ public class ConfigStatusClusterTest {
                     "after RiskConfigSet");
             assertEqualAcrossMembers(risk, "after RiskConfigSet");
 
+            // the ME binding (FRESH through a BRIDGE session) is written on every member
+            rig.bindMe(host);
+            final Map<Integer, String> bound = awaitAll(rig, d -> d.endsWith("\"meBinding\":{\"boundMeEpoch\":"
+                    + ShadowClusterRig.GENESIS + ",\"meConfigVersion\":1,\"meBehaviorVersion\":2,\"meLedgerCapacity\":"
+                    + CoreRestoreRig.ME_CAPACITY + ",\"meMaxWireVersion\":" + CoreRestoreRig.ME_WIRE + "}}"), "after the ME bind");
+            assertEqualAcrossMembers(bound, "after the ME bind");
+            assertTrue("before the bind the key is null", risk.get(leader.id).endsWith("\"meBinding\":null}"));
+
             // money traffic writes nothing on any member
             final Map<Integer, Long> before = new TreeMap<>();
             for (final Member m : rig.live()) {
@@ -160,7 +168,7 @@ public class ConfigStatusClusterTest {
                 assertEquals("member " + m.id + " hands nothing over on deposits", before.get(m.id),
                         (Long) ServiceProbe.configStatusSubmitted(m.service));
             }
-            assertEquals("the files are unchanged", risk, docs(rig));
+            assertEquals("the files are unchanged", bound, docs(rig));
 
             // a follower restarts from a snapshot with its file removed: the load writes the same config again, the
             // applying entry unknown (the snapshot does not carry it)
@@ -174,7 +182,7 @@ public class ConfigStatusClusterTest {
                     () -> "the restored member writes its file");
             final String after = read(restored);
             assertTrue(after, after.contains("\"appliedAt\":null,\"logPosition\":null,"));
-            final String reference = risk.get(leader.id);
+            final String reference = bound.get(leader.id);
             assertEquals("the restored member's config equals the leader's",
                     reference.substring(reference.indexOf("\"assets\"")), after.substring(after.indexOf("\"assets\"")));
             assertEquals("the restore hands over exactly one value", 1L, ServiceProbe.configStatusSubmitted(restored.service));
@@ -242,6 +250,7 @@ public class ConfigStatusClusterTest {
             final Member g = rig.followerOtherThan(leader, f);
             final Client admin = rig.connect(SessionClass.ADMIN, g);
             rig.adopt(admin);
+            rig.bindMe(g); // the binding rides every restore path too
             final Client tool = rig.connect(SessionClass.TOOL, g);
             tool.deposits(300);
             final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
@@ -249,6 +258,7 @@ public class ConfigStatusClusterTest {
             final String riskRow = "{\"marketId\":3,\"riskConfigVersion\":5,\"minQuantity\":7,";
             final Map<Integer, String> afterRisk = awaitAll(rig, d -> d.contains(riskRow), "after RiskConfigSet");
             assertEqualAcrossMembers(afterRisk, "stub mode, after RiskConfigSet");
+            assertTrue("the binding is in the file", afterRisk.get(leader.id).contains("\"meBinding\":{\"boundMeEpoch\":"));
             final String leaderDoc = afterRisk.get(leader.id);
             final java.util.regex.Matcher pm = java.util.regex.Pattern.compile("\"logPosition\":(\\d+),").matcher(leaderDoc);
             assertTrue(leaderDoc, pm.find());

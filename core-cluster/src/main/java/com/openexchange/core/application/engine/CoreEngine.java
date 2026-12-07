@@ -1135,6 +1135,11 @@ public final class CoreEngine {
         @Override public long minNotional(final int index) { return orders.market(market(index).marketId()).minNotional; }
         @Override public long maxNotional(final int index) { return orders.market(market(index).marketId()).maxNotional; }
         @Override public boolean moneyJournalEnabled() { return journalEnabled; }
+        @Override public long boundMeEpoch() { return feed.boundMeEpoch(); }
+        @Override public long meConfigVersion() { return feed.meConfigVersion(); }
+        @Override public long meBehaviorVersion() { return feed.meBehaviorVersion(); }
+        @Override public long meLedgerCapacity() { return feed.meLedgerCapacity(); }
+        @Override public int meMaxWireVersion() { return feed.meMaxWireVersion(); }
         @Override public long riskConfigVersion(final int index) { return orders.market(market(index).marketId()).configVersion; }
         @Override public int priceCollarBps(final int index) { return orders.market(market(index).marketId()).priceCollarBps; }
         @Override public int maxOrdersPerSec(final int index) { return orders.market(market(index).marketId()).maxOrdersPerSec; }
@@ -1493,6 +1498,7 @@ public final class CoreEngine {
             feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
             commit(journalSeq, egressSeq, digest);
             feed.countEpochRevoked(sessions.revokeForeignEpoch(meEpoch, revokedSession));
+            configApplied(timestamp); // the ME binding is replicated config
             return true;
         }
         final int verdict = admit(68, journalSeq, meEpoch, egressSeq, 0L, 0, digest, decision == ConfigDecision.FRESH);
@@ -1508,6 +1514,7 @@ public final class CoreEngine {
         }
         feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
         commit(journalSeq, egressSeq, digest);
+        configApplied(timestamp);
         return true;
     }
 

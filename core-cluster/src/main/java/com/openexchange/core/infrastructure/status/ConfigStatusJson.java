@@ -81,7 +81,18 @@ public final class ConfigStatusJson {
         num(b, "limitsVersion", s.limitsVersion()).append(',');
         num(b, "requestTtlMs", s.requestTtlMs()).append(',');
         num(b, "requestPerUserCap", s.requestPerUserCap()).append(',');
-        num(b, "orderEventRingCapacity", s.orderEventRingCapacity()).append('}');
+        num(b, "orderEventRingCapacity", s.orderEventRingCapacity()).append("},");
+        final ConfigStatus.MeBinding me = s.meBinding();
+        if (me == null) {
+            key(b, "meBinding").append("null");
+        } else {
+            key(b, "meBinding").append('{');
+            num(b, "boundMeEpoch", me.boundMeEpoch()).append(',');
+            num(b, "meConfigVersion", me.meConfigVersion()).append(',');
+            num(b, "meBehaviorVersion", me.meBehaviorVersion()).append(',');
+            num(b, "meLedgerCapacity", me.meLedgerCapacity()).append(',');
+            num(b, "meMaxWireVersion", me.meMaxWireVersion()).append('}');
+        }
         b.append('}');
         return b.toString();
     }

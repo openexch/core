@@ -8,7 +8,7 @@ import java.util.List;
 /**
  * An immutable copy of the core's recorded config, as one {@code config-status.json} carries it: built on the apply
  * thread from replicated state only (every field of the recorded CoreConfig, of each market's RiskConfigSet record, of
- * the limits record and the money-journal switch) plus the
+ * the limits record, the money-journal switch and the ME binding) plus the
  * position and cluster time it is valid at, then handed to the {@link ConfigStatusWriter} thread. Not the gate, not
  * the breaker (state, not config), no balances, no user data. Rows ascend by id, as the recorded config keeps them.
  *
@@ -19,7 +19,12 @@ import java.util.List;
 public record ConfigStatus(long genesisId, long configVersion, long behaviourVersion, long maxWireVersion,
                            boolean moneyJournalEnabled, Long appliedAt, Long logPosition, List<AssetRow> assets, List<MarketRow> markets,
                            List<RiskRow> risk,
-                           long limitsVersion, long requestTtlMs, int requestPerUserCap, int orderEventRingCapacity) {
+                           long limitsVersion, long requestTtlMs, int requestPerUserCap, int orderEventRingCapacity,
+                           MeBinding meBinding) {
+
+    /** The ME binding the core keeps (FeedState); null in the document while the feed is unbound. */
+    public record MeBinding(long boundMeEpoch, long meConfigVersion, long meBehaviorVersion, long meLedgerCapacity,
+                            int meMaxWireVersion) { }
 
     public record AssetRow(int assetId, String code, int scale) { }
 
@@ -64,6 +69,8 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
         return new ConfigStatus(view.genesisId(), view.configVersion(), view.behaviorVersion(), view.maxWireVersion(),
                 view.moneyJournalEnabled(), appliedAt, logPosition, List.of(assets), List.of(markets), List.of(risk), view.limitsVersion(),
                 view.requestTtlMs(),
-                view.requestPerUserCap(), view.orderEventRingCapacity());
+                view.requestPerUserCap(), view.orderEventRingCapacity(),
+                view.boundMeEpoch() == 0L ? null : new MeBinding(view.boundMeEpoch(), view.meConfigVersion(),
+                        view.meBehaviorVersion(), view.meLedgerCapacity(), view.meMaxWireVersion()));
     }
 }

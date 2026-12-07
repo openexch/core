@@ -77,7 +77,7 @@ public class ConfigStatusServiceTest {
                            final int cap, final int ring) {
         final StringBuilder b = new StringBuilder();
         b.append("{\"format\":\"oe-config-status/1\",\"engine\":\"core\",\"member\":").append(member)
-                .append(",\"build\":\"").append(BUILD).append("\",\"genesisId\":").append(V3Genesis.GENESIS_ID)
+                .append(",\"build\":\"").append(BUILD).append("\",\"genesisId\":").append(CoreFrameStory.GENESIS)
                 .append(",\"configVersion\":").append(configVersion).append(",\"behaviourVersion\":4,\"maxWireVersion\":")
                 .append(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION)
                 .append(",\"moneyJournalEnabled\":").append(journal)
@@ -106,7 +106,7 @@ public class ConfigStatusServiceTest {
             b.append('}');
         }
         b.append("],\"limits\":{\"limitsVersion\":").append(limitsVersion).append(",\"requestTtlMs\":").append(ttl)
-                .append(",\"requestPerUserCap\":").append(cap).append(",\"orderEventRingCapacity\":").append(ring).append("}}");
+                .append(",\"requestPerUserCap\":").append(cap).append(",\"orderEventRingCapacity\":").append(ring).append("},\"meBinding\":null}");
         return b.toString();
     }
 
@@ -236,8 +236,8 @@ public class ConfigStatusServiceTest {
         final ConfigStatusWriter w = new ConfigStatusWriter(dir, -1, () -> BUILD, () -> WRITTEN_AT, ConfigStatusWriter.ATOMIC);
         r.service.configStatusWriter(w);
         try {
-            r.v3(); // the genesis through the engine: one value
-            assertEquals(1, w.submitted());
+            r.v3(); // the genesis and the ME bind through the engine: two values
+            assertEquals(2, w.submitted());
             r.deposit(1);
             r.deposit(2);
             final ServiceEgressRig.RecSession gw = r.registered(52, SessionClass.GATEWAY);
@@ -251,7 +251,7 @@ public class ConfigStatusServiceTest {
             r.send(bridge, r.enc.terminal(++r.egress, 101, 1, 1, 3, r.now, 1, ++r.jseq));
             r.send(gw, r.enc.coreConfigRequest(r.nextCorr())); // a config query is not a config change
             assertTrue("the order traffic was applied", r.engine().getEventSeq() > 0 && r.engine().getDispatchSeq() >= 2);
-            assertEquals("order, money and query traffic hands nothing to the writer", 1, w.submitted());
+            assertEquals("order, money and query traffic hands nothing to the writer", 2, w.submitted());
         } finally {
             w.close();
         }
@@ -406,8 +406,8 @@ public class ConfigStatusServiceTest {
         start.setAccessible(true);
         start.invoke(r.service, r.cluster); // must not throw
         assertEquals(null, r.service.configStatusWriter());
-        r.v3(); // the genesis is applied all the same, and the value it could not hand over is counted
-        assertEquals(1L, r.series("core_config_status_write_failures_total"));
+        r.v3(); // the genesis and the ME bind are applied all the same; each value it could not hand over is counted
+        assertEquals(2L, r.series("core_config_status_write_failures_total"));
     }
 
     private static byte[] setMoneyJournal(final long corr, final boolean on) {
@@ -455,5 +455,42 @@ public class ConfigStatusServiceTest {
         V3Genesis.adopt(engine, 10);
         assertTrue("the genesis is recorded", engine.configured());
         assertEquals("the throw is counted", 1L, engine.configAppliedListenerFailures());
+    }
+
+    static String meBinding(final long configVersion) {
+        return "\"meBinding\":{\"boundMeEpoch\":" + CoreFrameStory.GENESIS + ",\"meConfigVersion\":" + configVersion
+                + ",\"meBehaviorVersion\":2,\"meLedgerCapacity\":4096,\"meMaxWireVersion\":12}}";
+    }
+
+    /** The ME binding is replicated config: the FRESH bind and a BUMP rewrite the file; a refused record does not. */
+    @Test
+    public void theMeBindingIsWrittenOnTheBindAndEachBump() throws Exception {
+        final Fixture f = new Fixture();
+        try {
+            f.adopt();
+            assertTrue(f.file(), f.file().endsWith("\"meBinding\":null}"));
+            final ServiceEgressRig.RecSession bridge = f.rig.registered(53, SessionClass.BRIDGE);
+            long submitted = f.writer.submitted();
+            f.rig.now += 1_000;
+            f.rig.send(bridge, f.rig.enc.meEngineConfig(++f.rig.egress, 1, CoreFrameStory.GENESIS, 1, 0)); // FRESH
+            final long pBind = f.rig.position;
+            assertEquals("the bind", CoreFrameStory.GENESIS, f.rig.engine().feed().boundMeEpoch());
+            assertEquals(++submitted, f.writer.submitted());
+            final String bound = f.file();
+            assertEquals(expected(-1, 1, f.rig.now, pBind, allGenesisRisk(), 0, 900_000, 256, 65_536)
+                    .replace("\"meBinding\":null}", meBinding(1)), bound);
+
+            f.rig.now += 1_000;
+            f.rig.send(bridge, f.rig.enc.meEngineConfig(++f.rig.egress, 2, CoreFrameStory.GENESIS, 2, 3)); // BUMP
+            final long pBump = f.rig.position;
+            assertEquals(++submitted, f.writer.submitted());
+            assertEquals(expected(-1, 1, f.rig.now, pBump, allGenesisRisk(), 0, 900_000, 256, 65_536)
+                    .replace("\"meBinding\":null}", meBinding(2)), f.file());
+
+            f.rig.send(bridge, f.rig.enc.meEngineConfig(++f.rig.egress, 3, CoreFrameStory.GENESIS, 2, 3)); // stale BUMP
+            assertEquals("a refused record writes nothing", submitted, f.writer.submitted());
+        } finally {
+            f.close();
+        }
     }
 }

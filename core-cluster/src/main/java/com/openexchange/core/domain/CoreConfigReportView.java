@@ -34,6 +34,17 @@ public interface CoreConfigReportView {
     /** The replicated money-journal switch (SetMoneyJournal). */
     boolean moneyJournalEnabled();
 
+    /** The ME binding the feed recorded (FRESH, then BUMPs); boundMeEpoch 0 while unbound. */
+    long boundMeEpoch();
+
+    long meConfigVersion();
+
+    long meBehaviorVersion();
+
+    long meLedgerCapacity();
+
+    int meMaxWireVersion();
+
     int marketCount();
 
     int marketId(int index);
