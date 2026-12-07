@@ -161,15 +161,28 @@ public final class ConfigStatusWriter implements AutoCloseable {
         }
     }
 
-    /** Stop the thread after it has written what is pending (bounded wait). */
+    /** How long {@link #close} waits for the writer to finish what is pending. */
+    static final long CLOSE_WAIT_MS = 1_000;
+
+    /**
+     * Stop the thread after it has written what is pending, waiting at most {@link #CLOSE_WAIT_MS}. A writer still
+     * busy then (a hung disk) is left to finish on its own daemon thread: the wait is logged and counted as a failure,
+     * and close returns. No I/O happens on the caller's thread.
+     */
     @Override
     public void close() {
         running = false;
         LockSupport.unpark(thread);
         try {
-            thread.join(5_000);
+            thread.join(CLOSE_WAIT_MS);
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+        if (thread.isAlive()) {
+            failures.incrementAndGet();
+            lastFailure = "close: the writer did not finish within " + CLOSE_WAIT_MS + " ms";
+            System.err.println("[CONFIG-STATUS] " + lastFailure + " (" + dir.resolve(FILE_NAME)
+                    + "); left to its daemon thread");
         }
     }
 

@@ -1121,6 +1121,12 @@ public final class CoreEngine {
         @Override public long minNotional(final int index) { return orders.market(market(index).marketId()).minNotional; }
         @Override public long maxNotional(final int index) { return orders.market(market(index).marketId()).maxNotional; }
         @Override public long riskConfigVersion(final int index) { return orders.market(market(index).marketId()).configVersion; }
+        @Override public int priceCollarBps(final int index) { return orders.market(market(index).marketId()).priceCollarBps; }
+        @Override public int maxOrdersPerSec(final int index) { return orders.market(market(index).marketId()).maxOrdersPerSec; }
+        @Override public int maxOrdersPerMin(final int index) { return orders.market(market(index).marketId()).maxOrdersPerMin; }
+        @Override public int maxOpenOrders(final int index) { return orders.market(market(index).marketId()).maxOpenOrders; }
+        @Override public long maxPositionPerMarket(final int index) { return orders.market(market(index).marketId()).maxPositionPerMarket; }
+        @Override public int marketBuySlippageBps(final int index) { return orders.market(market(index).marketId()).marketBuySlippageBps; }
         @Override public int marketGateStateCode(final int index) { return gate.state(market(index).marketId()).code(); }
         @Override public int marketGateReasons(final int index) { return gate.reasons(market(index).marketId()); }
         @Override public boolean circuitBreaker(final int index) { return orders.market(market(index).marketId()).breakerTripped; }

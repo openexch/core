@@ -31,6 +31,7 @@ public final class ConfigStatusJson {
         num(b, "genesisId", s.genesisId()).append(',');
         num(b, "configVersion", s.configVersion()).append(',');
         num(b, "behaviourVersion", s.behaviourVersion()).append(',');
+        num(b, "maxWireVersion", s.maxWireVersion()).append(',');
         nullable(b, "appliedAt", s.appliedAt()).append(',');
         nullable(b, "logPosition", s.logPosition()).append(',');
         num(b, "writtenAt", writtenAtMicros).append(',');
@@ -66,7 +67,13 @@ public final class ConfigStatusJson {
             num(b, "minQuantity", r.minQuantity()).append(',');
             num(b, "maxQuantity", r.maxQuantity()).append(',');
             num(b, "minNotional", r.minNotional()).append(',');
-            num(b, "maxNotional", r.maxNotional()).append('}');
+            num(b, "maxNotional", r.maxNotional()).append(',');
+            num(b, "priceCollarBps", r.priceCollarBps()).append(',');
+            num(b, "maxOrdersPerSec", r.maxOrdersPerSec()).append(',');
+            num(b, "maxOrdersPerMin", r.maxOrdersPerMin()).append(',');
+            num(b, "maxOpenOrders", r.maxOpenOrders()).append(',');
+            num(b, "maxPositionPerMarket", r.maxPositionPerMarket()).append(',');
+            num(b, "marketBuySlippageBps", r.marketBuySlippageBps()).append('}');
         }
         b.append("],");
         key(b, "limits").append('{');

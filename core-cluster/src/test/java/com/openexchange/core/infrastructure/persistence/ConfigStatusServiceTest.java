@@ -47,14 +47,20 @@ public class ConfigStatusServiceTest {
     static final String BUILD = "test-build";
     static final long WRITTEN_AT = 42L;
 
-    /** One risk row as the document carries it: {riskConfigVersion, minQuantity, maxQuantity, minNotional, maxNotional}. */
+    /** The risk row keys after marketId, in document order: the whole RiskConfigSet record. */
+    static final String[] RISK_KEYS = {"riskConfigVersion", "minQuantity", "maxQuantity", "minNotional", "maxNotional",
+            "priceCollarBps", "maxOrdersPerSec", "maxOrdersPerMin", "maxOpenOrders", "maxPositionPerMarket",
+            "marketBuySlippageBps"};
+
+    /** The genesis record of every market (the engine's boot defaults, version 0). */
     static String[] genesisRisk() {
-        return new String[] {"0", "1", MAX_LONG, "0", MAX_LONG};
+        return new String[] {"0", "1", MAX_LONG, "0", MAX_LONG, "2000", "100", "1000", "500", MAX_LONG, "500"};
     }
 
-    /** CoreFrameEncoders.riskConfig's row at {@code version}. */
+    /** CoreFrameEncoders.riskConfig's record at {@code version} with perSec 50, maxOpen 100, collar 1000. */
     static String[] riskSet(final long version) {
-        return new String[] {Long.toString(version), "1", "100000000000000", "0", MAX_LONG};
+        return new String[] {Long.toString(version), "1", "100000000000000", "0", MAX_LONG, "1000", "50", "1500", "100",
+                MAX_LONG, "500"};
     }
 
     /**
@@ -66,7 +72,9 @@ public class ConfigStatusServiceTest {
         final StringBuilder b = new StringBuilder();
         b.append("{\"format\":\"oe-config-status/1\",\"engine\":\"core\",\"member\":").append(member)
                 .append(",\"build\":\"").append(BUILD).append("\",\"genesisId\":").append(V3Genesis.GENESIS_ID)
-                .append(",\"configVersion\":").append(configVersion).append(",\"behaviourVersion\":4,\"appliedAt\":")
+                .append(",\"configVersion\":").append(configVersion).append(",\"behaviourVersion\":4,\"maxWireVersion\":")
+                .append(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION)
+                .append(",\"appliedAt\":")
                 .append(appliedAt).append(",\"logPosition\":").append(logPosition).append(",\"writtenAt\":").append(WRITTEN_AT)
                 .append(",\"assets\":[");
         for (final Asset a : Asset.values()) {
@@ -84,9 +92,11 @@ public class ConfigStatusServiceTest {
         b.append("],\"risk\":[");
         for (int i = 0; i < Market.ALL.length; i++) {
             final String[] r = risk[i];
-            b.append(i == 0 ? "" : ",").append("{\"marketId\":").append(Market.ALL[i].marketId()).append(",\"riskConfigVersion\":")
-                    .append(r[0]).append(",\"minQuantity\":").append(r[1]).append(",\"maxQuantity\":").append(r[2])
-                    .append(",\"minNotional\":").append(r[3]).append(",\"maxNotional\":").append(r[4]).append('}');
+            b.append(i == 0 ? "" : ",").append("{\"marketId\":").append(Market.ALL[i].marketId());
+            for (int k = 0; k < RISK_KEYS.length; k++) {
+                b.append(",\"").append(RISK_KEYS[k]).append("\":").append(r[k]);
+            }
+            b.append('}');
         }
         b.append("],\"limits\":{\"limitsVersion\":").append(limitsVersion).append(",\"requestTtlMs\":").append(ttl)
                 .append(",\"requestPerUserCap\":").append(cap).append(",\"orderEventRingCapacity\":").append(ring).append("}}");
@@ -378,5 +388,18 @@ public class ConfigStatusServiceTest {
             never.countDown();
             all.forEach(Fixture::close);
         }
+    }
+
+    /** onStart's writer start cannot fail onStart: a cluster whose context throws leaves the member without a writer. */
+    @Test
+    public void aWriterThatCannotStartDoesNotFailOnStart() throws Exception {
+        final ServiceEgressRig r = new ServiceEgressRig(); // its stub cluster's context() throws
+        final java.lang.reflect.Method start = CoreClusteredService.class.getDeclaredMethod("startConfigStatusWriter",
+                io.aeron.cluster.service.Cluster.class);
+        start.setAccessible(true);
+        start.invoke(r.service, r.cluster); // must not throw
+        assertEquals(null, r.service.configStatusWriter());
+        r.v3(); // the genesis is applied all the same, and the value it could not hand over is counted
+        assertEquals(1L, r.series("core_config_status_write_failures_total"));
     }
 }

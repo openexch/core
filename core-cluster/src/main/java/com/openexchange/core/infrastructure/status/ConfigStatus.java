@@ -7,7 +7,8 @@ import java.util.List;
 
 /**
  * An immutable copy of the core's recorded config, as one {@code config-status.json} carries it: built on the apply
- * thread from replicated state only (the recorded CoreConfig, the per-market risk records, the limits record) plus the
+ * thread from replicated state only (every field of the recorded CoreConfig, of each market's RiskConfigSet record and of
+ * the limits record) plus the
  * position and cluster time it is valid at, then handed to the {@link ConfigStatusWriter} thread. Not the gate, not
  * the breaker (state, not config), no balances, no user data. Rows ascend by id, as the recorded config keeps them.
  *
@@ -15,8 +16,9 @@ import java.util.List;
  *                    unknown (after a snapshot load: the snapshot does not carry that entry)
  * @param logPosition the frame-end log position of that entry; null when unknown, as {@code appliedAt}
  */
-public record ConfigStatus(long genesisId, long configVersion, long behaviourVersion, Long appliedAt,
-                           Long logPosition, List<AssetRow> assets, List<MarketRow> markets, List<RiskRow> risk,
+public record ConfigStatus(long genesisId, long configVersion, long behaviourVersion, long maxWireVersion,
+                           Long appliedAt, Long logPosition, List<AssetRow> assets, List<MarketRow> markets,
+                           List<RiskRow> risk,
                            long limitsVersion, long requestTtlMs, int requestPerUserCap, int orderEventRingCapacity) {
 
     public record AssetRow(int assetId, String code, int scale) { }
@@ -24,9 +26,10 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
     public record MarketRow(int marketId, String symbol, int baseAssetId, int quoteAssetId, long tickSize, long minPrice,
                             long maxPrice, long lotSize) { }
 
-    /** The per-market risk row as RequestCoreConfig reports it. */
+    /** The market's whole replicated RiskConfigSet record ({@code riskConfigVersion} is its configVersion). */
     public record RiskRow(int marketId, long riskConfigVersion, long minQuantity, long maxQuantity, long minNotional,
-                          long maxNotional) { }
+                          long maxNotional, int priceCollarBps, int maxOrdersPerSec, int maxOrdersPerMin,
+                          int maxOpenOrders, long maxPositionPerMarket, int marketBuySlippageBps) { }
 
     public ConfigStatus {
         assets = List.copyOf(assets);
@@ -54,10 +57,13 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
             markets[i] = new MarketRow(view.marketId(i), view.symbol(i), view.baseAssetId(i), view.quoteAssetId(i),
                     view.tickSize(i), view.minPrice(i), view.maxPrice(i), view.lotSize(i));
             risk[i] = new RiskRow(view.marketId(i), view.riskConfigVersion(i), view.minQuantity(i), view.maxQuantity(i),
-                    view.minNotional(i), view.maxNotional(i));
+                    view.minNotional(i), view.maxNotional(i), view.priceCollarBps(i), view.maxOrdersPerSec(i),
+                    view.maxOrdersPerMin(i), view.maxOpenOrders(i), view.maxPositionPerMarket(i),
+                    view.marketBuySlippageBps(i));
         }
-        return new ConfigStatus(view.genesisId(), view.configVersion(), view.behaviorVersion(), appliedAt,
-                logPosition, List.of(assets), List.of(markets), List.of(risk), view.limitsVersion(), view.requestTtlMs(),
+        return new ConfigStatus(view.genesisId(), view.configVersion(), view.behaviorVersion(), view.maxWireVersion(),
+                appliedAt, logPosition, List.of(assets), List.of(markets), List.of(risk), view.limitsVersion(),
+                view.requestTtlMs(),
                 view.requestPerUserCap(), view.orderEventRingCapacity());
     }
 }

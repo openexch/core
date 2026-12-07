@@ -36,10 +36,11 @@ public class ConfigStatusWriterTest {
     public TemporaryFolder tmp = new TemporaryFolder();
 
     static ConfigStatus status(final long configVersion, final Long logPosition) {
-        return new ConfigStatus(0x5EEDL, configVersion, 4, logPosition == null ? null : 1_700_000_000_000_000L, logPosition,
+        return new ConfigStatus(0x5EEDL, configVersion, 4, 13, logPosition == null ? null : 1_700_000_000_000_000L, logPosition,
                 List.of(new ConfigStatus.AssetRow(0, "USD", 8), new ConfigStatus.AssetRow(1, "BTC", 8)),
                 List.of(new ConfigStatus.MarketRow(1, "BTC-USD", 1, 0, 100, 100, 100_000_000_000_000L, 1_000)),
-                List.of(new ConfigStatus.RiskRow(1, 3, 1, Long.MAX_VALUE, 0, Long.MAX_VALUE)), 2, 900_000, 256, 65_536);
+                List.of(new ConfigStatus.RiskRow(1, 3, 1, Long.MAX_VALUE, 0, Long.MAX_VALUE, 2_000, 100,
+                        1_000, 500, Long.MAX_VALUE, 500)), 2, 900_000, 256, 65_536);
     }
 
     private static void awaitIdle(final ConfigStatusWriter w) throws InterruptedException {
@@ -61,13 +62,16 @@ public class ConfigStatusWriterTest {
         assertEquals("\"-9007199254740992\"", ConfigStatusJson.integer(-(1L << 53)));
         assertEquals("\"9223372036854775807\"", ConfigStatusJson.integer(Long.MAX_VALUE));
         assertEquals("{\"format\":\"oe-config-status/1\",\"engine\":\"core\",\"member\":2,\"build\":\"b\\\"1\\\\x\","
-                        + "\"genesisId\":24301,\"configVersion\":7,\"behaviourVersion\":4,\"appliedAt\":1700000000000000,"
+                        + "\"genesisId\":24301,\"configVersion\":7,\"behaviourVersion\":4,\"maxWireVersion\":13,"
+                        + "\"appliedAt\":1700000000000000,"
                         + "\"logPosition\":640,\"writtenAt\":99,"
                         + "\"assets\":[{\"assetId\":0,\"code\":\"USD\",\"scale\":8},{\"assetId\":1,\"code\":\"BTC\",\"scale\":8}],"
                         + "\"markets\":[{\"marketId\":1,\"symbol\":\"BTC-USD\",\"baseAssetId\":1,\"quoteAssetId\":0,"
                         + "\"tickSize\":100,\"minPrice\":100,\"maxPrice\":100000000000000,\"lotSize\":1000}],"
                         + "\"risk\":[{\"marketId\":1,\"riskConfigVersion\":3,\"minQuantity\":1,"
-                        + "\"maxQuantity\":\"9223372036854775807\",\"minNotional\":0,\"maxNotional\":\"9223372036854775807\"}],"
+                        + "\"maxQuantity\":\"9223372036854775807\",\"minNotional\":0,\"maxNotional\":\"9223372036854775807\","
+                        + "\"priceCollarBps\":2000,\"maxOrdersPerSec\":100,\"maxOrdersPerMin\":1000,\"maxOpenOrders\":500,"
+                        + "\"maxPositionPerMarket\":\"9223372036854775807\",\"marketBuySlippageBps\":500}],"
                         + "\"limits\":{\"limitsVersion\":2,\"requestTtlMs\":900000,\"requestPerUserCap\":256,"
                         + "\"orderEventRingCapacity\":65536}}",
                 ConfigStatusJson.render(status(7, 640L), 2, "b\"1\\x", 99));
@@ -210,6 +214,31 @@ public class ConfigStatusWriterTest {
             awaitIdle(w);
             assertEquals(1, w.failures());
             assertEquals("the complete previous file stays", first, Files.readString(dir.resolve(ConfigStatusWriter.FILE_NAME)));
+        }
+    }
+
+    /** A hung disk: close waits about a second, counts it and returns; it never blocks its caller longer. */
+    @Test
+    public void closeWaitsBoundedForAHungDisk() throws Exception {
+        final Path dir = tmp.newFolder().toPath();
+        final CountDownLatch never = new CountDownLatch(1);
+        final ConfigStatusWriter w = new ConfigStatusWriter(dir, 0, () -> "b", () -> 1L, (d, bytes) -> {
+            try {
+                never.await();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            w.submit(status(1, 64L));
+            final long start = System.nanoTime();
+            w.close();
+            final long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue("close returned after " + ms + " ms", ms >= ConfigStatusWriter.CLOSE_WAIT_MS - 50 && ms < 3_000);
+            assertEquals("the unfinished close is counted", 1, w.failures());
+            assertTrue(w.lastFailure(), w.lastFailure().startsWith("close: the writer did not finish"));
+        } finally {
+            never.countDown();
         }
     }
 

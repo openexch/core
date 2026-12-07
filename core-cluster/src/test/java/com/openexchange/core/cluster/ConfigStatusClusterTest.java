@@ -115,7 +115,8 @@ public class ConfigStatusClusterTest {
             assertEqualAcrossMembers(genesis, "after the genesis");
             final String g = genesis.get(leader.id);
             assertTrue(g, g.startsWith("{\"format\":\"oe-config-status/1\",\"engine\":\"core\","));
-            assertTrue(g, g.contains("\"genesisId\":" + ShadowClusterRig.GENESIS + ",\"configVersion\":1,\"behaviourVersion\":4,"));
+            assertTrue(g, g.contains("\"genesisId\":" + ShadowClusterRig.GENESIS + ",\"configVersion\":1,\"behaviourVersion\":4,"
+                    + "\"maxWireVersion\":" + com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION + ","));
             assertTrue("the applying entry's position, a number: " + g, g.matches(".*\"logPosition\":[1-9]\\d*,.*"));
             assertTrue(g, g.contains("\"limits\":{\"limitsVersion\":0,"));
             assertTrue(g, g.contains("{\"marketId\":1,\"symbol\":\"BTC-USD\",\"baseAssetId\":1,\"quoteAssetId\":0,"));
@@ -138,7 +139,10 @@ public class ConfigStatusClusterTest {
             admin.offer(enc.buf, riskLength);
             final Map<Integer, String> risk = awaitAll(rig,
                     d -> d.contains("{\"marketId\":2,\"riskConfigVersion\":3,\"minQuantity\":5,\"maxQuantity\":1000000,"
-                            + "\"minNotional\":10,\"maxNotional\":20000000}"), "after RiskConfigSet");
+                            + "\"minNotional\":10,\"maxNotional\":20000000,\"priceCollarBps\":2000,\"maxOrdersPerSec\":50,"
+                            + "\"maxOrdersPerMin\":500,\"maxOpenOrders\":100,"
+                            + "\"maxPositionPerMarket\":\"9223372036854775807\",\"marketBuySlippageBps\":500}"),
+                    "after RiskConfigSet");
             assertEqualAcrossMembers(risk, "after RiskConfigSet");
 
             // money traffic writes nothing on any member

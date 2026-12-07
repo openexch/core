@@ -59,6 +59,20 @@ public interface CoreConfigReportView {
 
     long riskConfigVersion(int index);
 
+    // The rest of the market's replicated RiskConfigSet record (not on the RequestCoreConfig reply; config-status.json)
+
+    int priceCollarBps(int index);
+
+    int maxOrdersPerSec(int index);
+
+    int maxOrdersPerMin(int index);
+
+    int maxOpenOrders(int index);
+
+    long maxPositionPerMarket(int index);
+
+    int marketBuySlippageBps(int index);
+
     int marketGateStateCode(int index);
 
     int marketGateReasons(int index);
