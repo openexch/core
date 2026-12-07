@@ -17,8 +17,8 @@ import java.io.IOException;
  * Runs on the media driver {@link ProjectorDriver} selects: by default a lightweight embedded driver (own /dev/shm
  * dir, SHARED threading - the projector is backoff-idle by nature, it must never busy-spin on the shared box), in
  * production the external aeronmd at AERON_DIR ({@code PROJECTOR_DRIVER_MODE=external}); then one
- * {@link ProjectorAgent} thread and the metrics server. A setting it cannot use, or no active external driver within
- * the driver wait, exits 1 before anything starts. Then the money schema ({@link ProjectorSchema}): the packaged
+ * {@link ProjectorAgent} thread and the metrics server. A setting it cannot use exits 78, no active external driver
+ * within the driver wait exits 1, both before anything starts. Then the money schema ({@link ProjectorSchema}): the packaged
  * migrations the database does not record yet are applied; a database that disagrees with this jar refuses the start
  * (exit 78). Resumable purely from the Postgres high-water: safe to kill and
  * restart at any time (idempotent ON CONFLICT), and a duplicate instance is safe too (both converge
@@ -54,17 +54,43 @@ public final class ProjectorMain {
             // exit 78 with its one line, never restarted (the first recorded stop wins, so startupFailed keeps 78).
             if (t instanceof ProjectorSchema.Refused refused) {
                 lifecycle.fatal(refused.exitCode(), refused.getMessage());
+            } else if (t instanceof SettingRefused refused) {
+                // an invalid setting: exit 78 with its one line, never restarted
+                lifecycle.fatal(refused.exitCode(), "[PROJECTOR] " + refused.getMessage());
             }
-            // A refused setting, no active external driver within the wait, an unreachable Postgres: exit 1.
+            // No active external driver within the wait, an unreachable Postgres: exit 1.
             lifecycle.startupFailed(t);
         }
     }
 
+    /** A refused setting: exit 78 ({@code EngineLifecycle.EXIT_CONFIG}), which the units never restart. */
+    static final class SettingRefused extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        SettingRefused(final IllegalArgumentException cause) {
+            super("setting refused: " + cause.getMessage(), cause);
+        }
+
+        int exitCode() {
+            return EngineLifecycle.EXIT_CONFIG;
+        }
+    }
+
+    /** {@code read} with an invalid value ({@link IllegalArgumentException}) turned into a {@link SettingRefused}. */
+    static <T> T setting(final java.util.function.Supplier<T> read) {
+        try {
+            return read.get();
+        } catch (final IllegalArgumentException invalid) {
+            throw new SettingRefused(invalid);
+        }
+    }
+
     private static void run(final EngineLifecycle lifecycle) {
-        final ProjectorConfig config = ProjectorConfig.fromEnv();
-        final ProjectorDriver driverSettings = ProjectorDriver.fromEnv();
-        // Refused like an invalid PROJECTOR_DRIVER_MODE (exit 1 through startupFailed), before anything starts.
-        final ProjectorIdle.Mode idleMode = ProjectorIdle.fromEnv();
+        // The settings first, before anything starts: an invalid value (PROJECTOR_IDLE_MODE, PROJECTOR_DRIVER_MODE, a
+        // number that does not parse, an unreadable secret file) refuses the start with exit 78.
+        final ProjectorConfig config = setting(ProjectorConfig::fromEnv);
+        final ProjectorDriver driverSettings = setting(ProjectorDriver::fromEnv);
+        final ProjectorIdle.Mode idleMode = setting(ProjectorIdle::fromEnv);
         final boolean external = driverSettings.mode == ProjectorDriver.Mode.EXTERNAL;
         System.out.println("[PROJECTOR] driver mode " + driverSettings);
         System.out.println("[PROJECTOR] idle mode " + idleMode.name().toLowerCase(java.util.Locale.ROOT) + " ("
