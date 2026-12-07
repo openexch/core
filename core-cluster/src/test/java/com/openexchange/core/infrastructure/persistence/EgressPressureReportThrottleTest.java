@@ -26,8 +26,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
 /**
- * The egress pressure report is throttled to one line per second of cluster time. The drain belt fires every
- * {@code EGRESS_DRAIN_BACKSTOP_MS} of cluster time and hands the report its timestamp, so the interval has to be in the
+ * The egress pressure report is throttled to one line per second of cluster time. While a queue is pending the drain
+ * backstop fires every {@code EGRESS_DRAIN_BACKSTOP_MS} of cluster time and hands the report its timestamp, so the interval has to be in the
  * bound cluster unit: compared raw against a millisecond constant at microseconds, the one-second throttle became one
  * millisecond and a back-pressured session printed a line on every drain.
  */
@@ -87,7 +87,7 @@ public class EgressPressureReportThrottleTest {
         service.engine().setEventSink(new SnapshotEnvelopeAdoptionTest.NoopSink());
 
         final long drainTimer = CoreLogApplier.EGRESS_DRAIN_TIMER_BASE;
-        final long stepUs = TimeUnit.MILLISECONDS.toMicros(10); // the drain belt's period
+        final long stepUs = TimeUnit.MILLISECONDS.toMicros(10); // the drain backstop's period
         final long spanUs = TimeUnit.SECONDS.toMicros(3);
 
         final PrintStream err = System.err;

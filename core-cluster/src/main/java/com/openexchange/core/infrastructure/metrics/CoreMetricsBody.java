@@ -108,7 +108,7 @@ public final class CoreMetricsBody {
                 "Service-thread cost of the egress drain that follows each applied message (leader only does work; "
                         + "followers return at once)", metrics.drain());
         appendHistogram(sb, "core_timer_drain_seconds",
-                "Service-thread cost of the idle-path drain belt (10 ms backstop timer, leader only)",
+                "Service-thread cost of the egress drain backstop (10 ms timer, armed only while egress is pending)",
                 metrics.timerDrain());
 
         sb.append("# HELP core_apply_template_dispatch_seconds_sum Summed apply cost per money-schema templateId\n");

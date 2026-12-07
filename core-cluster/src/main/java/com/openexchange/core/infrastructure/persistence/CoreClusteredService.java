@@ -52,10 +52,13 @@ import java.util.concurrent.TimeUnit;
  * themselves) — and since schema v5 the drain also COALESCES consecutive same-type high-rate events
  * into one batch frame (see {@link SessionEgressQueue}), so a MeJournalTradeBatch worth of ingress leaves as a
  * handful of offers instead of hundreds; at low rate the queue holds one command's events and latency
- * is unchanged. A fixed-id
- * cluster timer drains as well, purely as the idle-path liveness belt for "a consumer unblocked but no
- * further ingress arrived" — it is never the normal path, which is what keeps this from repeating the
- * matching engine's 20 ms flush-timer latency mistake. Offers cannot be moved off this thread: Aeron's
+ * is unchanged. A per-term
+ * cluster timer, the egress drain backstop, drains as well, for "a consumer unblocked but no further ingress
+ * arrived": it is armed only while some queue still holds frames after a drain, never on an idle leader, and it is
+ * never the normal path, which is what keeps this from repeating the matching engine's 20 ms flush-timer latency
+ * mistake. A second leader timer, the liveness tick, appends one TimerEvent every {@code LIVENESS_TICK_MS} so the
+ * log and its cluster time keep moving while there is a leader (the replica's time-lag readiness reads that).
+ * Offers cannot be moved off this thread: Aeron's
  * {@code ClusteredServiceAgent.offer} rejects calls made from {@code doBackgroundWork},
  * {@code onStart}, {@code onRoleChange} and {@code onTerminate}.</p>
  */
@@ -183,25 +186,32 @@ public final class CoreClusteredService implements ClusteredService {
     private long pendingOutsideCallbackPosition = -1L;
 
     /**
-     * Idle-path drain timer. A CONSTANT id, recognised by value in {@link #onTimerEvent}, so every node
-     * identifies it deterministically after any recover/replay. This is the match#25/#26 lesson: a
-     * counter-allocated id desynced across switchovers and silently killed the flush chain. Rescheduling
-     * the same id is idempotent, so at most one drain timer exists cluster-wide.
-     */
-    /**
-     * Timer ids are per LEADERSHIP TERM: {@code BASE + leadershipTermId}. Aeron 1.53's consensus module counts,
+     * The three leader timers: the egress drain backstop, the liveness tick and the deadline sweep. Each id is
+     * recognised by its band in {@link #onTimerEvent} ({@link CoreLogApplier#timerKind}), so every node identifies it
+     * deterministically after any recover/replay; this is the match#25/#26 lesson (a counter-allocated id desynced
+     * across switchovers and silently killed the flush chain). Rescheduling the same id is idempotent, so at most one
+     * timer of each kind exists cluster-wide.
+     *
+     * <p>Timer ids are per LEADERSHIP TERM: {@code BASE + leadershipTermId * TIMER_ID_TERM_STRIDE}. Aeron 1.53's
+     * consensus module counts,
      * per correlationId, every TimerEvent a node consumes from the log while no timer with that id is pending
      * ({@code onReplayTimerEvent}: followers do this for every expiry, the leader only during replay/catch-up) and
      * silently swallows that many later {@code scheduleTimer} calls for the id ({@code onScheduleTimer}); the map is
      * never pruned. A fixed id is therefore poisoned on a node that was a follower for a while: after it becomes
      * leader its first re-arm is swallowed, {@code *Armed} stays true and the periodic timer is dead. A fresh id per
      * term starts at count 0 on the new leader, the same id is safe within the term (the live leader never feeds the
-     * counter), and the map grows by one key per term, not per tick. Anything at or above a base is that timer kind.
+     * counter), and the map grows by one key per term, not per tick. The rule binds all three kinds alike: each is
+     * armed only on the leader, only under the current term's id, only from a callback where scheduling is legal, and
+     * a flag cleared in onRoleChange means the next legal callback arms a fresh one. A kind that is armed only some
+     * of the time (the drain, the sweep) is still safe: whether it fires zero or many times in a term, only its own
+     * term's leader ever schedules that id, and that leader never replays its own term's events.</p>
      */
     private static final long EGRESS_DRAIN_TIMER_BASE = CoreLogApplier.EGRESS_DRAIN_TIMER_BASE;
+    private static final long LIVENESS_TIMER_BASE = CoreLogApplier.LIVENESS_TIMER_BASE;
     static final long SWEEP_TIMER_BASE = CoreLogApplier.SWEEP_TIMER_BASE;
     /** The ids term 0 would use; kept for the in-process service test. */
     static final long EGRESS_DRAIN_TIMER_ID = EGRESS_DRAIN_TIMER_BASE;
+    static final long LIVENESS_TIMER_ID = LIVENESS_TIMER_BASE;
     static final long SWEEP_TIMER_ID = SWEEP_TIMER_BASE;
     /** Current leadership term (from onNewLeadershipTermEvent, also seen during replay); -1 until known. */
     private long leadershipTermId = -1L;
@@ -221,9 +231,16 @@ public final class CoreClusteredService implements ClusteredService {
         if (shadowFaults.timerIdsFromTermZero) {
             return base; // Negative control only (the K3 shape): the term-0 id whatever the term
         }
-        return base + Math.max(0L, leadershipTermId) * TIMER_ID_TERM_STRIDE;
+        return CoreLogApplier.timerId(base, Math.max(0L, leadershipTermId)); // fails closed past the band
     }
-    private static final long EGRESS_DRAIN_BACKSTOP_MS = 10;
+    /** The drain backstop: armed only while some egress queue still holds frames after a drain. */
+    static final long EGRESS_DRAIN_BACKSTOP_MS = 10;
+    /**
+     * The liveness tick: one 64-byte TimerEvent per period on the leader, so a quiet log still advances. Bounded by
+     * the 1 s liveness contract the replica's time-lag readiness relies on (cluster-kit ReplicaReadiness, default
+     * REPLICA_READY_TIME_LAG_MS 3 s); about 128 B/s, 11 MB a day.
+     */
+    static final long LIVENESS_TICK_MS = 500;
     /** The ONE deadline sweep timer; constant id, re-armed every SWEEP_PERIOD_MS while the index is non-empty. */
 
     static final long SWEEP_PERIOD_MS = 100;
@@ -256,13 +273,15 @@ public final class CoreClusteredService implements ClusteredService {
     private boolean sessionsDirty = true;
     private boolean drainTimerArmed;
     private volatile long drainTimerFires;
+    private boolean livenessTimerArmed;
+    private volatile long livenessTimerFires;
     private volatile long resumableSessionsClosed;
     /** Every discard close on this node (written on the service thread only). */
     private volatile long discardClosesTotal;
 
     // Live egress instrumentation, published as Aeron counters so AeronStat (and therefore every bench
-    // run) can read them without touching this process. Updated only from the drain timer, never from
-    // the money path. Null when the driver refused them: diagnostics must never stop a node booting.
+    // run) can read them without touching this process. Updated only from the drain and liveness timers, never
+    // from the money path. Null when the driver refused them: diagnostics must never stop a node booting.
     private static final int EGRESS_COUNTER_TYPE_ID = 1_000_101;
     private static final long EGRESS_REPORT_INTERVAL_MS = 1_000;
     private boolean countersAttempted;
@@ -635,10 +654,11 @@ public final class CoreClusteredService implements ClusteredService {
     private volatile com.openexchange.cluster.time.ClusterTimeUnitSetting clusterTimeUnit;
     // The readiness reason of a named halt (cluster-time-unit) that the callback latch must not overwrite.
     private volatile String namedHaltReason;
-    // SWEEP_PERIOD_MS, EGRESS_DRAIN_BACKSTOP_MS and EGRESS_REPORT_INTERVAL_MS in cluster units, converted once at the
-    // bind.
+    // SWEEP_PERIOD_MS, EGRESS_DRAIN_BACKSTOP_MS, LIVENESS_TICK_MS and EGRESS_REPORT_INTERVAL_MS in cluster units,
+    // converted once at the bind.
     private long sweepPeriod;
     private long drainBackstop;
+    private long livenessTick;
     private long egressReportInterval;
 
     /** Set by {@code ClusterConfig.create} before launch: the configured cluster time unit, cross-checked at the bind. */
@@ -682,6 +702,7 @@ public final class CoreClusteredService implements ClusteredService {
             final com.openexchange.cluster.time.ClusterTime bound = applier.clusterTime();
             sweepPeriod = bound.millis(SWEEP_PERIOD_MS);
             drainBackstop = bound.millis(EGRESS_DRAIN_BACKSTOP_MS);
+            livenessTick = bound.millis(LIVENESS_TICK_MS);
             egressReportInterval = bound.millis(EGRESS_REPORT_INTERVAL_MS);
             System.out.println("[CLUSTER-TIME] bound " + reported + " from the " + source);
         }
@@ -874,8 +895,13 @@ public final class CoreClusteredService implements ClusteredService {
                 .counter("core_exhausted_holds_reaped_total", "Fully drawn holds reaped from accounts",
                         engine::getExhaustedHoldsReaped)
                 .counter("core_drain_timer_fires_total",
-                        "Idle-path egress drain belt fires (leader only; a chain that stops advancing is match#25)",
+                        "Egress drain backstop fires (armed only while an egress queue holds frames after a drain;"
+                                + " still on an idle leader)",
                         () -> drainTimerFires)
+                .counter("core_liveness_timer_fires_total",
+                        "Liveness tick fires, every 500 ms of cluster time while there is a leader (a chain that stops"
+                                + " advancing is match#25)",
+                        () -> livenessTimerFires)
                 .counter("core_resumable_sessions_closed_total",
                         "Sessions closed at their egress queue ceiling instead of blocking the engine (every core session is resumable)",
                         () -> resumableSessionsClosed)
@@ -1561,14 +1587,7 @@ public final class CoreClusteredService implements ClusteredService {
         if (timestamp - lastEgressReport < egressReportInterval) {
             return;
         }
-        boolean anyPending = false;
-        for (int i = 0; i < egressQueues.length; i++) {
-            if (!egressQueues[i].isEmpty()) {
-                anyPending = true;
-                break;
-            }
-        }
-        if (!anyPending) {
+        if (!egressPending()) {
             return;
         }
         lastEgressReport = timestamp;
@@ -1613,9 +1632,8 @@ public final class CoreClusteredService implements ClusteredService {
         }
         sessionsDirty = true;
         drainEgress();
-        // Arm here as well as in onSessionMessage: a leader that has a session but has not yet been
-        // asked anything should already have its idle-path belt running.
         armDrainTimerIfNeeded();
+        armLivenessTimerIfNeeded();
         armSweepIfNeeded();
     }
 
@@ -1644,6 +1662,8 @@ public final class CoreClusteredService implements ClusteredService {
         egressBySessionId.remove(session.id());
         sessionsDirty = true;
         drainEgress();
+        armDrainTimerIfNeeded();
+        armLivenessTimerIfNeeded();
     }
 
     @Override
@@ -1770,6 +1790,7 @@ public final class CoreClusteredService implements ClusteredService {
             }
             drainEgress();
             armDrainTimerIfNeeded();
+            armLivenessTimerIfNeeded();
             armSweepIfNeeded();
             return;
         }
@@ -1815,6 +1836,7 @@ public final class CoreClusteredService implements ClusteredService {
                     System.nanoTime() - dispatchEndNs, header.position());
         }
         armDrainTimerIfNeeded();
+        armLivenessTimerIfNeeded();
         armSweepIfNeeded();
     }
 
@@ -1848,6 +1870,7 @@ public final class CoreClusteredService implements ClusteredService {
                 applier.onTimerEvent(correlationId, rf3(logPosition), timestamp);
             }
             drainEgress();
+            armDrainTimerIfNeeded();
             armSweepIfNeeded();
             return;
         }
@@ -1855,6 +1878,8 @@ public final class CoreClusteredService implements ClusteredService {
             applier.onTimerEvent(correlationId, logPosition, timestamp);
         }
         if (kind == CoreLogApplier.TIMER_DRAIN) {
+            // The backstop: a back-pressured consumer that freed up with no further ingress is drained here, and the
+            // chain continues only while something is still pending after this drain.
             drainTimerArmed = false;
             drainTimerFires++;
             final long drainStartNs = System.nanoTime();
@@ -1863,6 +1888,17 @@ public final class CoreClusteredService implements ClusteredService {
             updateEgressCounters();
             reportEgressPressure(timestamp);
             armDrainTimerIfNeeded();
+        } else if (kind == CoreLogApplier.TIMER_LIVENESS) {
+            // The log's heartbeat: the TimerEvent itself is the point. It also refreshes the egress counters and the
+            // metrics publication of an idle node (every member sees the event).
+            livenessTimerArmed = false;
+            livenessTimerFires++;
+            drainEgress();
+            updateEgressCounters();
+            reportEgressPressure(timestamp);
+            nodeMetrics.publish();
+            armDrainTimerIfNeeded();
+            armLivenessTimerIfNeeded();
         }
     }
 
@@ -2076,12 +2112,13 @@ public final class CoreClusteredService implements ClusteredService {
             bindClusterTime(timeUnit, "term " + leadershipTermId + " event");
             applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit);
             // The log never goes idle while there is a leader. The new leader arms its
-            // drain belt at its own term's first log entry instead of waiting for the next ingress message, so a
-            // quiet cluster's cluster time keeps ticking every EGRESS_DRAIN_BACKSTOP_MS after an election (the
-            // replica's time-lag readiness reads it). Aeron refuses scheduleTimer inside onRoleChange
-            // (CSA:748-760, :1243-1249); this log callback is the first legal one after the gain, and the term id is
-            // already this term's. A follower (and any node replaying) is not leader: a no-op. Same id, same site.
-            armDrainTimerIfNeeded();
+            // liveness tick at its own term's first log entry instead of waiting for the next ingress message, so a
+            // quiet cluster's cluster time keeps ticking every LIVENESS_TICK_MS after an election (the replica's
+            // time-lag readiness reads it). Aeron refuses scheduleTimer inside onRoleChange (CSA:748-760,
+            // :1243-1249); this log callback is the first legal one after the gain, and the term id is already this
+            // term's. A follower (and any node replaying) is not leader: a no-op. Same id, same site. The drain
+            // backstop is not armed here: onRoleChange emptied every queue, so nothing is pending.
+            armLivenessTimerIfNeeded();
             // Money path, same shape: the deadline sweep is re-armed here too, so GTD and
             // deadline expiry never wait for the next ingress after a failover. A no-op while the index is empty, on
             // a follower, or when already armed. Same id (termTimerId(SWEEP_TIMER_BASE)), same site: no new timer.
@@ -2126,12 +2163,17 @@ public final class CoreClusteredService implements ClusteredService {
             egressQueues[i].reset();
         }
         // Always re-arm from scratch. Only the leader really schedules (a follower's scheduleTimer is a
-        // no-op), and a timer does not survive a snapshot recover-into-leader, so clearing the flag
-        // guarantees the next legal callback arms exactly one fresh belt: the new term's NewLeadershipTermEvent
-        // (scheduling is refused inside onRoleChange itself), else the next onSessionMessage. This is match#26's fix:
-        // missing it leaves a leader whose idle-path drain never fires. The deadline sweep follows the
-        // same rule (K3-D): clear here, re-arm from the next legal callback while the index is non-empty.
+        // no-op). Pending timers live in the consensus module (its snapshot carries them and they survive a leader
+        // change, firing under their old term's id), but the armed flags are this node's own and never snapshotted,
+        // so clearing them guarantees the next legal callback arms exactly one fresh liveness tick under the new
+        // term's id: the new term's NewLeadershipTermEvent (scheduling is refused inside onRoleChange itself), else
+        // the next session callback. An old-term timer that still fires is harmless: its kind re-arms under the
+        // current id.
+        // This is match#26's fix: missing it leaves a leader whose log never ticks. The drain backstop and the
+        // deadline sweep follow the same rule (K3-D): clear here, re-arm from the next legal callback while egress is
+        // pending or the index is non-empty.
         drainTimerArmed = false;
+        livenessTimerArmed = false;
         sweepArmed = false;
     }
 
@@ -2663,8 +2705,8 @@ public final class CoreClusteredService implements ClusteredService {
     /**
      * Arm the deadline sweep (K3-D): one timer, constant id, {@value #SWEEP_PERIOD_MS} ms ahead, leader
      * only, only while the index is non-empty, and only from a callback where scheduling is legal (the
-     * same rule as the drain belt). Rescheduling the same id is idempotent, so at most one sweep exists
-     * cluster-wide; a sweep armed before a snapshot may also be replayed by the consensus module after a
+     * same rule as the drain backstop and the liveness tick). Rescheduling the same id is idempotent, so at most one
+     * sweep exists cluster-wide; a sweep armed before a snapshot may also be replayed by the consensus module after a
      * restore, which is harmless because the sweep itself is idempotent (one-shot pops).
      */
     private void armSweepIfNeeded() {
@@ -2680,12 +2722,26 @@ public final class CoreClusteredService implements ClusteredService {
         sweepArmed = true;
     }
 
+    /** True while some session's egress queue still holds frames (the state the drain backstop exists for). */
+    private boolean egressPending() {
+        final SessionEgressQueue[] queues = egressQueues;
+        for (int i = 0; i < queues.length; i++) {
+            if (!queues[i].isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * Arm the idle-path drain belt. Leader only, and only from a callback where scheduling a timer is
-     * legal (Aeron allows it from onSessionMessage / onTimerEvent / onSessionOpen / onSessionClose).
+     * Arm the egress drain backstop, {@value #EGRESS_DRAIN_BACKSTOP_MS} ms ahead. Leader only, only while some queue
+     * still holds frames after the caller's drain (a back-pressured consumer), and only from a callback where
+     * scheduling a timer is legal (Aeron allows it from onSessionMessage / onTimerEvent / onSessionOpen /
+     * onSessionClose). Every callback that drains calls this after its drain, so whatever left frames pending arms it;
+     * an idle leader never does.
      */
     private void armDrainTimerIfNeeded() {
-        if (drainTimerArmed || !isLeader || cluster == null) {
+        if (drainTimerArmed || !isLeader || cluster == null || !egressPending()) {
             return;
         }
         final long deadline = applier.clusterTime().plus(cluster.time(), drainBackstop);
@@ -2694,6 +2750,22 @@ public final class CoreClusteredService implements ClusteredService {
             idleStrategy.idle();
         }
         drainTimerArmed = true;
+    }
+
+    /**
+     * Arm the liveness tick, {@value #LIVENESS_TICK_MS} ms ahead. Leader only, always (that is its job), and only from
+     * a callback where scheduling a timer is legal. Re-armed by its own fire, so it runs for the whole term.
+     */
+    private void armLivenessTimerIfNeeded() {
+        if (livenessTimerArmed || !isLeader || cluster == null) {
+            return;
+        }
+        final long deadline = applier.clusterTime().plus(cluster.time(), livenessTick);
+        idleStrategy.reset();
+        while (!cluster.scheduleTimer(termTimerId(LIVENESS_TIMER_BASE), deadline)) {
+            idleStrategy.idle();
+        }
+        livenessTimerArmed = true;
     }
 
     /**
@@ -2734,12 +2806,17 @@ public final class CoreClusteredService implements ClusteredService {
         return applier;
     }
 
-    /**
-     * How many times the idle-path drain belt has fired. Exposed for tests / diagnostics: a chain that
-     * stops advancing is the match#25 failure mode, so it is worth being able to assert on it.
-     */
+    /** How many times the egress drain backstop has fired (only while egress was pending). For tests / diagnostics. */
     public long drainTimerFires() {
         return drainTimerFires;
+    }
+
+    /**
+     * How many times the liveness tick has fired. Exposed for tests / diagnostics: a chain that stops advancing is
+     * the match#25 failure mode, so it is worth being able to assert on it.
+     */
+    public long livenessTimerFires() {
+        return livenessTimerFires;
     }
 
     /**

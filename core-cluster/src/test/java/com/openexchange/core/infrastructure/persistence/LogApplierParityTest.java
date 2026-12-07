@@ -39,7 +39,10 @@ public class LogApplierParityTest {
     private static final int[] CUTS = {500, 1_000, 1_500};
     private static final long TAIL_SESSION = SessionedLog.sessionOf(SessionClass.ADMIN);
 
-    /** The corpus: the sessioned story, a drain TimerEvent every 50 entries, and a CLOSE of a re-homed session then a frame from it. */
+    /**
+     * The corpus: the sessioned story, a drain TimerEvent every 50 entries and a liveness TimerEvent every 75, and a
+     * CLOSE of a re-homed session then a frame from it.
+     */
     static List<LogStep> parityLog(final long seed) {
         final List<LogStep> base = SessionedLog.from(CoreFrameStory.build(seed, FRAMES));
         final List<LogStep> withDrains = new ArrayList<>();
@@ -47,6 +50,9 @@ public class LogApplierParityTest {
             withDrains.add(base.get(i));
             if ((i + 1) % 50 == 0) {
                 withDrains.add(SessionedLog.timer(CoreLogApplier.EGRESS_DRAIN_TIMER_BASE, base.get(i).timestamp()));
+            }
+            if ((i + 1) % 75 == 0) {
+                withDrains.add(SessionedLog.timer(CoreLogApplier.LIVENESS_TIMER_BASE, base.get(i).timestamp()));
             }
         }
         final long ts = base.get(base.size() - 1).timestamp() + 1;

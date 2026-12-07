@@ -50,13 +50,21 @@ import java.util.concurrent.TimeUnit;
 public final class CoreLogApplier implements ShadowEngine {
 
     public static final int ENGINE_ID_CORE = 1;
-    /** Timer ids are {@code BASE + leadershipTermId * TIMER_ID_TERM_STRIDE}; anything at or above a base is that kind. */
+    /**
+     * Timer ids are {@code BASE + leadershipTermId * TIMER_ID_TERM_STRIDE} ({@link #timerId}). The bases are ordered
+     * drain &lt; liveness &lt; sweep and each band runs up to the next base, so an id belongs to the highest base at or
+     * below it. Terms per band ((band end - base) / stride): drain (10^15 - 10^12) / 10^6 = 999 000 000 (terms 0 to
+     * 998 999 999); liveness (2 * 10^15 - 10^15) / 10^6 = 1 000 000 000 (terms 0 to 999 999 999); sweep
+     * (Long.MAX_VALUE - 2 * 10^15) / 10^6, about 9.2 * 10^12. {@link #timerId} refuses a term past its band's end.
+     */
     public static final long EGRESS_DRAIN_TIMER_BASE = 1_000_000_000_000L;
+    public static final long LIVENESS_TIMER_BASE = 1_000_000_000_000_000L;
     public static final long SWEEP_TIMER_BASE = 2_000_000_000_000_000L;
     public static final long TIMER_ID_TERM_STRIDE = 1_000_000L;
     public static final int TIMER_NONE = 0;
     public static final int TIMER_SWEEP = 1;
     public static final int TIMER_DRAIN = 2;
+    public static final int TIMER_LIVENESS = 3;
 
     /** Its cluster time unit is bound from the log ({@link #bindClusterTime}), never from the environment. */
     private final CoreEngine engine = CoreEngine.unitFromTheLog();
@@ -300,9 +308,10 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     /**
-     * A TimerEvent: the deadline sweep is replicated state; the drain belt and any other id change nothing here.
+     * A TimerEvent: the deadline sweep is replicated state; the egress drain, the liveness tick and any other id change
+     * nothing here.
      *
-     * @param logPosition the entry's frame-end position; stamped before the sweep; the drain belt and any other
+     * @param logPosition the entry's frame-end position; stamped before the sweep; the drain, the liveness tick and any other
      *                    id touch nothing here and do not stamp
      * @return {@link #timerKind(long)} of the id
      */
@@ -369,7 +378,39 @@ public final class CoreLogApplier implements ShadowEngine {
         if (isSweepTimerId(correlationId)) {
             return TIMER_SWEEP;
         }
+        if (isLivenessTimerId(correlationId)) {
+            return TIMER_LIVENESS;
+        }
         return isDrainTimerId(correlationId) ? TIMER_DRAIN : TIMER_NONE;
+    }
+
+    /**
+     * The id of timer kind {@code base} under leadership term {@code term}. Fails closed: a term whose id would leave
+     * the kind's band (and so be classified as another kind, or overflow) throws instead of returning that id.
+     *
+     * @throws IllegalArgumentException for an unknown base or a negative term
+     * @throws IllegalStateException    when the term is past the band's last term
+     */
+    public static long timerId(final long base, final long term) {
+        final long bandEnd;
+        if (base == EGRESS_DRAIN_TIMER_BASE) {
+            bandEnd = LIVENESS_TIMER_BASE;
+        } else if (base == LIVENESS_TIMER_BASE) {
+            bandEnd = SWEEP_TIMER_BASE;
+        } else if (base == SWEEP_TIMER_BASE) {
+            bandEnd = Long.MAX_VALUE;
+        } else {
+            throw new IllegalArgumentException("not a timer base: " + base);
+        }
+        if (term < 0) {
+            throw new IllegalArgumentException("negative leadership term " + term);
+        }
+        final long lastTerm = (bandEnd - base - 1) / TIMER_ID_TERM_STRIDE;
+        if (term > lastTerm) {
+            throw new IllegalStateException("[TIMER-ID] leadership term " + term + " is past the last term " + lastTerm
+                    + " of the timer band at " + base + ": its id would leave the band; refused");
+        }
+        return base + term * TIMER_ID_TERM_STRIDE;
     }
 
     public static boolean isSweepTimerId(final long correlationId) {
@@ -377,7 +418,11 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     public static boolean isDrainTimerId(final long correlationId) {
-        return correlationId >= EGRESS_DRAIN_TIMER_BASE && correlationId < SWEEP_TIMER_BASE;
+        return correlationId >= EGRESS_DRAIN_TIMER_BASE && correlationId < LIVENESS_TIMER_BASE;
+    }
+
+    public static boolean isLivenessTimerId(final long correlationId) {
+        return correlationId >= LIVENESS_TIMER_BASE && correlationId < SWEEP_TIMER_BASE;
     }
 
     // ---------------------------------------------------------------- read access and the static codec path

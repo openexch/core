@@ -185,7 +185,7 @@ public class ReplicaAlignmentTrustTest {
             final long stoppedAt = r.replica.follower().appliedPosition();
             r.stopReplica();
 
-            // the members advance and snapshot while the replica is down (the drain belt ticks the log meanwhile)
+            // the members advance and snapshot while the replica is down (the liveness tick moves the log meanwhile)
             for (int i = 0; i < 4; i++) {
                 r.traffic(30, 6);
                 r.rig.pumpMs(5_000);
