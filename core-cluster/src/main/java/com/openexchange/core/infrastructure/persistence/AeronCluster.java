@@ -55,7 +55,7 @@ public final class AeronCluster {
      */
     public AeronCluster() {
         // A fault goes to the log at ERROR; that a watchdog was armed, and with which bounds, is information.
-        final EngineLifecycle lifecycle = EngineLifecycle.install("Core node", msg -> log.error("%s", msg),
+        final EngineLifecycle lifecycle = com.openexchange.core.config.LifecycleSettings.install("Core node", msg -> log.error("%s", msg),
                 msg -> log.info("%s", msg));
         try {
             run(lifecycle);

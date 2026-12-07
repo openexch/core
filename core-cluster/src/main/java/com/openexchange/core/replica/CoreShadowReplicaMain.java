@@ -51,7 +51,7 @@ public final class CoreShadowReplicaMain {
     /** Runs the replica until it stops, then exits through the kit's {@link EngineLifecycle}. Never returns normally. */
     public static void run() {
         // A fault goes to the log at ERROR; that a watchdog was armed, and with which bounds, is information.
-        final EngineLifecycle lifecycle = EngineLifecycle.install("Core replica", msg -> log.error("%s", msg),
+        final EngineLifecycle lifecycle = com.openexchange.core.config.LifecycleSettings.install("Core replica", msg -> log.error("%s", msg),
                 msg -> log.info("%s", msg));
         try {
             run(lifecycle);

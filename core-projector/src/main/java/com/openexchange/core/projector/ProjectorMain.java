@@ -36,17 +36,10 @@ public final class ProjectorMain {
         com.openexchange.cluster.LogTimestamps.install();
         // Then, before the lifecycle: a deployment written for the retired names refuses before any setting is read.
         com.openexchange.core.config.RetiredSettings.refuseRetired("core-projector.jar");
-        final EngineLifecycle lifecycle;
-        try {
-            // First, before any thread starts (as the engines): owns the SIGTERM hook and parses its three settings.
-            lifecycle = EngineLifecycle.install(NAME, System.out::println);
-        } catch (final RuntimeException e) {
-            // Nothing has started yet (no pool, no driver, no hook): print and exit 1, never a silent default.
-            System.err.println("[PROJECTOR] FATAL (exit " + EngineLifecycle.EXIT_FATAL + "): start refused: " + e);
-            e.printStackTrace();
-            System.exit(EngineLifecycle.EXIT_FATAL);
-            return;
-        }
+        // First, before any thread starts (as the engines): owns the SIGTERM hook and parses its settings; a refused
+        // one exits 78 with its one line before anything starts.
+        final EngineLifecycle lifecycle = com.openexchange.core.config.LifecycleSettings.install(NAME,
+                System.out::println, System.out::println);
         try {
             run(lifecycle);
         } catch (final Throwable t) {

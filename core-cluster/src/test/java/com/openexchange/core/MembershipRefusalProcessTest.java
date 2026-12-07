@@ -18,9 +18,9 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * A refused membership setting on the real entry point: {@code com.openexchange.core.Main} in a child JVM without
- * {@code CLUSTER_ADDRESSES}, {@code CLUSTER_PORT_BASE} or {@code BASE_DIR}, or with an ambiguous {@code CLUSTER_NODE},
- * exits 78 (a refused setting, which the units
- * never restart; deploy/bin/core-launch) with one {@code [CLUSTER-MEMBERSHIP] REFUSED} line, and starts nothing.
+ * {@code CLUSTER_ADDRESSES}, {@code CLUSTER_PORT_BASE} or {@code BASE_DIR}, with an ambiguous {@code CLUSTER_NODE}, or
+ * with a lifecycle setting the kit refuses, exits 78 (a refused setting, which the units never restart;
+ * deploy/bin/core-launch) with one {@code REFUSED} line naming it, and starts nothing.
  */
 public class MembershipRefusalProcessTest {
 
@@ -83,5 +83,13 @@ public class MembershipRefusalProcessTest {
         assertRefused(run(Map.of("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "localhost,localhost"),
                         List.of("-Dnode.id=1")),
                 "[CLUSTER-MEMBERSHIP] REFUSED CLUSTER_NODE='0' and -Dnode.id='1' disagree; set one");
+    }
+
+    @Test
+    public void aLifecycleSettingTheKitRefusesExits78() throws Exception {
+        assertRefused(run(Map.of("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "localhost", "CLUSTER_PORT_BASE", "9300",
+                        "BASE_DIR", "/nonexistent", "TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "0"), List.of()),
+                "[Core node] REFUSED (exit 78): TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS must be a positive number of"
+                        + " milliseconds, got '0'");
     }
 }

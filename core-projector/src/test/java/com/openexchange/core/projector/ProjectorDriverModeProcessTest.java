@@ -189,8 +189,11 @@ public class ProjectorDriverModeProcessTest {
             final Projector p = procs.projectorNoSource(Files.createTempDirectory(base, "case-"), env);
             final int exit = ProjectorProcesses.awaitExit(p.process(), 20_000);
             final String out = p.out();
-            assertEquals(env + " must refuse the start: " + out, 1, exit);
-            assertTrue(env + ": " + out, out.contains("FATAL (exit 1)"));
+            // a refused setting: exit 78 (never restarted) with its one line
+            assertEquals(env + " must refuse the start: " + out, 78, exit);
+            // a projector setting (its own line) or one the kit's lifecycle parses (TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS)
+            assertTrue(env + ": " + out, out.contains("[PROJECTOR] setting refused: ")
+                    || out.contains("[" + ProjectorMain.NAME + "] REFUSED (exit 78): "));
             assertFalse(env + ": no driver started", Files.exists(p.embeddedDir()));
         }
     }
