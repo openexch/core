@@ -209,9 +209,12 @@ public class ReplicaReGenesisMatrixTest {
     static final long REGENESIS_RUNNING = 0x3EED5EEDL;
 
     /**
-     * Whether the backup extends L into the new history depends on the old stop being a frame end of the new log, which
-     * the cluster's timer frames make a matter of timing: each run of the window-A shape is tried up to this many
-     * times (a fresh rig each), and a row that never reached it says so.
+     * Whether the replica follows the new history far enough to write the window's STANDBY is a matter of timing: the
+     * backup extends L past the old stop, and a backup reset in that stretch can leave L stopped at a position that is
+     * not a frame end of the supplier's recording, which the archive then refuses to replay from (measured: L stopped
+     * 576 B past the old stop, {@code replayPosition=<P> ... does not point to a valid frame} at every reset after).
+     * Each run of the window-A shape is tried up to this many times (a fresh rig each); a row that never reached it
+     * fails with the last attempt's positions and probe.
      */
     static final int WINDOW_A_ATTEMPTS = 3;
 

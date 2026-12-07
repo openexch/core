@@ -547,6 +547,70 @@ final class ReplicaRig implements AutoCloseable {
                 + " commit=" + commit() + " " + replica.readiness().probe().detail());
     }
 
+    /**
+     * How long the log must stand still to count as idle. A running core is never idle for long: the leader's egress
+     * drain belt is a cluster timer re-armed at every firing, about every 10 ms, and each firing is a 64 B frame of the
+     * log.
+     */
+    static final long IDLE_MS = 50;
+
+    /**
+     * The commit position right after a frame was committed: every live member's commit counter reads one value that
+     * differs from the first value they all read here (or the log stood still for {@link #IDLE_MS}). The members'
+     * logs then end at that position, and the next drain-belt frame is most of its period away, so the caller acts
+     * right after this returns (a leader stopped then leaves every follower with the same log).
+     */
+    long quietCommit() {
+        final long[] seen = {Long.MIN_VALUE, -1, 0}; // {the first agreed value, the result, when it was first read}
+        rig.await(() -> {
+            long min = Long.MAX_VALUE;
+            long max = Long.MIN_VALUE;
+            for (final Member m : rig.live()) {
+                final long c = m.cfg.consensusModuleContext().commitPositionCounter().get();
+                min = Math.min(min, c);
+                max = Math.max(max, c);
+            }
+            if (min != max) {
+                return false;
+            }
+            final long now = System.currentTimeMillis();
+            if (seen[0] == Long.MIN_VALUE) {
+                seen[0] = min;
+                seen[2] = now;
+                return false;
+            }
+            if (min != seen[0] || now - seen[2] >= IDLE_MS) {
+                seen[1] = min;
+                return true;
+            }
+            return false;
+        }, 30_000, () -> "the members' commit positions never agreed after a commit: " + commitPositions()
+                + "; the last frames " + lastFrames());
+        return seen[1];
+    }
+
+    /** The last committed frames of a live member: kind, end position, and the timer id or session of each. */
+    String lastFrames() {
+        final List<LogFrame> frames = rig.captureCommitted(rig.live().get(0)).frames();
+        final StringBuilder sb = new StringBuilder();
+        for (final LogFrame f : frames.subList(Math.max(0, frames.size() - 12), frames.size())) {
+            sb.append(sb.length() == 0 ? "" : ", ").append(f.kind()).append('@').append(f.position())
+                    .append(f.kind() == FrameKind.TIMER_EVENT ? " timer " + f.correlationId()
+                            : f.kind() == FrameKind.SESSION_MESSAGE ? " session " + f.clusterSessionId() : "")
+                    .append(" t=").append(f.timestamp());
+        }
+        return sb.toString();
+    }
+
+    String commitPositions() {
+        final StringBuilder sb = new StringBuilder();
+        for (final Member m : rig.live()) {
+            sb.append(sb.length() == 0 ? "" : ", ").append(m.id).append('=')
+                    .append(m.cfg.consensusModuleContext().commitPositionCounter().get());
+        }
+        return sb.toString();
+    }
+
     long commit() {
         long min = Long.MAX_VALUE;
         for (final Member m : rig.live()) {

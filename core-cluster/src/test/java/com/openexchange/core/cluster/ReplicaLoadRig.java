@@ -52,7 +52,7 @@ import java.util.function.LongSupplier;
  * {@code core.lag.seconds} (60), {@code core.lag.catalog.bound.s} (5), {@code core.lag.peerloss.bound.s} (30: the
  * supplier's liveness timeout of about 3 s, the backup's 12 s cool-down, one backup query and the catch-up; 16 to 28 s
  * measured),
- * {@code core.lag.pause.s} (3), {@code core.lag.pause.recovery.s} (10), {@code core.lag.promotion.attempts} (3),
+ * {@code core.lag.pause.s} (3), {@code core.lag.pause.recovery.s} (10),
  * {@code core.lag.restart.ready.bound.s} (60), {@code core.lag.members} (3; 2..3, the lag row only).</p>
  */
 final class ReplicaLoadRig implements AutoCloseable {
@@ -65,7 +65,6 @@ final class ReplicaLoadRig implements AutoCloseable {
     static final long PEERLOSS_BOUND_S = Long.getLong("core.lag.peerloss.bound.s", 30);
     static final long PAUSE_S = Long.getLong("core.lag.pause.s", 3);
     static final long PAUSE_RECOVERY_S = Long.getLong("core.lag.pause.recovery.s", 10);
-    static final int PROMOTION_ATTEMPTS = Integer.getInteger("core.lag.promotion.attempts", 3);
     static final long RESTART_READY_BOUND_S = Long.getLong("core.lag.restart.ready.bound.s", 60);
     static final int MEMBERS = Integer.getInteger("core.lag.members", 3);
     /**
@@ -83,7 +82,6 @@ final class ReplicaLoadRig implements AutoCloseable {
         refuse(PEERLOSS_BOUND_S >= 1 && PEERLOSS_BOUND_S <= 600, "core.lag.peerloss.bound.s must be 1..600");
         refuse(PAUSE_S >= 1 && PAUSE_S <= 60, "core.lag.pause.s must be 1..60");
         refuse(PAUSE_RECOVERY_S >= 1 && PAUSE_RECOVERY_S <= 600, "core.lag.pause.recovery.s must be 1..600");
-        refuse(PROMOTION_ATTEMPTS >= 1 && PROMOTION_ATTEMPTS <= 10, "core.lag.promotion.attempts must be 1..10");
         refuse(RESTART_READY_BOUND_S >= 1 && RESTART_READY_BOUND_S <= 600,
                 "core.lag.restart.ready.bound.s must be 1..600");
         refuse(MEMBERS >= 2 && MEMBERS <= 3, "core.lag.members must be 2..3: " + MEMBERS);
@@ -108,7 +106,6 @@ final class ReplicaLoadRig implements AutoCloseable {
         m.put("peerloss_bound_s", PEERLOSS_BOUND_S);
         m.put("pause_s", PAUSE_S);
         m.put("pause_recovery_s", PAUSE_RECOVERY_S);
-        m.put("promotion_attempts", PROMOTION_ATTEMPTS);
         m.put("restart_ready_bound_s", RESTART_READY_BOUND_S);
         m.put("heartbeat_timeout_ms", ShadowClusterRig.DEFAULT_LEADER_HEARTBEAT_TIMEOUT_MS);
         m.put("shadow_buffer_mb", BUFFER_MB);
@@ -199,6 +196,9 @@ final class ReplicaLoadRig implements AutoCloseable {
                 () -> r.replica == null ? -1 : r.replica.follower().recordedPosition());
     }
 
+    /** While set, the rig waits do not tick the generator: nothing new is offered ({@link #holdLoadUntilQuiet}). */
+    private volatile boolean loadHeld;
+
     /**
      * The generator's session (prefunded users, a ramp of resting orders, then the steady slots until
      * {@link #endLoad}); returns once the steady phase runs. The tick and the sampler join every rig wait.
@@ -231,7 +231,11 @@ final class ReplicaLoadRig implements AutoCloseable {
         holder[0] = new CoreOrderLoadGenerator.Session(load, gw.session.client::offer, tool.session.client::offer,
                 System.out);
         gen = holder[0];
-        rig.duringAwait.add(() -> gen.tick(System.nanoTime()));
+        rig.duringAwait.add(() -> {
+            if (!loadHeld) {
+                gen.tick(System.nanoTime());
+            }
+        });
         rig.duringAwait.add(() -> sampler.sample(rig));
         rig.await(() -> "STEADY".equals(gen.phase()), 900_000, () -> "the generator never reached its steady phase: "
                 + gen.phase() + " " + gen.result());
@@ -259,6 +263,26 @@ final class ReplicaLoadRig implements AutoCloseable {
             throw new AssertionError("acks " + res.acks() + " != issued " + res.issued() + " (" + res + ")");
         }
         return res;
+    }
+
+    /**
+     * Holds the generator's offers until nothing is in flight and every live member's commit position reads one value
+     * right after a commit ({@link ReplicaRig#quietCommit}): the members' logs then end at the same position, with the
+     * next drain-belt timer frame most of its period away, so a member appointed to win the next election never asks a voter whose log is ahead of
+     * its own (a voter refuses that vote, and with the other voters unable to nominate no member would win). The
+     * caller stops the leader right after this returns. {@link #releaseLoad} lets the generator offer again; the slots
+     * due meanwhile are offered then.
+     */
+    void holdLoadUntilQuiet() {
+        loadHeld = true;
+        rig.await(() -> gen.inFlight() == 0, 30_000, () -> "commands still in flight with the load held: "
+                + gen.inFlight() + ", roles " + rig.roles());
+        r.quietCommit();
+    }
+
+    /** Lets the generator offer again after {@link #holdLoadUntilQuiet}. */
+    void releaseLoad() {
+        loadHeld = false;
     }
 
     /** The exact commit position: the largest live member's commit counter (the leader's). */
