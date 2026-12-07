@@ -2,6 +2,8 @@
 package com.openexchange.core.application.engine.config;
 
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.order.OrderEngine;
+import com.openexchange.core.application.engine.order.UserRisk;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.CoreScenarioRunner;
 import com.openexchange.core.determinism.RecordingCoreSink;
@@ -71,6 +73,18 @@ public final class CoreConfigStateMachineTest {
     }
     @Test public void row1_negativeMarketIdIsInvalid() {
         assertStructuralReject(c -> withMarket(c, 0, market(c.markets[0], -1, c.markets[0].symbol())));
+    }
+    @Test public void row1_marketIdAboveTheOrderEngineMarketsIsInvalid() {
+        assertEquals(5, OrderEngine.MARKETS);
+        assertEquals(UserRisk.MARKET_SLOTS - 1, OrderEngine.MARKETS);
+        final CoreConfigCommand c = base(1, 1);
+        final int last = c.markets.length - 1;
+        assertEquals("the base table runs market 5, the highest the order engine holds", 5, c.markets[last].marketId());
+        assertNull(CoreConfigStateMachine.invalidReason(c));
+        final CoreConfigCommand six = withMarket(base(1, 1), last, market(c.markets[last], 6, c.markets[last].symbol()));
+        assertEquals("marketId 6 above 5: the order engine runs markets 1 to 5 (UserRisk.MARKET_SLOTS - 1)",
+                CoreConfigStateMachine.invalidReason(six));
+        assertStructuralReject(x -> withMarket(x, last, market(x.markets[last], 6, x.markets[last].symbol())));
     }
     @Test public void row1_emptySymbolIsInvalid() {
         assertStructuralReject(c -> withMarket(c, 0, market(c.markets[0], c.markets[0].marketId(), "")));
@@ -396,10 +410,13 @@ public final class CoreConfigStateMachineTest {
     }
 
     @Test public void row5_higherVersionWithAMarketAddedIsRejected() {
+        // v1 already runs markets 1 to 5, every id the order engine holds: an added market is above 5, refused as
+        // structurally INVALID before the table comparison, with the same ack and the recorded table kept
         final CoreConfigCommand c = base(2, 1);
         final MarketDef[] ms = Arrays.copyOf(c.markets, c.markets.length + 1);
         ms[ms.length - 1] = new MarketDef(6, "ETH-BTC", 2, 1, TICK, MIN, MAX, LOT);
         c.markets = ms;
+        assertTrue(CoreConfigStateMachine.invalidReason(c).startsWith("marketId 6 above 5"));
         assertTableChangeRejected(c);
     }
 

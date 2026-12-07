@@ -2,6 +2,7 @@
 package com.openexchange.core.application.engine.config;
 
 import com.openexchange.cluster.WireCeiling;
+import com.openexchange.core.application.engine.order.OrderEngine;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.Market;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
@@ -266,6 +267,12 @@ public final class CoreConfigStateMachine {
         for (final MarketDef m : c.markets) {
             if (m.marketId() <= 0 || !marketIds.add(m.marketId())) {
                 return "marketId " + m.marketId();
+            }
+            // The order engine, its risk rows and the per-user positions hold markets 1..OrderEngine.MARKETS only
+            // (UserRisk.MARKET_SLOTS - 1); a higher id would be recorded here and refused as UNKNOWN_MARKET there.
+            if (m.marketId() > OrderEngine.MARKETS) {
+                return "marketId " + m.marketId() + " above " + OrderEngine.MARKETS
+                        + ": the order engine runs markets 1 to " + OrderEngine.MARKETS + " (UserRisk.MARKET_SLOTS - 1)";
             }
             if (!printable(m.symbol(), MAX_SYMBOL)) {
                 return "symbol " + m.symbol();
