@@ -12,7 +12,7 @@ import java.math.BigDecimal;
  * is called ONLY on the cluster service thread and writes plain fields (no volatiles, no
  * allocation, no locks on the per-command path). Cross-thread visibility for the /metrics scraper is
  * the piggyback pattern: the service thread bumps the volatile {@link #publish()} sequence (every
- * {@value #PUBLISH_EVERY} messages and from the drain timer), and the scraper reads
+ * {@value #PUBLISH_EVERY} messages, from the drain backstop and from the liveness tick), and the scraper reads
  * {@link #acquire()} FIRST, which makes every plain write that happened before the corresponding
  * publish visible.</p>
  *
@@ -186,7 +186,7 @@ public final class CoreNodeMetrics {
         }
     }
 
-    /** The idle-path drain belt fired: how long its drain took. Publishes (leader cadence, 10 ms). */
+    /** The egress drain backstop fired (only while egress is pending): how long its drain took. Publishes. */
     public void recordTimerDrain(final long drainNanos) {
         timerDrain.record(drainNanos);
         publish();

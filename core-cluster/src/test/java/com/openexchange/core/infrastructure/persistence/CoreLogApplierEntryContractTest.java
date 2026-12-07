@@ -190,12 +190,15 @@ public class CoreLogApplierEntryContractTest {
         assertEquals(CoreLogApplier.TIMER_NONE, CoreLogApplier.timerKind(1));
         assertEquals(CoreLogApplier.TIMER_NONE, CoreLogApplier.timerKind(CoreLogApplier.EGRESS_DRAIN_TIMER_BASE - 1));
         assertEquals(CoreLogApplier.TIMER_DRAIN, CoreLogApplier.timerKind(CoreClusteredService.EGRESS_DRAIN_TIMER_ID));
-        assertEquals(CoreLogApplier.TIMER_DRAIN, CoreLogApplier.timerKind(CoreLogApplier.SWEEP_TIMER_BASE - 1));
+        assertEquals(CoreLogApplier.TIMER_DRAIN, CoreLogApplier.timerKind(CoreLogApplier.LIVENESS_TIMER_BASE - 1));
+        assertEquals(CoreLogApplier.TIMER_LIVENESS, CoreLogApplier.timerKind(CoreClusteredService.LIVENESS_TIMER_ID));
+        assertEquals(CoreLogApplier.TIMER_LIVENESS, CoreLogApplier.timerKind(CoreLogApplier.SWEEP_TIMER_BASE - 1));
         assertEquals(CoreLogApplier.TIMER_SWEEP, CoreLogApplier.timerKind(CoreClusteredService.SWEEP_TIMER_ID));
         assertEquals(CoreLogApplier.TIMER_SWEEP, CoreLogApplier.timerKind(
                 CoreClusteredService.SWEEP_TIMER_BASE + 7 * CoreClusteredService.TIMER_ID_TERM_STRIDE));
         final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
         assertEquals(CoreLogApplier.TIMER_DRAIN, applier.onTimerEvent(CoreLogApplier.EGRESS_DRAIN_TIMER_BASE, 64, 1));
+        assertEquals(CoreLogApplier.TIMER_LIVENESS, applier.onTimerEvent(CoreLogApplier.LIVENESS_TIMER_BASE, 128, 2));
         assertEquals("only a session message stamps the position (rule 1.3)", 0, applier.engine().getLogPosition());
     }
 

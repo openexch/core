@@ -7,18 +7,19 @@ import com.openexchange.core.infrastructure.generated.SessionClass;
 import org.junit.Test;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 /**
- * The log never goes idle while there is a leader. The core leader arms its 10 ms
- * egress drain belt when it gains leadership, not at the next ingress message, so after an election with connected
- * but quiet sessions the new leader's commit position advances within 1 s (cluster time keeps moving, which is what
- * the replica's time-lag readiness input reads). Before the fix the belt was re-armed only by the next
- * {@code onSessionMessage}, so a quiet cluster's log stood still after every election.
+ * The log never goes idle while there is a leader. The core leader arms its liveness tick
+ * ({@code LIVENESS_TICK_MS}, 500 ms) when it gains leadership, not at the next ingress message, so after an election
+ * with connected but quiet sessions the new leader's commit position advances within 1 s (cluster time keeps moving,
+ * which is what the replica's time-lag readiness input reads). The egress drain backstop plays no part: it is armed
+ * only while egress is pending.
  *
- * <p>E7c guard: any later change to the belt policy must keep a liveness tick of at most 1 s; this test is that
+ * <p>E7c guard: any later change to the timer policy must keep a liveness tick of at most 1 s; this test is that
  * guard.</p>
  */
-public class DrainBeltAfterElectionClusterTest {
+public class LivenessTickAfterElectionClusterTest {
 
     private static final int PORT_BASE = 14000;
     /** E7c: the liveness tick bound. */
@@ -26,7 +27,7 @@ public class DrainBeltAfterElectionClusterTest {
 
     @Test(timeout = 300_000)
     public void theCommitPositionAdvancesWithinOneSecondAfterALeaderChangeWithQuietSessions() throws Exception {
-        try (ShadowClusterRig rig = new ShadowClusterRig(PORT_BASE, "replica-drain-belt")) {
+        try (ShadowClusterRig rig = new ShadowClusterRig(PORT_BASE, "replica-liveness-tick")) {
             rig.bootAll();
             final Member leader = rig.awaitLeader(null);
             final Member host = rig.followerOtherThan(leader, null);
@@ -35,7 +36,7 @@ public class DrainBeltAfterElectionClusterTest {
             final Client tool = rig.connect(SessionClass.TOOL, host);
             tool.deposits(3);
 
-            // precondition: an ingress message armed the belt on the first leader, so the quiet log ticks
+            // precondition: the first leader's term event armed the liveness tick, so the quiet log ticks
             final String before = advance(rig, leader, "before the leader change");
             System.out.println("[E7a] first leader " + leader.id + ": " + before);
 
@@ -46,7 +47,9 @@ public class DrainBeltAfterElectionClusterTest {
             final String after = advance(rig, next, "after the leader change with quiet sessions");
             System.out.println("[E7a] new leader " + next.id + ": " + after);
             assertFalse("the sessions stayed connected (quiet, not closed)", tool.session.client.isClosed());
-            System.out.println("GREEN E7a belt after election: " + after);
+            assertTrue("the new leader's liveness tick fired", next.service.livenessTimerFires() > 0);
+            System.out.println("GREEN E7a liveness tick after election: " + after + "; liveness fires on the new leader "
+                    + next.service.livenessTimerFires());
         }
     }
 

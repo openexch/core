@@ -164,21 +164,24 @@ public class ClusterBootSmokeTest {
             assertEquals("post-withdraw available balance", expectAvail, egress.lastAvail.get());
             assertEquals("post-withdraw locked balance", 0L, egress.lastLocked.get());
 
-            // Egress now leaves through a queue drained at the end of each onSessionMessage, with a
-            // fixed-id cluster timer as the idle-path belt: if a consumer unblocks after the last
-            // ingress message, only that timer gets the queued money events out. Prove the chain is
-            // armed and self-rescheduling with NO further ingress. A dead chain here is the match#25
-            // wedge, which stayed invisible until it cost an outage.
-            final long firesBefore = service.drainTimerFires();
+            // Egress leaves through a queue drained at the end of each onSessionMessage; the drain backstop is armed
+            // only while a queue stays pending, so with a client that keeps up it stays still. The liveness tick is
+            // the leader's self-rescheduling chain: prove it fires with NO further ingress. A dead chain here is the
+            // match#25 wedge, which stayed invisible until it cost an outage.
+            final long livenessBefore = service.livenessTimerFires();
+            final long drainsBefore = service.drainTimerFires();
             final long idleDeadline = System.currentTimeMillis() + 5_000;
             while (System.currentTimeMillis() < idleDeadline
-                    && service.drainTimerFires() < firesBefore + 3) {
+                    && service.livenessTimerFires() < livenessBefore + 3) {
                 client.pollEgress();
                 idle.idle();
             }
-            assertTrue("idle-path drain timer must keep firing without ingress (was " + firesBefore
-                            + ", now " + service.drainTimerFires() + ")",
-                    service.drainTimerFires() >= firesBefore + 3);
+            assertTrue("the liveness tick must keep firing without ingress (was " + livenessBefore
+                            + ", now " + service.livenessTimerFires() + ")",
+                    service.livenessTimerFires() >= livenessBefore + 3);
+            assertTrue("the drain backstop stays still with nothing pending (was " + drainsBefore + ", now "
+                            + service.drainTimerFires() + ")",
+                    service.drainTimerFires() <= drainsBefore + 1);
         } finally {
             CloseHelper.quietClose(client);
             CloseHelper.quietClose(container);

@@ -50,13 +50,19 @@ import java.util.concurrent.TimeUnit;
 public final class CoreLogApplier implements ShadowEngine {
 
     public static final int ENGINE_ID_CORE = 1;
-    /** Timer ids are {@code BASE + leadershipTermId * TIMER_ID_TERM_STRIDE}; anything at or above a base is that kind. */
+    /**
+     * Timer ids are {@code BASE + leadershipTermId * TIMER_ID_TERM_STRIDE}. The bases are ordered
+     * drain &lt; liveness &lt; sweep and each band runs up to the next base, so an id belongs to the highest base at or
+     * below it. Band widths: drain 999 000 000 terms, liveness about 2 * 10^12 terms, sweep to Long.MAX_VALUE.
+     */
     public static final long EGRESS_DRAIN_TIMER_BASE = 1_000_000_000_000L;
+    public static final long LIVENESS_TIMER_BASE = 1_000_000_000_000_000L;
     public static final long SWEEP_TIMER_BASE = 2_000_000_000_000_000L;
     public static final long TIMER_ID_TERM_STRIDE = 1_000_000L;
     public static final int TIMER_NONE = 0;
     public static final int TIMER_SWEEP = 1;
     public static final int TIMER_DRAIN = 2;
+    public static final int TIMER_LIVENESS = 3;
 
     /** Its cluster time unit is bound from the log ({@link #bindClusterTime}), never from the environment. */
     private final CoreEngine engine = CoreEngine.unitFromTheLog();
@@ -300,9 +306,10 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     /**
-     * A TimerEvent: the deadline sweep is replicated state; the drain belt and any other id change nothing here.
+     * A TimerEvent: the deadline sweep is replicated state; the egress drain, the liveness tick and any other id change
+     * nothing here.
      *
-     * @param logPosition the entry's frame-end position; stamped before the sweep; the drain belt and any other
+     * @param logPosition the entry's frame-end position; stamped before the sweep; the drain, the liveness tick and any other
      *                    id touch nothing here and do not stamp
      * @return {@link #timerKind(long)} of the id
      */
@@ -369,6 +376,9 @@ public final class CoreLogApplier implements ShadowEngine {
         if (isSweepTimerId(correlationId)) {
             return TIMER_SWEEP;
         }
+        if (isLivenessTimerId(correlationId)) {
+            return TIMER_LIVENESS;
+        }
         return isDrainTimerId(correlationId) ? TIMER_DRAIN : TIMER_NONE;
     }
 
@@ -377,7 +387,11 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     public static boolean isDrainTimerId(final long correlationId) {
-        return correlationId >= EGRESS_DRAIN_TIMER_BASE && correlationId < SWEEP_TIMER_BASE;
+        return correlationId >= EGRESS_DRAIN_TIMER_BASE && correlationId < LIVENESS_TIMER_BASE;
+    }
+
+    public static boolean isLivenessTimerId(final long correlationId) {
+        return correlationId >= LIVENESS_TIMER_BASE && correlationId < SWEEP_TIMER_BASE;
     }
 
     // ---------------------------------------------------------------- read access and the static codec path
