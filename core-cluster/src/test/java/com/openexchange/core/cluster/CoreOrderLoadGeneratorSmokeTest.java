@@ -240,15 +240,17 @@ public class CoreOrderLoadGeneratorSmokeTest {
     static String appliedOnce(final CoreEngine e, final CoreOrderLoadGenerator.Settings s) {
         final java.util.List<String> bad = new java.util.ArrayList<>();
         final int assets = Asset.count();
-        final java.util.Map<Long, java.util.Set<Long>> clientIds = new java.util.HashMap<>();
+        final java.util.Map<Long, java.util.Set<java.util.List<Long>>> clientIds = new java.util.HashMap<>();
         final long[] live = {0, 0}; // {live orders, of which a cancel is pending}
         e.orders().orders().forEachByOrderId(o -> {
             live[0]++;
             if ((o.stateFlags & CoreOrder.F_CANCEL_PENDING) != 0) {
                 live[1]++;
             }
-            if (!clientIds.computeIfAbsent(o.userId, u -> new java.util.HashSet<>()).add(o.clientOrderIdLow)) {
-                bad.add("user " + o.userId + ": two live orders of client order id " + o.clientOrderIdLow);
+            if (!clientIds.computeIfAbsent(o.userId, u -> new java.util.HashSet<>())
+                    .add(java.util.List.of(o.clientOrderIdHigh, o.clientOrderIdLow))) {
+                bad.add("user " + o.userId + ": two live orders of client order id " + o.clientOrderIdHigh + "/"
+                        + o.clientOrderIdLow);
             }
         });
         long holds = 0;
