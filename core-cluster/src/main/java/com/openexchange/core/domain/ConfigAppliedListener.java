@@ -2,11 +2,12 @@
 package com.openexchange.core.domain;
 
 /**
- * Node-local port: told on the apply thread each time an accepted config command changed the recorded config (the
- * genesis CoreConfig and every later accepted CoreConfig, CoreLimitsSet, RiskConfigSet or SetMoneyJournal change, and the ME binding's FRESH and BUMP records). It decides nothing and
- * nothing it does reaches replicated state; an implementation must not block (a throw is caught and counted by the
- * engine) (the apply thread
- * waits for it). Never called on order or money traffic, on a refused, duplicate or stale config, or on a restore.
+ * Node-local port, called on the apply thread after an accepted command changed the replicated config: the genesis
+ * CoreConfig, every later accepted CoreConfig, CoreLimitsSet or RiskConfigSet, a SetMoneyJournal that changes the
+ * switch, and the MeEngineConfig FRESH bind and accepted BUMPs. It decides nothing, and nothing it does reaches
+ * replicated state. The apply thread waits for it, so an implementation must not block; the engine catches and
+ * counts a throw. It is not called on order or money traffic, on a refused, duplicate or stale config record, or on
+ * a snapshot restore. A call before the genesis (a SetMoneyJournal) sees configVersion 0.
  */
 @FunctionalInterface
 public interface ConfigAppliedListener {

@@ -445,6 +445,26 @@ public class ConfigStatusServiceTest {
         }
     }
 
+    /** A SetMoneyJournal before the genesis records the switch but writes nothing; the genesis file then carries it. */
+    @Test
+    public void aMoneyJournalSwitchBeforeTheGenesisWritesNothing() throws Exception {
+        final Fixture f = new Fixture();
+        try {
+            f.admin(setMoneyJournal(f.rig.nextCorr(), true));
+            assertTrue("the switch is recorded", f.rig.engine().isMoneyJournalEnabled());
+            assertEquals("no value before the genesis", 0, f.writer.submitted());
+            f.awaitIdle();
+            assertFalse("no file before the genesis", Files.exists(f.dir.resolve(ConfigStatusWriter.FILE_NAME)));
+            assertEquals(0L, f.rig.series("core_config_status_write_failures_total"));
+            f.rig.now += 1_000;
+            final long p = f.adopt();
+            assertEquals(1, f.writer.submitted());
+            assertEquals(expected(-1, 1, true, f.rig.now, p, allGenesisRisk(), 0, 900_000, 256, 65_536), f.file());
+        } finally {
+            f.close();
+        }
+    }
+
     /** A listener that throws never fails the apply: the config is recorded and the throw is counted. */
     @Test
     public void aThrowingListenerNeverFailsAnApply() {

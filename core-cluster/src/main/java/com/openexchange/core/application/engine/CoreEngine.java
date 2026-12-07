@@ -217,7 +217,7 @@ public final class CoreEngine {
     }
 
     /** Listener calls that threw (node-local; the apply went on). */
-    private long configAppliedListenerFailures;
+    private volatile long configAppliedListenerFailures; // apply thread writes, the metrics thread reads
 
     public long configAppliedListenerFailures() {
         return configAppliedListenerFailures;
