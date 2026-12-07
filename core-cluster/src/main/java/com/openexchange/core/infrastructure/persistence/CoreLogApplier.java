@@ -109,6 +109,11 @@ public final class CoreLogApplier implements ShadowEngine {
         engine.setOrderJournalSink(sink);
     }
 
+    /** The node-local listener told after each accepted config command (decides nothing); null installs NONE. */
+    public void setConfigAppliedListener(final com.openexchange.core.domain.ConfigAppliedListener listener) {
+        engine.setConfigAppliedListener(listener);
+    }
+
     /** Leader-local transport effects of RegisterSession; {@code null} installs {@code TransportHooks.NONE}. */
     public void setTransportHooks(final CoreSbeDemuxer.TransportHooks hooks) {
         demuxer.setTransportHooks(hooks);

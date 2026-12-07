@@ -194,6 +194,40 @@ public final class CoreEngine {
         this.sink = sink;
     }
 
+    /** Node-local: told after each accepted config command (never replicated state; NONE by default). */
+    private com.openexchange.core.domain.ConfigAppliedListener configAppliedListener =
+            com.openexchange.core.domain.ConfigAppliedListener.NONE;
+
+    public void setConfigAppliedListener(final com.openexchange.core.domain.ConfigAppliedListener listener) {
+        this.configAppliedListener = listener == null ? com.openexchange.core.domain.ConfigAppliedListener.NONE : listener;
+    }
+
+    /**
+     * The recorded config changed at the current entry (an accepted CoreConfig, CoreLimitsSet or RiskConfigSet): tell
+     * the node-local listener, with this entry's position and timestamp. Reads only; called after the change.
+     */
+    public void configApplied(final long timestamp) {
+        try {
+            configAppliedListener.onConfigApplied(configReport, logPosition, timestamp);
+        } catch (final Throwable t) {
+            // node-local: a listener fault never fails an apply; counted and logged, nothing replicated changes
+            configAppliedListenerFailures++;
+            LOG.warn("config-applied listener failed at logPosition=%d: %s", logPosition, t);
+        }
+    }
+
+    /** Listener calls that threw (node-local; the apply went on). */
+    private volatile long configAppliedListenerFailures; // apply thread writes, the metrics thread reads
+
+    public long configAppliedListenerFailures() {
+        return configAppliedListenerFailures;
+    }
+
+    /** A live read-only view of the recorded config (the one RequestCoreConfig answers from). */
+    public com.openexchange.core.domain.CoreConfigReportView configReport() {
+        return configReport;
+    }
+
     /**
      * Wire this node's journal sink — where its records are written. Node-local: it does NOT decide
      * whether journaling happens, which is replicated state driven by {@link #CMD_SET_MONEY_JOURNAL}.
@@ -237,7 +271,7 @@ public final class CoreEngine {
         switch (type) {
             case CMD_DEPOSIT:         applyDeposit((DepositCommand) command, timestamp); break;
             case CMD_WITHDRAW:        applyWithdraw((WithdrawCommand) command, timestamp); break;
-            case CMD_SET_MONEY_JOURNAL: applySetMoneyJournal((SetMoneyJournalCommand) command); break;
+            case CMD_SET_MONEY_JOURNAL: applySetMoneyJournal((SetMoneyJournalCommand) command, timestamp); break;
             default: throw new IllegalArgumentException("unknown command type " + type);
         }
     }
@@ -520,7 +554,7 @@ public final class CoreEngine {
      * off/on cycle. Logged at WARN with the value, since the absence of this line is how an operator learns
      * their command never reached the log.</p>
      */
-    private void applySetMoneyJournal(SetMoneyJournalCommand c) {
+    private void applySetMoneyJournal(SetMoneyJournalCommand c, long timestamp) {
         if (journalEnabled == c.isEnabled()) {
             LOG.warn("SetMoneyJournal: already %s (journalSeq=%d) — no change",
                     journalEnabled ? "ENABLED" : "DISABLED", journalSeq);
@@ -529,6 +563,7 @@ public final class CoreEngine {
         journalEnabled = c.isEnabled();
         LOG.warn("SetMoneyJournal APPLIED: money journal %s (journalSeq=%d, correlationId=%d)",
                 journalEnabled ? "ENABLED" : "DISABLED", journalSeq, c.getCorrelationId());
+        configApplied(timestamp);
     }
 
     // ---- read-only snapshot queries (leader answers; deterministic; no state mutation) ----
@@ -1001,6 +1036,7 @@ public final class CoreEngine {
                 || decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.SWITCH) {
             sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.CORE, 0, version, logPosition);
             crossCheckConfigOrFail(decision.name());
+            configApplied(timestamp);
         }
     }
 
@@ -1041,6 +1077,7 @@ public final class CoreEngine {
         orders.eventRing().resize(orderEventRingCapacity);
         sink.onAdminAck(correlationId, 77, AdminResult.ACCEPTED, 0, limits.version());
         sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.LIMITS, 0, limits.version(), logPosition);
+        configApplied(timestamp);
     }
 
     /** Restore the limits record (snapshot section); the ring section that follows carries its own capacity. */
@@ -1097,7 +1134,19 @@ public final class CoreEngine {
         @Override public long maxQuantity(final int index) { return orders.market(market(index).marketId()).maxQuantity; }
         @Override public long minNotional(final int index) { return orders.market(market(index).marketId()).minNotional; }
         @Override public long maxNotional(final int index) { return orders.market(market(index).marketId()).maxNotional; }
+        @Override public boolean moneyJournalEnabled() { return journalEnabled; }
+        @Override public long boundMeEpoch() { return feed.boundMeEpoch(); }
+        @Override public long meConfigVersion() { return feed.meConfigVersion(); }
+        @Override public long meBehaviorVersion() { return feed.meBehaviorVersion(); }
+        @Override public long meLedgerCapacity() { return feed.meLedgerCapacity(); }
+        @Override public int meMaxWireVersion() { return feed.meMaxWireVersion(); }
         @Override public long riskConfigVersion(final int index) { return orders.market(market(index).marketId()).configVersion; }
+        @Override public int priceCollarBps(final int index) { return orders.market(market(index).marketId()).priceCollarBps; }
+        @Override public int maxOrdersPerSec(final int index) { return orders.market(market(index).marketId()).maxOrdersPerSec; }
+        @Override public int maxOrdersPerMin(final int index) { return orders.market(market(index).marketId()).maxOrdersPerMin; }
+        @Override public int maxOpenOrders(final int index) { return orders.market(market(index).marketId()).maxOpenOrders; }
+        @Override public long maxPositionPerMarket(final int index) { return orders.market(market(index).marketId()).maxPositionPerMarket; }
+        @Override public int marketBuySlippageBps(final int index) { return orders.market(market(index).marketId()).marketBuySlippageBps; }
         @Override public int marketGateStateCode(final int index) { return gate.state(market(index).marketId()).code(); }
         @Override public int marketGateReasons(final int index) { return gate.reasons(market(index).marketId()); }
         @Override public boolean circuitBreaker(final int index) { return orders.market(market(index).marketId()).breakerTripped; }
@@ -1449,6 +1498,7 @@ public final class CoreEngine {
             feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
             commit(journalSeq, egressSeq, digest);
             feed.countEpochRevoked(sessions.revokeForeignEpoch(meEpoch, revokedSession));
+            configApplied(timestamp); // the ME binding is replicated config
             return true;
         }
         final int verdict = admit(68, journalSeq, meEpoch, egressSeq, 0L, 0, digest, decision == ConfigDecision.FRESH);
@@ -1464,6 +1514,7 @@ public final class CoreEngine {
         }
         feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
         commit(journalSeq, egressSeq, digest);
+        configApplied(timestamp);
         return true;
     }
 

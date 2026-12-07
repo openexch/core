@@ -1082,6 +1082,7 @@ public final class OrderEngine {
                 c.maxOrdersPerSec, c.maxOrdersPerMin, c.maxOpenOrders, c.maxPositionPerMarket, c.marketBuySlippageBps);
         sink.onAdminAck(c.correlationId, T_RISK, AdminResult.ACCEPTED, 0, m.configVersion);
         sink.onConfigApplied(ConfigKind.RISK, c.marketId, m.configVersion, ledger.getLogPosition());
+        ledger.configApplied(timestamp);
     }
 
     public void applyCircuitBreaker(final long correlationId, final int marketId, final boolean trip, final long timestamp) {

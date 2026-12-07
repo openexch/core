@@ -326,6 +326,18 @@ public final class ServiceProbe {
 
     // ------------------------------------------------------------------------------------------
 
+    /** Config-status values this member handed to its writer (-1 when it has no writer). */
+    public static long configStatusSubmitted(final CoreClusteredService service) {
+        final com.openexchange.core.infrastructure.status.ConfigStatusWriter w = service.configStatusWriter();
+        return w == null ? -1L : w.submitted();
+    }
+
+    /** Whether this member's config-status writer has nothing waiting or being written. */
+    public static boolean configStatusIdle(final CoreClusteredService service) {
+        final com.openexchange.core.infrastructure.status.ConfigStatusWriter w = service.configStatusWriter();
+        return w != null && w.idle();
+    }
+
     /** Whether the replicated money-journal switch is on in this member's engine. */
     public static boolean journalEnabled(final CoreClusteredService service) {
         return service.engine().isMoneyJournalEnabled();
