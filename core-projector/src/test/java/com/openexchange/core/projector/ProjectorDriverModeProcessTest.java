@@ -181,19 +181,27 @@ public class ProjectorDriverModeProcessTest {
     @Test
     public void anUnknownModeOrAStrayAeronDirRefusesTheStart() throws Exception {
         final Path base = procs.dir("projector-w10-strict-");
-        for (final Map<String, String> env : List.of(
-                Map.of(ProjectorDriver.MODE_ENV, "extern"),
-                Map.of(ProjectorDriver.MODE_ENV, "external"),
-                Map.of(ProjectorDriver.AERON_DIR_ENV, "/dev/shm/some-aeronmd"),
-                Map.of("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "0"))) {
+        // each row: the environment, and the exact line its refusal prints (exit 78, a refused setting)
+        final Map<Map<String, String>, String> rows = new java.util.LinkedHashMap<>();
+        rows.put(Map.of(ProjectorDriver.MODE_ENV, "extern"),
+                "[PROJECTOR] setting refused: Invalid PROJECTOR_DRIVER_MODE 'extern' (expected external|embedded)");
+        rows.put(Map.of(ProjectorDriver.MODE_ENV, "external"),
+                "[PROJECTOR] setting refused: PROJECTOR_DRIVER_MODE=external needs " + ProjectorDriver.AERON_DIR_ENV
+                        + " (the external media driver's directory)");
+        rows.put(Map.of(ProjectorDriver.AERON_DIR_ENV, "/dev/shm/some-aeronmd"),
+                "[PROJECTOR] setting refused: " + ProjectorDriver.AERON_DIR_ENV + "='/dev/shm/some-aeronmd' is set but"
+                        + " PROJECTOR_DRIVER_MODE is embedded (the embedded driver never uses it): set"
+                        + " PROJECTOR_DRIVER_MODE=external or unset " + ProjectorDriver.AERON_DIR_ENV);
+        rows.put(Map.of("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "0"),
+                "[" + ProjectorMain.NAME + "] REFUSED (exit 78): TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS must be a"
+                        + " positive number of milliseconds, got '0'");
+        for (final Map.Entry<Map<String, String>, String> row : rows.entrySet()) {
+            final Map<String, String> env = row.getKey();
             final Projector p = procs.projectorNoSource(Files.createTempDirectory(base, "case-"), env);
             final int exit = ProjectorProcesses.awaitExit(p.process(), 20_000);
             final String out = p.out();
-            // a refused setting: exit 78 (never restarted) with its one line
             assertEquals(env + " must refuse the start: " + out, 78, exit);
-            // a projector setting (its own line) or one the kit's lifecycle parses (TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS)
-            assertTrue(env + ": " + out, out.contains("[PROJECTOR] setting refused: ")
-                    || out.contains("[" + ProjectorMain.NAME + "] REFUSED (exit 78): "));
+            assertTrue(env + " names its reason: " + out, out.contains(row.getValue()));
             assertFalse(env + ": no driver started", Files.exists(p.embeddedDir()));
         }
     }

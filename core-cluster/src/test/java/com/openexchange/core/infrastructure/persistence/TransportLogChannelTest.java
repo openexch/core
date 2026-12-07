@@ -27,6 +27,10 @@ import static org.junit.Assume.assumeTrue;
  */
 public class TransportLogChannelTest {
 
+    /** A state directory the configuration names; these tests never launch anything in it. */
+    private static final java.io.File CONFIG_ONLY_DIR =
+            new java.io.File(System.getProperty("java.io.tmpdir"), "core-config-test");
+
     private static Function<String, String> env(final String... pairs) {
         final Map<String, String> m = new HashMap<>();
         for (int i = 0; i < pairs.length; i += 2) {
@@ -253,7 +257,7 @@ public class TransportLogChannelTest {
         try {
             System.setProperty(prop, "1m");
             System.setProperty("transport.log.term.length", "1m");
-            assertEquals(1024 * 1024, ClusterConfig.create(0, java.util.List.of("localhost"), 9300,
+            assertEquals(1024 * 1024, ClusterConfig.create(0, java.util.List.of("localhost"), 9300, CONFIG_ONLY_DIR,
                     new io.aeron.cluster.service.ClusteredService() {
                         @Override
                         public void onStart(final io.aeron.cluster.service.Cluster c, final io.aeron.Image i) {
@@ -321,6 +325,9 @@ public class TransportLogChannelTest {
         assertEquals("CORE BOOT GUARD: CORE_DRIVER_DIR_ACTIVE_MS must be 2000..600000 ms: 500", assertThrows(
                 StandbySnapshotBootGuard.Refused.class, () -> StubModeBootGuard.enforceTransport(env(
                         "CORE_DRIVER_DIR_ACTIVE_MS", "500"), new FakeKernel(1L << 30, 1L << 30))).getMessage());
+        assertEquals("a bad setting: exit 78", 78, assertThrows(StandbySnapshotBootGuard.Refused.class,
+                () -> StubModeBootGuard.enforceTransport(env("CORE_DRIVER_DIR_ACTIVE_MS", "500"),
+                        new FakeKernel(1L << 30, 1L << 30))).exitCode());
     }
 
     @Test
@@ -331,12 +338,14 @@ public class TransportLogChannelTest {
                 + " (net.core.rmem_max=4194304): set net.core.rmem_max >= 16777216 (sysctl -w"
                 + " net.core.rmem_max=16777216, persist in /etc/sysctl.d) or lower TRANSPORT_LOG_SO_RCVBUF and"
                 + " TRANSPORT_LOG_RCV_WINDOW", rcv.getMessage());
+        assertEquals("what the kernel grants is the host's state: exit 1", 1, rcv.exitCode());
         final StandbySnapshotBootGuard.Refused snd = assertThrows(StandbySnapshotBootGuard.Refused.class,
                 () -> StubModeBootGuard.enforceTransport(env(), new FakeKernel(16_777_216, 8_388_608)));
         assertEquals("CORE BOOT GUARD: TRANSPORT_LOG_SO_SNDBUF=16m (16777216 B) but the kernel granted 8388608 B"
                 + " (net.core.wmem_max=8388608): set net.core.wmem_max >= 16777216 (sysctl -w"
                 + " net.core.wmem_max=16777216, persist in /etc/sysctl.d) or lower TRANSPORT_LOG_SO_SNDBUF",
                 snd.getMessage());
+        assertEquals("what the kernel grants is the host's state: exit 1", 1, snd.exitCode());
         // granted in full: the settings come back
         assertEquals(16L * 1024 * 1024, StubModeBootGuard.enforceTransport(env(), new FakeKernel(16_777_216,
                 16_777_216)).log().soRcvbuf());

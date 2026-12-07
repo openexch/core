@@ -207,8 +207,11 @@ public final class ClusterConfig {
         // rejects every session, loudly, by design. The one kit copy of the authenticator with the core
         // policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a fail-closed window
         // for Aeron's shared backup session id (-1) that outlives the session timeout (review DEFECT-1).
+        // parsed here, once, in the node's settings phase: a malformed table refuses the boot before any launch
+        final com.openexchange.cluster.auth.AuthKeyTable authKeys =
+                com.openexchange.cluster.auth.AuthKeyTable.fromEnvironment(com.openexchange.core.auth.CoreAuth.POLICY);
         consensusModuleContext.authenticatorSupplier(() -> new com.openexchange.cluster.auth.ClusterAuthenticator(
-                com.openexchange.cluster.auth.AuthKeyTable.fromEnvironment(com.openexchange.core.auth.CoreAuth.POLICY),
+                authKeys,
                 com.openexchange.cluster.auth.ClusterAuthenticator.DEFAULT_MAX_PENDING,
                 () -> com.openexchange.cluster.auth.ClusterAuthenticator.backupWindowMsFor(
                         consensusModuleContext.sessionTimeoutNs())));
@@ -289,23 +292,31 @@ public final class ClusterConfig {
         }
     }
 
+    /**
+     * The member's layout with its state directory ({@code BASE_DIR}): the archive and the cluster directory under it.
+     * There is no fallback directory: the caller names it.
+     */
     public static ClusterConfig create(
             final int nodeId,
             final List<String> ingressHostnames,
             final List<String> clusterHostnames,
             final int portBase,
+            final File stateDir,
             final ClusteredService clusteredService,
             final ClusteredService... additionalServices) {
-        return create(0, nodeId, ingressHostnames, clusterHostnames, portBase,
-                new File(System.getProperty("user.dir")), clusteredService, additionalServices);
+        final ClusterConfig config = create(0, nodeId, ingressHostnames, clusterHostnames, portBase,
+                java.util.Objects.requireNonNull(stateDir, "stateDir"), clusteredService, additionalServices);
+        config.baseDir(stateDir);
+        return config;
     }
 
     public static ClusterConfig create(
             final int nodeId,
             final List<String> hostnames,
             final int portBase,
+            final File stateDir,
             final ClusteredService clusteredService) {
-        return create(nodeId, hostnames, hostnames, portBase, clusteredService);
+        return create(nodeId, hostnames, hostnames, portBase, stateDir, clusteredService);
     }
 
     /**

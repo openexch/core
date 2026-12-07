@@ -2,6 +2,7 @@
 package com.openexchange.core.projector;
 
 import com.openexchange.cluster.EngineLifecycle;
+import com.openexchange.core.config.SettingRefused;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.aeron.driver.MediaDriver;
@@ -56,34 +57,12 @@ public final class ProjectorMain {
         }
     }
 
-    /** A refused setting: exit 78 ({@code EngineLifecycle.EXIT_CONFIG}), which the units never restart. */
-    static final class SettingRefused extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-
-        SettingRefused(final IllegalArgumentException cause) {
-            super("setting refused: " + cause.getMessage(), cause);
-        }
-
-        int exitCode() {
-            return EngineLifecycle.EXIT_CONFIG;
-        }
-    }
-
-    /** {@code read} with an invalid value ({@link IllegalArgumentException}) turned into a {@link SettingRefused}. */
-    static <T> T setting(final java.util.function.Supplier<T> read) {
-        try {
-            return read.get();
-        } catch (final IllegalArgumentException invalid) {
-            throw new SettingRefused(invalid);
-        }
-    }
-
     private static void run(final EngineLifecycle lifecycle) {
         // The settings first, before anything starts: an invalid value (PROJECTOR_IDLE_MODE, PROJECTOR_DRIVER_MODE, a
         // number that does not parse, an unreadable secret file) refuses the start with exit 78.
-        final ProjectorConfig config = setting(ProjectorConfig::fromEnv);
-        final ProjectorDriver driverSettings = setting(ProjectorDriver::fromEnv);
-        final ProjectorIdle.Mode idleMode = setting(ProjectorIdle::fromEnv);
+        final ProjectorConfig config = SettingRefused.read(ProjectorConfig::fromEnv);
+        final ProjectorDriver driverSettings = SettingRefused.read(ProjectorDriver::fromEnv);
+        final ProjectorIdle.Mode idleMode = SettingRefused.read(ProjectorIdle::fromEnv);
         final boolean external = driverSettings.mode == ProjectorDriver.Mode.EXTERNAL;
         System.out.println("[PROJECTOR] driver mode " + driverSettings);
         System.out.println("[PROJECTOR] idle mode " + idleMode.name().toLowerCase(java.util.Locale.ROOT) + " ("

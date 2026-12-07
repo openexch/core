@@ -916,6 +916,13 @@ public final class CoreOrderLoadGenerator {
         com.openexchange.core.auth.CoreCredentials adminCred = null;
         try {
             s = Settings.parse(args);
+        } catch (final Refused r) {
+            // the command line (flags), not a setting: the usage exit
+            System.err.println("core order loadgen: " + r.getMessage());
+            System.exit(2);
+            return;
+        }
+        try {
             try {
                 gw = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
             } catch (final IllegalArgumentException e) {
@@ -932,8 +939,9 @@ public final class CoreOrderLoadGenerator {
                 adminCred = credential("CORE_ADMIN_AUTH_CREDENTIAL", "--gate-open");
             }
         } catch (final Refused r) {
+            // a credential setting missing or malformed: a refused setting, exit 78
             System.err.println("core order loadgen: " + r.getMessage());
-            System.exit(2);
+            System.exit(com.openexchange.core.config.RetiredSettings.EXIT_CONFIG);
             return;
         }
         System.exit(run(s, gw, toolCred, adminCred));

@@ -7,9 +7,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 
 /**
- * {@code java -jar core-cluster.jar [member|replica]}, {@code CORE_ROLE} an alias for
- * images that cannot pass arguments; both present and different is refused, an unknown role is refused, no argument
- * keeps today's member start.
+ * {@code java -jar core-cluster.jar member|replica}, {@code CORE_ROLE} an alias for
+ * images that cannot pass arguments; both present and different is refused, an unknown role is refused, and no role at
+ * all is refused (there is no default).
  */
 public class MainRoleTest {
 
@@ -18,9 +18,11 @@ public class MainRoleTest {
     }
 
     @Test
-    public void noArgumentAndNoAliasStartsAMember() {
-        assertEquals(Main.Role.MEMBER, Main.role(new String[0], null));
-        assertEquals(Main.Role.MEMBER, Main.role(new String[0], ""));
+    public void noArgumentAndNoAliasIsRefused() {
+        final String text = "the role is required: pass member or replica as the argument, or set CORE_ROLE";
+        assertEquals(text, refused(null));
+        assertEquals(text, refused(""));
+        assertEquals(text, refused("  "));
     }
 
     @Test

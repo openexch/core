@@ -63,7 +63,7 @@ The feed harness jar used by cluster-tools' compatibility tests is built with `m
 
 ## Configuration
 
-Every setting is read from the environment first, then from a JVM system property. Most then fall back to a default; a setting marked required (for example `CLUSTER_NODE` and `CLUSTER_ADDRESSES`) has none, and a missing or malformed one refuses the boot with exit 78. The sources of truth are:
+Every setting is read from the environment first, then from a JVM system property. Most then fall back to a default; a setting marked required (for example `CLUSTER_NODE` and `CLUSTER_ADDRESSES`) has none. Every setting is read and checked before anything is launched: a missing, malformed or ambiguous one refuses the boot with exit 78 and one line naming it (`[CORE] setting refused: ...`, or the reader's own prefix), which the units never restart. The state of the host (what the kernel grants, a directory that cannot be written, a file that cannot be read) is not a setting: it fails the start with exit 1. The role has no default: `java -jar core-cluster.jar member|replica`, or `CORE_ROLE` where an image cannot pass an argument. `CORE_AUTH_KEYS` is parsed in that same phase: a malformed table refuses the boot with 78. The sources of truth are:
 
 - `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/ClusterMembership.java`: cluster membership (`CLUSTER_NODE`, `CLUSTER_ADDRESSES`; an environment value and a property that disagree are refused).
 - `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/AeronCluster.java`: port base and state directory.
@@ -80,8 +80,8 @@ The main engine settings:
 | `CLUSTER_PORT_BASE` | required | base of the member's port range, 1..65529 |
 | `CLUSTER_PORT_STRIDE` | `0` | per-member port offset; set `100` when several members share one host (read by cluster-kit) |
 | `BASE_DIR` | required | cluster and archive state, the durable ledger; an absolute path. A path under `/tmp` or `/dev/shm` logs a warning at startup |
-| `TRANSPORT_DRIVER_MODE` | `embedded` | `embedded`, or `external` to attach to a running `aeronmd` |
-| `AERON_DIR` | Aeron default + `-core-<id>-driver` | media driver directory in external mode |
+| `TRANSPORT_DRIVER_MODE` | none, required (members and the replica) | `embedded`, or `external` to attach to a running `aeronmd` |
+| `AERON_DIR` | derived: Aeron's directory (`aeron.dir`, by default `/dev/shm/aeron-<user>`) + `-core-<id>-driver` | media driver directory; transport state only, never the money record. `core-launch` requires it in external mode |
 | `TRANSPORT_IDLE_MODE` | `backoff` | `busy_spin` for dedicated cores |
 | `TRANSPORT_INTERFACE`, `TRANSPORT_MTU` (`8192`), `TRANSPORT_TERM_LENGTH` (`16m`), `TRANSPORT_LOG_TERM_LENGTH` (`64m`), `TRANSPORT_SNAPSHOT_TERM_LENGTH` (`64m`) | | transport tuning |
 | `TRANSPORT_LOG_RCV_WINDOW` | min(16m, term/2), logged at boot | the log channel's receiver window (`rcv-wnd`), 64k..`TRANSPORT_LOG_TERM_LENGTH`/2. Unset, it derives min(16m, `TRANSPORT_LOG_TERM_LENGTH`/2) (a 16m term gets 8m, the fixture's 1m term 512k, 32m and 64m terms 16m) and the boot guard's line names it: `[BOOT-GUARD] log channel <uri> rcv-wnd 8m derived (min(16m, term/2) of 16m): ...`; a term below 128k cannot derive a legal window and refuses. An explicit value is taken as given (`rcv-wnd <w> set`); above half the term it refuses the boot |
@@ -100,7 +100,7 @@ The main engine settings:
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + node id x CLUSTER_PORT_STRIDE + 6` | HTTP probe port (`/health`, `/ready`, `/metrics`): the same on every host at stride 0. Optional; a value that disagrees with the computed port refuses the boot |
 
-The log channel's socket buffers are probed at boot in both driver modes: when the kernel grants less than `TRANSPORT_LOG_SO_RCVBUF` / `TRANSPORT_LOG_SO_SNDBUF`, the member exits 78 with `CORE BOOT GUARD:` naming `net.core.rmem_max` / `net.core.wmem_max`, the current and the needed value. Every member host needs `net.core.rmem_max` and `net.core.wmem_max` >= 16777216 with the defaults (`sysctl -w`, persisted in `/etc/sysctl.d`). In external mode the URI's `rcv-wnd`, `so-rcvbuf` and `so-sndbuf` override the aeronmd's own defaults for the log image. A restart within `CORE_DRIVER_DIR_ACTIVE_MS` of a kill of the member's own embedded driver refuses until the bound passes: the process manager's restart delay must cover it.
+The log channel's socket buffers are probed at boot in both driver modes: when the kernel grants less than `TRANSPORT_LOG_SO_RCVBUF` / `TRANSPORT_LOG_SO_SNDBUF`, the member exits 1 (the state of the host, not a setting) with `CORE BOOT GUARD:` naming `net.core.rmem_max` / `net.core.wmem_max`, the current and the needed value. Every member host needs `net.core.rmem_max` and `net.core.wmem_max` >= 16777216 with the defaults (`sysctl -w`, persisted in `/etc/sysctl.d`). In external mode the URI's `rcv-wnd`, `so-rcvbuf` and `so-sndbuf` override the aeronmd's own defaults for the log image. A restart within `CORE_DRIVER_DIR_ACTIVE_MS` of a kill of the member's own embedded driver refuses until the bound passes: the process manager's restart delay must cover it.
 
 The three timing settings decide the leaderless window after a leader dies (about heartbeat timeout plus one election) and how often load or a GC pause on a healthy leader is taken for a death. No client is acked before a quorum commits and applies its command, so a failover never loses an acked command; during the window ingress is refused and clients retry with their request id. Every member of a cluster must use the same values.
 
@@ -277,6 +277,8 @@ Migration `V005__cluster_time_us.sql` (applied by the projector after V004, in o
 
 A record at or below the PostgreSQL high-water is never inserted. It is compared field by field (legs and log position included) with its stored rows, and a difference or a missing row parks the projector with PAYLOAD_CONFLICT. A dense gap on one source commits everything below it, and the next epoch reads the next configured source; only a gap that every source shows at the same high-water parks the projector (GAP). While no source has filled a gap, `projector_gap_pending` is 1 and `projector_gap_high_water` is the committed high-water below it; if no other source delivers anything within `PROJECTOR_GAP_UNFILLED_PARK_MS` (default 60000) the projector parks with reason GAP. `PROJECTOR_HALT_ON_GAP=false` projects past a gap and leaves a hole below the high-water: a source that later delivers the skipped record parks it with PAYLOAD_CONFLICT, so use it only with a manual repair.
 
+Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1.
+
 Idle mode: `PROJECTOR_IDLE_MODE=busy_spin|backoff|sleep` (default `backoff`; an unknown value refuses the start, exit 78), the stack profile's idle setting as the core members read it from `TRANSPORT_IDLE_MODE`. It sets the agent's idle, the archive clients' idle and, with `PROJECTOR_DRIVER_MODE=embedded`, every idle strategy of the projector's own media driver (an external driver is not the projector's to set). `sleep` is a 1 ms sleep: up to 1 ms of wake-up latency, nothing of the process spins or yields. The start log prints the effective mode (`[PROJECTOR] idle mode ...`, and `idleMode=` in the `starting` line).
 
 The canonical dump (`PostgresMoneyJournalStore.CANONICAL_DUMP`) lists every column except `ingested_at`; two projections of one journal dump equal. Metrics: `projector_duplicate_records_total`, `projector_payload_conflicts_total`, `projector_pruned_records_total`, `projector_source_switches_total`, `projector_version_refusals_total`, `projector_gap_pending`, `projector_gap_high_water`.
@@ -338,7 +340,7 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 |---|---|---|
 | `CLUSTER_REPLICA_SLOT` | required | port slot, 0..1000; must not collide with a member on the same host |
 | `CLUSTER_REPLICA_ADDRESS` | `localhost` (only when every member is local) | address the members reach the replica on |
-| `BASE_DIR` | required | the replica's archive: log copy and shadows; an absolute path. Keep it on disk |
+| `BASE_DIR` | required | the replica's archive: log copy and shadows; an absolute path. Keep it on disk. As for `CLUSTER_PORT_BASE` and `CLUSTER_REPLICA_SLOT`, an environment value and a `-D` property that disagree are refused (78) |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + slot x CLUSTER_PORT_STRIDE + 6` | `/health`, `/ready`, `/metrics`, `/activity`; optional, a disagreeing value refuses the boot |
 | `REPLICA_BACKUP_SOURCE` | `FOLLOWER` | `FOLLOWER`, `LEADER` or `ANY`; `FOLLOWER` needs two or more members |
 | `REPLICA_BACKUP_QUERY_INTERVAL_MS` | `60000` | how often the backup queries a member |
@@ -350,7 +352,7 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 | `REPLICA_READY_TIME_LAG_MS` | `3000` | wall clock minus cluster time of the last applied frame; `0` disables |
 | `REPLICA_SHADOW_BUFFER_MB` | `512` | serialize buffer; an image larger than this fences |
 | `REPLICA_MISMATCH_HOLD_MS` | `0` | an oracle mismatch holds the replica until it is stopped; a value (1..604800000) exits 1 after that long |
-| `REPLICA_MISMATCH_DIR` | `BASE_DIR/mismatch` | where a mismatch dumps both images and `report.txt`; created and checked writable at boot |
+| `REPLICA_MISMATCH_DIR` | `BASE_DIR/mismatch` | where a mismatch dumps both images and `report.txt`; created and checked writable at boot (a directory that cannot be written exits 1) |
 | `REPLICA_MISMATCH_DUMP_MAX_MB` | `2048` | cap per dumped image file (0..16384); `0` writes the report only |
 | `REPLICA_FENCE_PURGE_WAIT_MS` | `30000` | how long a history fence waits for the purge of its suspect shadows before exit 1 (1000..600000) |
 | `REPLICA_MEMBER_CADENCE_MS` | `0` | the members' snapshot cadence; when set, `REPLICA_READY_SHADOW_AGE_MS` must cover it plus `REPLICA_VERIFY_WAIT_MS` |

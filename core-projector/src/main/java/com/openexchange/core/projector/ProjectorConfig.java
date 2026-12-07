@@ -90,8 +90,8 @@ public final class ProjectorConfig {
 
     public static ProjectorConfig fromEnv() {
         return new ProjectorConfig(
-                List.of(envOr("PROJECTOR_CORE_JOURNAL_ARCHIVES",
-                        "localhost:9301,localhost:9401,localhost:9501").split(",")),
+                List.of(required("PROJECTOR_CORE_JOURNAL_ARCHIVES",
+                        "the core members' archive control endpoints, host:port separated by commas").split(",")),
                 Integer.parseInt(envOr("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "10")),
                 envOr("PROJECTOR_POSTGRES_URL", "jdbc:postgresql://localhost:5432/core"),
                 envOr("PROJECTOR_POSTGRES_USER", "core"),
@@ -100,7 +100,7 @@ public final class ProjectorConfig {
                 secretOr("PROJECTOR_POSTGRES_PASSWORD", ""),
                 !"false".equalsIgnoreCase(envOr("PROJECTOR_HALT_ON_GAP", "true")),
                 Integer.parseInt(envOr("PROJECTOR_METRICS_PORT", "9601")),
-                envOr("PROJECTOR_LOCAL_HOST", "localhost"),
+                required("PROJECTOR_LOCAL_HOST", "the host the members' archives reply to"),
                 Long.parseLong(envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))));
     }
 
@@ -126,6 +126,15 @@ public final class ProjectorConfig {
         }
     }
 
+    /** A setting with no default: unset or blank refuses the start (exit 78 through the settings phase). */
+    static String required(final String key, final String what) {
+        final String v = System.getenv(key);
+        if (v == null || v.isBlank()) {
+            throw new IllegalArgumentException(key + " is required (" + what + ")");
+        }
+        return v.trim();
+    }
+
     private static String envOr(final String key, final String fallback) {
         final String v = System.getenv(key);
         return v == null || v.isBlank() ? fallback : v;
@@ -142,7 +151,8 @@ public final class ProjectorConfig {
             try {
                 return Files.readString(Path.of(file)).trim();
             } catch (IOException e) {
-                throw new IllegalArgumentException("Cannot read " + key + "_FILE " + file + ": "
+                // the state of the host, not a setting: a startup failure, exit 1
+                throw new IllegalStateException("Cannot read " + key + "_FILE " + file + ": "
                         + e.getMessage(), e);
             }
         }

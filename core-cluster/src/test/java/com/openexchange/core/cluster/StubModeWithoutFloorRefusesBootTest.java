@@ -83,7 +83,7 @@ public class StubModeWithoutFloorRefusesBootTest {
                 "-Daeron.dir=" + aeronDir));
         cmd.addAll(jvmArgs);
         cmd.addAll(List.of("-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", System.getProperty("java.class.path"),
-                ENGINE_MAIN));
+                ENGINE_MAIN, "member"));
         final ProcessBuilder pb = new ProcessBuilder(cmd);
         final Map<String, String> e = pb.environment();
         e.put("BASE_DIR", base.resolve("state").toString());

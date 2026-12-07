@@ -74,8 +74,9 @@ public final class StandbySnapshotBootGuard {
             throw new Refused("consensus module context has acceptStandbySnapshots=true");
         }
         if (Boolean.getBoolean(ACCEPT_PROPERTY)) {
-            throw new Refused("system property " + ACCEPT_PROPERTY + " is true; this engine never accepts"
-                    + " standby snapshots (unset it)");
+            // a setting, not the state of the cluster directory: exit 78
+            throw Refused.setting("system property " + ACCEPT_PROPERTY + " is true; this engine never accepts"
+                    + " standby snapshots (unset it)", null);
         }
         final File clusterDir = ctx.clusterDir();
         if (clusterDir == null) {

@@ -59,7 +59,8 @@ public final class CoreShadowReplicaMain {
             // a refused archive durability setting or cluster time unit: exit 78 with its one line (the first recorded
             // stop wins, so startupFailed below prints the trace and keeps 78)
             if (t instanceof ReplicaSettings.Refused refused) {
-                // a refused replica setting (already printed by the guard): exit 78, never restarted
+                // a refused replica setting (already printed by the guard): exit 78, never restarted; the state of
+                // the host (an unwritable mismatch dir): exit 1
                 lifecycle.fatal(refused.exitCode(), refused.getMessage());
             } else if (t instanceof com.openexchange.cluster.ArchiveBoot.Refused refused) {
                 lifecycle.fatal(refused.exitCode(), refused.line());

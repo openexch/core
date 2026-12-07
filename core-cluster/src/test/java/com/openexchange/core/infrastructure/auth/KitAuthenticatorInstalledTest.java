@@ -18,10 +18,14 @@ import static org.junit.Assert.assertTrue;
 /** The core's consensus module runs the kit authenticator with the core policy (one copy, both engines). */
 public class KitAuthenticatorInstalledTest {
 
+    /** A state directory the configuration names; these tests never launch anything in it. */
+    private static final java.io.File CONFIG_ONLY_DIR =
+            new java.io.File(System.getProperty("java.io.tmpdir"), "core-config-test");
+
     @Test
     public void theConsensusModuleAuthenticatorIsTheKitCopyWithTheCorePolicy() {
         TestAuth.install();
-        final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), 29_100, new CoreClusteredService());
+        final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), 29_100, CONFIG_ONLY_DIR, new CoreClusteredService());
         final Authenticator a = cfg.consensusModuleContext().authenticatorSupplier().get();
         assertTrue("installed: " + a.getClass().getName(), a instanceof ClusterAuthenticator);
         final ClusterAuthenticator kit = (ClusterAuthenticator) a;

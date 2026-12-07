@@ -62,14 +62,14 @@ public class CoreDumpDriverTest {
         assertTrue(e.getMessage(), e.getMessage().startsWith("AERON_DIR='/dev/shm/aeron' is set but"));
     }
 
-    /** The real entry point: with no mode in the environment the tool exits 1 and starts no driver. */
+    /** The real entry point: with no mode in the environment the tool exits 78 (a refused setting), no driver. */
     @Test
-    public void entryPointWithoutModeExitsOneAndStartsNoDriver() {
+    public void entryPointWithoutModeExits78AndStartsNoDriver() {
         assumeTrue("needs COREDUMP_DRIVER_MODE unset in the test environment",
                 System.getenv(CoreDumpDriver.MODE_ENV) == null);
         final File embeddedDir = new File("/dev/shm/aeron-aedump-" + ProcessHandle.current().pid());
 
-        assertEquals(CoreDump.EXIT_REFUSED, CoreDump.run(new String[0]));
+        assertEquals(78, CoreDump.run(new String[0]));
         assertFalse("no embedded driver directory after a refused start", embeddedDir.exists());
     }
 
@@ -86,7 +86,7 @@ public class CoreDumpDriverTest {
                 },
                 new PrintStream(out, true, StandardCharsets.UTF_8));
 
-        assertEquals(CoreDump.EXIT_REFUSED, exit);
+        assertEquals("no active driver is the host's state: exit 1", 1, exit);
         assertEquals("nothing on stdout", "", out.toString(StandardCharsets.UTF_8));
     }
 }

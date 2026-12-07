@@ -8,36 +8,63 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * A refused membership setting on the real entry point: {@code com.openexchange.core.Main} in a child JVM without
- * {@code CLUSTER_ADDRESSES}, {@code CLUSTER_PORT_BASE} or {@code BASE_DIR}, with an ambiguous {@code CLUSTER_NODE}, or
- * with a lifecycle setting the kit refuses, exits 78 (a refused setting, which the units never restart;
- * deploy/bin/core-launch) with one {@code REFUSED} line naming it, and starts nothing.
+ * A refused setting on the real entry point: {@code com.openexchange.core.Main member} in a child JVM exits 78 (a
+ * refused setting, which the units never restart; deploy/bin/core-launch) with one line naming the setting, and
+ * creates nothing: no state directory ({@code BASE_DIR}) and no media driver directory ({@code -Daeron.dir}) exist
+ * after it. Each row starts from a member environment that passes every check before the row's setting, then breaks
+ * that one setting.
  */
 public class MembershipRefusalProcessTest {
 
-    private record Run(int exit, String out, String err) { }
+    private record Run(int exit, String out, String err, Path dir) { }
 
-    private static Run run(final Map<String, String> env, final List<String> jvmArgs) throws Exception {
+    /** Every setting a member reads before launch, valid: each row overrides one. */
+    private static Map<String, String> member(final Path dir) {
+        final Map<String, String> e = new HashMap<>();
+        e.put("CLUSTER_NODE", "0");
+        e.put("CLUSTER_ADDRESSES", "localhost");
+        e.put("CLUSTER_PORT_BASE", String.valueOf(TestPorts.base()));
+        e.put("BASE_DIR", dir.resolve("state").toString());
+        e.put("TRANSPORT_DRIVER_MODE", "embedded");
+        e.put("TRANSPORT_IDLE_MODE", "backoff");
+        e.put("TRANSPORT_LOG_TERM_LENGTH", "4m");
+        e.put("TRANSPORT_LOG_RCV_WINDOW", "2m");
+        e.put("TRANSPORT_LOG_SO_RCVBUF", "2m");
+        e.put("TRANSPORT_LOG_SO_SNDBUF", "2m");
+        e.put("TRANSPORT_SNAPSHOT_TERM_LENGTH", "4m");
+        e.put("CLUSTER_TIME_UNIT", "us");
+        return e;
+    }
+
+    private static Run run(final Function<Path, Map<String, String>> env, final List<String> jvmArgs)
+            throws Exception {
         final Path dir = Files.createTempDirectory("core-membership-refusal-");
         final List<String> cmd = new ArrayList<>();
         cmd.add(Paths.get(System.getProperty("java.home"), "bin", "java").toString());
+        cmd.addAll(List.of("--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED",
+                "--add-opens=java.base/java.nio=ALL-UNNAMED", "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
+                "--add-opens=java.base/java.util.zip=ALL-UNNAMED"));
+        cmd.add("-Daeron.dir=" + dir.resolve("aeron"));
         cmd.addAll(jvmArgs);
-        cmd.addAll(List.of("-cp", System.getProperty("java.class.path"), "com.openexchange.core.Main"));
+        cmd.addAll(List.of("-cp", System.getProperty("java.class.path"), "com.openexchange.core.Main", "member"));
         final ProcessBuilder pb = new ProcessBuilder(cmd).directory(dir.toFile());
         // A clean child: no engine setting from the developer's shell, then the row's.
         pb.environment().keySet().removeIf(k -> k.startsWith("CORE_") || k.startsWith("ASSETS_")
                 || k.startsWith("AE_") || k.startsWith("RCS_") || k.startsWith("SNAPSHOT_") || k.startsWith("CLUSTER_")
-                || k.startsWith("TRANSPORT_") || k.startsWith("AERON_") || k.startsWith("BASE_DIR"));
-        pb.environment().putAll(env);
+                || k.startsWith("TRANSPORT_") || k.startsWith("AERON_") || k.startsWith("BASE_DIR")
+                || k.startsWith("JOURNAL_") || k.startsWith("ENGINE_") || k.startsWith("ARCHIVE_"));
+        pb.environment().putAll(env.apply(dir));
         final File out = dir.resolve("out.txt").toFile();
         final File err = dir.resolve("err.txt").toFile();
         pb.redirectOutput(out).redirectError(err);
@@ -47,49 +74,135 @@ public class MembershipRefusalProcessTest {
             throw new AssertionError("the child did not exit within 60 s: it started instead of refusing; stderr="
                     + Files.readString(err.toPath()));
         }
-        return new Run(p.exitValue(), Files.readString(out.toPath()), Files.readString(err.toPath()));
+        return new Run(p.exitValue(), Files.readString(out.toPath()), Files.readString(err.toPath()), dir);
     }
 
-    private static void assertRefused(final Run r, final String line) {
+    private static Run run(final Function<Path, Map<String, String>> env) throws Exception {
+        return run(env, List.of());
+    }
+
+    /** {@link #member} with {@code key} set to {@code value}, or removed when {@code value} is null. */
+    private static Function<Path, Map<String, String>> with(final String key, final String value) {
+        return dir -> {
+            final Map<String, String> e = member(dir);
+            if (value == null) {
+                e.remove(key);
+            } else {
+                e.put(key, value);
+            }
+            return e;
+        };
+    }
+
+    private static void assertRefused(final Run r, final String line) throws Exception {
         final String all = r.out + r.err;
         assertEquals("exit code; output=" + all, 78, r.exit);
         assertTrue("one refusal line naming the setting: " + all, all.contains(line));
-        assertFalse("no Aeron component started: " + all, all.contains("Driver mode"));
+        // nothing started: the child's directory holds its two output files and nothing else (no state directory,
+        // no media driver directory under -Daeron.dir)
+        try (Stream<Path> entries = Files.list(r.dir)) {
+            final List<String> names = entries.map(p -> p.getFileName().toString()).sorted().toList();
+            assertEquals("nothing created: " + names + "; output=" + all, List.of("err.txt", "out.txt"), names);
+        }
     }
 
     @Test
     public void aMemberWithoutClusterAddressesExits78() throws Exception {
-        assertRefused(run(Map.of("CLUSTER_NODE", "0"), List.of()),
+        assertRefused(run(with("CLUSTER_ADDRESSES", null)),
                 "[CLUSTER-MEMBERSHIP] REFUSED CLUSTER_ADDRESSES is required (one host per member)");
     }
 
     @Test
     public void aMemberWithoutAPortBaseExits78() throws Exception {
-        assertRefused(run(Map.of("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "localhost", "BASE_DIR", "/nonexistent"),
-                        List.of()),
+        assertRefused(run(with("CLUSTER_PORT_BASE", null)),
                 "[CLUSTER-MEMBERSHIP] REFUSED CLUSTER_PORT_BASE is required"
                         + " (the first port of the member's port block)");
     }
 
     @Test
     public void aMemberWithoutAStateDirectoryExits78() throws Exception {
-        assertRefused(run(Map.of("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "localhost", "CLUSTER_PORT_BASE", "9300"),
-                        List.of()),
+        assertRefused(run(with("BASE_DIR", null)),
                 "[CLUSTER-MEMBERSHIP] REFUSED BASE_DIR is required (the state directory, on disk)");
     }
 
     @Test
     public void anEnvAndPropertyThatDisagreeExit78() throws Exception {
-        assertRefused(run(Map.of("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "localhost,localhost"),
-                        List.of("-Dnode.id=1")),
+        assertRefused(run(with("CLUSTER_ADDRESSES", "localhost,localhost"), List.of("-Dnode.id=1")),
                 "[CLUSTER-MEMBERSHIP] REFUSED CLUSTER_NODE='0' and -Dnode.id='1' disagree; set one");
     }
 
     @Test
     public void aLifecycleSettingTheKitRefusesExits78() throws Exception {
-        assertRefused(run(Map.of("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "localhost", "CLUSTER_PORT_BASE", "9300",
-                        "BASE_DIR", "/nonexistent", "TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "0"), List.of()),
+        assertRefused(run(with("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "0")),
                 "[Core node] REFUSED (exit 78): TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS must be a positive number of"
                         + " milliseconds, got '0'");
+    }
+
+    @Test
+    public void anUnsetDriverModeExits78() throws Exception {
+        assertRefused(run(with("TRANSPORT_DRIVER_MODE", null)),
+                "[CORE] setting refused: TRANSPORT_DRIVER_MODE is required (external|embedded)");
+    }
+
+    @Test
+    public void anUnknownDriverModeExits78() throws Exception {
+        assertRefused(run(with("TRANSPORT_DRIVER_MODE", "shared")),
+                "[CORE] setting refused: Invalid TRANSPORT_DRIVER_MODE/transport.driver.mode 'shared'"
+                        + " (expected external|embedded)");
+    }
+
+    @Test
+    public void anUnknownIdleModeExits78() throws Exception {
+        assertRefused(run(with("TRANSPORT_IDLE_MODE", "yield")),
+                "[CORE] setting refused: Invalid TRANSPORT_IDLE_MODE/transport.idle.mode 'yield'"
+                        + " (expected busy_spin|backoff|sleep)");
+    }
+
+    @Test
+    public void aBadElectionTimingExits78() throws Exception {
+        assertRefused(run(with("CORE_ELECTION_TIMEOUT_MS", "soon")),
+                "[CORE] setting refused: CORE_ELECTION_TIMEOUT_MS='soon' is not an integer");
+    }
+
+    @Test
+    public void aBadOrderJournalSettingExits78() throws Exception {
+        assertRefused(run(with("CORE_ORDER_JOURNAL_RING_ALARM_PCT", "many")),
+                "[CORE] setting refused: CORE_ORDER_JOURNAL_RING_ALARM_PCT='many' is not an integer");
+    }
+
+    @Test
+    public void aDisagreeingNodePortExits78() throws Exception {
+        assertRefused(run(with("CORE_NODE_PORT", "1")), "[CORE] setting refused: CORE_NODE_PORT");
+    }
+
+    @Test
+    public void aBadSnapshotTermLengthExits78() throws Exception {
+        assertRefused(run(with("TRANSPORT_SNAPSHOT_TERM_LENGTH", "3m")),
+                "[CORE] setting refused: TRANSPORT_SNAPSHOT_TERM_LENGTH '3m' is not a term length"
+                        + " (a power of two in 64k..1g)");
+    }
+
+    @Test
+    public void aBadConsensusTermLengthExits78() throws Exception {
+        assertRefused(run(with("TRANSPORT_CONSENSUS_TERM_LENGTH", "lots")),
+                "CORE BOOT GUARD: TRANSPORT_CONSENSUS_TERM_LENGTH 'lots' is not a size");
+    }
+
+    @Test
+    public void aBadJournalRetentionExits78() throws Exception {
+        assertRefused(run(with("JOURNAL_RETENTION_POLL_MS", "often")),
+                "[CORE] setting refused: JOURNAL_RETENTION_POLL_MS");
+    }
+
+    @Test
+    public void aMalformedAuthKeyTableExits78() throws Exception {
+        assertRefused(run(with("CORE_AUTH_KEYS", "not-a-key-table")), "[CORE] setting refused: CORE_AUTH_KEYS");
+    }
+
+    @Test
+    public void acceptingStandbySnapshotsExits78() throws Exception {
+        assertRefused(run(MembershipRefusalProcessTest::member,
+                        List.of("-Daeron.cluster.accept.standby.snapshots=true")),
+                "CORE BOOT GUARD: system property aeron.cluster.accept.standby.snapshots is true");
     }
 }

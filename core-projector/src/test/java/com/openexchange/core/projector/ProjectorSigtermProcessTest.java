@@ -53,6 +53,7 @@ public class ProjectorSigtermProcessTest {
         env.put("PROJECTOR_METRICS_PORT", String.valueOf(metricsPort));
         // No core: the agent keeps retrying its archive connect, as it does while the core is down.
         env.put("PROJECTOR_CORE_JOURNAL_ARCHIVES", "localhost:" + ProjectorProcesses.freePort());
+        env.put("PROJECTOR_LOCAL_HOST", "localhost");
         final Process projector = procs.start(pb, log);
         final long projectorPid = projector.pid();
         procs.track(Path.of("/dev/shm/aeron-projector-" + projectorPid)); // left behind by a killed child

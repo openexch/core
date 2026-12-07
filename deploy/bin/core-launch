@@ -22,13 +22,21 @@
 #   CORE_JAR      optional: default /opt/openexchange/core/core-cluster.jar.
 #   JAVA          optional: default java on PATH.
 #
-# Exit: 78 a refused setting (the units set RestartPreventExitStatus=78: a restart cannot fix it). Otherwise this
+# Exit: 78 a refused setting (the units set RestartPreventExitStatus=78: a restart cannot fix it); 1 when BASE_DIR
+# cannot be created or written (the state of the host). Otherwise this
 # script execs the JVM, so the exit status is the engine's own.
 set -eu
 
 refuse() {
     echo "core-launch: refusing to start: $*" >&2
     exit 78
+}
+
+# The state of the host (a directory that cannot be created or written), not a setting: exit 1, which the units
+# restart.
+host_state() {
+    echo "core-launch: cannot start: $*" >&2
+    exit 1
 }
 
 [ $# -eq 2 ] || refuse "usage: core-launch <member|replica> <external|embedded>, got $# argument(s)"
@@ -66,8 +74,8 @@ case "${JAVA_HEAP:-}" in
     *[!0-9kKmMgG]* | [!0-9]*) refuse "JAVA_HEAP='$JAVA_HEAP' is not a size (for example 512m or 4g)" ;;
 esac
 [ -n "${BASE_DIR:-}" ] || refuse "BASE_DIR is required (the state root, on disk)"
-mkdir -p "$BASE_DIR" 2>/dev/null || refuse "BASE_DIR=$BASE_DIR cannot be created"
-[ -w "$BASE_DIR" ] || refuse "BASE_DIR=$BASE_DIR is not writable by uid $(id -u)"
+mkdir -p "$BASE_DIR" 2>/dev/null || host_state "BASE_DIR=$BASE_DIR cannot be created"
+[ -w "$BASE_DIR" ] || host_state "BASE_DIR=$BASE_DIR is not writable by uid $(id -u)"
 
 jar=${CORE_JAR:-/opt/openexchange/core/core-cluster.jar}
 [ -r "$jar" ] || refuse "the engine jar $jar is missing (set CORE_JAR)"

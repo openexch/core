@@ -176,8 +176,17 @@ public final class ClusterMembership {
     /** The value given by the environment or the property (blank is unset); both set and different is refused. */
     private static String one(final UnaryOperator<String> env, final UnaryOperator<String> properties,
                               final String envName, final String propertyName) {
-        final String e = trimmed(env.apply(envName));
-        final String p = trimmed(properties.apply(propertyName));
+        return agreed(envName, env.apply(envName), propertyName, properties.apply(propertyName));
+    }
+
+    /**
+     * The one check of a setting that has an environment name and a {@code -D} property (members and the replica):
+     * blank is unset; both set and different is refused; otherwise the one that is set (trimmed), or null.
+     */
+    public static String agreed(final String envName, final String envValue, final String propertyName,
+                                final String propertyValue) {
+        final String e = trimmed(envValue);
+        final String p = trimmed(propertyValue);
         if (e != null && p != null && !e.equals(p)) {
             throw new Refused(envName + "='" + e + "' and -D" + propertyName + "='" + p
                     + "' disagree; set one");

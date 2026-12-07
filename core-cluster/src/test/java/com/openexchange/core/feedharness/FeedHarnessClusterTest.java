@@ -94,9 +94,8 @@ public class FeedHarnessClusterTest {
         }
         for (int i = 0; i < n; i++) {
             final Member m = new Member(i);
-            m.cfg = ClusterConfig.create(i, hosts, hosts, portBase, new CoreClusteredService());
+            m.cfg = ClusterConfig.create(i, hosts, hosts, portBase, new File(tmp, "node" + i), new CoreClusteredService());
             m.cfg.memberCompat(m.cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-            m.cfg.baseDir(new File(tmp, "node" + i));
             m.cfg.aeronDirectoryName(new File(tmp, "driver" + i).getAbsolutePath());
             m.cfg.idleStrategySupplier(BackoffIdleStrategy::new);
             m.cfg.errorHandler(Throwable::printStackTrace);
@@ -320,9 +319,9 @@ public class FeedHarnessClusterTest {
                         "--add-opens", "java.base/java.nio=ALL-UNNAMED", "--add-opens", "java.base/java.util.zip=ALL-UNNAMED",
                         "-Xmx384m", "-Daeron.dir=" + new File(tmp, "core" + i + "-driver")));
                 if (coreJar != null) {
-                    cmd.addAll(List.of("-jar", coreJar));
+                    cmd.addAll(List.of("-jar", coreJar, "member"));
                 } else {
-                    cmd.addAll(List.of("-cp", cp, "com.openexchange.core.Main"));
+                    cmd.addAll(List.of("-cp", cp, "com.openexchange.core.Main", "member"));
                 }
                 final ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true)
                         .redirectOutput(new File(tmp, "core" + i + ".log"));
@@ -331,6 +330,7 @@ public class FeedHarnessClusterTest {
                 e.put("CLUSTER_ADDRESSES", "localhost,localhost,localhost");
                 e.put("CLUSTER_PORT_BASE", Integer.toString(base));
                 e.put("CLUSTER_PORT_STRIDE", "100");
+                e.put("TRANSPORT_DRIVER_MODE", "embedded");
                 e.put("BASE_DIR", new File(tmp, "core" + i).getAbsolutePath());
                 e.put("CORE_AUTH_KEYS", T1Keys.table(true));
                 e.put("CORE_NODE_PORT", Integer.toString(ClusterPorts.port(i, base, ClusterPorts.NODE_ENDPOINT_OFFSET, 100)));

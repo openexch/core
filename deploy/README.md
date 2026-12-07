@@ -75,11 +75,13 @@ CPUQuota=400%
 ```sh
 docker build -f deploy/oci/Dockerfile --build-context deploy=deploy -t openexchange/core <dir with core-cluster.jar, LICENSE, NOTICE>
 docker run --read-only --tmpfs /tmp --shm-size 1g -v core-state:/var/lib/openexchange/core \
+    -e BASE_DIR=/var/lib/openexchange/core \
     --env-file cluster.env --env-file member.env --env-file host.env --env-file secrets.env \
     openexchange/core member embedded
 ```
 
-The image runs as uid 10001 with a read-only root; state lives on the `/var/lib/openexchange/core` volume. For the
+The image runs as uid 10001 with a read-only root; state lives on the `/var/lib/openexchange/core` volume, which the
+run names as `BASE_DIR` (the image sets no setting). For the
 external driver, run the cluster-tools image's `aeronmd` as a sidecar: the member shares its network namespace
 (`--network container:<driver>`) and its driver directory (a shared tmpfs volume, `AERON_DIR` in both), and is
 started with `member external`.

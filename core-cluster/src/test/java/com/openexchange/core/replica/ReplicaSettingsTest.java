@@ -39,6 +39,7 @@ public class ReplicaSettingsTest {
         m.put("CLUSTER_PORT_BASE", "9300");
         m.put("CLUSTER_REPLICA_SLOT", "3");
         m.put("BASE_DIR", "/var/lib/openexchange/core-replica");
+        m.put("TRANSPORT_DRIVER_MODE", "embedded");
         return m;
     }
 
@@ -393,6 +394,7 @@ public class ReplicaSettingsTest {
         assertEquals("CLUSTER_REPLICA_SLOT is required (the replica's slot in the port block)",
                 refusal("CLUSTER_REPLICA_SLOT", null));
         assertEquals("BASE_DIR is required (the state directory, on disk)", refusal("BASE_DIR", null));
+        assertEquals("TRANSPORT_DRIVER_MODE is required (external|embedded)", refusal("TRANSPORT_DRIVER_MODE", null));
         assertEquals("BASE_DIR 'core-replica3' is not an absolute path", refusal("BASE_DIR", "core-replica3"));
     }
 

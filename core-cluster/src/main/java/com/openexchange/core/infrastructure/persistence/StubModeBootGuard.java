@@ -164,12 +164,12 @@ public final class StubModeBootGuard {
                 final com.openexchange.cluster.SocketBufferProbe.Result r =
                         com.openexchange.cluster.SocketBufferProbe.rcvbuf(kernel, rcv);
                 if (r.refused()) {
-                    throw new IllegalArgumentException(r.refusalText());
+                    throw hostState(r.refusalText());
                 }
                 final com.openexchange.cluster.SocketBufferProbe.Result s =
                         com.openexchange.cluster.SocketBufferProbe.sndbuf(kernel, snd);
                 if (s.refused()) {
-                    throw new IllegalArgumentException(s.refusalText());
+                    throw hostState(s.refusalText());
                 }
                 System.out.println("[BOOT-GUARD] log channel " + log.uri() + " " + log.windowLine() + ": " + r.line()
                         + "; " + s.line());
@@ -193,6 +193,16 @@ public final class StubModeBootGuard {
             System.err.println(refused.getMessage());
             throw refused;
         }
+    }
+
+    /**
+     * What the kernel grants (net.core.rmem_max / wmem_max below the asked socket buffer) is the state of the host, not
+     * a setting: printed, exit 1 like any startup failure.
+     */
+    private static StandbySnapshotBootGuard.Refused hostState(final String text) {
+        final StandbySnapshotBootGuard.Refused refused = new StandbySnapshotBootGuard.Refused(text);
+        System.err.println(refused.getMessage());
+        return refused;
     }
 
     /** {@code host:port} of an {@code aeron:udp?endpoint=host:port} channel, or null. */

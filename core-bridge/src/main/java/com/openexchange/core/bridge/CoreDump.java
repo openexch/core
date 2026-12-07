@@ -66,6 +66,9 @@ public final class CoreDump {
     private static final long OVERALL_TIMEOUT_MS = 30_000;
     private static final int EXIT_OK = 0;
     private static final int EXIT_TIMEOUT = 3;
+    /** A refused setting (COREDUMP_DRIVER_MODE, AERON_DIR, the bridge settings): 78, like every engine process. */
+    static final int EXIT_SETTING_REFUSED = com.openexchange.core.config.RetiredSettings.EXIT_CONFIG;
+    /** The state of the host (no active media driver at AERON_DIR): 1. */
     static final int EXIT_REFUSED = 1;
 
     private CoreDump() {
@@ -76,16 +79,21 @@ public final class CoreDump {
         System.exit(run(args));
     }
 
-    /** @return process exit code (0 ok, 1 refused start, 3 timeout). Prints the JSON snapshot to stdout on success. */
+    /**
+     * @return process exit code (0 ok, 78 a refused setting, 1 no active driver, 3 timeout). Prints the JSON snapshot
+     *         to stdout on success.
+     */
     public static int run(final String[] args) {
         final CoreDumpDriver driverChoice;
+        final BridgeConfig config;
         try {
             driverChoice = CoreDumpDriver.fromEnv();
+            config = BridgeConfig.fromEnv();
         } catch (final IllegalArgumentException e) {
             System.err.println("CoreDump: refusing to start: " + e.getMessage());
-            return EXIT_REFUSED;
+            return EXIT_SETTING_REFUSED;
         }
-        return run(driverChoice, BridgeConfig.fromEnv(), MediaDriver::launch, System.out);
+        return run(driverChoice, config, MediaDriver::launch, System.out);
     }
 
     /**

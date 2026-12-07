@@ -30,8 +30,12 @@ import static org.junit.Assert.fail;
  */
 public class ClusterConfigAuthorisationTest {
 
+    /** A state directory the configuration names; these tests never launch anything in it. */
+    private static final java.io.File CONFIG_ONLY_DIR =
+            new java.io.File(System.getProperty("java.io.tmpdir"), "core-config-test");
+
     private static ClusterConfig config(final CoreClusteredService service) {
-        return ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), 29_300, service);
+        return ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), 29_300, CONFIG_ONLY_DIR, service);
     }
 
     static String metrics(final CoreClusteredService service) throws Exception {

@@ -61,12 +61,25 @@ public final class ReplicaSettings {
     public static final class Refused extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 
+        private final int exitCode;
+
+        /** A refused setting: exit 78. */
         Refused(final String message, final Throwable cause) {
+            this(message, cause, EngineLifecycle.EXIT_CONFIG);
+        }
+
+        private Refused(final String message, final Throwable cause, final int exitCode) {
             super(PREFIX + message, cause);
+            this.exitCode = exitCode;
+        }
+
+        /** The state of the host (a directory that cannot be written), not a setting: exit 1. */
+        static Refused hostState(final String message, final Throwable cause) {
+            return new Refused(message, cause, EngineLifecycle.EXIT_FATAL);
         }
 
         public int exitCode() {
-            return EngineLifecycle.EXIT_CONFIG;
+            return exitCode;
         }
     }
 
@@ -200,6 +213,11 @@ public final class ReplicaSettings {
             final String e = System.getenv(env);
             return e == null || e.isBlank() ? null : e;
         }
+        if (Key.CLUSTER_PORT_BASE.name().equals(env) || Key.CLUSTER_REPLICA_SLOT.name().equals(env)
+                || Key.BASE_DIR.name().equals(env)) {
+            // the members' check: the environment and the property must agree (ClusterMembership.Refused, exit 78)
+            return ClusterMembership.agreed(env, System.getenv(env), prop, System.getProperty(prop));
+        }
         return SnapshotModeSettings.Source.ENVIRONMENT.get(env, prop);
     };
 
@@ -263,7 +281,8 @@ public final class ReplicaSettings {
         try {
             MismatchDump.requireWritable(config.mismatchDir());
         } catch (final IllegalArgumentException notWritable) {
-            throw new Refused(notWritable.getMessage(), notWritable.getCause());
+            // the state of the host: exit 1 (a malformed path is refused by parse, exit 78)
+            throw Refused.hostState(notWritable.getMessage(), notWritable.getCause());
         }
     }
 
@@ -275,7 +294,11 @@ public final class ReplicaSettings {
     // ------------------------------------------------------------------------------------------------ the table
 
     private void read() {
-        driverMode = choice(Key.TRANSPORT_DRIVER_MODE, "embedded", "external|embedded",
+        if (raw(Key.TRANSPORT_DRIVER_MODE) == null) {
+            // the members' rule: no default driver mode
+            throw new IllegalArgumentException(Key.TRANSPORT_DRIVER_MODE.name() + " is required (external|embedded)");
+        }
+        driverMode = choice(Key.TRANSPORT_DRIVER_MODE, null, "external|embedded",
                 v -> ReplicaConfig.DriverMode.valueOf(v.toUpperCase(Locale.ROOT)));
         integer(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS, ReplicaConfig.DEFAULT_EXTERNAL_DRIVER_TIMEOUT_MS, 1,
                 86_400_000L);

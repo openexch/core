@@ -121,12 +121,50 @@ public class ReplicaBootRefusalProcessTest {
     }
 
     /**
-     * An unwritable mismatch dump dir (a path under a regular file) is refused at boot with the guard prefix, exit 78,
+     * The replica's port base, slot and state directory have no default: each one missing exits 78 with its line, and
+     * an environment value and a {@code -D} property that disagree exit 78 with the members' text. Nothing is created.
+     */
+    @Test(timeout = 180_000)
+    public void aMissingOrAmbiguousPortBaseSlotOrStateDirExits78() throws Exception {
+        final Map<String, String> missing = new java.util.LinkedHashMap<>();
+        missing.put("CLUSTER_PORT_BASE", "CORE REPLICA BOOT GUARD: CLUSTER_PORT_BASE is required");
+        missing.put("CLUSTER_REPLICA_SLOT", "CORE REPLICA BOOT GUARD: CLUSTER_REPLICA_SLOT is required");
+        missing.put("BASE_DIR", "CORE REPLICA BOOT GUARD: BASE_DIR is required");
+        for (final Map.Entry<String, String> row : missing.entrySet()) {
+            final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
+            env.put("CLUSTER_PORT_STRIDE", "100");
+            env.remove(row.getKey());
+            final ReplicaChild c = ReplicaChild.start(dir(), "missing-" + row.getKey(), env, List.of("replica"));
+            assertEquals(row.getKey() + " exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
+            assertTrue(row.getKey() + " names the setting" + c.tails(), c.err().contains(row.getValue()));
+            assertNothingLaunched(c);
+        }
+        final Map<String, String[]> disagree = new java.util.LinkedHashMap<>();
+        disagree.put("CLUSTER_PORT_BASE", new String[] {"port.base", "9500"});
+        disagree.put("CLUSTER_REPLICA_SLOT", new String[] {"cluster.replica.slot", "4"});
+        disagree.put("BASE_DIR", new String[] {"base.dir", "/var/lib/elsewhere"});
+        for (final Map.Entry<String, String[]> row : disagree.entrySet()) {
+            final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
+            env.put("CLUSTER_PORT_STRIDE", "100");
+            final String property = row.getValue()[0];
+            final String other = row.getValue()[1];
+            final ReplicaChild c = ReplicaChild.start(dir(), "disagree-" + row.getKey(), env,
+                    List.of("-D" + property + "=" + other), List.of("replica"));
+            assertEquals(row.getKey() + " exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
+            assertTrue(row.getKey() + " names both" + c.tails(), c.err().contains("CORE REPLICA BOOT GUARD: "
+                    + row.getKey() + "='" + env.get(row.getKey()) + "' and -D" + property + "='" + other
+                    + "' disagree; set one"));
+            assertNothingLaunched(c);
+        }
+    }
+
+    /**
+     * An unwritable mismatch dump dir (a path under a regular file) is refused at boot with the guard prefix, exit 1,
      * before any Aeron component. Control: the same settings with a writable dir pass that guard (and the child then
      * starts, so it is stopped by the test).
      */
     @Test(timeout = 180_000)
-    public void anUnwritableMismatchDirExits78BeforeAnyAeronComponent() throws Exception {
+    public void anUnwritableMismatchDirExits1BeforeAnyAeronComponent() throws Exception {
         final Path file = Files.createFile(dir().resolve("plain-file"));
         final String bad = file.resolve("mismatch").toString();
         final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
@@ -134,10 +172,11 @@ public class ReplicaBootRefusalProcessTest {
         env.put("REPLICA_MISMATCH_DIR", bad);
         final ReplicaChild c = ReplicaChild.start(dir(), "mismatch-dir", env, List.of("replica"));
         final String text = "CORE REPLICA BOOT GUARD: REPLICA_MISMATCH_DIR is not writable: " + bad;
-        assertEquals("exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
+        // a directory that cannot be written is the state of the host, not a setting: exit 1
+        assertEquals("exit status" + c.tails(), 1, c.awaitExit(EXIT_MS));
         assertTrue("stderr names the dir" + c.tails(), c.err().contains(text));
         assertNothingLaunched(c);
-        System.out.println("GREEN mismatch dir: exit 78, " + ReplicaChild.line(c.err(), text));
+        System.out.println("GREEN mismatch dir: exit 1, " + ReplicaChild.line(c.err(), text));
 
         // control: a writable dir passes the guard; the child goes on to launch (stopped here)
         final Map<String, String> ok = new HashMap<>(env);

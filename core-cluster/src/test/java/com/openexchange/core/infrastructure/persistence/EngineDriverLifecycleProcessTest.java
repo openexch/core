@@ -321,7 +321,8 @@ public class EngineDriverLifecycleProcessTest {
                            final Map<String, String> extraEnv, final List<String> jvmArgs) throws IOException {
         final List<String> cmd = java();
         cmd.addAll(jvmArgs);
-        cmd.addAll(List.of("-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", childClasspath(), ENGINE_MAIN));
+        cmd.addAll(List.of("-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", childClasspath(), ENGINE_MAIN,
+                "member"));
         final ProcessBuilder pb = new ProcessBuilder(cmd);
         final Map<String, String> env = pb.environment();
         env.put("BASE_DIR", base.resolve("state").toString());
