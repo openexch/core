@@ -67,7 +67,7 @@ public final class ConfigStatusWriter implements AutoCloseable {
      * @param build the member's build stamp, read on the writer thread (first write)
      */
     public static ConfigStatusWriter start(final Path dir, final int member, final Supplier<String> build) {
-        return new ConfigStatusWriter(dir, member, build, ConfigStatusWriter::epochMicros, ATOMIC);
+        return new ConfigStatusWriter(dir, member, build, ConfigStatusWriter::wallMicros, ATOMIC);
     }
 
     public ConfigStatusWriter(final Path dir, final int member, final Supplier<String> build,
@@ -214,9 +214,10 @@ public final class ConfigStatusWriter implements AutoCloseable {
         }
     }
 
-    private static long epochMicros() {
-        final java.time.Instant now = java.time.Instant.now();
-        return now.getEpochSecond() * 1_000_000L + now.getNano() / 1_000L;
+    /** Wall-clock micros since the epoch (writtenAt); not cluster time. */
+    private static long wallMicros() {
+        final java.time.Instant wall = java.time.Instant.now();
+        return java.time.temporal.ChronoUnit.MICROS.between(java.time.Instant.EPOCH, wall);
     }
 
     private static Supplier<String> memoize(final Supplier<String> s) {
