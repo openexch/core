@@ -13,26 +13,14 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * The identity of the production code a harness build runs. {@code id} is the sha256 of the
- * sorted lines {@code <path> <git blob id>} of every file under {@code <module>/src/main/} (tracked and untracked, the
- * working tree as it is), so a harness jar can prove its core equals {@code money_schema_ref}'s: the same function over
- * {@code git ls-tree -r <ref>} must give the same id.
+ * The identity of the production code a harness build runs: a content id, never a commit. {@code id} is the sha256 of
+ * the sorted lines {@code <path> <git blob id>} of every file under {@code <module>/src/main/} (tracked and untracked,
+ * the working tree as it is). It is a function of paths and file contents only, so anyone can recompute it from any
+ * commit with {@link #atRef} (the same function over {@code git ls-tree -r <commit>}), a squash merge keeps it, and no
+ * branch or tag has to stay alive for it to mean something. The harness jar carries it as {@code main_tree_id};
+ * cluster-tools pins it next to the jar's sha256.
  */
 public final class MainTree {
-
-    /**
-     * The core the harness is graded against (cluster-tools {@code money_schema_ref}): provenance. A runtime branch
-     * commit, so it need not be in this clone's history (a squash merge never puts it on main; CI clones shallow).
-     */
-    public static final String MONEY_SCHEMA_REF = "f7459fea6e344abc411eeedd1506b169725051a7";
-
-    /**
-     * The guard: {@link #id} of {@link #MONEY_SCHEMA_REF}'s {@code src/main} trees. A function of file paths and blob
-     * contents only, so it survives a squash merge and needs no history. Bumped together with the ref; the
-     * lock-pinned harness carries it as {@code main_tree_ref_id}.
-     */
-    public static final String MONEY_SCHEMA_MAIN_TREE_ID =
-            "1ddbbc878f9a855cf5f1ea7605066715d55115f763b9d69bd68c4d687bcacca8";
 
     private MainTree() {
     }
@@ -85,31 +73,6 @@ public final class MainTree {
             sb.append(e.getKey()).append(' ').append(e.getValue()).append('\n');
         }
         return FeedFiles.sha256Hex(sb.toString().getBytes(StandardCharsets.UTF_8));
-    }
-
-    /** The paths whose blob differs between {@code a} and {@code b} (added, removed or changed). */
-    public static List<String> diff(final Map<String, String> a, final Map<String, String> b) {
-        final TreeMap<String, String> all = new TreeMap<>(a);
-        all.putAll(b);
-        final List<String> out = new ArrayList<>();
-        for (final String p : all.keySet()) {
-            if (!java.util.Objects.equals(a.get(p), b.get(p))) {
-                out.add(p);
-            }
-        }
-        return out;
-    }
-
-    /** True when {@code ref} names a commit present in this clone (a shallow or squash-merged clone may lack it). */
-    public static boolean hasCommit(final Path root, final String ref) throws IOException {
-        final Process p = new ProcessBuilder("git", "-C", root.toString(), "cat-file", "-e", ref + "^{commit}")
-                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
-        try {
-            return p.waitFor() == 0;
-        } catch (final InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException(e);
-        }
     }
 
     public static String git(final Path root, final String stdin, final String... args) throws IOException {
