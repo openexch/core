@@ -58,7 +58,10 @@ public final class CoreShadowReplicaMain {
         } catch (final Throwable t) {
             // a refused archive durability setting or cluster time unit: exit 78 with its one line (the first recorded
             // stop wins, so startupFailed below prints the trace and keeps 78)
-            if (t instanceof com.openexchange.cluster.ArchiveBoot.Refused refused) {
+            if (t instanceof ReplicaSettings.Refused refused) {
+                // a refused replica setting (already printed by the guard): exit 78, never restarted
+                lifecycle.fatal(refused.exitCode(), refused.getMessage());
+            } else if (t instanceof com.openexchange.cluster.ArchiveBoot.Refused refused) {
                 lifecycle.fatal(refused.exitCode(), refused.line());
             } else if (t instanceof com.openexchange.cluster.time.ClusterTimeUnitSetting.Refused refused) {
                 lifecycle.fatal(refused.exitCode(), refused.getMessage());
@@ -70,7 +73,7 @@ public final class CoreShadowReplicaMain {
     }
 
     private static void run(final EngineLifecycle lifecycle) {
-        // Settings first: a bad value is refused with the boot guard prefix and exit 1 before anything launches.
+        // Settings first: a bad value is refused with the boot guard prefix and exit 78 before anything launches.
         final ReplicaSettings settings = ReplicaSettings.enforce();
         for (final String line : settings.storageWarnings()) {
             log.warn("%s", line);

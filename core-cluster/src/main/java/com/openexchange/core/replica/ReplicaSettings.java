@@ -54,12 +54,19 @@ public final class ReplicaSettings {
     /** 2 x the query interval max (86 400 000) + the cool-down max (3 600 000). */
     public static final long MAX_VERIFY_WAIT_MS = 2 * 86_400_000L + 3_600_000L;
 
-    /** A refused setting: exit 1 through the lifecycle's {@code startupFailed}, before any Aeron component. */
+    /**
+     * A refused setting: exit 78 ({@code EngineLifecycle.EXIT_CONFIG}, never restarted: a restart cannot fix a
+     * setting), before any Aeron component, the same rule as the members.
+     */
     public static final class Refused extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 
         Refused(final String message, final Throwable cause) {
             super(PREFIX + message, cause);
+        }
+
+        public int exitCode() {
+            return EngineLifecycle.EXIT_CONFIG;
         }
     }
 

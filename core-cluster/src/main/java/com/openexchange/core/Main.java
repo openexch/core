@@ -15,7 +15,7 @@ import java.util.Locale;
  * {@code java -jar core-cluster.jar replica} starts the shadow replica, a fourth process that is not a member.
  *
  * <p>{@code CORE_ROLE} ({@code -Dcore.role}) is an alias for images that cannot pass arguments; an argument and an
- * alias that disagree, an unknown role or a second argument are refused with exit 1 before anything starts.</p>
+ * alias that disagree, an unknown role or a second argument are refused with exit 78 before anything starts.</p>
  */
 public final class Main {
 
@@ -39,7 +39,8 @@ public final class Main {
             role = role(args, TransportConfig.envOrProp(ROLE_ENV, ROLE_PROPERTY, null));
         } catch (final IllegalArgumentException refused) {
             System.err.println("FATAL: core-cluster.jar refused to start: " + refused.getMessage());
-            System.exit(1);
+            // a refused setting: exit 78, which the units never restart
+            System.exit(com.openexchange.cluster.EngineLifecycle.EXIT_CONFIG);
             return;
         }
         if (role == Role.REPLICA) {
