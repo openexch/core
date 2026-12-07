@@ -35,6 +35,10 @@ public class ReplicaSettingsTest {
         m.put("CLUSTER_ADDRESSES", "10.0.0.1,10.0.0.2,10.0.0.3");
         m.put("CLUSTER_REPLICA_ADDRESS", "10.0.0.9");
         m.put("CORE_AUTH_CREDENTIAL", REPLICA_CREDENTIAL);
+        // required, no default
+        m.put("CLUSTER_PORT_BASE", "9300");
+        m.put("CLUSTER_REPLICA_SLOT", "3");
+        m.put("BASE_DIR", "/var/lib/openexchange/core-replica");
         return m;
     }
 
@@ -70,9 +74,7 @@ public class ReplicaSettingsTest {
 
     private static final Range[] RANGES = {
             new Range("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", 1, 86_400_000L),
-            new Range("CLUSTER_PORT_BASE", 1, 65_529),
             new Range("CLUSTER_PORT_STRIDE", 0, 10_000, new String[] {"CLUSTER_REPLICA_SLOT", "1"}),
-            new Range("CLUSTER_REPLICA_SLOT", 0, 1000),
             new Range("CLUSTER_ID", 0, Integer.MAX_VALUE),
             new Range("REPLICA_MEMBER_BACKUP_WINDOW_MS", 1000, 3_600_000L,
                     new String[] {"REPLICA_VERIFY_WAIT_MS", Long.toString(ReplicaSettings.MAX_VERIFY_WAIT_MS)}),
@@ -221,7 +223,7 @@ public class ReplicaSettingsTest {
         assertEquals("shared shadow keys", 3, s.shared().retainN());
         assertEquals(ShadowFloor.Margin.PREVIOUS_VERIFIED, s.shared().floorMargin());
         assertTrue("aeron dir names the replica slot: " + s.aeronDir(), s.aeronDir().endsWith("-core-replica3-driver"));
-        assertEquals(new File(System.getProperty("user.dir"), "core-replica3"), s.baseDir());
+        assertEquals(new File("/var/lib/openexchange/core-replica"), s.baseDir());
         assertEquals(ClusterSessionClass.REPLICA, s.credentials().sessionClass());
         assertEquals(List.of(), s.warnings());
     }
@@ -381,6 +383,32 @@ public class ReplicaSettingsTest {
         }
         if (!wrong.isEmpty()) {
             throw new AssertionError("reserved replica stream ids not refused at boot: " + wrong);
+        }
+    }
+
+    @Test
+    public void thePortBaseTheSlotAndTheStateDirectoryAreRequiredNotDefaulted() {
+        assertEquals("CLUSTER_PORT_BASE is required (the first port of the member's port block)",
+                refusal("CLUSTER_PORT_BASE", null));
+        assertEquals("CLUSTER_REPLICA_SLOT is required (the replica's slot in the port block)",
+                refusal("CLUSTER_REPLICA_SLOT", null));
+        assertEquals("BASE_DIR is required (the state directory, on disk)", refusal("BASE_DIR", null));
+        assertEquals("BASE_DIR 'core-replica3' is not an absolute path", refusal("BASE_DIR", "core-replica3"));
+    }
+
+    @Test
+    public void thePortBaseAndTheSlotAtTheirBoundaries() {
+        assertEquals(1, with("CLUSTER_PORT_BASE", "1").numeric(ReplicaSettings.Key.CLUSTER_PORT_BASE));
+        assertEquals(65_529, with("CLUSTER_PORT_BASE", "65529").numeric(ReplicaSettings.Key.CLUSTER_PORT_BASE));
+        for (final String bad : new String[]{"0", "65530", "12x"}) {
+            assertEquals("CLUSTER_PORT_BASE '" + bad + "' is not a port base (an integer in 1..65529)",
+                    refusal("CLUSTER_PORT_BASE", bad));
+        }
+        assertEquals(0, with("CLUSTER_REPLICA_SLOT", "0").slot());
+        assertEquals(1000, with("CLUSTER_REPLICA_SLOT", "1000").slot());
+        for (final String bad : new String[]{"-1", "1001", "12x"}) {
+            assertEquals("CLUSTER_REPLICA_SLOT '" + bad + "' is not a replica slot (an integer in 0..1000)",
+                    refusal("CLUSTER_REPLICA_SLOT", bad));
         }
     }
 

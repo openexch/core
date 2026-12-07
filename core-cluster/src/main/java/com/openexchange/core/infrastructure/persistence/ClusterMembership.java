@@ -26,6 +26,9 @@ public final class ClusterMembership {
     public static final String BASE_DIR_ENV = "BASE_DIR";
     /** The highest port base: base + the node endpoint offset (6) still fits 65535. */
     public static final int PORT_BASE_MAX = 65_529;
+    public static final String REPLICA_SLOT_ENV = "CLUSTER_REPLICA_SLOT";
+    /** The highest replica slot. */
+    public static final int REPLICA_SLOT_MAX = 1000;
 
     /**
      * A refused membership setting: exit 78 ({@code EngineLifecycle.EXIT_CONFIG}), which the units never restart (a
@@ -90,8 +93,12 @@ public final class ClusterMembership {
                 parseBaseDir(trimmed(env.apply(BASE_DIR_ENV))));
     }
 
-    /** A {@code CLUSTER_PORT_BASE} value: required, an integer in 1..{@value #PORT_BASE_MAX}. */
-    static int parsePortBase(final String value) {
+    /**
+     * A {@code CLUSTER_PORT_BASE} value: required, an integer in 1..{@value #PORT_BASE_MAX}. Shared with the replica,
+     * which reads the same setting.
+     */
+    public static int parsePortBase(final String raw) {
+        final String value = trimmed(raw);
         if (value == null) {
             throw new Refused(PORT_BASE_ENV + " is required (the first port of the member's port block)");
         }
@@ -111,9 +118,10 @@ public final class ClusterMembership {
 
     /**
      * A {@code BASE_DIR} value: required and absolute. A relative path would resolve against whatever directory the
-     * process was started in, which is a default by another name.
+     * process was started in, which is a default by another name. Shared with the replica.
      */
-    static File parseBaseDir(final String value) {
+    public static File parseBaseDir(final String raw) {
+        final String value = trimmed(raw);
         if (value == null) {
             throw new Refused(BASE_DIR_ENV + " is required (the state directory, on disk)");
         }
@@ -122,6 +130,29 @@ public final class ClusterMembership {
             throw new Refused(BASE_DIR_ENV + " '" + value + "' is not an absolute path");
         }
         return dir;
+    }
+
+    /**
+     * The replica's {@code CLUSTER_REPLICA_SLOT}: required, an integer in 0..{@value #REPLICA_SLOT_MAX}. The slot places
+     * the replica's ports in the port block the way {@code CLUSTER_NODE} places a member's.
+     */
+    public static int parseReplicaSlot(final String value) {
+        final String v = trimmed(value);
+        if (v == null) {
+            throw new Refused(REPLICA_SLOT_ENV + " is required (the replica's slot in the port block)");
+        }
+        final int slot;
+        try {
+            slot = Integer.parseInt(v);
+        } catch (final NumberFormatException e) {
+            throw new Refused(REPLICA_SLOT_ENV + " '" + v + "' is not a replica slot (an integer in 0.."
+                    + REPLICA_SLOT_MAX + ")");
+        }
+        if (slot < 0 || slot > REPLICA_SLOT_MAX) {
+            throw new Refused(REPLICA_SLOT_ENV + " '" + v + "' is not a replica slot (an integer in 0.."
+                    + REPLICA_SLOT_MAX + ")");
+        }
+        return slot;
     }
 
     /**

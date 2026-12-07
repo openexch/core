@@ -62,6 +62,8 @@ public class ReplicaBootRefusalProcessTest {
     private Map<String, String> replicaEnv(final String hosts, final boolean credential) throws IOException {
         final Map<String, String> env = new HashMap<>();
         env.put("CLUSTER_ADDRESSES", hosts);
+        env.put("CLUSTER_PORT_BASE", "9300");
+        env.put("CLUSTER_REPLICA_SLOT", "3");
         env.put("AERON_DIR", dir().resolve("aeron-must-not-exist").toString());
         env.put("BASE_DIR", dir().resolve("state-must-not-exist").toString());
         env.put("TRANSPORT_DRIVER_MODE", "embedded");

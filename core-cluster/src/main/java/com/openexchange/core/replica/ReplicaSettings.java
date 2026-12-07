@@ -2,6 +2,7 @@
 package com.openexchange.core.replica;
 
 import com.openexchange.core.auth.CoreAuth;
+import com.openexchange.core.infrastructure.persistence.ClusterMembership;
 import com.openexchange.core.infrastructure.persistence.CoreLogApplier;
 import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.persistence.StatePaths;
@@ -26,7 +27,9 @@ import java.util.Objects;
 
 /**
  * Every replica setting with its
- * default, its range and its refusal text, in ONE table, parsed first in {@code CoreShadowReplicaMain} and refused
+ * default, its range and its refusal text, in ONE table ({@code CLUSTER_ADDRESSES}, {@code CLUSTER_PORT_BASE},
+ * {@code CLUSTER_REPLICA_SLOT} and {@code BASE_DIR} have no default: they are read with the members' reader,
+ * {@code ClusterMembership}, its ranges and its texts), parsed first in {@code CoreShadowReplicaMain} and refused
  * with the {@value #PREFIX} prefix before any Aeron component exists. The shared shadow keys ({@code SHADOW_RETAIN_N},
  * {@code SHADOW_FLOOR_MARGIN}, {@code SHADOW_DEEP_READ_PACE_MS}, {@code SHADOW_SCAN_PERIOD_MS},
  * {@code SHADOW_LOAD_TIMEOUT_MS}) are {@link SnapshotModeSettings}' with the member shadow ranges and texts.
@@ -292,9 +295,12 @@ public final class ReplicaSettings {
             throw new IllegalArgumentException("REPLICA_BACKUP_SOURCE=FOLLOWER needs >= 2 members; use ANY");
         }
 
-        final long base = integer(Key.CLUSTER_PORT_BASE, 9300, 1, 65_529); // base + 6 (the probe) fits 65535
+        // the port base and the slot have no default: the members' reader, its ranges and its refusal texts
+        final long base = ClusterMembership.parsePortBase(raw(Key.CLUSTER_PORT_BASE)); // base + 6 fits 65535
+        numbers.put(Key.CLUSTER_PORT_BASE, base);
         final long stride = integer(Key.CLUSTER_PORT_STRIDE, ClusterPorts.DEFAULT_STRIDE, 0, 10_000);
-        final long slot = integer(Key.CLUSTER_REPLICA_SLOT, 3, 0, 1000);
+        final long slot = ClusterMembership.parseReplicaSlot(raw(Key.CLUSTER_REPLICA_SLOT));
+        numbers.put(Key.CLUSTER_REPLICA_SLOT, slot);
         final long top = ClusterPorts.port((int)slot, (int)base, ClusterPorts.TRANSFER_OFFSET, (int)stride);
         if (top > 65_535) {
             throw new IllegalArgumentException("replica port " + top + " (CLUSTER_PORT_BASE=" + base + " + slot " + slot
@@ -312,8 +318,7 @@ public final class ReplicaSettings {
 
         final String dir = raw(Key.AERON_DIR);
         aeronDir = dir != null ? dir : CommonContext.getAeronDirectoryName() + "-core-replica" + slot + "-driver";
-        final String bd = raw(Key.BASE_DIR);
-        baseDir = bd != null ? new File(bd) : new File(System.getProperty("user.dir"), "core-replica" + slot);
+        baseDir = ClusterMembership.parseBaseDir(raw(Key.BASE_DIR));
 
         credentials = credential();
 
@@ -547,7 +552,7 @@ public final class ReplicaSettings {
     }
 
     private List<String> hosts() {
-        return com.openexchange.core.infrastructure.persistence.ClusterMembership.parseHosts(raw(Key.CLUSTER_ADDRESSES));
+        return ClusterMembership.parseHosts(raw(Key.CLUSTER_ADDRESSES));
     }
 
     private static boolean local(final String host) {
