@@ -231,6 +231,46 @@ public class RiskChecksTest {
     }
 
     @Test
+    public void priceCollarBpsAboveTenThousandIsInvalid() {
+        final OrderRig r = OrderRig.open();
+        final RiskConfigSetCommand wide = r.riskConfig(1, 1);
+        wide.priceCollarBps = MarketRisk.MAX_BPS + 1;
+        r.markNow();
+        r.setRisk(wide);
+        final CoreEngineEvent.AdminAck refused = r.only(CoreEngineEvent.AdminAck.class);
+        assertEquals(AdminResult.REJECTED, refused.result());
+        assertEquals(CoreRejectReason.INVALID.code(), refused.reason());
+        assertEquals(0, r.orders.market(1).configVersion);
+        final RiskConfigSetCommand edge = r.riskConfig(1, 1);
+        edge.priceCollarBps = MarketRisk.MAX_BPS;
+        r.markNow();
+        r.setRisk(edge);
+        assertEquals(AdminResult.ACCEPTED, r.first(CoreEngineEvent.AdminAck.class).result());
+        assertEquals(10_000, r.orders.market(1).priceCollarBps);
+    }
+
+    @Test
+    public void bpsIsExactAndNeverOverflows() {
+        final long last = 43_000_000_000_000L; // 4.3e13: (last / 10000) * Integer.MAX_VALUE is above Long.MAX_VALUE
+        assertEquals(last, OrderEngine.bps(last, MarketRisk.MAX_BPS));
+        assertEquals(last / 5, OrderEngine.bps(last, 2_000));
+        assertEquals("a product above Long.MAX_VALUE saturates, never wraps negative", Long.MAX_VALUE,
+                OrderEngine.bps(last, Integer.MAX_VALUE));
+        assertEquals(Long.MAX_VALUE, OrderEngine.bps(Long.MAX_VALUE, MarketRisk.MAX_BPS + 1));
+        assertEquals(Long.MAX_VALUE, OrderEngine.bps(Long.MAX_VALUE, MarketRisk.MAX_BPS));
+        assertEquals(0, OrderEngine.bps(last, 0));
+        assertEquals("floor: 9999 * 1 / 10000", 0, OrderEngine.bps(9_999, 1));
+        assertEquals(1, OrderEngine.bps(10_000, 1));
+        // exactness against the 128-bit product where it fits
+        for (final long v : new long[] {1L, 9_999L, 123_456_789L, last, Long.MAX_VALUE / 10_000L}) {
+            for (final int b : new int[] {1, 7, 2_000, 9_999, 10_000}) {
+                assertEquals(java.math.BigInteger.valueOf(v).multiply(java.math.BigInteger.valueOf(b))
+                        .divide(java.math.BigInteger.valueOf(10_000L)).longValueExact(), OrderEngine.bps(v, b));
+            }
+        }
+    }
+
+    @Test
     public void c17_perMarketIsolationAndNoUserStateFromStructuralRejects() {
         final OrderRig r = funded(1_000 * ONE);
         final RiskConfigSetCommand c = r.riskConfig(1, 1);

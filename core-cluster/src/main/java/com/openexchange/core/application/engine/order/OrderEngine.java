@@ -60,7 +60,7 @@ public final class OrderEngine {
     public static final int TIF_IOC = 1;
     public static final int TIF_FOK = 2;
     public static final int TIF_GTD = 3;
-    public static final int MARKETS = UserRisk.MARKET_SLOTS - 1;
+    public static final int MARKETS = Market.MAX_ID;
     private static final long ONE_FP = 100_000_000L;
     private static final int T_CREATE = 50;
     private static final int T_CANCEL = 51;
@@ -958,8 +958,17 @@ public final class OrderEngine {
     }
 
     /** floor(value * bps / 10_000) without overflow. */
+    /**
+     * {@code floor(value * bps / 10000)} for {@code value >= 0} and {@code bps >= 0}, exact, without overflow: a product
+     * above Long.MAX_VALUE saturates to Long.MAX_VALUE (a collar that wide admits every representable deviation).
+     */
     static long bps(final long value, final int bps) {
-        return (value / 10_000L) * bps + ((value % 10_000L) * bps) / 10_000L;
+        final long whole = value / 10_000L;
+        final long part = ((value % 10_000L) * bps) / 10_000L; // (value % 10000) * bps < 10000 * 2^31: no overflow
+        if (bps != 0 && whole > (Long.MAX_VALUE - part) / bps) {
+            return Long.MAX_VALUE;
+        }
+        return whole * bps + part;
     }
 
     // ---------------------------------------------------------------- CancelOrder
