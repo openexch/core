@@ -120,6 +120,12 @@ public class EgressDrainBackstopTest {
     }
 
     private static CoreClusteredService leader(final StubCluster cluster) throws Exception {
+        final CoreClusteredService service = leaderBeforeTermEvent(cluster);
+        service.onNewLeadershipTermEvent(TERM, 4_096, cluster.time, 0, 1, 7, TimeUnit.MICROSECONDS, 0);
+        return service;
+    }
+
+    private static CoreClusteredService leaderBeforeTermEvent(final StubCluster cluster) throws Exception {
         final CoreClusteredService service = new CoreClusteredService();
         service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
         service.bindClusterTime(TimeUnit.MICROSECONDS, "stub cluster");
@@ -127,7 +133,6 @@ public class EgressDrainBackstopTest {
         field("isLeader").set(service, true);
         field("idleStrategy").set(service, cluster.idleStrategy());
         service.engine().setEventSink(new SnapshotEnvelopeAdoptionTest.NoopSink());
-        service.onNewLeadershipTermEvent(TERM, 4_096, cluster.time, 0, 1, 7, TimeUnit.MICROSECONDS, 0);
         return service;
     }
 
@@ -139,6 +144,37 @@ public class EgressDrainBackstopTest {
 
     private static void enqueueOneFrame(final SessionEgressQueue q) {
         assertTrue(q.append(new UnsafeBuffer(new byte[64]), 0, 64));
+    }
+
+    @Test
+    public void theTermEventAloneArmsTheLivenessTick() throws Exception {
+        final StubCluster cluster = new StubCluster();
+        final CoreClusteredService service = leaderBeforeTermEvent(cluster);
+        final long t0 = cluster.time;
+        service.onNewLeadershipTermEvent(TERM, 4_096, cluster.time, 0, 1, 7, TimeUnit.MICROSECONDS, 0);
+        assertEquals("a quiet new leader ticks without any session callback", List.of("liveness+" + LIVENESS_US),
+                cluster.since(0, t0));
+    }
+
+    @Test
+    public void aSweepThatLeavesEgressPendingArmsTheBackstop() throws Exception {
+        final StubCluster cluster = new StubCluster();
+        final CoreClusteredService service = leader(cluster);
+        // a deadline far ahead: the sweep fires, pops nothing, and re-arms itself
+        service.engine().deadlines().add(cluster.time + TimeUnit.SECONDS.toMicros(60), 1,
+                com.openexchange.core.application.engine.time.DeadlineIndex.KIND_GTD);
+        service.onTimerEvent(LIVENESS_ID, cluster.time); // builds the session queue (nothing pending yet)
+        final SessionEgressQueue q = queue(service);
+        cluster.consumer.blocked = true;
+        enqueueOneFrame(q);
+
+        final long sweepId = CoreLogApplier.SWEEP_TIMER_BASE + TERM * CoreLogApplier.TIMER_ID_TERM_STRIDE;
+        final int mark = cluster.scheduled.size();
+        service.onTimerEvent(sweepId, cluster.time);
+        final List<String> armed = cluster.since(mark, cluster.time);
+        assertTrue("the sweep drained into back-pressure and armed the backstop: " + armed,
+                armed.contains("drain+" + BACKSTOP_US));
+        assertEquals(1, service.sweepTimerFires());
     }
 
     @Test

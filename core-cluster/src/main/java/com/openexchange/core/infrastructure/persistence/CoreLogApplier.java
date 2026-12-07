@@ -51,9 +51,11 @@ public final class CoreLogApplier implements ShadowEngine {
 
     public static final int ENGINE_ID_CORE = 1;
     /**
-     * Timer ids are {@code BASE + leadershipTermId * TIMER_ID_TERM_STRIDE}. The bases are ordered
+     * Timer ids are {@code BASE + leadershipTermId * TIMER_ID_TERM_STRIDE} ({@link #timerId}). The bases are ordered
      * drain &lt; liveness &lt; sweep and each band runs up to the next base, so an id belongs to the highest base at or
-     * below it. Band widths: drain 999 000 000 terms, liveness about 2 * 10^12 terms, sweep to Long.MAX_VALUE.
+     * below it. Terms per band ((band end - base) / stride): drain (10^15 - 10^12) / 10^6 = 999 000 000 (terms 0 to
+     * 998 999 999); liveness (2 * 10^15 - 10^15) / 10^6 = 1 000 000 000 (terms 0 to 999 999 999); sweep
+     * (Long.MAX_VALUE - 2 * 10^15) / 10^6, about 9.2 * 10^12. {@link #timerId} refuses a term past its band's end.
      */
     public static final long EGRESS_DRAIN_TIMER_BASE = 1_000_000_000_000L;
     public static final long LIVENESS_TIMER_BASE = 1_000_000_000_000_000L;
@@ -380,6 +382,35 @@ public final class CoreLogApplier implements ShadowEngine {
             return TIMER_LIVENESS;
         }
         return isDrainTimerId(correlationId) ? TIMER_DRAIN : TIMER_NONE;
+    }
+
+    /**
+     * The id of timer kind {@code base} under leadership term {@code term}. Fails closed: a term whose id would leave
+     * the kind's band (and so be classified as another kind, or overflow) throws instead of returning that id.
+     *
+     * @throws IllegalArgumentException for an unknown base or a negative term
+     * @throws IllegalStateException    when the term is past the band's last term
+     */
+    public static long timerId(final long base, final long term) {
+        final long bandEnd;
+        if (base == EGRESS_DRAIN_TIMER_BASE) {
+            bandEnd = LIVENESS_TIMER_BASE;
+        } else if (base == LIVENESS_TIMER_BASE) {
+            bandEnd = SWEEP_TIMER_BASE;
+        } else if (base == SWEEP_TIMER_BASE) {
+            bandEnd = Long.MAX_VALUE;
+        } else {
+            throw new IllegalArgumentException("not a timer base: " + base);
+        }
+        if (term < 0) {
+            throw new IllegalArgumentException("negative leadership term " + term);
+        }
+        final long lastTerm = (bandEnd - base - 1) / TIMER_ID_TERM_STRIDE;
+        if (term > lastTerm) {
+            throw new IllegalStateException("[TIMER-ID] leadership term " + term + " is past the last term " + lastTerm
+                    + " of the timer band at " + base + ": its id would leave the band; refused");
+        }
+        return base + term * TIMER_ID_TERM_STRIDE;
     }
 
     public static boolean isSweepTimerId(final long correlationId) {

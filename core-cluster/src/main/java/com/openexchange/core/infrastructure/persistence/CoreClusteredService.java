@@ -231,7 +231,7 @@ public final class CoreClusteredService implements ClusteredService {
         if (shadowFaults.timerIdsFromTermZero) {
             return base; // Negative control only (the K3 shape): the term-0 id whatever the term
         }
-        return base + Math.max(0L, leadershipTermId) * TIMER_ID_TERM_STRIDE;
+        return CoreLogApplier.timerId(base, Math.max(0L, leadershipTermId)); // fails closed past the band
     }
     /** The drain backstop: armed only while some egress queue still holds frames after a drain. */
     static final long EGRESS_DRAIN_BACKSTOP_MS = 10;
@@ -2163,9 +2163,12 @@ public final class CoreClusteredService implements ClusteredService {
             egressQueues[i].reset();
         }
         // Always re-arm from scratch. Only the leader really schedules (a follower's scheduleTimer is a
-        // no-op), and a timer does not survive a snapshot recover-into-leader, so clearing the flags
-        // guarantees the next legal callback arms exactly one fresh liveness tick: the new term's
-        // NewLeadershipTermEvent (scheduling is refused inside onRoleChange itself), else the next session callback.
+        // no-op). Pending timers live in the consensus module (its snapshot carries them and they survive a leader
+        // change, firing under their old term's id), but the armed flags are this node's own and never snapshotted,
+        // so clearing them guarantees the next legal callback arms exactly one fresh liveness tick under the new
+        // term's id: the new term's NewLeadershipTermEvent (scheduling is refused inside onRoleChange itself), else
+        // the next session callback. An old-term timer that still fires is harmless: its kind re-arms under the
+        // current id.
         // This is match#26's fix: missing it leaves a leader whose log never ticks. The drain backstop and the
         // deadline sweep follow the same rule (K3-D): clear here, re-arm from the next legal callback while egress is
         // pending or the index is non-empty.
