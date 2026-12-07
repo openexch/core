@@ -18,7 +18,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * A refused membership setting on the real entry point: {@code com.openexchange.core.Main} in a child JVM without
- * {@code CLUSTER_ADDRESSES}, or with an ambiguous {@code CLUSTER_NODE}, exits 78 (a refused setting, which the units
+ * {@code CLUSTER_ADDRESSES}, {@code CLUSTER_PORT_BASE} or {@code BASE_DIR}, or with an ambiguous {@code CLUSTER_NODE},
+ * exits 78 (a refused setting, which the units
  * never restart; deploy/bin/core-launch) with one {@code [CLUSTER-MEMBERSHIP] REFUSED} line, and starts nothing.
  */
 public class MembershipRefusalProcessTest {
@@ -60,6 +61,21 @@ public class MembershipRefusalProcessTest {
     public void aMemberWithoutClusterAddressesExits78() throws Exception {
         assertRefused(run(Map.of("CLUSTER_NODE", "0"), List.of()),
                 "[CLUSTER-MEMBERSHIP] REFUSED CLUSTER_ADDRESSES is required (one host per member)");
+    }
+
+    @Test
+    public void aMemberWithoutAPortBaseExits78() throws Exception {
+        assertRefused(run(Map.of("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "localhost", "BASE_DIR", "/nonexistent"),
+                        List.of()),
+                "[CLUSTER-MEMBERSHIP] REFUSED CLUSTER_PORT_BASE is required"
+                        + " (the first port of the member's port block)");
+    }
+
+    @Test
+    public void aMemberWithoutAStateDirectoryExits78() throws Exception {
+        assertRefused(run(Map.of("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "localhost", "CLUSTER_PORT_BASE", "9300"),
+                        List.of()),
+                "[CLUSTER-MEMBERSHIP] REFUSED BASE_DIR is required (the state directory, on disk)");
     }
 
     @Test

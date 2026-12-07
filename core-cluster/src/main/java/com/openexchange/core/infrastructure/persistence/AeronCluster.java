@@ -19,14 +19,11 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
-import static java.lang.Integer.parseInt;
-
 /**
  * Core cluster node bootstrap. Wires a media driver (embedded by default) + archive +
- * consensus module + {@link CoreClusteredService} container on core-isolated ports/dirs. Config is
- * env-var-first: {@code CLUSTER_PORT_BASE} (default {@value InfrastructureConstants#CLUSTER_PORT_BASE}),
- * {@code CLUSTER_NODE} and {@code CLUSTER_ADDRESSES} (both required, read once by {@link ClusterMembership}),
- * {@code BASE_DIR}.
+ * consensus module + {@link CoreClusteredService} container on core-isolated ports/dirs. {@code CLUSTER_NODE},
+ * {@code CLUSTER_ADDRESSES}, {@code CLUSTER_PORT_BASE} and {@code BASE_DIR} are all required and read once by
+ * {@link ClusterMembership}: a missing or malformed one exits 78.
  * Idle mode defaults to BACKOFF (see {@code TransportConfig}) so the core does not busy-spin on a shared
  * box.
  */
@@ -69,7 +66,8 @@ public final class AeronCluster {
                 // prints the trace and keeps 78.
                 lifecycle.fatal(refused.exitCode(), refused.line());
             } else if (t instanceof ClusterMembership.Refused refused) {
-                // CLUSTER_NODE / CLUSTER_ADDRESSES missing, ambiguous or malformed: exit 78, never restarted
+                // CLUSTER_NODE / CLUSTER_ADDRESSES / CLUSTER_PORT_BASE / BASE_DIR missing, ambiguous or malformed:
+                // exit 78, never restarted
                 lifecycle.fatal(refused.exitCode(), refused.line());
             } else if (t instanceof com.openexchange.cluster.time.ClusterTimeUnitSetting.Refused refused) {
                 // CLUSTER_TIME_UNIT absent, misspelled or unsupported, or -Daeron.cluster.clock set: exit 78, which
@@ -83,8 +81,8 @@ public final class AeronCluster {
     }
 
     private static void run(final EngineLifecycle lifecycle) {
-        final int portBase = getBasePort();
         final ClusterMembership membership = ClusterMembership.fromEnvironment();
+        final int portBase = membership.portBase();
         final int nodeId = membership.nodeId();
         final List<String> hostAddresses = membership.hosts();
         // guard row 1 (D1): the 3.5 settings are parsed under the boot guard FIRST, so a bad value is refused with
@@ -132,7 +130,7 @@ public final class AeronCluster {
                 StubModeBootGuard.endpointOf(clusterConfig.archiveContext().controlChannel()),
                 StubModeBootGuard.memberArchiveEndpoints(clusterConfig.consensusModuleContext().clusterMembers()));
 
-        final File resolvedBaseDir = getBaseDir(nodeId);
+        final File resolvedBaseDir = membership.baseDir();
         clusterConfig.baseDir(resolvedBaseDir);
         if (pathLooksEphemeral(resolvedBaseDir.getAbsolutePath())) {
             log.warn(TMPFS_STATE_WARNING);
@@ -393,24 +391,8 @@ public final class AeronCluster {
         return launched;
     }
 
-    private static File getBaseDir(final int nodeId) {
-        final String baseDir = System.getenv("BASE_DIR");
-        if (null == baseDir || baseDir.isEmpty()) {
-            return new File(System.getProperty("user.dir"), "core-node" + nodeId);
-        }
-        return new File(baseDir);
-    }
-
     /** {@link StatePaths#looksEphemeral}: the tmpfs startup warning's predicate (kept here for its callers). */
     static boolean pathLooksEphemeral(final String path) {
         return StatePaths.looksEphemeral(path);
-    }
-
-    private static int getBasePort() {
-        String portBaseString = System.getenv("CLUSTER_PORT_BASE");
-        if (null == portBaseString || portBaseString.isEmpty()) {
-            portBaseString = System.getProperty("port.base", String.valueOf(InfrastructureConstants.CLUSTER_PORT_BASE));
-        }
-        return parseInt(portBaseString);
     }
 }
