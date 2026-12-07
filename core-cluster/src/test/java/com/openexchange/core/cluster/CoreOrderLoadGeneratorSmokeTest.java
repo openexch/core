@@ -28,12 +28,14 @@ import static org.junit.Assume.assumeTrue;
  *   <li>One member: 1 000 slots/s for 20 s after a ramp to 10 000 open orders over 10 000 prefunded users. Every
  *       command answered once ({@code ackFrames == creates + cancels + replayed}), no reject (no
  *       {@code TOO_MANY_PENDING_REQUESTS}), one per-second row per measured second, the commit position grew.</li>
- *   <li>Three members, the leader killed mid-run (right after a tick that offered frames; up to
- *       {@code core.loadgen.smoke.killAttempts} (3) kills, 12 s apart, the killed member restarted in between, until an
- *       election strands a command): the stranded commands are re-offered once with their requestIds and every
- *       command is answered. No strand in every attempt is INCONCLUSIVE, never a pass. Control
- *       {@code -Dcore.loadgen.nc=REOFFER_OFF}: the unanswered tail shows, {@code unacked tail after the election: <n>}.
- *   </li>
+ *   <li>Three members, an election that strands commands by construction: the leader's service container is stopped
+ *       first, so the leader answers nothing more while its consensus module still appends and, with the followers,
+ *       commits what the generator offers; once commands were offered and the commit position moved on, the rest of the
+ *       leader is stopped and a follower (a running member, so the sessions carry over to its term) wins. The commands
+ *       of that window are committed and unanswered: they are re-offered once with their requestIds and every command
+ *       is answered (a re-offer of an applied command is answered with its stored decision). No command offered in the
+ *       window is a failure with that reason, never a pass. Control {@code -Dcore.loadgen.nc=REOFFER_OFF}: the
+ *       unanswered tail shows, {@code unacked tail after the election: <n>}.</li>
  * </ul>
  * Settings: {@code core.loadgen.smoke.rate} (1000), {@code core.loadgen.smoke.seconds} (20),
  * {@code core.loadgen.smoke.open} (10000), {@code core.loadgen.smoke.users} (10000).
@@ -135,16 +137,15 @@ public class CoreOrderLoadGeneratorSmokeTest {
     public void theUnansweredTailAfterALeaderKillIsReofferedOnce() throws Exception {
         requireSmoke();
         final boolean control = "REOFFER_OFF".equals(System.getProperty("core.loadgen.nc", ""));
-        final int attempts = Integer.getInteger("core.loadgen.smoke.killAttempts", 3);
         final CoreOrderLoadGenerator.Settings s = new CoreOrderLoadGenerator.Settings();
         s.rate = 1_000; // a few commands in flight at any moment
-        s.durationSec = 12 + 12 * attempts;
+        s.durationSec = 40;
         s.warmupSec = 2;
         s.openOrders = 2_000;
         s.prefund = true;
         s.users = (int)s.minUsers();
         s.reoffer = !control;
-        // the clients ride their own media driver, so any leader can be killed
+        // the clients ride their own media driver, so any member can be stopped
         final java.io.File clientDir = new java.io.File(System.getProperty("java.io.tmpdir"), "loadgen-election-clients");
         try (io.aeron.driver.MediaDriver clientDriver = io.aeron.driver.MediaDriver.launch(
                 new io.aeron.driver.MediaDriver.Context().aeronDirectoryName(new java.io.File(clientDir, "driver9")
@@ -156,48 +157,51 @@ public class CoreOrderLoadGeneratorSmokeTest {
             final Member host = new Member(9, clientDir);
             adoptAndOpen(rig, host);
             final CoreOrderLoadGenerator.Session g = session(rig, host, s);
-            final long[] steadyAt = {0};
-            final long[] lastKillAt = {0};
-            final int[] kills = {0};
-            final Member[] down = {null};
-            rig.await(() -> {
-                final long now = System.nanoTime();
-                final int offered = g.tick(now);
-                if ("STEADY".equals(g.phase()) && steadyAt[0] == 0) {
-                    steadyAt[0] = now;
+            // every rig wait ticks the generator; while the window is open the frames it offered are counted
+            final boolean[] window = {false};
+            final long[] offeredInWindow = {0};
+            rig.duringAwait.add(() -> {
+                final int offered = g.tick(System.nanoTime());
+                if (window[0]) {
+                    offeredInWindow[0] += offered;
                 }
-                if (steadyAt[0] == 0 || g.steadyOver(now)) {
-                    return g.done();
-                }
-                // a killed member comes back 6 s after its kill, so the next attempt has three members again
-                if (down[0] != null && now - lastKillAt[0] > TimeUnit.SECONDS.toNanos(6)) {
-                    rig.restart(down[0]);
-                    down[0] = null;
-                }
-                // a kill attempt every 12 s until an election strands a command: the kill follows a tick that
-                // offered frames, before any egress is polled, so those commands are in flight on the old leader
-                if (down[0] == null && kills[0] < attempts && g.result().unansweredAtElections() == 0
-                        && offered > 0 && now - steadyAt[0] > TimeUnit.SECONDS.toNanos(8 + 12L * kills[0])) {
-                    for (final Member m : rig.live()) {
-                        if (m.role() == io.aeron.cluster.service.Cluster.Role.LEADER) {
-                            kills[0]++;
-                            lastKillAt[0] = now;
-                            System.out.println("[loadgen-election] attempt " + kills[0] + ": killing leader " + m.id
-                                    + " with " + g.inFlight() + " commands in flight");
-                            rig.kill(m);
-                            down[0] = m;
-                            break;
-                        }
-                    }
-                }
-                return g.done();
-            }, TimeUnit.MINUTES.toMillis(10), () -> "the generator did not finish: phase " + g.phase() + ", "
-                    + g.result());
+            });
+            rig.await(() -> "STEADY".equals(g.phase()), TimeUnit.MINUTES.toMillis(5),
+                    () -> "the generator never reached its steady phase: " + g.phase() + " " + g.result());
+            rig.pumpMs(8_000);
+
+            final Member leader = rig.awaitLeader(null);
+            // the window: the leader's service is gone, its consensus module still appends and commits; the commit
+            // position is read on a follower (the stopped container's client no longer maps the leader's counters)
+            final Member follower = rig.followerOtherThan(leader, null);
+            final java.util.function.LongSupplier commit = () -> follower.cfg.consensusModuleContext()
+                    .commitPositionCounter().get();
+            final long commitAtServiceStop = commit.getAsLong();
+            org.agrona.CloseHelper.quietClose(leader.container);
+            window[0] = true;
+            final long electionsBefore = g.result().elections();
+            rig.await(() -> offeredInWindow[0] > 0 && commit.getAsLong() > commitAtServiceStop + 4096, 10_000,
+                    () -> "no command offered and committed while the service of leader " + leader.id + " was down:"
+                            + " offered " + offeredInWindow[0] + ", commit " + commitAtServiceStop + " -> "
+                            + commit.getAsLong() + ", " + g.result());
+            window[0] = false;
+            final long commitAtStop = commit.getAsLong();
+            System.out.println("[loadgen-election] leader " + leader.id + " service down: " + offeredInWindow[0]
+                    + " frames offered, commit " + commitAtServiceStop + " -> " + commitAtStop + ", "
+                    + g.inFlight() + " commands in flight; stopping the leader");
+            rig.kill(leader);
+            final Member next = rig.awaitLeader(leader);
+            rig.await(() -> g.result().elections() > electionsBefore, 60_000,
+                    () -> "the generator saw no election after member " + next.id + " won: " + g.result());
+            rig.pumpMs(6_000);
+            rig.restart(leader);
+            rig.await(g::done, TimeUnit.MINUTES.toMillis(10), () -> "the generator did not finish: phase " + g.phase()
+                    + ", " + g.result());
             final CoreOrderLoadGenerator.Result r = g.result();
-            System.out.println("[loadgen-election] " + r + "; kills " + kills[0] + "; roles " + rig.roles());
+            System.out.println("[loadgen-election] " + r + "; new leader " + next.id + "; roles " + rig.roles());
             assertTrue("no election observed by the generator", r.elections() > 0);
-            assumeTrue("INCONCLUSIVE: no leader kill stranded a command in " + kills[0] + " attempts",
-                    r.unansweredAtElections() > 0);
+            assertTrue("no command stranded by the election although " + offeredInWindow[0] + " frames were offered"
+                    + " to the leader while it could commit nothing: " + r, r.unansweredAtElections() > 0);
             if (r.unanswered() > 0) {
                 throw new AssertionError("unacked tail after the election: " + r.unanswered());
             }

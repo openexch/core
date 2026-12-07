@@ -16,12 +16,12 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assume.assumeTrue;
 
 /**
  * The replica's disk lost under order load (nightly): three members in {@code shadow} mode with 1 MiB log segments, the
  * real replica and the designated follower write their ALIGNED at two P_cm, the followers' floors purge their logs
- * past 0 (the precondition, read from the members' archives; not reached is INCONCLUSIVE), then the replica's
+ * past 0 (read from the members' archives: the floor purges behind two VERIFIED ALIGNED, so a log that still starts at 0
+ * after them is a failure with each follower's log start, witnesses and floor), then the replica's
  * {@code BASE_DIR} is lost: a replica on a fresh directory with the members as its pull sources bootstraps
  * {@code restore_path=PULLED_SHADOW}, reads {@code /ready} 200 and its next ALIGNED is VERIFIED and equal to the
  * members' image. The row records which copy served the restore (producer kind and id) and the replica's
@@ -64,14 +64,11 @@ public class ReplicaWipePullBootstrapUnderLoadTest {
                     followers.add(m);
                 }
             }
-            try {
-                x.rig.await(() -> followers.stream().allMatch(m -> x.rig.logStart(m) > 0), 120_000, "purge");
-            } catch (final AssertionError notPurged) {
-                assumeTrue("INCONCLUSIVE: the followers' logs never started past 0 (" + followers.stream()
-                        .map(m -> "member " + m.id + " log start " + x.rig.logStart(m) + " witnesses "
-                                + com.openexchange.core.infrastructure.persistence.ServiceProbe.housekeeping(m.service,
-                                "shadow_anchor_witnesses") + " floor " + floorOf(m)).toList() + ")", false);
-            }
+            x.rig.await(() -> followers.stream().allMatch(m -> x.rig.logStart(m) > 0), 120_000,
+                    () -> "the followers' logs never started past 0 after two VERIFIED ALIGNED (" + followers.stream()
+                            .map(m -> "member " + m.id + " log start " + x.rig.logStart(m) + " witnesses "
+                                    + com.openexchange.core.infrastructure.persistence.ServiceProbe.housekeeping(
+                                    m.service, "shadow_anchor_witnesses") + " floor " + floorOf(m)).toList() + ")");
             final Map<String, Object> extra = new LinkedHashMap<>();
             extra.put("log_starts", followers.stream().map(m -> m.id + "=" + x.rig.logStart(m)).toList());
             x.sampler.assertInsideTheTerm();
