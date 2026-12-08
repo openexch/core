@@ -157,6 +157,10 @@ public final class CoreMetricsBody {
                 + "journal) held by the full snapshot image at core_snapshot_last_log_position; a restart from that "
                 + "image resumes the feed after it (-1 = no full image yet, or the last snapshot was a stub)",
                 "gauge", snapshot.feedCursor());
+        appendSeries(sb, "core_snapshot_feed_epoch ME epoch the feed was bound to in the full snapshot image at "
+                + "core_snapshot_last_log_position; core_snapshot_feed_cursor counts only within this epoch "
+                + "(-1 = no full image yet, the last snapshot was a stub, or the feed was unbound)",
+                "gauge", snapshot.feedEpoch());
         appendSecondsGauge(sb, "core_snapshot_last_serialize_seconds",
                 "Service-thread time to serialize the ledger for the last snapshot (-1 = never)",
                 metrics.lastSnapshotSerializeNanos());

@@ -218,6 +218,15 @@ Each maximum `M_seconds` has `M_recent_seconds` (the maximum when it rose within
 
 Every line a member, the replica or the money projector writes starts with its time in ISO-8601 UTC with milliseconds: `2026-11-27T11:44:31.654Z [INFO ] AeronCluster - ...` from the logger, `2026-11-27T11:44:31.654Z [JOURNAL-RETENTION] ...` for the tagged lines. The frames of a stack trace and its `Caused by:` lines carry none and belong to the line above them; the head line of a printed trace has its time. The text after the time is unchanged. The command line tools (`core-bridge.jar`, `core-loadgen.jar`, the reader and watermark commands) print their output as before, without a time. That a watchdog was armed at boot is an `[INFO ]` line; `[ERROR]` is for a fault.
 
+### Snapshot feed cursor
+
+`core_snapshot_feed_cursor` and `core_snapshot_feed_epoch` are the match engine feed cursor (`lastAppliedJournalSeq`) and the bound ME epoch held by the full snapshot image at `core_snapshot_last_log_position`, read together with that position. They move only when the member takes a snapshot or restores a full image; later applies do not move them. The contract for anything that prunes the match engine's settlement journal from them:
+
+- `-1` means do not purge: no full image yet, the last snapshot was a stub (`SNAPSHOT_MODE=shadow`), or the feed was unbound.
+- Take the minimum cursor across all members, and refuse a member whose series is missing.
+- A cursor is meaningful only with its epoch: refuse a cursor whose epoch is not the match engine's current epoch (another genesis).
+- The gauge can lead the RecordingLog snapshot entry briefly: it is stamped while the service writes the snapshot, before the consensus module records it. The entries up to the cursor stay in the core log until a RecordingLog snapshot covers them, so a restart before then replays them from the log, not from the match engine.
+
 ### Journal tail reads
 
 A restore that considers a SKIP reads the money journal's tail (and, after the image is loaded, the order journal's), and while the newest snapshot is a stub the housekeeping reads it periodically. Each read replays up to one journal term of every recording through a replay publication in the media driver's directory, which stays there for a few seconds after the replay (the driver's publication linger, 5 s by default). The readers of one member share one budget, so many recordings (retention off, many restarts) cannot fill a small `/dev/shm` at boot:

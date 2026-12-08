@@ -1972,6 +1972,8 @@ public final class CoreClusteredService implements ClusteredService {
         // (and inside a skip window the live engine can be ahead of P_cm), so it reports none, like the hash.
         final long feedCursor = stub ? com.openexchange.core.infrastructure.metrics.CoreNodeMetrics.UNKNOWN_FEED_CURSOR
                 : engine.metricsView().feedCursor();
+        final long feedEpoch = stub ? com.openexchange.core.infrastructure.metrics.CoreNodeMetrics.UNKNOWN_FEED_EPOCH
+                : engine.metricsView().feedBoundEpoch();
         final long serializedNs = System.nanoTime();
         // The CRC32C the envelope already carries over the payload; a stub carries no state, so no hash
         final long stateHash = stub ? com.openexchange.core.infrastructure.metrics.CoreNodeMetrics.UNKNOWN_HASH
@@ -2026,7 +2028,8 @@ public final class CoreClusteredService implements ClusteredService {
                 + " logPosition=" + cluster.logPosition() + " kind=" + (stub ? "stub" : "full")
                 + (inWindow ? " inSkipWindow=true" : "") + " shadow=" + shadow + " shadowSerializeMs=" + shadowMs);
         nodeMetrics.stampSnapshot(System.currentTimeMillis(), length, chunks, serializedNs - startNs,
-                offeredNs - serializedNs, recordedNs - offeredNs, cluster.logPosition(), stateHash, feedCursor);
+                offeredNs - serializedNs, recordedNs - offeredNs, cluster.logPosition(), stateHash, feedCursor,
+                feedEpoch);
 
         // The baseline for the next snapshot, on EVERY member and whoever asked for this one.
         snapshotCadence.snapshotTaken(cluster.logPosition(), System.nanoTime());
@@ -2355,7 +2358,8 @@ public final class CoreClusteredService implements ClusteredService {
             // The identity of the image this node now runs on: the bytes some member wrote at this position
             // ... and the feed cursor it holds: read before any replayed frame can move it
             nodeMetrics.stampRestoredSnapshot(cluster == null ? -1L : cluster.logPosition(),
-                    snapshotStateHash(image, imageLength), engine.metricsView().feedCursor());
+                    snapshotStateHash(image, imageLength), engine.metricsView().feedCursor(),
+                    engine.metricsView().feedBoundEpoch());
             snapshotModeCounters.set(SnapshotModeCounters.C.RESTORE_PATH, SnapshotModeCounters.PATH_FULL);
             checkOrderJournalAfterFullRestore();
             final BalanceSnapshotCodec.Decoded decoded = applier.lastRestored();

@@ -129,9 +129,10 @@ public class CoreNodeMetricsTest {
         assertTrue(out, out.contains("core_snapshot_last_bytes -1\n"));
         assertTrue(out, out.contains("core_snapshot_last_record_seconds -1\n"));
         assertTrue(out, out.contains("core_snapshot_feed_cursor -1\n"));
+        assertTrue(out, out.contains("core_snapshot_feed_epoch -1\n"));
 
         m.stampSnapshot(System.currentTimeMillis(), 178_537L, 22L, 8_000_000L, 1_000_000L, 17_000_000L, 261_856L,
-                3_613_310_092L, 4_711L);
+                3_613_310_092L, 4_711L, 0x5EEDL);
         out = body.render();
         assertTrue(out, out.contains("core_snapshot_age_seconds 0\n"));
         assertTrue(out, out.contains("core_snapshot_last_bytes 178537\n"));
@@ -141,6 +142,7 @@ public class CoreNodeMetricsTest {
         assertTrue(out, out.contains("core_snapshot_last_record_seconds 0.017\n"));
         assertTrue(out, out.contains("# TYPE core_snapshot_state_hash gauge\ncore_snapshot_state_hash 3613310092\n"));
         assertTrue(out, out.contains("# TYPE core_snapshot_feed_cursor gauge\ncore_snapshot_feed_cursor 4711\n"));
+        assertTrue(out, out.contains("# TYPE core_snapshot_feed_epoch gauge\ncore_snapshot_feed_epoch 24301\n"));
     }
 
     @Test
@@ -151,27 +153,29 @@ public class CoreNodeMetricsTest {
         assertFalse(out, out.contains("core_snapshot_state_hash"));
         assertTrue(out, out.contains("core_snapshot_last_log_position -1\n"));
 
-        m.stampSnapshot(System.currentTimeMillis(), 120L, 1L, 1L, 1L, 0L, 4_096L, 77L, 3L);
+        m.stampSnapshot(System.currentTimeMillis(), 120L, 1L, 1L, 1L, 0L, 4_096L, 77L, 3L, 9L);
         out = body.render();
         assertTrue(out, out.contains("core_snapshot_state_hash 77\n"));
 
         // a stub names where the state lives; it carries no state to hash, so the series goes away
         assertTrue(out, out.contains("core_snapshot_feed_cursor 3\n"));
         m.stampSnapshot(System.currentTimeMillis(), 90L, 1L, 1L, 1L, 0L, 8_192L, CoreNodeMetrics.UNKNOWN_HASH,
-                CoreNodeMetrics.UNKNOWN_FEED_CURSOR);
+                CoreNodeMetrics.UNKNOWN_FEED_CURSOR, CoreNodeMetrics.UNKNOWN_FEED_EPOCH);
         out = body.render();
         assertTrue(out, out.contains("core_snapshot_last_log_position 8192\n"));
         assertFalse(out, out.contains("core_snapshot_state_hash"));
         // ... and no feed cursor: the earlier full image's cursor must not be paired with the stub's position
         assertTrue(out, out.contains("core_snapshot_feed_cursor -1\n"));
+        assertTrue(out, out.contains("core_snapshot_feed_epoch -1\n"));
     }
 
     @Test
     public void aRestoreStampsThePairButNotTheAgeOrSize() {
         final CoreNodeMetrics m = new CoreNodeMetrics(0);
-        m.stampRestoredSnapshot(14_848L, 0xFFFF_FFFFL, 12L);
+        m.stampRestoredSnapshot(14_848L, 0xFFFF_FFFFL, 12L, 0L);
         final String out = new CoreMetricsBody(m).render();
         assertTrue(out, out.contains("core_snapshot_feed_cursor 12\n"));
+        assertTrue("an unbound feed reports no epoch: " + out, out.contains("core_snapshot_feed_epoch -1\n"));
         assertTrue(out, out.contains("core_snapshot_last_log_position 14848\n"));
         assertTrue(out, out.contains("core_snapshot_state_hash 4294967295\n"));
         assertTrue("this node took no snapshot: " + out, out.contains("core_snapshot_age_seconds -1\n"));
@@ -185,7 +189,7 @@ public class CoreNodeMetricsTest {
         assertTrue(out, out.contains("# HELP core_snapshot_last_log_position Cluster log position of the last snapshot "
                 + "this node took, or restored a full image from (-1 = never)\n"));
         final CoreNodeMetrics m = new CoreNodeMetrics(0);
-        m.stampRestoredSnapshot(1L, 2L, 0L);
+        m.stampRestoredSnapshot(1L, 2L, 0L, 0L);
         final String hashed = new CoreMetricsBody(m).render();
         // the hash covers the codec layout too: two builds with different layouts differ at equal state
         assertTrue(hashed, hashed.contains("# HELP core_snapshot_state_hash CRC32C of the payload of the snapshot at "
@@ -199,15 +203,17 @@ public class CoreNodeMetricsTest {
         assertEquals(-1L, m.snapshotIdentity().logPosition());
         assertFalse(m.snapshotIdentity().hasHash());
         assertEquals(CoreNodeMetrics.UNKNOWN_FEED_CURSOR, m.snapshotIdentity().feedCursor());
-        m.stampRestoredSnapshot(100L, 5L, 9L);
+        m.stampRestoredSnapshot(100L, 5L, 9L, 3L);
         final CoreNodeMetrics.SnapshotIdentity first = m.snapshotIdentity();
-        m.stampSnapshot(1L, 1L, 1L, 1L, 1L, 1L, 200L, 6L, 10L);
+        m.stampSnapshot(1L, 1L, 1L, 1L, 1L, 1L, 200L, 6L, 10L, 4L);
         assertEquals("a holder already read never changes", 100L, first.logPosition());
         assertEquals(5L, first.stateHash());
         assertEquals(9L, first.feedCursor());
+        assertEquals(3L, first.feedEpoch());
         assertEquals(200L, m.snapshotIdentity().logPosition());
         assertEquals(6L, m.snapshotIdentity().stateHash());
         assertEquals(10L, m.snapshotIdentity().feedCursor());
+        assertEquals(4L, m.snapshotIdentity().feedEpoch());
         assertEquals(200L, m.lastSnapshotLogPosition());
     }
 
@@ -221,7 +227,7 @@ public class CoreNodeMetricsTest {
             while (!done.get() && torn.get() == null) {
                 final CoreNodeMetrics.SnapshotIdentity id = m.snapshotIdentity();
                 if (id.logPosition() >= 0 && (id.stateHash() != (id.logPosition() * 31) % 0xFFFF_FFFFL
-                        || id.feedCursor() != id.logPosition() / 2)) {
+                        || id.feedCursor() != id.logPosition() / 2 || id.feedEpoch() != id.logPosition() + 7)) {
                     torn.set(id.toString());
                 }
             }
@@ -229,9 +235,9 @@ public class CoreNodeMetricsTest {
         scraper.start();
         for (long p = 1; p <= stamps; p++) {
             if ((p & 1) == 0) {
-                m.stampSnapshot(1L, 1L, 1L, 1L, 1L, 1L, p, (p * 31) % 0xFFFF_FFFFL, p / 2);
+                m.stampSnapshot(1L, 1L, 1L, 1L, 1L, 1L, p, (p * 31) % 0xFFFF_FFFFL, p / 2, p + 7);
             } else {
-                m.stampRestoredSnapshot(p, (p * 31) % 0xFFFF_FFFFL, p / 2);
+                m.stampRestoredSnapshot(p, (p * 31) % 0xFFFF_FFFFL, p / 2, p + 7);
             }
         }
         done.set(true);

@@ -40,6 +40,10 @@ public class SnapshotFeedCursorRestoreTest {
         return ServiceProbe.seriesValue(ServiceProbe.nodeMetricsText(s), "core_snapshot_feed_cursor");
     }
 
+    private static String feedEpochSeries(final CoreClusteredService s) {
+        return ServiceProbe.seriesValue(ServiceProbe.nodeMetricsText(s), "core_snapshot_feed_epoch");
+    }
+
     /** The feed cursor inside {@code image}, decoded into a fresh engine without the service. */
     private static long cursorInside(final ExpandableArrayBuffer image, final int length) {
         final ShadowRestore.Peek peek = ShadowRestore.peek(image, length);
@@ -67,10 +71,13 @@ public class SnapshotFeedCursorRestoreTest {
 
         final CoreClusteredService reader = service();
         assertEquals("before any snapshot the feed cursor reads -1", "-1", feedCursorSeries(reader));
+        assertEquals("before any snapshot the feed epoch reads -1", "-1", feedEpochSeries(reader));
         reader.restoreFromImage(image, length);
         assertEquals(4L, reader.engine().feed().lastAppliedJournalSeq());
         assertEquals("the restored feed cursor is the one inside the image", Long.toString(inside),
                 feedCursorSeries(reader));
+        assertEquals("the cursor's epoch is the image's bound ME epoch", Long.toString(V3Genesis.GENESIS_ID),
+                feedEpochSeries(reader));
 
         // the restored node applies the next entries: its live cursor moves, the snapshot's does not
         bump(reader.engine(), 5);
@@ -78,10 +85,11 @@ public class SnapshotFeedCursorRestoreTest {
         bump(reader.engine(), 7);
         assertEquals(7L, reader.engine().feed().lastAppliedJournalSeq());
         assertEquals("later applies do not move the snapshot feed cursor", "4", feedCursorSeries(reader));
+        assertEquals(Long.toString(V3Genesis.GENESIS_ID), feedEpochSeries(reader));
     }
 
     @Test
-    public void anImageBeforeTheBindReportsCursorZeroNotMinusOne() {
+    public void anImageBeforeTheBindReportsCursorZeroAndNoEpoch() {
         final CoreClusteredService writer = service();
         V3Genesis.adopt(writer.engine(), NOW); // genesis recorded, feed unbound
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
@@ -89,5 +97,6 @@ public class SnapshotFeedCursorRestoreTest {
         final CoreClusteredService reader = service();
         reader.restoreFromImage(image, length);
         assertEquals("a full image with an unbound feed holds cursor 0", "0", feedCursorSeries(reader));
+        assertEquals("an unbound feed has no epoch", "-1", feedEpochSeries(reader));
     }
 }

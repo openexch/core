@@ -59,17 +59,21 @@ public final class CoreNodeMetrics {
 
     /** {@link SnapshotIdentity#feedCursor()} when the image carries no feed cursor: before any snapshot, or a stub. */
     public static final long UNKNOWN_FEED_CURSOR = -1L;
+    /** {@link SnapshotIdentity#feedEpoch()} when no bound ME epoch is known: no image, a stub, or an unbound feed. */
+    public static final long UNKNOWN_FEED_EPOCH = -1L;
 
     /**
      * The log position of the last snapshot this node took or restored from, the CRC32C of that
      * snapshot's payload as an unsigned 32-bit value ({@link #UNKNOWN_HASH} when none is known), and
      * the feed cursor ({@code FeedState.lastAppliedJournalSeq}) that image holds
-     * ({@link #UNKNOWN_FEED_CURSOR} when none is known). Hash and cursor are functions of the
-     * replicated state at that position only, so every healthy member reports the same triple.
-     * Telemetry: it decides nothing in the core.
+     * ({@link #UNKNOWN_FEED_CURSOR} when none is known) with the ME epoch the feed was bound to in that image
+     * ({@link #UNKNOWN_FEED_EPOCH} when none is known or the feed was unbound): a cursor counts only within its
+     * epoch. Hash, cursor and epoch are functions of the replicated state at that position only, so every
+     * healthy member reports the same values. Telemetry: it decides nothing in the core.
      */
-    public record SnapshotIdentity(long logPosition, long stateHash, long feedCursor) {
-        static final SnapshotIdentity NONE = new SnapshotIdentity(-1L, UNKNOWN_HASH, UNKNOWN_FEED_CURSOR);
+    public record SnapshotIdentity(long logPosition, long stateHash, long feedCursor, long feedEpoch) {
+        static final SnapshotIdentity NONE = new SnapshotIdentity(-1L, UNKNOWN_HASH, UNKNOWN_FEED_CURSOR,
+                UNKNOWN_FEED_EPOCH);
 
         public boolean hasHash() {
             return stateHash >= 0;
@@ -201,34 +205,37 @@ public final class CoreNodeMetrics {
     /**
      * A snapshot this node took. {@code stateHash} is the payload CRC32C of a full image, or
      * {@link #UNKNOWN_HASH} for a stub (it carries no state); {@code feedCursor} is the feed cursor
-     * the full image was serialized with, or {@link #UNKNOWN_FEED_CURSOR} for a stub.
+     * the full image was serialized with, or {@link #UNKNOWN_FEED_CURSOR} for a stub; {@code feedEpoch}
+     * the ME epoch bound in that image (0 or negative = unbound or unknown, reported as {@link #UNKNOWN_FEED_EPOCH}).
      */
     public void stampSnapshot(final long epochMs, final long bytes, final long chunks, final long serializeNanos,
                               final long offerNanos, final long recordNanos, final long logPosition,
-                              final long stateHash, final long feedCursor) {
+                              final long stateHash, final long feedCursor, final long feedEpoch) {
         lastSnapshotMs = epochMs;
         lastSnapshotBytes = bytes;
         lastSnapshotChunks = chunks;
         lastSnapshotSerializeNanos = serializeNanos;
         lastSnapshotOfferNanos = offerNanos;
         lastSnapshotRecordNanos = recordNanos;
-        snapshotIdentity = identity(logPosition, stateHash, feedCursor);
+        snapshotIdentity = identity(logPosition, stateHash, feedCursor, feedEpoch);
         publish();
     }
 
     /**
-     * The full image this node restored from at start: its log position, payload CRC32C and the feed
-     * cursor it held. Only the identity moves; the age, size and timings stay those of a snapshot this
+     * The full image this node restored from at start: its log position, payload CRC32C, and the feed
+     * cursor and bound ME epoch it held. Only the identity moves; the age, size and timings stay those of a snapshot this
      * node took (-1 = never).
      */
-    public void stampRestoredSnapshot(final long logPosition, final long stateHash, final long feedCursor) {
-        snapshotIdentity = identity(logPosition, stateHash, feedCursor);
+    public void stampRestoredSnapshot(final long logPosition, final long stateHash, final long feedCursor,
+                                      final long feedEpoch) {
+        snapshotIdentity = identity(logPosition, stateHash, feedCursor, feedEpoch);
         publish();
     }
 
-    private static SnapshotIdentity identity(final long logPosition, final long stateHash, final long feedCursor) {
+    private static SnapshotIdentity identity(final long logPosition, final long stateHash, final long feedCursor,
+                                             final long feedEpoch) {
         return new SnapshotIdentity(logPosition, stateHash < 0 ? UNKNOWN_HASH : stateHash,
-                feedCursor < 0 ? UNKNOWN_FEED_CURSOR : feedCursor);
+                feedCursor < 0 ? UNKNOWN_FEED_CURSOR : feedCursor, feedEpoch <= 0 ? UNKNOWN_FEED_EPOCH : feedEpoch);
     }
 
     public void setRole(final int roleCode) {
