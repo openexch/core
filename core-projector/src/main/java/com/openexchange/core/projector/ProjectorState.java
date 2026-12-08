@@ -61,7 +61,7 @@ public final class ProjectorState {
      *                       the high-water it bound to ({@link #NONE} before the first bind)
      */
     public record Cursor(long genesisId, long epochHighWater, long lastJournalSeq) {
-        /** The value of every field before the projector has bound to a journal and after a refused history reset. */
+        /** The value of every field before the projector has bound to a journal, and while it is parked. */
         public static final long NONE = -1L;
         /** Not bound: no field is a cursor. */
         public static final Cursor UNBOUND = new Cursor(NONE, NONE, NONE);

@@ -48,7 +48,8 @@ import java.util.Set;
  *    than this build's (a deposit or withdrawal written before the journal carried its requestId);
  * A retention mark the login may not read PARKS it too (RETENTION_MARK), and so does a projection schema without a
  * column this build writes (SCHEMA: a migration not applied), checked at the start of every epoch.
- * A parked projector keeps serving /health and /metrics; a human decides, then restarts it.
+ * A parked projector keeps serving /health and /metrics, with its cursor withdrawn (-1); a human decides, then restarts
+ * it.
  *
  * The cursor ({@link ProjectorState#cursor}: the genesis id, the epoch high-water and the last committed journalSeq,
  * one snapshot) is what a retention pusher delivers to the core members. It is bound at the first epoch that read the
@@ -708,7 +709,6 @@ public final class ProjectorAgent implements Runnable {
      * can survive, and a history of another genesis is never projected into.
      */
     private void refuseHistory(final String reason, final String what) {
-        state.cursor = ProjectorState.Cursor.UNBOUND;
         final String text = "*** HALTED - " + reason + " *** " + what + ". The cursor is withdrawn and nothing is "
                 + "projected. A history emptied or restored under the projector: the process ends and the next one binds "
                 + "from the history as it is. A history of another genesis: empty it (TRUNCATE money_journal, "
@@ -718,7 +718,12 @@ public final class ProjectorAgent implements Runnable {
         onRefusal.accept(text);
     }
 
+    /**
+     * Parks the projector. The cursor is withdrawn first, whatever the reason: a parked projector publishes no cursor
+     * (all three cursor series -1), so no consumer can deliver one while it is halted.
+     */
     private void park(final String reason, final String text) {
+        state.cursor = ProjectorState.Cursor.UNBOUND;
         state.haltReason = reason;
         state.halted = true;
         pending.clear(); // uncommitted records are re-read after the restart; nothing past the fault is committed

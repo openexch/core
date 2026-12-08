@@ -271,6 +271,72 @@ public class ProjectorGenesisCursorTest {
         }
     }
 
+    /**
+     * Two writers of different genesis on one empty history: both read it empty, both try to name it; exactly one
+     * commits, the other is refused (the re-read after its own insert sees the first one's row). The test holds a
+     * SHARE lock on money_journal_genesis so that both pass the read before either inserts.
+     */
+    @Test
+    public void twoWritersOfDifferentGenesisOnAnEmptyHistoryCommitOnlyOne() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres();
+        final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try (com.zaxxer.hikari.HikariDataSource ds7 = dataSource(); com.zaxxer.hikari.HikariDataSource ds8 = dataSource();
+             Connection gate = java.sql.DriverManager.getConnection(procs.jdbcUrl("core"), "core", "")) {
+            gate.setAutoCommit(false);
+            try (Statement st = gate.createStatement()) {
+                st.execute("LOCK TABLE money_journal_genesis IN SHARE MODE");
+            }
+            final java.util.concurrent.Future<String> w7 = pool.submit(() -> write(ds7, GENESIS));
+            final java.util.concurrent.Future<String> w8 = pool.submit(() -> write(ds8, NEXT_GENESIS));
+            // both have read the history empty and wait on the lock to insert their genesis
+            InProcessProjector.await(() -> waitingOnLock() >= 2, 30_000,
+                    () -> "the two writers did not both reach the genesis insert");
+            gate.commit();
+            final List<String> outcomes = List.of(w7.get(30, java.util.concurrent.TimeUnit.SECONDS),
+                    w8.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            final long committed = outcomes.stream().filter("committed"::equals).count();
+            assertEquals("exactly one writer commits: " + outcomes, 1, committed);
+            assertTrue("the other is refused: " + outcomes, outcomes.stream().anyMatch(o -> o.startsWith("GENESIS_MISMATCH")));
+            final String winner = outcomes.get(0).equals("committed") ? "7" : "8";
+            assertEquals(winner, storedGenesis());
+            assertEquals("only the winner's rows", "1,2",
+                    procs.query("SELECT string_agg(journal_seq::text, ',' ORDER BY journal_seq) FROM money_journal"));
+            assertEquals("the winner's amounts", winner.equals("7") ? "7,7" : "8,8",
+                    procs.query("SELECT string_agg(amount::text, ',' ORDER BY journal_seq) FROM money_journal"));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    // ---- a park withdraws the cursor ----
+
+    @Test
+    public void aParkAtALaterEpochWithdrawsTheCursor() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres();
+        try (InProcessJournalSource source = new InProcessJournalSource(procs)) {
+            source.newRecording().publish(JournalRecords.range(1, 3));
+            try (InProcessProjector p = projector(List.of(source.endpoint()), GENESIS).start()) {
+                InProcessProjector.await(() -> p.state.halted || p.hasRows(3), 60_000,
+                        () -> "not projected: " + p.state.render());
+                assertEquals(new ProjectorState.Cursor(GENESIS, 0, 3), p.state.cursor);
+                // a member restart: the next epoch replays 1..3 and then reads a record of a version it refuses
+                source.newRecording().publish(JournalRecords.asVersion1(JournalRecords.record(4)));
+                InProcessProjector.await(() -> p.state.halted, 90_000, () -> "never parked: " + p.state.render());
+                assertEquals("VERSION", p.state.haltReason);
+                assertTrue("parked at a later epoch: " + p.state.render(), p.state.epochs >= 2);
+                assertEquals("a parked projector publishes no cursor", ProjectorState.Cursor.UNBOUND, p.state.cursor);
+                final String metrics = new ProjectorMetricsServer(p.state).render();
+                assertEquals(1L, gauge(metrics, "projector_halted"));
+                assertEquals(-1L, gauge(metrics, "projector_journal_genesis_id"));
+                assertEquals(-1L, gauge(metrics, "projector_epoch_high_water"));
+                assertEquals(-1L, gauge(metrics, "projector_last_journal_seq"));
+                assertTrue("a plain park ends nothing", p.refusals.isEmpty());
+            }
+        }
+    }
+
     // ---- a failed commit does not move the cursor ----
 
     @Test
@@ -317,6 +383,37 @@ public class ProjectorGenesisCursorTest {
                 rows.add(MoneyJournalRecord.deposit(s, 1001L, 2, 5L, 5L * s, 1_000L + s, 64L * s, 0x5EEDL, s));
             }
             new PostgresMoneyJournalStore(ds).project(rows);
+        }
+    }
+
+    private com.zaxxer.hikari.HikariDataSource dataSource() {
+        final com.zaxxer.hikari.HikariConfig cfg = new com.zaxxer.hikari.HikariConfig();
+        cfg.setJdbcUrl(procs.jdbcUrl("core"));
+        cfg.setUsername("core");
+        cfg.setMaximumPoolSize(2);
+        return new com.zaxxer.hikari.HikariDataSource(cfg);
+    }
+
+    /** One commit of journalSeq 1..2 (amount = the genesis id) under {@code genesisId}: "committed" or the refusal. */
+    private static String write(final com.zaxxer.hikari.HikariDataSource ds, final long genesisId) throws Exception {
+        try {
+            new PostgresMoneyJournalStore(ds).project(List.of(
+                    MoneyJournalRecord.deposit(1, 1001L, 2, genesisId, genesisId, 1_001L, 64L, 0x5EEDL, 1),
+                    MoneyJournalRecord.deposit(2, 1001L, 2, genesisId, 2 * genesisId, 1_002L, 128L, 0x5EEDL, 2)),
+                    0, genesisId);
+            return "committed";
+        } catch (final PostgresMoneyJournalStore.GenesisMismatch e) {
+            return "GENESIS_MISMATCH " + e.getMessage();
+        }
+    }
+
+    /** Backends of the test database waiting on a lock. */
+    private long waitingOnLock() {
+        try {
+            return Long.parseLong(procs.query("SELECT count(*) FROM pg_stat_activity WHERE datname = 'core' "
+                    + "AND wait_event_type = 'Lock'"));
+        } catch (final Exception e) {
+            return 0;
         }
     }
 

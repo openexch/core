@@ -63,6 +63,14 @@ public final class PostgresMoneyJournalStore {
     private static final String IDENTITY = "SELECT (SELECT COALESCE(MAX(journal_seq), 0) FROM money_journal), "
             + "(SELECT genesis_id FROM money_journal_genesis WHERE singleton)";
 
+    /**
+     * {@link #IDENTITY} inside a commit transaction: the genesis row is read FOR SHARE, so no concurrent UPDATE or DELETE
+     * of it can land between this check and the commit (a concurrent first INSERT waits on the primary key instead, and
+     * the re-read after this transaction's own insert sees whichever committed first).
+     */
+    private static final String IDENTITY_FOR_COMMIT = "SELECT (SELECT COALESCE(MAX(journal_seq), 0) FROM money_journal), "
+            + "(SELECT genesis_id FROM money_journal_genesis WHERE singleton FOR SHARE)";
+
     private static final String INSERT_GENESIS =
             "INSERT INTO money_journal_genesis (singleton, genesis_id) VALUES (TRUE, ?) ON CONFLICT (singleton) DO NOTHING";
 
@@ -281,7 +289,7 @@ public final class PostgresMoneyJournalStore {
             try (PreparedStatement header = conn.prepareStatement(INSERT_HEADER);
                  PreparedStatement leg = conn.prepareStatement(INSERT_LEG)) {
                 if (committed > 0 || genesisId != NO_GENESIS) {
-                    final HistoryIdentity id = identity(conn);
+                    final HistoryIdentity id = identity(conn, IDENTITY_FOR_COMMIT);
                     if (id.highWater() < committed) {
                         conn.rollback();
                         throw new HistoryBehind(id.highWater(), committed);
@@ -294,7 +302,8 @@ public final class PostgresMoneyJournalStore {
                                 ins.setLong(1, genesisId);
                                 ins.executeUpdate();
                             }
-                            refusal = identity(conn).refusal(genesisId); // another writer may have named it first
+                            // another writer may have named it first: its insert committed, ours did nothing
+                            refusal = identity(conn, IDENTITY_FOR_COMMIT).refusal(genesisId);
                         }
                         if (refusal != null) {
                             conn.rollback();
@@ -385,7 +394,11 @@ public final class PostgresMoneyJournalStore {
     }
 
     private static HistoryIdentity identity(final Connection conn) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(IDENTITY); ResultSet rs = ps.executeQuery()) {
+        return identity(conn, IDENTITY);
+    }
+
+    private static HistoryIdentity identity(final Connection conn, final String sql) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
             rs.next();
             final long highWater = rs.getLong(1);
             final long g = rs.getLong(2);

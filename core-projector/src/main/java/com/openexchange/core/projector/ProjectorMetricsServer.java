@@ -123,15 +123,15 @@ public final class ProjectorMetricsServer {
         final ProjectorState.Cursor cursor = state.cursor;
         gauge(sb, "projector_last_journal_seq",
                 "journalSeq of the last record durably committed to Postgres (the bound high-water before the first "
-                        + "commit); -1 while projector_journal_genesis_id is unbound", cursor.lastJournalSeq());
+                        + "commit); -1 before the bind and while parked", cursor.lastJournalSeq());
         gauge(sb, "projector_epoch_high_water",
                 "Postgres high-water (MAX(journal_seq)) as of the start of the current epoch; -1 before the projector "
-                        + "has bound to a journal", cursor.epochHighWater());
+                        + "has bound to a journal and while parked", cursor.epochHighWater());
         gauge(sb, "projector_journal_genesis_id",
                 "Genesis id of the core money journal the two cursor series above belong to (PROJECTOR_CORE_GENESIS_ID),"
-                        + " from the same snapshot; -1 before the projector has bound to a journal and after a refused"
-                        + " history reset. Accept the cursor only when this equals the genesis"
-                        + " you write under", cursor.genesisId());
+                        + " from the same snapshot; -1 before the projector has bound to a journal and while it is parked"
+                        + " (projector_halted 1). Accept the cursor only when this equals the genesis you write under",
+                cursor.genesisId());
         return sb.toString();
     }
 
