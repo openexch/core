@@ -221,6 +221,7 @@ public class CoreJournalRetentionSettingsTest {
         };
         new JournalRetention(p, clusterDir, JournalReaders.ENGINE_CORE, 0, s.mode(p.journal()),
                 s.requiredReaders(p.journal()), s.releaseForbiddenReaders(p.journal()), s.alarmBytes(), s.staleMs(),
+                s.pollMs(),
                 org.agrona.concurrent.SystemNanoClock.INSTANCE, line -> { }, line -> { })
                 .pass(empty, GENESIS, JournalRetention.OffBox.NONE, 1L, System.nanoTime() + 10_000_000_000L);
         assertEquals(s.releaseForbiddenReaders(p.journal()),

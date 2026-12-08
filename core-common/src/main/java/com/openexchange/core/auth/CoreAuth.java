@@ -9,8 +9,9 @@ import com.openexchange.cluster.auth.ClusterSessionClass;
 
 /**
  * The core's use of the shared K6 v1 authority: the node-local key table is
- * {@code -Dcore.auth.keys} / {@code CORE_AUTH_KEYS}, clients present {@code -Dcore.auth.credential} /
- * {@code CORE_AUTH_CREDENTIAL} (the names, unchanged). Every class 1..7 may hold a key; a key's users
+ * {@code -Dcore.auth.keys} / {@code CORE_AUTH_KEYS}, clients present {@code CORE_AUTH_CREDENTIAL}
+ * (the names, unchanged; the credential in the environment only, a {@code -D} property puts the secret on the command
+ * line). Every class 1..7 may hold a key; a key's users
  * field is {@code users=*} (any user) or an explicit id list (TREASURY, per-firm GATEWAY). Decision A16: a key
  * line with no users field or an empty {@code users=} fails the load naming the key; it never grants any-user.
  */
@@ -39,11 +40,15 @@ public final class CoreAuth {
     }
 
     /**
-     * The member's own credential: {@code CORE_AUTH_CREDENTIAL} / {@code -Dcore.auth.credential} (the property first,
-     * the kit's order), class REPLICA, required (no default). A member presents it to its peers' archives: the
-     * replication of their log and snapshots, the log-start reads of the boot, the catch-up watchdog and the
-     * retention floor, and the shadow puller and the leader's remote floor. It must authenticate against this
-     * member's own table ({@code keys}), the table every member carries; each member has a key of its own.
+     * The member's own credential: {@code CORE_AUTH_CREDENTIAL}, class REPLICA, required (no default). Set it in the
+     * environment only (the member's {@code secrets.env}): a {@code -D} property would put the secret on the command
+     * line, so the core's own message names the environment variable only. The read is the kit's ({@code AuthPolicy}:
+     * the property {@code core.auth.credential} first, then the environment) and its refusals still name the property;
+     * both are a cluster-kit follow-up.
+     * A member presents it to its peers' archives: the replication of their log and snapshots, the log-start reads of
+     * the boot, the catch-up watchdog and the retention floor, and the shadow puller and the leader's remote floor. It
+     * must authenticate against this member's own table ({@code keys}), the table every member carries; each member
+     * has a key of its own.
      *
      * @throws IllegalArgumentException unset, malformed, another class, or not a key of {@code keys}; the message
      *                                  names the setting and at most the keyId, never the secret
@@ -58,8 +63,8 @@ public final class CoreAuth {
                     + " its peers' archives)");
         }
         if (keys.authenticate(c) == null) {
-            throw new IllegalArgumentException(POLICY.credentialEnv() + " (-D" + POLICY.credentialProperty()
-                    + ", keyId " + c.keyId() + ") does not authenticate against this member's "
+            throw new IllegalArgumentException(POLICY.credentialEnv() + " (keyId " + c.keyId()
+                    + ") does not authenticate against this member's "
                     + POLICY.keysEnv() + ": a member presents it to its peers' archives, which judge it by the same"
                     + " table");
         }

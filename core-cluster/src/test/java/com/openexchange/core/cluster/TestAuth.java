@@ -32,6 +32,8 @@ public final class TestAuth {
     private static final String SECRET_TREASURY_ANY = "77".repeat(32);
     /** The replica's key (class REPLICA = 7, BackupQuery only). */
     private static final String SECRET_REPLICA = "88".repeat(32);
+    /** The members' own key (class REPLICA too, but not the replica's: a member never presents the replica's key). */
+    private static final String SECRET_MEMBER = "99".repeat(32);
 
     /** keyId:class:secret:identity:users=... (A16: any-user scope is the explicit users=*) */
     public static final String KEYS = String.join(";",
@@ -42,14 +44,20 @@ public final class TestAuth {
             "5:GATEWAY:" + SECRET_GATEWAY + "::users=*",
             "6:FORWARDER:" + SECRET_FORWARDER + "::users=*",
             "7:TREASURY:" + SECRET_TREASURY_ANY + "::users=*",
-            "8:REPLICA:" + SECRET_REPLICA + "::users=*");
+            "8:REPLICA:" + SECRET_REPLICA + "::users=*",
+            "9:REPLICA:" + SECRET_MEMBER + "::users=*");
 
     /**
      * The members' own credential ({@code CORE_AUTH_CREDENTIAL}, class REPLICA, a key of {@link #KEYS}): what an
-     * in-process member presents to its peers' archives. The test members share key 8; a deployment gives each
-     * member a key of its own.
+     * in-process member presents to its peers' archives. Key 9, never the replica's key 8: the test members share
+     * key 9; a deployment gives each member a key of its own.
      */
-    public static final String MEMBER_CREDENTIAL = "8:REPLICA:" + SECRET_REPLICA;
+    public static final String MEMBER_CREDENTIAL = "9:REPLICA:" + SECRET_MEMBER;
+
+    /** {@link #MEMBER_CREDENTIAL} as credentials. */
+    public static CoreCredentials memberCredentials() {
+        return CoreCredentials.fromSpec(MEMBER_CREDENTIAL);
+    }
 
     private TestAuth() {
     }
