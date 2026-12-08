@@ -63,6 +63,15 @@ public final class CoreJournalProfiles {
     public static final String ORDER_PROJECTOR_READER = "oe-projector";
 
     /**
+     * The readers of each journal whose unapplied records must never be purged on an operator's word, declared in
+     * code for every journal (cluster-kit's {@code JournalRetention.Settings.releaseForbidden}; no setting changes it):
+     * the money journal's {@value #MONEY_PROJECTOR_READER} and the order journal's {@value #ORDER_PROJECTOR_READER}.
+     */
+    public static final Map<String, java.util.Set<String>> RELEASE_FORBIDDEN = Map.of(
+            MONEY_NAME, java.util.Set.of(MONEY_PROJECTOR_READER),
+            ORDER_NAME, java.util.Set.of(ORDER_PROJECTOR_READER));
+
+    /**
      * The journal retention settings of this process for both journals (cluster-kit's
      * {@code JournalRetention.Settings}; every one is required, none has a default), read through
      * {@link #PROCESS}, after the core's own rule (see the method below).
@@ -89,6 +98,12 @@ public final class CoreJournalProfiles {
      * mode. A list without its projector (the kit's {@code none} included) would let retention release records the
      * projector has not applied once the journal is pruned; the rule holds under {@code off} too, so turning a journal
      * on never meets a list that was never checked.
+     *
+     * <p>Both projectors are also declared release-forbidden ({@link #RELEASE_FORBIDDEN}): an operator's
+     * {@code JournalReaderTool release} on one of them never lets retention purge records it has not applied. The
+     * file of such a reader that carries a release holds the journal ({@code RELEASE_FORBIDDEN}, state 11) until
+     * {@code JournalReaderTool clear-release} drops it; the kit refuses the release itself once the member has passed
+     * once. The other readers of a journal may still be released.</p>
      */
     public static com.openexchange.cluster.journal.JournalRetention.Settings retentionSettings(
             final com.openexchange.cluster.journal.JournalRetention.Settings.Source source) {
@@ -96,7 +111,11 @@ public final class CoreJournalProfiles {
                 com.openexchange.cluster.journal.JournalRetention.Settings.parse(source, MONEY_NAME, ORDER_NAME);
         requireReader(settings, MONEY_NAME, MONEY_PROJECTOR_READER, "the money projector");
         requireReader(settings, ORDER_NAME, ORDER_PROJECTOR_READER, "the order projector");
-        return settings;
+        com.openexchange.cluster.journal.JournalRetention.Settings declared = settings;
+        for (final Map.Entry<String, java.util.Set<String>> e : RELEASE_FORBIDDEN.entrySet()) {
+            declared = declared.releaseForbidden(e.getKey(), e.getValue());
+        }
+        return declared;
     }
 
     private static void requireReader(final com.openexchange.cluster.journal.JournalRetention.Settings settings,
