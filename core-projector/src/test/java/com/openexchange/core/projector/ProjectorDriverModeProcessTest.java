@@ -193,7 +193,8 @@ public class ProjectorDriverModeProcessTest {
                         + " PROJECTOR_DRIVER_MODE is embedded (the embedded driver never uses it): set"
                         + " PROJECTOR_DRIVER_MODE=external or unset " + ProjectorDriver.AERON_DIR_ENV);
         rows.put(Map.of("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "0"),
-                "[" + ProjectorMain.NAME + "] REFUSED (exit 78): TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS must be a"
+                "[" + ProjectorMain.NAME + "] REFUSED (exit 78): [LIFECYCLE] REFUSED TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS"
+                        + " must be a"
                         + " positive number of milliseconds, got '0'");
         for (final Map.Entry<Map<String, String>, String> row : rows.entrySet()) {
             final Map<String, String> env = row.getKey();

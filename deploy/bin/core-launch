@@ -4,11 +4,15 @@
 # core-launch: start core-cluster.jar as a cluster member or as the replica. The systemd units and the OCI image
 # both run the engine through this script, so a host and a container start the same command.
 #
-# Usage: core-launch <member|replica> <external|embedded>
+# Usage: core-launch <member|replica> external
+#        core-launch <member|replica> embedded <driver-dir>
 #
 # The role and the media driver mode come from the caller (the unit, the image command), never from an env file:
 # an env file that sets CORE_ROLE or TRANSPORT_DRIVER_MODE to something else is refused, so an external unit can
-# never run an embedded driver behind its driver dependency. Every engine setting (ports, addresses, keys, terms)
+# never run an embedded driver behind its driver dependency. The embedded driver's directory is the caller's too
+# (the unit's ExecStart): systemd lets an EnvironmentFile= override the unit's own Environment=, so a directory set
+# only as AERON_DIR could silently become another unit's (the host aeronmd's) through cluster.env. An AERON_DIR in
+# the environment that differs from the argument is refused; the argument is exported as AERON_DIR. Every engine setting (ports, addresses, keys, terms)
 # is the engine's to read and refuse; this script checks only what it owns.
 #
 # Knobs (env):
@@ -16,7 +20,8 @@
 #   JAVA_OPTS     optional: more JVM flags (split on spaces), appended after the defaults so they win.
 #   CPU_SET       optional: a taskset CPU list, for example 2-5. Empty: unpinned.
 #   BASE_DIR      required: the state root (on disk, never tmpfs). Created when missing; must be writable.
-#   AERON_DIR     required: the media driver directory (external: the host aeronmd's; embedded: the engine's own).
+#   AERON_DIR     external: required, the host aeronmd's directory. embedded: the third argument; an AERON_DIR in the
+#                 environment must equal it.
 #   CLUSTER_NODE  required for member: this member's id.
 #   CLUSTER_REPLICA_SLOT  required for replica: the replica's port slot.
 #   CORE_JAR      optional: default /opt/openexchange/core/core-cluster.jar.
@@ -39,11 +44,16 @@ host_state() {
     exit 1
 }
 
-[ $# -eq 2 ] || refuse "usage: core-launch <member|replica> <external|embedded>, got $# argument(s)"
+usage="usage: core-launch <member|replica> external | core-launch <member|replica> embedded <driver-dir>"
+[ $# -ge 2 ] || refuse "$usage, got $# argument(s)"
 role=$1
 mode=$2
 case "$role" in member | replica) ;; *) refuse "unknown role '$role' (expected member|replica)" ;; esac
-case "$mode" in external | embedded) ;; *) refuse "unknown driver mode '$mode' (expected external|embedded)" ;; esac
+case "$mode" in
+    external) [ $# -eq 2 ] || refuse "$usage, got $# argument(s)" ;;
+    embedded) [ $# -eq 3 ] || refuse "$usage, got $# argument(s) (embedded names its driver directory)" ;;
+    *) refuse "unknown driver mode '$mode' (expected external|embedded)" ;;
+esac
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'; }
 
@@ -68,7 +78,15 @@ fi
 if [ "$mode" = external ]; then
     [ -n "${AERON_DIR:-}" ] || refuse "AERON_DIR is required with the external driver (the host aeronmd's directory)"
 else
-    [ -n "${AERON_DIR:-}" ] || refuse "AERON_DIR is required with the embedded driver (the engine's own driver directory)"
+    case "$3" in
+        /*) ;;
+        *) refuse "the embedded driver directory '$3' must be an absolute path" ;;
+    esac
+    if [ -n "${AERON_DIR:-}" ] && [ "$AERON_DIR" != "$3" ]; then
+        refuse "AERON_DIR=$AERON_DIR in the environment (an env file), but this unit runs its embedded driver in $3"
+    fi
+    AERON_DIR=$3
+    export AERON_DIR
 fi
 
 case "${JAVA_HEAP:-}" in

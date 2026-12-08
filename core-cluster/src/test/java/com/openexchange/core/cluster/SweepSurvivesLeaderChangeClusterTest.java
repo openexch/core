@@ -612,7 +612,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
                 m.close();
             }
             IoUtil.delete(tmp, true);
-            System.clearProperty("cluster.port.stride");
+            com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
             System.clearProperty("core.node.port");
             ClusterPorts.resetStrideForTest();
         }

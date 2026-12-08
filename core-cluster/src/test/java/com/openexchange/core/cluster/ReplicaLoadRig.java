@@ -394,10 +394,9 @@ final class ReplicaLoadRig implements AutoCloseable {
      * {@code aeronDir}.
      */
     Map<String, String> childEnv(final Path state, final String aeronDir, final int nodePort, final String mode) {
-        final Map<String, String> env = new java.util.HashMap<>();
+        final Map<String, String> env = new java.util.HashMap<>(com.openexchange.core.KitTestSettings.REPLICA);
         env.put("TRANSPORT_DRIVER_MODE", mode);
         env.put("AERON_DIR", aeronDir);
-        env.put("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "30000");
         env.put("TRANSPORT_IDLE_MODE", "backoff");
         env.put("CLUSTER_ADDRESSES", String.join(",", rig.hosts));
         env.put("CLUSTER_PORT_BASE", Integer.toString(rig.portBase));

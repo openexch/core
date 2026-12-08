@@ -139,8 +139,15 @@ public final class CoreClusteredService implements ClusteredService {
     ShadowRestore.Faults shadowFaults = ShadowRestore.Faults.NONE;
     /** Runtime-net control only: a watermark other than the floor (must trip watermarkIs). */
     java.util.function.LongSupplier prunerWatermarkOverride;
-    /** Test seam: the off-box retention mode of this member instead of the process setting (one JVM, three members). */
-    com.openexchange.cluster.OffBoxWatermark.Mode offBoxModeOverride;
+    /**
+     * Test seam: the off-box retention settings of this member instead of the process settings (one JVM, three
+     * members).
+     */
+    OffBoxOverride offBoxOverride;
+
+    /** The off-box retention settings a test gives one member: the mode and both alarm bounds, none defaulted. */
+    record OffBoxOverride(com.openexchange.cluster.OffBoxWatermark.Mode mode, long alarmBytes, long staleMs) {
+    }
     /**
      * Test seam: sees every frame the publisher emits on THIS member, before the leader
      * gate of {@link #enqueueEgress}, so a test can compare a restarted follower's event stream with the leader's for
@@ -1321,13 +1328,12 @@ public final class CoreClusteredService implements ClusteredService {
     /** This member's off-box watermark: engine core, its cluster id, and the genesis id the service thread publishes. */
     private com.openexchange.cluster.OffBoxWatermark offBoxWatermark(final java.io.File clusterDir, final int clusterId) {
         final java.util.function.LongSupplier genesis = () -> publishedGenesisId;
-        return offBoxModeOverride == null
+        return offBoxOverride == null
                 ? new com.openexchange.cluster.OffBoxWatermark(clusterDir,
                         com.openexchange.cluster.OffBoxWatermark.ENGINE_CORE, clusterId, genesis)
                 : new com.openexchange.cluster.OffBoxWatermark(clusterDir,
-                        com.openexchange.cluster.OffBoxWatermark.ENGINE_CORE, clusterId, genesis, offBoxModeOverride,
-                        com.openexchange.cluster.OffBoxWatermark.DEFAULT_ALARM_BYTES,
-                        com.openexchange.cluster.OffBoxWatermark.DEFAULT_STALE_MS);
+                        com.openexchange.cluster.OffBoxWatermark.ENGINE_CORE, clusterId, genesis, offBoxOverride.mode(),
+                        offBoxOverride.alarmBytes(), offBoxOverride.staleMs());
     }
 
     /**
@@ -1342,8 +1348,8 @@ public final class CoreClusteredService implements ClusteredService {
         try {
             final int clusterId = cluster.context().clusterId();
             final org.agrona.concurrent.status.CountersReader counters = cluster.aeron().countersReader();
-            final com.openexchange.cluster.OffBoxWatermark.Mode offBoxMode = offBoxModeOverride != null
-                    ? offBoxModeOverride : com.openexchange.cluster.OffBoxWatermark.modeSetting();
+            final com.openexchange.cluster.OffBoxWatermark.Mode offBoxMode = offBoxOverride != null
+                    ? offBoxOverride.mode() : com.openexchange.cluster.OffBoxWatermark.modeSetting();
             final com.openexchange.cluster.journal.JournalRetentionAgent agent =
                     new com.openexchange.cluster.journal.JournalRetentionAgent(cluster.context().clusterDir(),
                             cluster.context().archiveContext().clone(),

@@ -53,7 +53,10 @@ public class ReplicaIncompatibleVersionTest {
                 "--add-opens=java.base/java.nio=ALL-UNNAMED", "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.util.zip=ALL-UNNAMED",
                 "-cp", System.getProperty("java.class.path"), ReplicaIncompatibleVersionTest.class.getName(),
                 Integer.toString(OWN.level() + 2)));
-        final Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        final ProcessBuilder pb = new ProcessBuilder(cmd);
+        // the kit's lifecycle settings (no default) for the child's EngineLifecycle.install
+        pb.environment().putAll(com.openexchange.core.KitTestSettings.PROCESS);
+        final Process p = pb.redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             assertTrue("the replica must exit: " + Files.readString(log), p.waitFor(60, TimeUnit.SECONDS));
             final String out = Files.readString(log);

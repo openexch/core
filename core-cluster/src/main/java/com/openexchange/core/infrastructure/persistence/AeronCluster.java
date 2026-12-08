@@ -56,7 +56,7 @@ public final class AeronCluster {
      */
     public AeronCluster() {
         // A fault goes to the log at ERROR; that a watchdog was armed, and with which bounds, is information.
-        final EngineLifecycle lifecycle = com.openexchange.core.config.LifecycleSettings.install("Core node", msg -> log.error("%s", msg),
+        final EngineLifecycle lifecycle = com.openexchange.core.config.LifecycleSettings.installMember("Core node", msg -> log.error("%s", msg),
                 msg -> log.info("%s", msg));
         try {
             run(lifecycle);
@@ -263,7 +263,6 @@ public final class AeronCluster {
         final long driverWaitMs = EngineLifecycle.driverWaitMs();
         lifecycle.awaitExternalDriver(aeronDir, driverWaitMs);
         log.info("External media driver detected at %s", aeronDir);
-        clusterConfig.aeronDirectoryName(aeronDir);
 
         // The journal writer is an archive CLIENT recording on the node's own archive (no second
         // archive): declared right after the Archive so it outlives the container (the ring keeps

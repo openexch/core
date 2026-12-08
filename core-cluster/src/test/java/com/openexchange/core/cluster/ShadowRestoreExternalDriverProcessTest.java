@@ -85,7 +85,7 @@ public class ShadowRestoreExternalDriverProcessTest {
 
     @Before
     public void defaultStride() {
-        System.clearProperty("cluster.port.stride");
+        com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
         ClusterPorts.resetStrideForTest();
     }
 
@@ -880,6 +880,7 @@ public class ShadowRestoreExternalDriverProcessTest {
                     mainClass, "member"));
             final ProcessBuilder pb = new ProcessBuilder(cmd);
             final Map<String, String> env = pb.environment();
+            env.putAll(com.openexchange.core.KitTestSettings.MEMBER);
             env.put("BASE_DIR", base.resolve("state").toString());
             env.put("AERON_DIR", aeronDir.toString());
             env.put("TRANSPORT_DRIVER_MODE", embedded ? "embedded" : "external");

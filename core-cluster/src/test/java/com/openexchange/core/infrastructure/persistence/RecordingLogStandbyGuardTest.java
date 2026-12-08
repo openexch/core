@@ -178,6 +178,7 @@ public class RecordingLogStandbyGuardTest {
                 "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.util.zip=ALL-UNNAMED",
                 "-cp", System.getProperty("java.class.path"),
                 "com.openexchange.core.Main", "member");
+        pb.environment().putAll(com.openexchange.core.KitTestSettings.MEMBER);
         pb.environment().put("BASE_DIR", base.toString());
         pb.environment().put("AERON_DIR", base.resolve("aeron-driver").toString());
         pb.environment().put("CLUSTER_NODE", "0");

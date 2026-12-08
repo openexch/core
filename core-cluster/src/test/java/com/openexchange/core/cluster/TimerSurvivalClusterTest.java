@@ -228,7 +228,7 @@ public class TimerSurvivalClusterTest {
                 m.close();
             }
             IoUtil.delete(tmp, true);
-            System.clearProperty("cluster.port.stride");
+            com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
             ClusterPorts.resetStrideForTest();
         }
     }

@@ -211,7 +211,7 @@ public class CmSnapshotSizeClusterTest {
         } finally {
             CloseHelper.quietCloseAll(archive, aeron, client, container, driver);
             IoUtil.delete(tmp, true);
-            System.clearProperty("cluster.port.stride");
+            com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
             ClusterPorts.resetStrideForTest();
         }
     }

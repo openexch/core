@@ -75,7 +75,7 @@ public class IncompatibleMemberProcessTest {
                 }
             }
         }
-        System.clearProperty("cluster.port.stride");
+        com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
         ClusterPorts.resetStrideForTest();
     }
 

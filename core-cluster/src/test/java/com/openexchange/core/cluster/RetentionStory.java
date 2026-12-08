@@ -130,7 +130,8 @@ final class RetentionStory implements AutoCloseable {
     }
 
     /**
-     * @param properties system property name and value pairs, set before the first member boots and cleared in
+     * @param properties system property name and value pairs, set before the first member boots and put back
+     *                   ({@code KitTestSettings.restore}) in
      *                   {@link #close}
      */
     RetentionStory(final int port, final String name, final String... properties) {
@@ -185,7 +186,7 @@ final class RetentionStory implements AutoCloseable {
         } finally {
             System.setOut(originalOut);
             System.setErr(originalErr);
-            properties.forEach(System::clearProperty);
+            properties.forEach(com.openexchange.core.KitTestSettings::restore);
             com.openexchange.cluster.journal.JournalRetention.Seams.reset();
         }
     }

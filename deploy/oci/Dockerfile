@@ -9,11 +9,12 @@
 #
 #   docker build -f deploy/oci/Dockerfile --build-context deploy=deploy -t openexchange/core <jar-dir>
 #
-# Run (read-only root, non-root, state on a volume; the arguments are core-launch's: role, driver mode):
+# Run (read-only root, non-root, state on a volume; the arguments are core-launch's: role, driver mode and, embedded,
+# the driver directory):
 #   docker run --read-only --tmpfs /tmp --shm-size 1g -v core-state:/var/lib/openexchange/core \
 #       -e BASE_DIR=/var/lib/openexchange/core \
 #       --env-file cluster.env --env-file member.env --env-file host.env --env-file secrets.env \
-#       <image> member embedded
+#       <image> member embedded /dev/shm/aeron-core
 # External driver: run the cluster-tools image's aeronmd as the member's driver, share its network namespace
 # (--network container:<driver>) and its driver directory (a shared tmpfs volume, AERON_DIR in both), same uid,
 # and pass `member external`.

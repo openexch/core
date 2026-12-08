@@ -531,7 +531,7 @@ final class ShadowClusterRig implements AutoCloseable {
         System.setOut(originalOut);
         System.setErr(originalErr);
         IoUtil.delete(tmp, true);
-        System.clearProperty("cluster.port.stride");
+        com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
         System.clearProperty("core.node.port");
         System.clearProperty("snapshot.interval.minutes");
         if (ownsSnapshotTermLength) {

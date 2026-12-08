@@ -301,8 +301,12 @@ public final class ReplicaSettings {
         }
         driverMode = choice(Key.TRANSPORT_DRIVER_MODE, null, "external|embedded",
                 v -> ReplicaConfig.DriverMode.valueOf(v.toUpperCase(Locale.ROOT)));
-        integer(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS, ReplicaConfig.DEFAULT_EXTERNAL_DRIVER_TIMEOUT_MS, 1,
-                86_400_000L);
+        // the kit's lifecycle requires it of every process (EngineLifecycle.install): no default here either
+        if (raw(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS) == null) {
+            throw new IllegalArgumentException(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS.name()
+                    + " is required (milliseconds, 1..86400000)");
+        }
+        integer(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS, 0, 1, 86_400_000L);
         // The replica shares the members' TRANSPORT_IDLE_MODE and runs every one of its agents, its embedded driver and
         // its archive on that mode: "sleep" is the 1 ms sleep of the members, not a backoff.
         if (raw(Key.TRANSPORT_IDLE_MODE) == null) {

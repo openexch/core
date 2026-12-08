@@ -31,7 +31,7 @@ public class MembershipRefusalProcessTest {
 
     /** Every setting a member reads before launch, valid: each row overrides one. */
     private static Map<String, String> member(final Path dir) {
-        final Map<String, String> e = new HashMap<>();
+        final Map<String, String> e = new HashMap<>(KitTestSettings.MEMBER);
         e.put("CLUSTER_NODE", "0");
         e.put("CLUSTER_ADDRESSES", "localhost");
         e.put("CLUSTER_PORT_BASE", String.valueOf(TestPorts.base()));
@@ -136,8 +136,44 @@ public class MembershipRefusalProcessTest {
     @Test
     public void aLifecycleSettingTheKitRefusesExits78() throws Exception {
         assertRefused(run(with("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "0")),
-                "[Core node] REFUSED (exit 78): TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS must be a positive number of"
-                        + " milliseconds, got '0'");
+                "[Core node] REFUSED (exit 78): [LIFECYCLE] REFUSED TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS must be a"
+                        + " positive number of milliseconds, got '0'");
+    }
+
+    /** A member requires every kit setting ({@code EngineLifecycle.installMember}): none has a default. */
+    @Test
+    public void anUnsetMemberSettingOfTheKitExits78() throws Exception {
+        for (final String key : List.of("ENGINE_SHUTDOWN_TIMEOUT_MS", "ENGINE_QUORUM_WAIT_MS", "ENGINE_REJOIN_WAIT_MS",
+                "ENGINE_LEADER_ELECT_WAIT_MS", "ENGINE_CATCHUP_REFUSALS")) {
+            assertRefused(run(with(key, null)), "[Core node] REFUSED (exit 78): [LIFECYCLE] REFUSED " + key + " (or -D"
+                    + KitTestSettings.property(key) + ") is required");
+        }
+        for (final String key : List.of("ENGINE_REJOIN_PROBE_TERM_LENGTH", "ENGINE_REJOIN_PROBE_STREAM_ID",
+                "RETENTION_FLOOR", "RETENTION_MEMBER_WAIT_MS", "RETENTION_OFFBOX", "RETENTION_OFFBOX_STALE_MS")) {
+            assertRefused(run(with(key, null)), "[Core node] REFUSED (exit 78): [LIFECYCLE] REFUSED " + key);
+        }
+    }
+
+    /** The journal retention settings have no default: each unset one exits 78 naming it. */
+    @Test
+    public void anUnsetJournalRetentionSettingExits78() throws Exception {
+        for (final String key : List.of("JOURNAL_RETENTION_MONEY", "JOURNAL_RETENTION_ORDER",
+                "JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "JOURNAL_RETENTION_POLL_MS",
+                "JOURNAL_RETENTION_PASS_TIMEOUT_MS", "JOURNAL_RETENTION_ALARM_BYTES", "JOURNAL_RETENTION_STALE_MS")) {
+            assertRefused(run(with(key, null)), "[CORE] setting refused: " + key);
+        }
+    }
+
+    /** A journal retention setting set both ways with two values: the members' agreement check, exit 78. */
+    @Test
+    public void aJournalRetentionEnvAndPropertyThatDisagreeExit78() throws Exception {
+        assertRefused(run(MembershipRefusalProcessTest::member, List.of("-Djournal.retention.order=readers")),
+                "[CORE] setting refused: JOURNAL_RETENTION_ORDER='off' and -Djournal.retention.order='readers'"
+                        + " disagree; set one");
+        assertRefused(run(MembershipRefusalProcessTest::member,
+                        List.of("-Djournal.retention.required.readers.money=money-projector,rail")),
+                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_MONEY='money-projector' and"
+                        + " -Djournal.retention.required.readers.money='money-projector,rail' disagree; set one");
     }
 
     @Test
@@ -183,8 +219,8 @@ public class MembershipRefusalProcessTest {
     @Test
     public void anUnsetPortStrideExits78() throws Exception {
         assertRefused(run(with("CLUSTER_PORT_STRIDE", null)),
-                "[CLUSTER-MEMBERSHIP] REFUSED CLUSTER_PORT_STRIDE is required (0 when each member has its own host,"
-                        + " 100 when they share one)");
+                "[Core node] REFUSED (exit 78): [LIFECYCLE] REFUSED CLUSTER_PORT_STRIDE (or -Dcluster.port.stride) is"
+                        + " required");
     }
 
     @Test
@@ -208,26 +244,25 @@ public class MembershipRefusalProcessTest {
         }), "[CORE] setting refused: BALANCE_FEED_STREAM_ID=4201x: not an integer");
     }
 
+    /**
+     * The money journal's required readers name the money projector and the order journal's the order projector, in
+     * every mode: a list without its projector, the kit's {@code none} included, exits 78.
+     */
     @Test
-    public void noRequiredReaderForAJournalExits78() throws Exception {
+    public void aJournalWhoseRequiredReadersOmitItsProjectorExits78() throws Exception {
         assertRefused(run(with("JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "none")),
-                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_MONEY=none: the money journal's readers must"
-                        + " be named (its projector at least); none is refused");
-        assertRefused(run(with("JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "oe-projector,NONE")),
-                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_ORDER=oe-projector,NONE: the order journal's"
-                        + " readers must be named (its projector at least); none is refused");
-    }
-
-    @Test
-    public void aPruningJournalWithoutRequiredReadersExits78() throws Exception {
-        assertRefused(run(with("JOURNAL_RETENTION_MONEY", "readers")),
-                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_MONEY is required with"
-                        + " JOURNAL_RETENTION_MONEY=readers: the money journal is pruned only behind its required"
-                        + " readers; name them");
-        assertRefused(run(with("JOURNAL_RETENTION_ORDER", "report")),
-                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_ORDER is required with"
-                        + " JOURNAL_RETENTION_ORDER=report: the order journal is pruned only behind its required"
-                        + " readers; name them");
+                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_MONEY=none: the money journal's required"
+                        + " readers must include money-projector (the money projector)");
+        assertRefused(run(with("JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "rail")),
+                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_MONEY=rail: the money journal's required"
+                        + " readers must include money-projector (the money projector)");
+        assertRefused(run(dir -> {
+            final Map<String, String> e = member(dir);
+            e.put("JOURNAL_RETENTION_ORDER", "readers");
+            e.put("JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "money-projector");
+            return e;
+        }), "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_ORDER=money-projector: the order journal's"
+                + " required readers must include oe-projector (the order projector)");
     }
 
     @Test

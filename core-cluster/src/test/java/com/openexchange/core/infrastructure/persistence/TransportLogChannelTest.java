@@ -31,8 +31,11 @@ public class TransportLogChannelTest {
     private static final java.io.File CONFIG_ONLY_DIR =
             new java.io.File(System.getProperty("java.io.tmpdir"), "core-config-test");
 
+    /** The embedded driver's two client timeouts at their test values (required, no default), then {@code pairs}. */
     private static Function<String, String> env(final String... pairs) {
         final Map<String, String> m = new HashMap<>();
+        m.put("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS", "5000");
+        m.put("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS", "10000");
         for (int i = 0; i < pairs.length; i += 2) {
             m.put(pairs[i], pairs[i + 1]);
         }

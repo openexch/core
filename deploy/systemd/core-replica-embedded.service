@@ -13,9 +13,6 @@ Conflicts=core-replica.service
 StartLimitIntervalSec=0
 
 [Service]
-# The replica's own driver directory: tmpfs, and not the host driver's, so an aeronmd left running is never taken
-# over.
-Environment=AERON_DIR=/dev/shm/aeron-openexchange-core-replica-embedded
 Environment=BASE_DIR=/var/lib/openexchange/core-replica
 EnvironmentFile=/etc/openexchange/core/cluster.env
 EnvironmentFile=/etc/openexchange/core-replica/replica.env
@@ -26,7 +23,10 @@ StateDirectoryMode=0750
 Type=simple
 User=openexchange
 Group=openexchange
-ExecStart=/opt/openexchange/core/bin/core-launch replica embedded
+# The replica's own driver directory (the third argument, not AERON_DIR: an EnvironmentFile= would override it):
+# tmpfs, and not the host driver's, so an aeronmd left running is never taken over. core-launch refuses an AERON_DIR
+# from an env file that differs.
+ExecStart=/opt/openexchange/core/bin/core-launch replica embedded /dev/shm/aeron-openexchange-core-replica-embedded
 Restart=on-failure
 RestartSec=2s
 RestartSteps=6

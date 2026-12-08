@@ -48,7 +48,7 @@ public class OffBoxRetentionExternalDriverProcessTest {
     @After
     public void cleanUp() throws Exception {
         rig.cleanUp();
-        System.clearProperty("cluster.port.stride");
+        com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
         ClusterPorts.resetStrideForTest();
     }
 

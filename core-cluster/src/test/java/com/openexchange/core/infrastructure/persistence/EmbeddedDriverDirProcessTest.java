@@ -266,6 +266,7 @@ public class EmbeddedDriverDirProcessTest {
                 System.getProperty("java.class.path"), ENGINE_MAIN, "member"));
         final ProcessBuilder pb = new ProcessBuilder(cmd);
         final Map<String, String> e = pb.environment();
+        e.putAll(com.openexchange.core.KitTestSettings.MEMBER);
         e.put("BASE_DIR", state.toString());
         e.put("TRANSPORT_DRIVER_MODE", "embedded");
         e.put("TRANSPORT_IDLE_MODE", "backoff");

@@ -22,7 +22,7 @@ public class ProjectorSettingRefusalProcessTest {
 
     /** Every required setting, valid (nothing listens at the endpoint or the database): each row breaks one. */
     private static java.util.Map<String, String> valid() {
-        final java.util.Map<String, String> e = new java.util.HashMap<>();
+        final java.util.Map<String, String> e = new java.util.HashMap<>(ProjectorProcesses.KIT);
         e.put("PROJECTOR_CORE_JOURNAL_ARCHIVES", "localhost:1");
         e.put("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "10");
         e.put("PROJECTOR_POSTGRES_URL", "jdbc:postgresql://127.0.0.1:1/core");
@@ -65,6 +65,18 @@ public class ProjectorSettingRefusalProcessTest {
         for (final String key : List.of("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "PROJECTOR_POSTGRES_URL",
                 "PROJECTOR_POSTGRES_USER", "PROJECTOR_METRICS_PORT")) {
             assertRefused(run(with(key, null)), key + " is required");
+        }
+    }
+
+    /** The kit's lifecycle settings have no default: each one unset exits 78 naming it, before anything starts. */
+    @Test(timeout = 240_000)
+    public void anUnsetLifecycleSettingExits78BeforeAnythingStarts() throws Exception {
+        for (final String key : ProjectorProcesses.KIT.keySet()) {
+            final Run r = run(with(key, null));
+            assertEquals("exit code; output=" + r.out, 78, r.exit);
+            assertTrue("one line naming the setting: " + r.out, r.out.contains(
+                    "[money-projector] REFUSED (exit 78): [LIFECYCLE] REFUSED " + key + " (or -D"));
+            assertFalse("nothing started: " + r.out, r.out.contains("[PROJECTOR] driver mode"));
         }
     }
 

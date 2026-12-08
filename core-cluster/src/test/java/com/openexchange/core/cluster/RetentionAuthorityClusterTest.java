@@ -330,7 +330,7 @@ public class RetentionAuthorityClusterTest {
             Thread.sleep(300);
             for (final Member m : members) CloseHelper.quietClose(m.driver);
             IoUtil.delete(tmp, true);
-            System.clearProperty("cluster.port.stride");
+            com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
             ClusterPorts.resetStrideForTest();
         }
     }
