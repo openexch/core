@@ -178,7 +178,7 @@ public final class CoreSetMoneyJournal {
         }
     }
 
-    /** An ADMIN or TOOL credential from CORE_AUTH_CREDENTIAL / -Dcore.auth.credential. */
+    /** An ADMIN or TOOL credential from CORE_AUTH_CREDENTIAL (environment only). */
     private static com.openexchange.core.auth.CoreCredentials toolCredentials() {
         final com.openexchange.core.auth.CoreCredentials c = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
         if (c == null) {

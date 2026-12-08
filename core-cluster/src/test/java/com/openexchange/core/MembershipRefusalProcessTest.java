@@ -331,7 +331,7 @@ public class MembershipRefusalProcessTest {
     public void aMemberCredentialThatIsNotAKeyOfTheTableExits78() throws Exception {
         final String secret = "ab".repeat(32);
         final Run r = run(with("CORE_AUTH_CREDENTIAL", "99:REPLICA:" + secret));
-        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL (-Dcore.auth.credential, keyId 99) does not"
+        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL (keyId 99) does not"
                 + " authenticate against this member's CORE_AUTH_KEYS");
         assertNoSecret(r, secret);
     }
@@ -339,8 +339,8 @@ public class MembershipRefusalProcessTest {
     @Test
     public void aMemberCredentialWithTheWrongSecretExits78() throws Exception {
         final String secret = "cd".repeat(32);
-        final Run r = run(with("CORE_AUTH_CREDENTIAL", "8:REPLICA:" + secret));
-        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL (-Dcore.auth.credential, keyId 8) does not"
+        final Run r = run(with("CORE_AUTH_CREDENTIAL", "9:REPLICA:" + secret));
+        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL (keyId 9) does not"
                 + " authenticate against this member's CORE_AUTH_KEYS");
         assertNoSecret(r, secret);
     }

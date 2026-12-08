@@ -479,12 +479,12 @@ public class ReplicaSettingsTest {
 
     @Test
     public void credentialMustBeAReplicaCredential() {
-        assertEquals("CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is not set; this client cannot authenticate to the"
+        assertEquals("CORE_AUTH_CREDENTIAL is not set; this client cannot authenticate to the"
                 + " core cluster", refusal("CORE_AUTH_CREDENTIAL", null));
         assertEquals("CORE_AUTH_CREDENTIAL claims class GATEWAY (keyId 9); this client must present [REPLICA]",
                 refusal("CORE_AUTH_CREDENTIAL", "9:GATEWAY:" + SECRET));
         assertTrue(refusal("CORE_AUTH_CREDENTIAL", "9:REPLICA").startsWith(
-                "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is malformed: "));
+                "CORE_AUTH_CREDENTIAL is malformed: "));
         final String shown = with().toString();
         assertFalse("the secret never reaches a log line: " + shown, shown.contains(SECRET));
     }

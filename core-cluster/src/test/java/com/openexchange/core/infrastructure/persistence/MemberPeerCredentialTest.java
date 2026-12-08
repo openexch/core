@@ -38,7 +38,9 @@ public class MemberPeerCredentialTest {
     private static final java.io.File CONFIG_ONLY_DIR =
             new java.io.File(System.getProperty("java.io.tmpdir"), "core-config-test");
 
-    private static final byte[] MEMBER = TestAuth.credentialsOf(SessionClass.REPLICA).encode();
+    private static final byte[] MEMBER = TestAuth.memberCredentials().encode();
+    /** The replica's own key: a member never presents it. */
+    private static final byte[] REPLICA = TestAuth.credentialsOf(SessionClass.REPLICA).encode();
 
     @After
     public void tearDown() {
@@ -64,6 +66,32 @@ public class MemberPeerCredentialTest {
         assertArrayEquals("the service's peer credential", MEMBER, service.peerArchiveCredentials().encodedCredentials());
     }
 
+    /**
+     * The test members present a REPLICA key of their own, never the replica's: a rig that wired the replica's key into
+     * its members would let a member read a peer's archive as the replica (and hide a member credential that is
+     * missing), so this fails when the member's credential is the replica's.
+     */
+    @Test
+    public void theTestMembersPresentAKeyOfTheirOwnNotTheReplicas() {
+        TestAuth.install();
+        final CoreClusteredService service = new CoreClusteredService();
+        final ClusterConfig cfg = config(service);
+        final byte[][] presented = {
+                cfg.peerCredentials().encode(),
+                cfg.archiveContext().archiveClientContext().credentialsSupplier().encodedCredentials(),
+                service.peerArchiveCredentials().encodedCredentials(),
+                ClusterCredentials.fromSpec(com.openexchange.core.KitTestSettings.MEMBER.get("CORE_AUTH_CREDENTIAL"))
+                        .encode(),
+        };
+        for (final byte[] p : presented) {
+            assertFalse("a member presents the replica's key", java.util.Arrays.equals(REPLICA, p));
+            assertArrayEquals("the members' own key", MEMBER, p);
+        }
+        assertTrue("member key " + TestAuth.memberCredentials().keyId() + " vs replica key "
+                        + TestAuth.credentialsOf(SessionClass.REPLICA).keyId(),
+                TestAuth.memberCredentials().keyId() != TestAuth.credentialsOf(SessionClass.REPLICA).keyId());
+    }
+
     @Test
     public void theMemberRuleRefusesUnsetAnotherClassAndAKeyOutsideTheTable() {
         final AuthKeyTable keys = AuthKeyTable.fromSpec(TestAuth.KEYS, CoreAuth.POLICY);
@@ -71,8 +99,8 @@ public class MemberPeerCredentialTest {
         final String[][] rows = {
                 {null, "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is not set"},
                 {"2:TOOL:" + "22".repeat(32), "CORE_AUTH_CREDENTIAL claims class TOOL (keyId 2)"},
-                {"99:REPLICA:" + secret, "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential, keyId 99) does not authenticate"},
-                {"8:REPLICA:" + secret, "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential, keyId 8) does not authenticate"},
+                {"99:REPLICA:" + secret, "CORE_AUTH_CREDENTIAL (keyId 99) does not authenticate"},
+                {"9:REPLICA:" + secret, "CORE_AUTH_CREDENTIAL (keyId 9) does not authenticate"},
         };
         for (final String[] row : rows) {
             if (row[0] == null) {

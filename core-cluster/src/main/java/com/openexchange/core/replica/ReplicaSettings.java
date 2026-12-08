@@ -642,18 +642,21 @@ public final class ReplicaSettings {
         }
     }
 
-    /** The kit's client start-up rule ({@code ClusterCredentials.requireFromEnvironment}, the same texts). */
+    /**
+     * The kit's client start-up rule ({@code ClusterCredentials.requireFromEnvironment}); its texts name the
+     * environment variable only, since the credential belongs in the environment ({@code secrets.env}) and a property
+     * would put the secret on the command line.
+     */
     private ClusterCredentials credential() {
         final String env = CoreAuth.POLICY.credentialEnv();
-        final String prop = CoreAuth.POLICY.credentialProperty();
         final String spec = raw(Key.CORE_AUTH_CREDENTIAL);
         if (spec == null) {
-            throw new IllegalStateException(env + " (-D" + prop + ") is not set; this client cannot authenticate to the "
+            throw new IllegalStateException(env + " is not set; this client cannot authenticate to the "
                     + CoreAuth.POLICY.engine() + " cluster");
         }
         final ClusterCredentials c;
         try {
-            c = ClusterCredentials.fromSpec(spec, env + " (-D" + prop + ")");
+            c = ClusterCredentials.fromSpec(spec, env);
         } catch (final IllegalArgumentException e) {
             // the kit's message is complete and never carries the value; no cause, a printed stack trace shows it
             throw new IllegalStateException(e.getMessage());

@@ -877,7 +877,7 @@ public final class CoreOrderLoadGenerator {
               --drain-ms N            wait for the last answers at most N ms (default 10000)
               --out DIR               summary.json and seconds.tsv (default results)
               --version               print the build sha
-            The GATEWAY credential is CORE_AUTH_CREDENTIAL (or -Dcore.auth.credential).""";
+            The GATEWAY credential is CORE_AUTH_CREDENTIAL, set in the environment.""";
 
     /**
      * The egress endpoint must be reachable from the cluster leader (match#151 class of bug:

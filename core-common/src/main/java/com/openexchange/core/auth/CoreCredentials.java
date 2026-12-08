@@ -46,7 +46,10 @@ public final class CoreCredentials {
         return new CoreCredentials(ClusterCredentials.fromSpec(spec, setting));
     }
 
-    /** From {@code -Dcore.auth.credential}, else {@code CORE_AUTH_CREDENTIAL}; null when neither is set. */
+    /**
+     * From {@code CORE_AUTH_CREDENTIAL} (set it in the environment; the {@code -Dcore.auth.credential} property is
+     * still read first, the kit's order, but puts the secret on the command line); null when neither is set.
+     */
     public static CoreCredentials fromEnvironment() {
         final ClusterCredentials c = ClusterCredentials.fromEnvironment(CoreAuth.POLICY);
         return c == null ? null : new CoreCredentials(c);

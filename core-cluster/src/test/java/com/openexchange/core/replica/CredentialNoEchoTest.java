@@ -62,7 +62,7 @@ public class CredentialNoEchoTest {
 
     @Test
     public void replicaCredentialRefusalNeverEchoesTheSecretAndNamesTheSettingOnce() {
-        final String setting = "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential)";
+        final String setting = "CORE_AUTH_CREDENTIAL";
         for (final String spec : PERMUTED_CREDENTIALS) {
             final IllegalStateException e = assertThrows(IllegalStateException.class,
                     () -> ReplicaSettingsTest.with("CORE_AUTH_CREDENTIAL", spec));
