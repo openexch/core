@@ -83,6 +83,8 @@ public class CoreDumpDriverModeTest {
     private static final String BRIDGE_SECRET = "66".repeat(32);
     /** The GATEWAY key that rests USER_B's order: its hold is the dump's hold row. */
     private static final String GATEWAY_SECRET = "77".repeat(32);
+    /** The member's own REPLICA key: what it presents to its peers' archives. */
+    private static final String MEMBER_SECRET = "88".repeat(32);
     /** The genesis id the genesis CoreConfig records and the ME bind names. */
     private static final long GENESIS_ID = 0x5EEDL;
     private static final int CORE_PORT_BASE = 24600;
@@ -109,10 +111,19 @@ public class CoreDumpDriverModeTest {
         IoUtil.delete(tmp, true);
         System.setProperty(com.openexchange.core.auth.CoreAuth.POLICY.keysProperty(),
                 "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*;3:BRIDGE:" + BRIDGE_SECRET
-                        + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*");
+                        + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*;5:REPLICA:" + MEMBER_SECRET
+                        + "::users=*");
 
-        final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), CORE_PORT_BASE, new File(tmp, "node0"),
-                new CoreClusteredService());
+        // The in-JVM member reads its own REPLICA credential from the same property the tool reads its TOOL key
+        // from: the member's while ClusterConfig parses it, then the tool's again.
+        System.setProperty(com.openexchange.core.auth.CoreCredentials.PROPERTY, "5:REPLICA:" + MEMBER_SECRET);
+        final ClusterConfig cfg;
+        try {
+            cfg = ClusterConfig.create(0, List.of("localhost"), CORE_PORT_BASE, new File(tmp, "node0"),
+                    new CoreClusteredService());
+        } finally {
+            System.setProperty(com.openexchange.core.auth.CoreCredentials.PROPERTY, "2:TOOL:" + TOOL_SECRET);
+        }
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         clusterDriverDir = new File(tmp, "core-driver").getAbsolutePath();
         cfg.aeronDirectoryName(clusterDriverDir);

@@ -76,6 +76,7 @@ public class FeedHarnessClusterTest {
             IoUtil.delete(tmp, true);
         }
         System.clearProperty(CoreAuth.POLICY.keysProperty());
+        System.clearProperty(CoreAuth.POLICY.credentialProperty());
         FeedHarnessSeams.clear();
         STORY_DIRS.forEach(d -> IoUtil.delete(d.toFile(), true));
         STORY_DIRS.clear();
@@ -86,6 +87,7 @@ public class FeedHarnessClusterTest {
         System.setProperty("cluster.port.stride", Integer.toString(ClusterPorts.SHARED_HOST_STRIDE));
         ClusterPorts.resetStrideForTest();
         System.setProperty(CoreAuth.POLICY.keysProperty(), keys);
+        System.setProperty(CoreAuth.POLICY.credentialProperty(), T1Keys.MEMBER);
         tmp = new File(System.getProperty("java.io.tmpdir"), "s9h-t1-" + portBase);
         IoUtil.delete(tmp, true);
         final List<String> hosts = new ArrayList<>();
@@ -335,6 +337,7 @@ public class FeedHarnessClusterTest {
                 e.put("AERON_DIR", new File(tmp, "core" + i + "-driver") + "-core-" + i + "-driver");
                 e.put("BASE_DIR", new File(tmp, "core" + i).getAbsolutePath());
                 e.put("CORE_AUTH_KEYS", T1Keys.table(true));
+                e.put("CORE_AUTH_CREDENTIAL", T1Keys.MEMBER);
                 e.put("CORE_NODE_PORT", Integer.toString(ClusterPorts.port(i, base, ClusterPorts.NODE_ENDPOINT_OFFSET, 100)));
                 e.put("TRANSPORT_IDLE_MODE", "backoff");
                 e.put("TRANSPORT_DRIVER_THREADING", "shared");

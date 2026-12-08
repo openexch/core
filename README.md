@@ -63,7 +63,7 @@ The feed harness jar used by cluster-tools' compatibility tests is built with `m
 
 ## Configuration
 
-Every setting is read from the environment first, then from a JVM system property. Most then fall back to a default; a setting marked required (for example `CLUSTER_NODE` and `CLUSTER_ADDRESSES`) has none. Every setting is read and checked before anything is launched: a missing, malformed or ambiguous one refuses the boot with exit 78 and one line naming it (`[CORE] setting refused: ...`, or the reader's own prefix), which the units never restart. The state of the host (what the kernel grants, a directory that cannot be written, a file that cannot be read) is not a setting: it fails the start with exit 1. The role has no default: `java -jar core-cluster.jar member|replica`, or `CORE_ROLE` where an image cannot pass an argument. `CORE_ROLE` and `-Dcore.role`, `TRANSPORT_DRIVER_MODE` and `-Dtransport.driver.mode`, and every other required membership and transport setting go through one check: the environment value and the property both set and different refuse the boot (exit 78) with the setting named. A number that does not parse refuses as `<NAME>=<value>: not an integer`. `CORE_AUTH_KEYS` is parsed in that same phase: a malformed table refuses the boot with 78. The sources of truth are:
+Every setting is read from the environment first, then from a JVM system property. Most then fall back to a default; a setting marked required (for example `CLUSTER_NODE` and `CLUSTER_ADDRESSES`) has none. Every setting is read and checked before anything is launched: a missing, malformed or ambiguous one refuses the boot with exit 78 and one line naming it (`[CORE] setting refused: ...`, or the reader's own prefix), which the units never restart. The state of the host (what the kernel grants, a directory that cannot be written, a file that cannot be read) is not a setting: it fails the start with exit 1. The role has no default: `java -jar core-cluster.jar member|replica`, or `CORE_ROLE` where an image cannot pass an argument. `CORE_ROLE` and `-Dcore.role`, `TRANSPORT_DRIVER_MODE` and `-Dtransport.driver.mode`, and every other required membership and transport setting go through one check: the environment value and the property both set and different refuse the boot (exit 78) with the setting named. A number that does not parse refuses as `<NAME>=<value>: not an integer`. `CORE_AUTH_KEYS` is parsed in that same phase: a malformed table refuses the boot with 78, and so does a member's `CORE_AUTH_CREDENTIAL` that is unset, malformed, of a class other than `REPLICA` or not a key of `CORE_AUTH_KEYS` (the message names the setting and at most the keyId, never the secret). The sources of truth are:
 
 - `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/ClusterMembership.java`: cluster membership (`CLUSTER_NODE`, `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `BASE_DIR`; an environment value and a property that disagree are refused).
 - `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/AeronCluster.java`: port base and state directory.
@@ -98,6 +98,8 @@ The main engine settings:
 | `CORE_LEADER_HEARTBEAT_INTERVAL_MS` | `100` | how often the leader sends a heartbeat |
 | `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval |
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |
+| `CORE_AUTH_KEYS` | unset (every session rejected) | the member's key table, the same on every member: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78) |
+| `CORE_AUTH_CREDENTIAL` | none, required on a member | this member's own credential `keyId:REPLICA:secretHex`, a key of `CORE_AUTH_KEYS`; each member has a key of its own. The member presents it to its peers' archives (see "Archive access"). Unset, malformed, another class or not in the table refuses the boot (exit 78). The replica and the client tools read the same setting for their own credential |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + node id x CLUSTER_PORT_STRIDE + 6` | HTTP probe port (`/health`, `/ready`, `/metrics`): the same on every host at stride 0. Optional; a value that disagrees with the computed port refuses the boot |
 
 The log channel's socket buffers are probed at boot in both driver modes: when the kernel grants less than `TRANSPORT_LOG_SO_RCVBUF` / `TRANSPORT_LOG_SO_SNDBUF`, the member exits 1 (the state of the host, not a setting) with `CORE BOOT GUARD:` naming `net.core.rmem_max` / `net.core.wmem_max`, the current and the needed value. Every member host needs `net.core.rmem_max` and `net.core.wmem_max` >= 16777216 with the defaults (`sysctl -w`, persisted in `/etc/sysctl.d`). In external mode the URI's `rcv-wnd`, `so-rcvbuf` and `so-sndbuf` override the aeronmd's own defaults for the log image. A restart within `CORE_DRIVER_DIR_ACTIVE_MS` of a kill of the member's own embedded driver refuses until the bound passes: the process manager's restart delay must cover it.
@@ -126,6 +128,20 @@ reads the peers' log starts first) or stopped by the catch-up watchdog with exit
 `core_archive_host_restart_cut_position{archive,recording}`, each this boot's count; the history is the archive's
 `oe-tail-repairs.log`. A cut of the money journal or the order journal after a host restart is refused
 (`HOST_RESTART_CUT_UNSUPPORTED_KIND`, reseed the member): their continuity after a cut is not shown yet.
+
+### Archive access
+
+A member presents its own `CORE_AUTH_CREDENTIAL` (class `REPLICA`) on every session it opens to a peer's archive:
+the replication of a peer's log and snapshots (the member archive's replication client), the peers' log-start read at
+boot (external driver mode), the catch-up watchdog's and the retention floor's read of the leader's log start, the
+shadow puller (startup and running) and the leader's remote floor. The bundle capture
+(`com.openexchange.core.infrastructure.persistence.BundleCaptureMain`) presents the same setting from its staging
+archive to the member's archive; unset, malformed or of another class, it exits 78 before anything is opened.
+
+The member archive does not check credentials yet: it still admits any session, so the credential is presented but
+not verified. The archive's own authentication and authorisation (owner, `REPLICA` readers, everything else refused)
+is a separate change; once it lands, a peer whose credential is missing or not in the table is refused, and the
+reads above name that as a configuration error rather than an unreachable peer.
 
 ### Log retention and catch-up
 

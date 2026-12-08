@@ -29,7 +29,7 @@ The external media driver unit, `aeronmd@.service`, ships with cluster-tools (`d
    | `cluster.env` | the same on every host (members and replica) | `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `TRANSPORT_IDLE_MODE` (all three required), the four archive durability settings (`ARCHIVE_FILE_SYNC_LEVEL`, `ARCHIVE_HOST_RESTART_VERIFY`, `ARCHIVE_HOST_RESTART_MIN_SEGMENTS`, `ARCHIVE_EVIDENCE_MAX_BYTES`, required), `CLUSTER_TIME_UNIT` (required by the members and the replica), the cluster-kit settings (required, no default: the lifecycle bounds `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS`, `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` and the driver client timeouts for every process; the member watchdogs `ENGINE_*`, the retention floor `RETENTION_*` and the journal retention `JOURNAL_RETENTION_*` for the members; see `env/cluster.env.example`), transport settings |
    | `member.env` | this host | `CLUSTER_NODE` (and `CORE_NODE_PORT` only as an optional override) |
    | `host.env` | this host | `JAVA_HEAP`, `CPU_SET`, `JAVA_OPTS` |
-   | `secrets.env` | root:root 0600 | `CORE_AUTH_KEYS` (systemd reads it before dropping privileges) |
+   | `secrets.env` | root:root 0600 | `CORE_AUTH_KEYS` (the same table on every member) and `CORE_AUTH_CREDENTIAL`, this member's own `keyId:REPLICA:secretHex`, a REPLICA key of that table that no other member uses (required: the member presents it to its peers' archives; unset, another class or not in the table refuses the boot with 78). systemd reads it before dropping privileges |
 
 5. `systemctl enable --now core-member.service` (or `core-member-embedded.service`; the two conflict).
    Enabling the external unit also links it into `aeronmd@core.service.wants/`.

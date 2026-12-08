@@ -88,6 +88,8 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
     private final ShadowFloor floor;
     private final ShadowPullSettings pullSettings;
     private final String responseHost;
+    /** What the puller and the remote floor present to a source archive; null only while the pull is disabled. */
+    private final io.aeron.security.CredentialsSupplier peerCredentials;
     private final java.util.function.BooleanSupplier leaderNow;
     private final String pullerThreadName;
     private volatile ShadowPuller puller;
@@ -153,12 +155,16 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
                              final ShadowHousekeeping.Counters counters, final LongSupplier genesisId,
                              final org.agrona.ErrorHandler fatalErrors) {
         this(clusterDir, archiveContext, clusterId, settings, snapshotModeCounters, shadowCounters, verdicts, counters,
-                genesisId, fatalErrors, ShadowPullSettings.disabled(), "localhost", () -> false, "shadow-puller-core");
+                genesisId, fatalErrors, ShadowPullSettings.disabled(), "localhost", null, () -> false,
+                "shadow-puller-core");
     }
 
     /**
      * @param pullSettings     the {@code SHADOW_PULL_*} rows checked against this node's own archive endpoint
      * @param responseHost     this node's host (the listing clients' response channel when no endpoint is set)
+     * @param peerCredentials  what the puller and the leader's remote floor present to a source archive (this
+     *                         member's REPLICA credential); required when {@code pullSettings} is enabled, unused (may
+     *                         be null) otherwise: nothing here opens a session to another archive without the pull
      * @param leaderNow        the service's role: true while LEADER
      * @param pullerThreadName the puller thread's name
      */
@@ -167,9 +173,14 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
                              final ShadowCounters shadowCounters, final ShadowVerdicts verdicts,
                              final ShadowHousekeeping.Counters counters, final LongSupplier genesisId,
                              final org.agrona.ErrorHandler fatalErrors, final ShadowPullSettings pullSettings,
-                             final String responseHost, final java.util.function.BooleanSupplier leaderNow,
-                             final String pullerThreadName) {
+                             final String responseHost, final io.aeron.security.CredentialsSupplier peerCredentials,
+                             final java.util.function.BooleanSupplier leaderNow, final String pullerThreadName) {
         this.pullSettings = Objects.requireNonNull(pullSettings, "pullSettings");
+        if (pullSettings.enabled()) {
+            Objects.requireNonNull(peerCredentials,
+                    "peerCredentials: a source archive admits no listing or replication session without one");
+        }
+        this.peerCredentials = peerCredentials;
         this.responseHost = Objects.requireNonNull(responseHost, "responseHost");
         this.leaderNow = Objects.requireNonNull(leaderNow, "leaderNow");
         this.pullerThreadName = Objects.requireNonNull(pullerThreadName, "pullerThreadName");
@@ -301,7 +312,8 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
             return;
         }
         final ShadowPuller p = new ShadowPuller(archive.context().aeron(), archiveContext, CoreLogApplier.ENGINE_ID_CORE,
-                clusterId, genesisId, leaderNow, responseHost, pullSettings, verdicts, shadowCounters, clock,
+                clusterId, genesisId, leaderNow, responseHost, peerCredentials, pullSettings, verdicts, shadowCounters,
+                clock,
                 TimeUnit.MILLISECONDS.toNanos(settings.loadTimeoutMs()), pullerThreadName);
         p.deferredSource(() -> leaderArchiveEndpoint.get());
         puller = p;
@@ -438,7 +450,7 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
                         CoreLogApplier.ENGINE_ID_CORE, clusterId, genesisId, memberId, pullSettings.sources(),
                         memberOfArchive, pullSettings.responseEndpoint() != null ? pullSettings.responseEndpoint().udpChannel()
                                 : "aeron:udp?endpoint=" + responseHost + ":0",
-                        pullSettings.periodMs(), settings.leaderRemoteMaxAgeMs(), settings.leaderRemoteHolders(),
+                        peerCredentials, pullSettings.periodMs(), settings.leaderRemoteMaxAgeMs(), settings.leaderRemoteHolders(),
                         clock, counters);
                 floor.leaderRemote(leaderNow, remoteFloor);
                 System.out.println("[SHADOW-FLOOR] leader remote floor armed: member=" + memberId + " sources="

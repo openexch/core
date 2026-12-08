@@ -140,7 +140,8 @@ public final class AeronCluster {
         }
 
         // the layout from the settings: CORE_NODE_PORT, TRANSPORT_CONSENSUS_TERM_LENGTH, TRANSPORT_SNAPSHOT_TERM_LENGTH,
-        // ARCHIVE_SEGMENT_LENGTH, CLUSTER_TIME_UNIT and the CORE_AUTH_KEYS table are parsed here
+        // ARCHIVE_SEGMENT_LENGTH, CLUSTER_TIME_UNIT, the CORE_AUTH_KEYS table and the member's CORE_AUTH_CREDENTIAL
+        // (class REPLICA, a key of that table) are parsed here
         final File resolvedBaseDir = membership.baseDir();
         final ClusterConfig clusterConfig = SettingRefused.read(() -> ClusterConfig.create(nodeId, hostAddresses,
                 hostAddresses, portBase, resolvedBaseDir, coreService));
@@ -284,7 +285,7 @@ public final class AeronCluster {
                                         clusterConfig.archiveContext().errorHandler());
                 ConsensusModule ignored1 = watchQuorum(lifecycle, verified(archiveBoot, clusterConfig,
                         ConsensusModule.launch(clusterConfig.consensusModuleContext()
-                                .terminationHook(lifecycle::onClusterTermination))), archiveBoot);
+                                .terminationHook(lifecycle::onClusterTermination))), archiveBoot, clusterConfig);
                 ClusteredServiceContainer ignored2 = ClusteredServiceContainer.launch(
                         clusterConfig.clusteredServiceContext().terminationHook(lifecycle::onClusterTermination))) {
             lifecycle.awaitStop();
@@ -337,7 +338,7 @@ public final class AeronCluster {
                                 .mtuLength(8192),
                         clusterConfig.archiveContext(),
                         clusterConfig.consensusModuleContext().terminationHook(lifecycle::onClusterTermination)))),
-                        archiveBoot);
+                        archiveBoot, clusterConfig);
                 // Journal writer is a driver/archive client: start only after ClusteredMediaDriver
                 // is up, and let it outlive the container so the ring drains through shutdown.
                 com.openexchange.core.infrastructure.journal.MoneyJournalRuntime ignoredJournal =
@@ -377,17 +378,20 @@ public final class AeronCluster {
      * ENGINE_QUORUM_WAIT_MS. Returns the module so it stays in the try-with-resources.
      */
     private static ConsensusModule watchQuorum(final EngineLifecycle lifecycle, final ConsensusModule module,
-                                               final CoreArchiveBoot archiveBoot) {
+                                               final CoreArchiveBoot archiveBoot, final ClusterConfig clusterConfig) {
         // with the member archive: a member that cut its log after a host restart and can no longer catch up exits
-        // 78 naming the cut (a restart cannot bring the cut range back)
-        lifecycle.watchQuorum(module.context(), archiveBoot.archiveDir());
+        // 78 naming the cut (a restart cannot bring the cut range back); the catch-up watchdog reads the leader's log
+        // start presenting this member's REPLICA credential
+        lifecycle.watchQuorum(module.context(), archiveBoot.archiveDir(), clusterConfig.peerCredentials().supplier());
         return module;
     }
 
     /** Embedded mode: the consensus module inside the clustered media driver. */
     private static ClusteredMediaDriver watchQuorum(final EngineLifecycle lifecycle, final ClusteredMediaDriver driver,
-                                                    final CoreArchiveBoot archiveBoot) {
-        lifecycle.watchQuorum(driver.consensusModule().context(), archiveBoot.archiveDir());
+                                                    final CoreArchiveBoot archiveBoot,
+                                                    final ClusterConfig clusterConfig) {
+        lifecycle.watchQuorum(driver.consensusModule().context(), archiveBoot.archiveDir(),
+                clusterConfig.peerCredentials().supplier());
         return driver;
     }
 

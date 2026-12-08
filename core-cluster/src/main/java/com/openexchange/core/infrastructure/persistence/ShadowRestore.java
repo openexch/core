@@ -246,21 +246,27 @@ final class ShadowRestore {
 
     /**
      * What the startup pull (3b) needs: the {@code SHADOW_PULL_*} rows (disabled: 3b is skipped), this node's host
-     * for the listing clients' response channel, the service's role, a readiness detail sink and a hook that sees
-     * the puller (the host exports its counters).
+     * for the listing clients' response channel, what the puller presents to a source archive (this member's REPLICA
+     * credential; required when the pull is enabled, null when it is disabled), the service's role, a readiness
+     * detail sink and a hook that sees the puller (the host exports its counters).
      */
-    record StartupPull(ShadowPullSettings settings, String responseHost, java.util.function.BooleanSupplier leaderNow,
+    record StartupPull(ShadowPullSettings settings, String responseHost,
+                       io.aeron.security.CredentialsSupplier credentials, java.util.function.BooleanSupplier leaderNow,
                        Consumer<String> status, Consumer<ShadowPuller> created) {
         StartupPull {
             Objects.requireNonNull(settings, "settings");
             Objects.requireNonNull(responseHost, "responseHost");
+            if (settings.enabled()) {
+                Objects.requireNonNull(credentials,
+                        "credentials: a source archive admits no listing or replication session without one");
+            }
             Objects.requireNonNull(leaderNow, "leaderNow");
             Objects.requireNonNull(status, "status");
             Objects.requireNonNull(created, "created");
         }
 
         static StartupPull disabled() {
-            return new StartupPull(ShadowPullSettings.disabled(), "localhost", () -> false, t -> { }, p -> { });
+            return new StartupPull(ShadowPullSettings.disabled(), "localhost", null, () -> false, t -> { }, p -> { });
         }
     }
 
@@ -648,7 +654,8 @@ final class ShadowRestore {
                 : alias.logPosition() > pCm ? 2 : -1;
         final io.aeron.archive.client.AeronArchive.Context ctx = in.archiveContext().clone();
         final ShadowPuller puller = new ShadowPuller(aeron, ctx, CoreLogApplier.ENGINE_ID_CORE, in.clusterId(),
-                () -> genesisId, pull.leaderNow(), pull.responseHost(), ps, verdicts, shadowCounters, clock,
+                () -> genesisId, pull.leaderNow(), pull.responseHost(), pull.credentials(), ps, verdicts, shadowCounters,
+                clock,
                 TimeUnit.MILLISECONDS.toNanos(settings.loadTimeoutMs()), Thread.currentThread().getName());
         pull.created().accept(puller);
         final org.agrona.concurrent.AgentInvoker invoker = aeron.conductorAgentInvoker();

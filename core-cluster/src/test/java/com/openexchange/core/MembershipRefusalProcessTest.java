@@ -29,12 +29,18 @@ public class MembershipRefusalProcessTest {
 
     private record Run(int exit, String out, String err, Path dir) { }
 
+    /**
+     * One port base for every row: a row refuses before anything binds, and a base per row would exhaust the test port
+     * window (fifty bases of {@link TestPorts#BASE_SPAN} ports) once the class has more rows than that.
+     */
+    private static final int PORT_BASE = TestPorts.base();
+
     /** Every setting a member reads before launch, valid: each row overrides one. */
     private static Map<String, String> member(final Path dir) {
         final Map<String, String> e = new HashMap<>(KitTestSettings.MEMBER);
         e.put("CLUSTER_NODE", "0");
         e.put("CLUSTER_ADDRESSES", "localhost");
-        e.put("CLUSTER_PORT_BASE", String.valueOf(TestPorts.base()));
+        e.put("CLUSTER_PORT_BASE", String.valueOf(PORT_BASE));
         e.put("CLUSTER_PORT_STRIDE", "0");
         e.put("BASE_DIR", dir.resolve("state").toString());
         e.put("AERON_DIR", dir.resolve("aeron-driver").toString());
@@ -304,6 +310,52 @@ public class MembershipRefusalProcessTest {
     @Test
     public void aMalformedAuthKeyTableExits78() throws Exception {
         assertRefused(run(with("CORE_AUTH_KEYS", "not-a-key-table")), "[CORE] setting refused: CORE_AUTH_KEYS");
+    }
+
+    /** A member without its own REPLICA credential (what it presents to its peers' archives) is refused. */
+    @Test
+    public void aMemberWithoutItsCredentialExits78() throws Exception {
+        assertRefused(run(with("CORE_AUTH_CREDENTIAL", null)),
+                "[CORE] setting refused: CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is not set");
+    }
+
+    @Test
+    public void aMemberCredentialOfAnotherClassExits78() throws Exception {
+        final String secret = "5a".repeat(32);
+        final Run r = run(with("CORE_AUTH_CREDENTIAL", "5:GATEWAY:" + secret));
+        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL claims class GATEWAY (keyId 5)");
+        assertNoSecret(r, secret);
+    }
+
+    @Test
+    public void aMemberCredentialThatIsNotAKeyOfTheTableExits78() throws Exception {
+        final String secret = "ab".repeat(32);
+        final Run r = run(with("CORE_AUTH_CREDENTIAL", "99:REPLICA:" + secret));
+        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL (-Dcore.auth.credential, keyId 99) does not"
+                + " authenticate against this member's CORE_AUTH_KEYS");
+        assertNoSecret(r, secret);
+    }
+
+    @Test
+    public void aMemberCredentialWithTheWrongSecretExits78() throws Exception {
+        final String secret = "cd".repeat(32);
+        final Run r = run(with("CORE_AUTH_CREDENTIAL", "8:REPLICA:" + secret));
+        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL (-Dcore.auth.credential, keyId 8) does not"
+                + " authenticate against this member's CORE_AUTH_KEYS");
+        assertNoSecret(r, secret);
+    }
+
+    @Test
+    public void aMalformedMemberCredentialExits78() throws Exception {
+        final String secret = "ef".repeat(31);
+        final Run r = run(with("CORE_AUTH_CREDENTIAL", "8:REPLICA:" + secret));
+        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is malformed");
+        assertNoSecret(r, secret);
+    }
+
+    private static void assertNoSecret(final Run r, final String secret) {
+        final String all = r.out + r.err;
+        assertTrue("the refusal never echoes the secret: " + all, !all.contains(secret));
     }
 
     @Test

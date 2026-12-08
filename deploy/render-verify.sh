@@ -19,6 +19,8 @@
 #             (several members per host, with the override written)
 #   settings  cluster.env (rendered from env/cluster.env.example) sets every cluster-kit setting the engine requires
 #             (no default), and the journals' required readers name their projectors
+#   secrets   every member's secrets.env carries the same CORE_AUTH_KEYS and its own CORE_AUTH_CREDENTIAL: class
+#             REPLICA, an entry of that table (same class and secret), a keyId no other member or the replica uses
 #   units     every unit restarts on failure but not on 78, backs off and runs as the engine user; the external units
 #             set AERON_DIR (the engine has no default) and bind to, order after and are wanted by their own driver,
 #             whose AERON_DIR they share; an embedded unit names its driver directory in ExecStart (an
@@ -60,6 +62,20 @@ pass() { echo "ok   $1: $2"; }
 
 # ---------------------------------------------------------------- render
 
+# A render-only stand-in secret (never a real key): keyId 100+id, class REPLICA, 32 bytes of one id-derived byte.
+member_key() { # id
+    printf '%s:REPLICA:' $((100 + $1))
+    local i
+    for i in $(seq 32); do printf 'a%x' "$1"; done
+}
+
+# the table every member carries: one REPLICA key per member and the replica's
+key_table() {
+    local i t=""
+    for i in $(seq 0 $((MEMBERS - 1))) "$REPLICA_SLOT"; do t="${t:+$t;}$(member_key "$i")::users=*"; done
+    printf '%s' "$t"
+}
+
 render_host() { # root kind(member|replica) id stride
     local root=$1 kind=$2 id=$3 stride=$4
     mkdir -p "$root/etc/systemd/system" "$root/etc/openexchange/core" "$root/opt/openexchange/core/bin"
@@ -86,14 +102,15 @@ render_host() { # root kind(member|replica) id stride
         # the engine computes the endpoint port; the stride-100 render also writes the optional override
         [ "$stride" = 0 ] || printf 'CORE_NODE_PORT=%s\n' "$port" >> "$root/etc/openexchange/core/member.env"
         printf 'JAVA_HEAP=4g\nCPU_SET=\nJAVA_OPTS=-XX:+AlwaysPreTouch\n' > "$root/etc/openexchange/core/host.env"
-        printf 'CORE_AUTH_KEYS=\n' > "$root/etc/openexchange/core/secrets.env"
+        printf 'CORE_AUTH_KEYS=%s\nCORE_AUTH_CREDENTIAL=%s\n' "$(key_table)" "$(member_key "$id")" \
+            > "$root/etc/openexchange/core/secrets.env"
     else
         mkdir -p "$root/etc/openexchange/core-replica"
         printf 'CLUSTER_REPLICA_SLOT=%s\nCLUSTER_REPLICA_ADDRESS=core-replica.example.internal\n' \
             "$id" > "$root/etc/openexchange/core-replica/replica.env"
         [ "$stride" = 0 ] || printf 'CORE_NODE_PORT=%s\n' "$port" >> "$root/etc/openexchange/core-replica/replica.env"
         printf 'JAVA_HEAP=2g\n' > "$root/etc/openexchange/core-replica/host.env"
-        printf 'CORE_AUTH_CREDENTIAL=\n' > "$root/etc/openexchange/core-replica/secrets.env"
+        printf 'CORE_AUTH_CREDENTIAL=%s\n' "$(member_key "$id")" > "$root/etc/openexchange/core-replica/secrets.env"
     fi
 }
 
@@ -178,6 +195,36 @@ check_settings() { # dir
     readers=",$(envval "$env" JOURNAL_RETENTION_REQUIRED_READERS_ORDER),"
     case "$readers" in *,oe-projector,*) ;; *) fail settings "JOURNAL_RETENTION_REQUIRED_READERS_ORDER does not name oe-projector"; ok=0 ;; esac
     [ $ok = 1 ] && pass settings "cluster.env sets every required cluster-kit setting; the projectors are required readers"
+    return 0
+}
+
+check_secrets() { # dir
+    local dir=$1 ok=1 i env keys cred keys0 id seen=" "
+    keys0=$(envval "$dir/core-0/etc/openexchange/core/secrets.env" CORE_AUTH_KEYS)
+    for i in $(seq 0 $((MEMBERS - 1))) replica; do
+        if [ "$i" = replica ]; then
+            env=$dir/core-replica/etc/openexchange/core-replica/secrets.env
+        else
+            env=$dir/core-$i/etc/openexchange/core/secrets.env
+            keys=$(envval "$env" CORE_AUTH_KEYS)
+            [ "$keys" = "$keys0" ] || { fail secrets "core-$i CORE_AUTH_KEYS differs from core-0's"; ok=0; }
+        fi
+        cred=$(envval "$env" CORE_AUTH_CREDENTIAL)
+        case "$cred" in
+            *:REPLICA:*) ;;
+            *) fail secrets "core-$i CORE_AUTH_CREDENTIAL is unset or not of class REPLICA"; ok=0; continue ;;
+        esac
+        case ";$keys0;" in
+            *";$cred::"*) ;;
+            *) fail secrets "core-$i CORE_AUTH_CREDENTIAL (keyId ${cred%%:*}) is not a key of CORE_AUTH_KEYS"; ok=0 ;;
+        esac
+        id=${cred%%:*}
+        case "$seen" in
+            *" $id "*) fail secrets "core-$i CORE_AUTH_CREDENTIAL keyId $id is another host's too"; ok=0 ;;
+        esac
+        seen="$seen$id "
+    done
+    [ $ok = 1 ] && pass secrets "one key table on every member; each member and the replica present a REPLICA key of it of their own"
     return 0
 }
 
@@ -348,6 +395,7 @@ check_launcher() { # launcher
 run_all() { # dir0 dir100
     check_identity "$1"
     check_settings "$1"
+    check_secrets "$1"
     check_ports "$1"
     check_ports "$2"
     check_units "$1"
@@ -411,6 +459,21 @@ if [ $SELF_TEST = 1 ]; then
     sed -i 's/^JOURNAL_RETENTION_REQUIRED_READERS_ORDER=.*/JOURNAL_RETENTION_REQUIRED_READERS_ORDER=none/' \
         "$neg/core-0/etc/openexchange/core/cluster.env"
     expect_fail "an order journal without its projector" "JOURNAL_RETENTION_REQUIRED_READERS_ORDER does not name oe-projector" check_settings "$neg"
+    render "$neg" 0
+    sed -i '/^CORE_AUTH_CREDENTIAL=/d' "$neg/core-1/etc/openexchange/core/secrets.env"
+    expect_fail "a member without its credential" "core-1 CORE_AUTH_CREDENTIAL is unset or not of class REPLICA" check_secrets "$neg"
+    render "$neg" 0
+    sed -i 's/^CORE_AUTH_CREDENTIAL=\([0-9]*\):REPLICA:/CORE_AUTH_CREDENTIAL=\1:GATEWAY:/' "$neg/core-2/etc/openexchange/core/secrets.env"
+    expect_fail "a member credential of another class" "core-2 CORE_AUTH_CREDENTIAL is unset or not of class REPLICA" check_secrets "$neg"
+    render "$neg" 0
+    sed -i "s/^CORE_AUTH_CREDENTIAL=.*/CORE_AUTH_CREDENTIAL=$(member_key 0)/" "$neg/core-1/etc/openexchange/core/secrets.env"
+    expect_fail "two members sharing a credential" "core-1 CORE_AUTH_CREDENTIAL keyId 100 is another host's too" check_secrets "$neg"
+    render "$neg" 0
+    sed -i 's/^CORE_AUTH_CREDENTIAL=101:REPLICA:a1/CORE_AUTH_CREDENTIAL=101:REPLICA:ff/' "$neg/core-1/etc/openexchange/core/secrets.env"
+    expect_fail "a member credential that is not a key of the table" "core-1 CORE_AUTH_CREDENTIAL (keyId 101) is not a key of CORE_AUTH_KEYS" check_secrets "$neg"
+    render "$neg" 0
+    sed -i 's/^CORE_AUTH_KEYS=.*/CORE_AUTH_KEYS=/' "$neg/core-2/etc/openexchange/core/secrets.env"
+    expect_fail "a member with another key table" "core-2 CORE_AUTH_KEYS differs from core-0's" check_secrets "$neg"
     if command -v systemd-analyze >/dev/null 2>&1; then
         render "$neg" 0
         sed -i 's/^Restart=on-failure$/Restart=sometimes/' "$neg/core-2/etc/systemd/system/core-member-embedded.service"

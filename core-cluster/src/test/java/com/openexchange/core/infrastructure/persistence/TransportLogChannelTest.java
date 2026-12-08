@@ -27,6 +27,11 @@ import static org.junit.Assume.assumeTrue;
  */
 public class TransportLogChannelTest {
 
+    static {
+        // ClusterConfig.create reads the key table and the member's REPLICA credential (required)
+        com.openexchange.core.cluster.TestAuth.install();
+    }
+
     /** A state directory the configuration names; these tests never launch anything in it. */
     private static final java.io.File CONFIG_ONLY_DIR =
             new java.io.File(System.getProperty("java.io.tmpdir"), "core-config-test");

@@ -73,6 +73,7 @@ public final class ClusterConfig {
     private com.openexchange.cluster.MemberCompat.Refusal memberCompatRefusal =
             com.openexchange.cluster.MemberCompat.NOT_INSTALLED;
     private ClusteredService clusteredService;
+    private com.openexchange.cluster.auth.ClusterCredentials peerCredentials;
 
     ClusterConfig(
             final int memberId,
@@ -112,6 +113,15 @@ public final class ClusterConfig {
         // (exit 78) before any Aeron component.
         final com.openexchange.cluster.time.ClusterTimeUnitSetting timeUnit =
                 com.openexchange.cluster.time.ClusterTimeUnitSetting.fromEnv();
+        // The node-local key table (CORE_AUTH_KEYS / -Dcore.auth.keys), parsed once: a malformed table refuses the boot
+        // before any launch. Then this member's own credential (CORE_AUTH_CREDENTIAL, class REPLICA, required, a key of
+        // that table): what it presents to its peers' archives. Unset, another class or not in the table refuses the
+        // boot (an IllegalArgumentException: exit 78 in the node's settings phase); the message never carries the
+        // secret.
+        final com.openexchange.cluster.auth.AuthKeyTable authKeys =
+                com.openexchange.cluster.auth.AuthKeyTable.fromEnvironment(com.openexchange.core.auth.CoreAuth.POLICY);
+        final com.openexchange.cluster.auth.ClusterCredentials peerCredentials =
+                com.openexchange.core.auth.CoreAuth.requireMemberCredential(authKeys);
 
         final String clusterMembers = clusterMembers(startingMemberId, ingressHostnames, clusterHostnames, portBase);
 
@@ -147,8 +157,11 @@ public final class ClusterConfig {
                 .nakMulticastMaxBackoffNs(1_000_000)
                 .retransmitUnicastDelayNs(100_000);
 
+        // The client this member's archive opens to a peer's archive for every replication (log catch-up, snapshot
+        // replication): it presents this member's REPLICA credential.
         final AeronArchive.Context replicationArchiveContext = new AeronArchive.Context()
-                .controlResponseChannel("aeron:udp?endpoint=" + hostname + ":0");
+                .controlResponseChannel("aeron:udp?endpoint=" + hostname + ":0")
+                .credentialsSupplier(peerCredentials.supplier());
 
         final Archive.Context archiveContext = new Archive.Context()
                 .aeronDirectoryName(aeronDirName)
@@ -207,9 +220,7 @@ public final class ClusterConfig {
         // rejects every session, loudly, by design. The one kit copy of the authenticator with the core
         // policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a fail-closed window
         // for Aeron's shared backup session id (-1) that outlives the session timeout (review DEFECT-1).
-        // parsed here, once, in the node's settings phase: a malformed table refuses the boot before any launch
-        final com.openexchange.cluster.auth.AuthKeyTable authKeys =
-                com.openexchange.cluster.auth.AuthKeyTable.fromEnvironment(com.openexchange.core.auth.CoreAuth.POLICY);
+        // The table and the member credential were parsed above, before any context.
         consensusModuleContext.authenticatorSupplier(() -> new com.openexchange.cluster.auth.ClusterAuthenticator(
                 authKeys,
                 com.openexchange.cluster.auth.ClusterAuthenticator.DEFAULT_MAX_PENDING,
@@ -230,6 +241,8 @@ public final class ClusterConfig {
             engineService.readinessConsensus(consensusModuleContext);
             engineService.sessionAuthorisation(authorisation);
             engineService.clusterTimeUnit(timeUnit);
+            // the retention floor's read of the leader's log start, the shadow puller and the leader's remote floor
+            engineService.peerArchiveCredentials(peerCredentials.supplier());
         }
 
         final List<ClusteredServiceContainer.Context> serviceContexts = new ArrayList<>();
@@ -262,8 +275,17 @@ public final class ClusterConfig {
                 memberId, ingressHostname, hostname, mediaDriverContext, archiveContext,
                 aeronArchiveContext, consensusModuleContext, serviceContexts);
         config.clusteredService = clusteredService;
+        config.peerCredentials = peerCredentials;
         config.applyMemberCompat();
         return config;
+    }
+
+    /**
+     * This member's REPLICA credential ({@code CORE_AUTH_CREDENTIAL}), presented to its peers' archives: replication,
+     * the boot's peer log-start read, the catch-up watchdog, the retention floor, the shadow puller and remote floor.
+     */
+    public com.openexchange.cluster.auth.ClusterCredentials peerCredentials() {
+        return peerCredentials;
     }
 
     /**
