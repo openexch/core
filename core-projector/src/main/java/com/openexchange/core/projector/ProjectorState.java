@@ -54,15 +54,14 @@ public final class ProjectorState {
      * What the projector has durably applied, and of which genesis.
      *
      * @param genesisId      the genesis id of the core money journal this projector follows
-     *                       ({@code PROJECTOR_CORE_GENESIS_ID}); {@link #NONE} when the setting is unset or the projector
-     *                       is not bound. The money journal's records carry no genesis id, so this is the genesis the
+     *                       ({@code PROJECTOR_CORE_GENESIS_ID}); {@link #NONE} while the projector is not bound. The money journal's records carry no genesis id, so this is the genesis the
      *                       projector was started for, not one read from the records.
      * @param epochHighWater the Postgres high-water (MAX(journal_seq)) as read at the start of the current epoch
      * @param lastJournalSeq the journalSeq of the last record this process durably committed to Postgres, never below
      *                       the high-water it bound to ({@link #NONE} before the first bind)
      */
     public record Cursor(long genesisId, long epochHighWater, long lastJournalSeq) {
-        /** The value of every field before the projector has bound to a journal (and of an unknown genesis). */
+        /** The value of every field before the projector has bound to a journal and after a refused history reset. */
         public static final long NONE = -1L;
         /** Not bound: no field is a cursor. */
         public static final Cursor UNBOUND = new Cursor(NONE, NONE, NONE);

@@ -23,6 +23,9 @@ import static org.junit.Assert.fail;
  */
 final class InProcessProjector implements AutoCloseable {
 
+    /** The genesis id the tests that do not name one start the projector under. */
+    static final long TEST_GENESIS = 1L;
+
     final ProjectorState state = new ProjectorState();
     final HikariDataSource dataSource;
     final PostgresMoneyJournalStore store;
@@ -46,11 +49,10 @@ final class InProcessProjector implements AutoCloseable {
     InProcessProjector(final ProjectorProcesses procs, final String database, final List<String> endpoints,
                        final boolean compareDuplicates, final boolean switchSourceOnGap,
                        final long gapUnfilledParkMs, final String user) {
-        this(procs, database, endpoints, compareDuplicates, switchSourceOnGap, gapUnfilledParkMs, user,
-                ProjectorState.Cursor.NONE);
+        this(procs, database, endpoints, compareDuplicates, switchSourceOnGap, gapUnfilledParkMs, user, TEST_GENESIS);
     }
 
-    /** As above, following the money journal of genesis {@code genesisId} (-1: the setting unset). */
+    /** As above, following the money journal of genesis {@code genesisId}. */
     InProcessProjector(final ProjectorProcesses procs, final String database, final List<String> endpoints,
                        final boolean compareDuplicates, final boolean switchSourceOnGap,
                        final long gapUnfilledParkMs, final String user, final long genesisId) {

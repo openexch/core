@@ -129,8 +129,8 @@ public final class ProjectorMetricsServer {
                         + "has bound to a journal", cursor.epochHighWater());
         gauge(sb, "projector_journal_genesis_id",
                 "Genesis id of the core money journal the two cursor series above belong to (PROJECTOR_CORE_GENESIS_ID),"
-                        + " from the same snapshot; -1 before the projector has bound to a journal, when the setting is"
-                        + " unset, and after a refused history reset. Accept the cursor only when this equals the genesis"
+                        + " from the same snapshot; -1 before the projector has bound to a journal and after a refused"
+                        + " history reset. Accept the cursor only when this equals the genesis"
                         + " you write under", cursor.genesisId());
         return sb.toString();
     }

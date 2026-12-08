@@ -65,9 +65,7 @@ public final class ProjectorMain {
         final ProjectorIdle.Mode idleMode = SettingRefused.read(ProjectorIdle::fromEnv);
         final boolean external = driverSettings.mode == ProjectorDriver.Mode.EXTERNAL;
         System.out.println("[PROJECTOR] driver mode " + driverSettings);
-        System.out.println("[PROJECTOR] genesis " + (config.genesisId == ProjectorState.Cursor.NONE
-                ? "unknown (" + ProjectorConfig.GENESIS_ID_ENV + " unset): the cursor is published under genesis -1"
-                : config.genesisId + " (" + ProjectorConfig.GENESIS_ID_ENV + ")"));
+        System.out.println("[PROJECTOR] genesis " + config.genesisId + " (" + ProjectorConfig.GENESIS_ID_ENV + ")");
         System.out.println("[PROJECTOR] idle mode " + idleMode.name().toLowerCase(java.util.Locale.ROOT) + " ("
                 + ProjectorIdle.MODE_ENV + ")" + (external ? ": agent and archive clients (the external driver is not ours)"
                 : ": agent, archive clients and the embedded driver"));

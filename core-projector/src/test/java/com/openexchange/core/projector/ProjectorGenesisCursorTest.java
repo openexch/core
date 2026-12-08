@@ -54,15 +54,15 @@ public class ProjectorGenesisCursorTest {
     }
 
     @Test
-    public void theGenesisSettingIsAGenesisIdOrUnset() {
-        assertEquals(-1L, ProjectorConfig.genesisId(null));
-        assertEquals(-1L, ProjectorConfig.genesisId(" "));
+    public void theGenesisSettingIsRequiredAndAGenesisId() {
         assertEquals(42L, ProjectorConfig.genesisId("42"));
         assertEquals(Long.MAX_VALUE, ProjectorConfig.genesisId(Long.toString(Long.MAX_VALUE)));
-        for (final String bad : List.of("0", "-1", "-7", "abc", "1.5")) {
+        final java.util.List<String> bad = new java.util.ArrayList<>(List.of("", " ", "0", "-1", "-7", "abc", "1.5"));
+        bad.add(null);
+        for (final String raw : bad) {
             try {
-                ProjectorConfig.genesisId(bad);
-                fail(ProjectorConfig.GENESIS_ID_ENV + "=" + bad + " was accepted");
+                ProjectorConfig.genesisId(raw);
+                fail(ProjectorConfig.GENESIS_ID_ENV + "=" + raw + " was accepted");
             } catch (final IllegalArgumentException expected) {
                 assertTrue(expected.getMessage(), expected.getMessage().contains(ProjectorConfig.GENESIS_ID_ENV));
             }
@@ -123,20 +123,6 @@ public class ProjectorGenesisCursorTest {
                         p.state.cursor);
                 assertEquals(NEXT_GENESIS,
                         gauge(new ProjectorMetricsServer(p.state).render(), "projector_journal_genesis_id"));
-            }
-        }
-    }
-
-    @Test
-    public void anUnsetGenesisPublishesTheCursorUnderGenesisMinusOne() throws Exception {
-        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
-        procs.startPostgres();
-        try (InProcessJournalSource source = new InProcessJournalSource(procs)) {
-            source.newRecording().publish(JournalRecords.range(1, 3));
-            try (InProcessProjector p = projector(List.of(source.endpoint()), ProjectorState.Cursor.NONE).start()) {
-                InProcessProjector.await(() -> p.state.halted || p.hasRows(3), 60_000,
-                        () -> "not projected: " + p.state.render());
-                assertEquals(new ProjectorState.Cursor(-1, 0, 3), p.state.cursor);
             }
         }
     }

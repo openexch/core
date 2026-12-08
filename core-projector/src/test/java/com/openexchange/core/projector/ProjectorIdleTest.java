@@ -88,7 +88,7 @@ public class ProjectorIdleTest {
 
     private static ProjectorAgent agent(final ProjectorIdle.Mode mode) {
         final ProjectorConfig config = new ProjectorConfig(List.of("localhost:1"), 10, "jdbc:none", "u", "p",
-                true, 0, "localhost");
+                true, 0, "localhost", ProjectorConfig.DEFAULT_GAP_UNFILLED_PARK_MS, 1L);
         return mode == null
                 ? new ProjectorAgent(config, "/nonexistent", new ProjectorState(), null)
                 : new ProjectorAgent(config, "/nonexistent", new ProjectorState(), null, null, mode);

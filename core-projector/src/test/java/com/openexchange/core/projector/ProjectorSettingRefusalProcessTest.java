@@ -29,6 +29,7 @@ public class ProjectorSettingRefusalProcessTest {
         e.put("PROJECTOR_POSTGRES_USER", "core");
         e.put("PROJECTOR_METRICS_PORT", "0");
         e.put("PROJECTOR_LOCAL_HOST", "localhost");
+        e.put(ProjectorConfig.GENESIS_ID_ENV, "1");
         return e;
     }
 
@@ -57,6 +58,15 @@ public class ProjectorSettingRefusalProcessTest {
     @Test(timeout = 120_000)
     public void anUnsetLocalHostExits78BeforeAnythingStarts() throws Exception {
         assertRefused(run(with("PROJECTOR_LOCAL_HOST", null)), "PROJECTOR_LOCAL_HOST is required");
+    }
+
+    /** The core genesis id is required and in 1..2^63-1: unset or out of range exits 78 naming it. */
+    @Test(timeout = 240_000)
+    public void anUnsetOrOutOfRangeGenesisIdExits78BeforeAnythingStarts() throws Exception {
+        assertRefused(run(with(ProjectorConfig.GENESIS_ID_ENV, null)), ProjectorConfig.GENESIS_ID_ENV + " is required");
+        assertRefused(run(with(ProjectorConfig.GENESIS_ID_ENV, "0")),
+                ProjectorConfig.GENESIS_ID_ENV + "=0 is not a genesis id");
+        assertRefused(run(with(ProjectorConfig.GENESIS_ID_ENV, "g7")), ProjectorConfig.GENESIS_ID_ENV + "=g7: not an integer");
     }
 
     /** The connection settings that had a default have none: each one unset exits 78 naming it. */

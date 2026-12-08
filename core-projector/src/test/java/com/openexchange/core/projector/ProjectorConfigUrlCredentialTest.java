@@ -13,7 +13,8 @@ import static org.junit.Assert.assertThrows;
 public class ProjectorConfigUrlCredentialTest {
 
     static ProjectorConfig config(final String url) {
-        return new ProjectorConfig(List.of("localhost:9301"), 10, url, "core", "", true, 9601, "localhost");
+        return new ProjectorConfig(List.of("localhost:9301"), 10, url, "core", "", true, 9601, "localhost",
+                ProjectorConfig.DEFAULT_GAP_UNFILLED_PARK_MS, 1L);
     }
 
     static void assertRefused(final String url, final String password) {

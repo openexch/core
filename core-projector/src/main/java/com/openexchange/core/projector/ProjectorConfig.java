@@ -18,7 +18,7 @@ import java.util.List;
  * core-cluster.
  *
  * <p>No connection setting has a default: the archive endpoints, the archive control stream id, the database URL and
- * user, the metrics port and the local host are required, and a missing or malformed one refuses the start (exit
+ * user, the metrics port, the local host and the core genesis id are required, and a missing or malformed one refuses the start (exit
  * 78). A number that does not parse is refused as {@code <NAME>=<value>: not an integer}.</p>
  */
 public final class ProjectorConfig {
@@ -59,40 +59,12 @@ public final class ProjectorConfig {
     /** The setting that names the genesis of the core whose money journal this projector follows. */
     public static final String GENESIS_ID_ENV = "PROJECTOR_CORE_GENESIS_ID";
     /**
-     * The genesis id of the core whose money journal this projector follows ({@link #GENESIS_ID_ENV}), or
-     * {@link ProjectorState.Cursor#NONE} when unset. The money journal's records carry no genesis id, so the projector
-     * cannot read it from what it follows: it publishes this value with its cursor
-     * ({@code projector_journal_genesis_id}) and a consumer accepts the cursor only under this genesis. Unset is not a
-     * default genesis: the cursor is then published with genesis -1, which no consumer accepts.
+     * The genesis id of the core whose money journal this projector follows ({@link #GENESIS_ID_ENV}), required, in
+     * 1..2^63-1. The money journal's records carry no genesis id, so the projector cannot read it from what it follows:
+     * it publishes this value with its cursor ({@code projector_journal_genesis_id}) and a consumer accepts the cursor
+     * only under this genesis.
      */
     public final long genesisId;
-
-    public ProjectorConfig(
-            final List<String> journalArchiveEndpoints,
-            final int archiveControlStreamId,
-            final String postgresUrl,
-            final String postgresUser,
-            final String postgresPassword,
-            final boolean haltOnGap,
-            final int metricsPort,
-            final String localHost) {
-        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword, haltOnGap,
-                metricsPort, localHost, DEFAULT_GAP_UNFILLED_PARK_MS);
-    }
-
-    public ProjectorConfig(
-            final List<String> journalArchiveEndpoints,
-            final int archiveControlStreamId,
-            final String postgresUrl,
-            final String postgresUser,
-            final String postgresPassword,
-            final boolean haltOnGap,
-            final int metricsPort,
-            final String localHost,
-            final long gapUnfilledParkMs) {
-        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword, haltOnGap,
-                metricsPort, localHost, gapUnfilledParkMs, ProjectorState.Cursor.NONE);
-    }
 
     public ProjectorConfig(
             final List<String> journalArchiveEndpoints,
@@ -106,7 +78,7 @@ public final class ProjectorConfig {
             final long gapUnfilledParkMs,
             final long genesisId) {
         requireNoCredentialInUrl(postgresUrl);
-        if (genesisId != ProjectorState.Cursor.NONE && genesisId < 1) {
+        if (genesisId < 1) {
             throw new IllegalArgumentException(GENESIS_ID_ENV + "=" + genesisId + " is not a genesis id (an integer in 1.."
                     + Long.MAX_VALUE + ")");
         }
@@ -146,12 +118,13 @@ public final class ProjectorConfig {
     }
 
     /**
-     * {@link #GENESIS_ID_ENV}: unset or blank is {@link ProjectorState.Cursor#NONE} (no genesis known: the cursor is
-     * published under genesis -1); anything else must be an integer in 1..2^63-1, else the start is refused (exit 78).
+     * {@link #GENESIS_ID_ENV}: required, an integer in 1..2^63-1; unset, blank, not an integer or out of range refuses
+     * the start (exit 78) before anything starts.
      */
     static long genesisId(final String raw) {
         if (raw == null || raw.isBlank()) {
-            return ProjectorState.Cursor.NONE;
+            throw new IllegalArgumentException(GENESIS_ID_ENV + " is required (the genesis id of the core whose money "
+                    + "journal this projector follows, 1.." + Long.MAX_VALUE + ")");
         }
         final long id = IntegerSetting.parseLong(GENESIS_ID_ENV, raw.trim());
         if (id < 1) {
