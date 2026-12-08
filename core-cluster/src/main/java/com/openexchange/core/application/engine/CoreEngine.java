@@ -242,6 +242,11 @@ public final class CoreEngine {
         return orderJournal;
     }
 
+    /** The money journal sink the engine writes to ({@link MoneyJournalSink#NO_OP} until one is set). */
+    public MoneyJournalSink moneyJournal() {
+        return journal;
+    }
+
     public void setMoneyJournalSink(MoneyJournalSink journalSink) {
         this.journal = journalSink == null ? MoneyJournalSink.NO_OP : journalSink;
     }

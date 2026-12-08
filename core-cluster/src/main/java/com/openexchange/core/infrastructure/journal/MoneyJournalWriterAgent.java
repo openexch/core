@@ -100,6 +100,7 @@ public final class MoneyJournalWriterAgent implements Agent {
         try {
             archive = AeronArchive.connect(archiveClientContext.get());
             publication = archive.addRecordedExclusivePublication(channel, streamId);
+            journal.markWriterConnected();
             log.info("Money journal writer connected: channel=%s stream=%d session=%d",
                     channel, streamId, publication.sessionId());
             return true;
