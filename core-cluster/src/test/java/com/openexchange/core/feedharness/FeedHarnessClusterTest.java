@@ -326,6 +326,7 @@ public class FeedHarnessClusterTest {
                 final ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true)
                         .redirectOutput(new File(tmp, "core" + i + ".log"));
                 final Map<String, String> e = pb.environment();
+                e.putAll(com.openexchange.core.KitTestSettings.MEMBER);
                 e.put("CLUSTER_NODE", Integer.toString(i));
                 e.put("CLUSTER_ADDRESSES", "localhost,localhost,localhost");
                 e.put("CLUSTER_PORT_BASE", Integer.toString(base));

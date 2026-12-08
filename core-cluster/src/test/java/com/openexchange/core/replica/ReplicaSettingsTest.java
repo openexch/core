@@ -31,7 +31,8 @@ public class ReplicaSettingsTest {
 
     /** A distributed baseline: three member hosts, the replica on its own host (no port collision possible). */
     static Map<String, String> base() {
-        final Map<String, String> m = new HashMap<>();
+        // the kit's lifecycle bounds and the embedded driver's client timeouts: required, no default
+        final Map<String, String> m = new HashMap<>(com.openexchange.core.KitTestSettings.REPLICA);
         m.put("CLUSTER_ADDRESSES", "10.0.0.1,10.0.0.2,10.0.0.3");
         m.put("CLUSTER_REPLICA_ADDRESS", "10.0.0.9");
         m.put("CORE_AUTH_CREDENTIAL", REPLICA_CREDENTIAL);
@@ -407,6 +408,12 @@ public class ReplicaSettingsTest {
         assertEquals("CLUSTER_PORT_STRIDE is required (0 when each member has its own host, 100 when they share one)",
                 refusal("CLUSTER_PORT_STRIDE", null));
         assertEquals("AERON_DIR is required (the media driver directory)", refusal("AERON_DIR", null));
+        assertEquals("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS is required (milliseconds, 1..86400000)",
+                refusal("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", null));
+        assertEquals("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS is required: 1000..600000 ms",
+                refusal("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS", null));
+        assertEquals("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS is required: 2000..1200000 ms",
+                refusal("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS", null));
         assertEquals(0, with("CLUSTER_PORT_STRIDE", "0").numeric(ReplicaSettings.Key.CLUSTER_PORT_STRIDE));
         assertEquals(10_000, with("CLUSTER_PORT_STRIDE", "10000", "CLUSTER_REPLICA_SLOT", "1")
                 .numeric(ReplicaSettings.Key.CLUSTER_PORT_STRIDE));

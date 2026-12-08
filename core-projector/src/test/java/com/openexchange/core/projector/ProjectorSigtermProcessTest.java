@@ -48,6 +48,7 @@ public class ProjectorSigtermProcessTest {
         final Map<String, String> env = pb.environment();
         env.remove(ProjectorDriver.MODE_ENV);
         env.remove(ProjectorDriver.AERON_DIR_ENV);
+        env.putAll(ProjectorProcesses.KIT);
         env.put("PROJECTOR_POSTGRES_URL", "jdbc:postgresql://127.0.0.1:" + pgPort + "/core");
         env.put("PROJECTOR_POSTGRES_USER", "core");
         env.put("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "10");

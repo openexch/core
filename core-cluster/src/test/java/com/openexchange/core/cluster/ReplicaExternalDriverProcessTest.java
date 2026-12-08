@@ -84,7 +84,7 @@ public class ReplicaExternalDriverProcessTest {
     private static final long VERIFY_WAIT_MS = 36_000;
     private static final String CREDENTIAL = "8:REPLICA:" + "88".repeat(32);
     private static final long CLIENT_DRIVER_TIMEOUT_MS = 10_000; // Aeron's client default, Aeron.Context
-    private static final long FATAL_GRACE_MS = 5_000; // EngineLifecycle.DEFAULT_FATAL_EXIT_GRACE_MS
+    private static final long FATAL_GRACE_MS = 5_000; // ENGINE_FATAL_EXIT_GRACE_MS of KitTestSettings
     private static final long DRIVER_CLIENT_LIVENESS_NS = TimeUnit.SECONDS.toNanos(30);
     /** Both drivers refuse an unblock timeout at or below the client liveness. */
     private static final long DRIVER_UNBLOCK_NS = TimeUnit.SECONDS.toNanos(60);
@@ -590,10 +590,9 @@ public class ReplicaExternalDriverProcessTest {
 
     private static Map<String, String> replicaEnv(final Driver driver, final Path state, final int nodePort,
                                                   final String mode, final int portBase) {
-        final Map<String, String> env = new HashMap<>();
+        final Map<String, String> env = new HashMap<>(com.openexchange.core.KitTestSettings.REPLICA);
         env.put("TRANSPORT_DRIVER_MODE", mode);
         env.put("AERON_DIR", driver.dir.toString());
-        env.put("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "30000");
         env.put("TRANSPORT_IDLE_MODE", "backoff");
         env.put("CLUSTER_ADDRESSES", "localhost,localhost,localhost");
         env.put("CLUSTER_PORT_BASE", Integer.toString(portBase));

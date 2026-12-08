@@ -48,7 +48,7 @@ public class OffBoxRetentionClusterTest {
     @After
     public void restore() {
         System.clearProperty("snapshot.log.bytes");
-        System.clearProperty("retention.recheck.max.ms");
+        com.openexchange.core.KitTestSettings.restore("retention.recheck.max.ms");
         if (errBefore != null) {
             System.setErr(errBefore);
         }

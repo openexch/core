@@ -2,20 +2,42 @@
 package com.openexchange.core.infrastructure.journal;
 
 import com.openexchange.cluster.journal.JournalRetention;
+import com.openexchange.core.KitTestSettings;
 import org.junit.Test;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 /**
- * The core's rules on the kit's journal retention settings: {@code JOURNAL_RETENTION_REQUIRED_READERS_MONEY} and
- * {@code _ORDER} may not say {@code none} (alone, in any case, or as one entry of the list), and may not be unset or
- * empty while the journal's mode is not {@code off}; everything else is the kit's parse.
+ * The core's rules on the kit's journal retention settings: the money journal's required readers name
+ * {@code money-projector} and the order journal's {@code oe-projector}, in every mode ({@code none} and a list without
+ * the projector are refused); every setting is required (the kit's parse, no default). The environment value against
+ * the {@code -D} property is a process row ({@code MembershipRefusalProcessTest}).
  */
 public class CoreJournalRetentionSettingsTest {
+
+    /** Every journal retention setting at its test value, then {@code overrides} (a null value removes the key). */
+    private static Map<String, String> env(final String... overrides) {
+        final Map<String, String> env = new HashMap<>();
+        KitTestSettings.MEMBER.forEach((k, v) -> {
+            if (k.startsWith("JOURNAL_RETENTION_")) {
+                env.put(k, v);
+            }
+        });
+        for (int i = 0; i < overrides.length; i += 2) {
+            if (overrides[i + 1] == null) {
+                env.remove(overrides[i]);
+            } else {
+                env.put(overrides[i], overrides[i + 1]);
+            }
+        }
+        return env;
+    }
 
     private static JournalRetention.Settings read(final Map<String, String> env) {
         return CoreJournalProfiles.retentionSettings((name, prop) -> env.get(name));
@@ -26,64 +48,61 @@ public class CoreJournalRetentionSettingsTest {
     }
 
     @Test
-    public void namedReadersAndAnUnsetListAreTheKitsParse() {
-        final JournalRetention.Settings s = read(Map.of("JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "money-projector",
-                "JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "oe-projector,rail"));
+    public void theProjectorsAndMoreReadersAreAccepted() {
+        final JournalRetention.Settings s = read(env("JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "oe-projector,rail",
+                "JOURNAL_RETENTION_ORDER", "readers", "JOURNAL_RETENTION_MONEY", "report"));
         assertEquals(Set.of("money-projector"), s.requiredReaders(CoreJournalProfiles.MONEY_NAME));
         assertEquals(Set.of("oe-projector", "rail"), s.requiredReaders(CoreJournalProfiles.ORDER_NAME));
-        assertEquals(Set.of(), read(Map.of()).requiredReaders(CoreJournalProfiles.MONEY_NAME));
+        assertEquals(JournalRetention.Mode.READERS, s.mode(CoreJournalProfiles.ORDER_NAME));
+        assertEquals(JournalRetention.Mode.REPORT, s.mode(CoreJournalProfiles.MONEY_NAME));
     }
 
     @Test
-    public void noneIsRefusedForTheMoneyJournal() {
-        assertEquals("JOURNAL_RETENTION_REQUIRED_READERS_MONEY=none: the money journal's readers must be named (its"
-                        + " projector at least); none is refused",
-                refused(Map.of("JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "none")));
-        assertEquals("JOURNAL_RETENTION_REQUIRED_READERS_MONEY=None: the money journal's readers must be named (its"
-                        + " projector at least); none is refused",
-                refused(Map.of("JOURNAL_RETENTION_REQUIRED_READERS_MONEY", " None ")));
+    public void theMoneyJournalMustNameTheMoneyProjectorInEveryMode() {
+        for (final String mode : new String[] {"off", "report", "readers"}) {
+            assertEquals(mode, "JOURNAL_RETENTION_REQUIRED_READERS_MONEY=none: the money journal's required readers"
+                            + " must include money-projector (the money projector)",
+                    refused(env("JOURNAL_RETENTION_MONEY", mode, "JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "none")));
+            assertEquals(mode, "JOURNAL_RETENTION_REQUIRED_READERS_MONEY=oe-projector,rail: the money journal's"
+                            + " required readers must include money-projector (the money projector)",
+                    refused(env("JOURNAL_RETENTION_MONEY", mode, "JOURNAL_RETENTION_REQUIRED_READERS_MONEY",
+                            "rail,oe-projector")));
+        }
     }
 
     @Test
-    public void noneIsRefusedForTheOrderJournalAloneOrInTheList() {
-        assertEquals("JOURNAL_RETENTION_REQUIRED_READERS_ORDER=oe-projector, NONE: the order journal's readers must be"
-                        + " named (its projector at least); none is refused",
-                refused(Map.of("JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "oe-projector, NONE")));
-        assertEquals("JOURNAL_RETENTION_REQUIRED_READERS_ORDER=none: the order journal's readers must be named (its"
-                        + " projector at least); none is refused",
-                refused(Map.of("JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "money-projector",
-                        "JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "none")));
+    public void theOrderJournalMustNameTheOrderProjectorInEveryMode() {
+        for (final String mode : new String[] {"off", "report", "readers"}) {
+            assertEquals(mode, "JOURNAL_RETENTION_REQUIRED_READERS_ORDER=none: the order journal's required readers"
+                            + " must include oe-projector (the order projector)",
+                    refused(env("JOURNAL_RETENTION_ORDER", mode, "JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "none")));
+            assertEquals(mode, "JOURNAL_RETENTION_REQUIRED_READERS_ORDER=money-projector: the order journal's"
+                            + " required readers must include oe-projector (the order projector)",
+                    refused(env("JOURNAL_RETENTION_ORDER", mode, "JOURNAL_RETENTION_REQUIRED_READERS_ORDER",
+                            "money-projector")));
+        }
     }
 
     @Test
-    public void aPruningModeWithoutRequiredReadersIsRefused() {
-        assertEquals("JOURNAL_RETENTION_REQUIRED_READERS_MONEY is required with JOURNAL_RETENTION_MONEY=readers: the"
-                        + " money journal is pruned only behind its required readers; name them",
-                refused(Map.of("JOURNAL_RETENTION_MONEY", "readers")));
-        assertEquals("JOURNAL_RETENTION_REQUIRED_READERS_ORDER is required with JOURNAL_RETENTION_ORDER=report: the"
-                        + " order journal is pruned only behind its required readers; name them",
-                refused(Map.of("JOURNAL_RETENTION_ORDER", "report", "JOURNAL_RETENTION_REQUIRED_READERS_ORDER", " ")));
-        assertEquals("JOURNAL_RETENTION_REQUIRED_READERS_ORDER is required with JOURNAL_RETENTION_ORDER=readers: the"
-                        + " order journal is pruned only behind its required readers; name them",
-                refused(Map.of("JOURNAL_RETENTION_MONEY", "readers", "JOURNAL_RETENTION_REQUIRED_READERS_MONEY",
-                        "money-projector", "JOURNAL_RETENTION_ORDER", "readers")));
+    public void aNameThatOnlyLooksLikeTheProjectorIsNotIt() {
+        assertTrue(refused(env("JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "money-projector-2"))
+                .contains("must include money-projector"));
     }
 
     @Test
-    public void modeOffMayLeaveTheReadersUnsetAndAPruningModeTakesNamedOnes() {
-        final JournalRetention.Settings off = read(Map.of("JOURNAL_RETENTION_MONEY", "off"));
-        assertEquals(JournalRetention.Mode.OFF, off.mode(CoreJournalProfiles.MONEY_NAME));
-        assertEquals(JournalRetention.Mode.OFF, off.mode(CoreJournalProfiles.ORDER_NAME));
-        final JournalRetention.Settings on = read(Map.of("JOURNAL_RETENTION_MONEY", "readers",
-                "JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "money-projector", "JOURNAL_RETENTION_ORDER", "report",
-                "JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "oe-projector"));
-        assertEquals(JournalRetention.Mode.READERS, on.mode(CoreJournalProfiles.MONEY_NAME));
-        assertEquals(Set.of("oe-projector"), on.requiredReaders(CoreJournalProfiles.ORDER_NAME));
+    public void everySettingIsRequired() {
+        for (final String key : KitTestSettings.MEMBER.keySet()) {
+            if (key.startsWith("JOURNAL_RETENTION_")) {
+                assertTrue(key, refused(env(key, null)).startsWith(key));
+            }
+        }
     }
 
     @Test
-    public void aReaderWhoseNameOnlyContainsNoneIsAName() {
-        assertEquals(Set.of("nonesuch"), read(Map.of("JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "nonesuch"))
-                .requiredReaders(CoreJournalProfiles.MONEY_NAME));
+    public void theProcessSourceReadsThePropertyWhenTheEnvironmentIsUnset() {
+        // the surefire value; the environment of this JVM does not set it
+        assertEquals(null, System.getenv("JOURNAL_RETENTION_STALE_MS"));
+        assertEquals("3600000", CoreJournalProfiles.PROCESS.get("JOURNAL_RETENTION_STALE_MS",
+                "journal.retention.stale.ms"));
     }
 }

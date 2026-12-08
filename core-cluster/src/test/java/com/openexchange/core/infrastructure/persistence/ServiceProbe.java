@@ -196,10 +196,15 @@ public final class ServiceProbe {
     }
 
     /** 11.6 runtime second net: the pruner gets this watermark instead of the ShadowFloor. */
-    /** This member's off-box retention mode at its next start, instead of the process setting. */
+    /**
+     * This member's off-box retention mode at its next start, instead of the process setting, with the test
+     * settings' alarm bounds ({@code RETENTION_OFFBOX_ALARM_BYTES}, {@code RETENTION_OFFBOX_STALE_MS}).
+     */
     public static void offBoxMode(final CoreClusteredService service,
                                   final com.openexchange.cluster.OffBoxWatermark.Mode mode) {
-        service.offBoxModeOverride = mode;
+        service.offBoxOverride = new CoreClusteredService.OffBoxOverride(mode,
+                Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("RETENTION_OFFBOX_ALARM_BYTES")),
+                Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("RETENTION_OFFBOX_STALE_MS")));
     }
 
     /** The off-box watermark wired into this member's pruner; null while the pruner is not started. */

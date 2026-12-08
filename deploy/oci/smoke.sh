@@ -51,6 +51,11 @@ ENVS=(-e CLUSTER_ADDRESSES=localhost -e CLUSTER_PORT_BASE=9300 -e CLUSTER_PORT_S
       -e TRANSPORT_SNAPSHOT_TERM_LENGTH=1m -e CORE_AUTH_KEYS=
       -e ARCHIVE_FILE_SYNC_LEVEL=0 -e ARCHIVE_HOST_RESTART_VERIFY=recent -e ARCHIVE_HOST_RESTART_MIN_SEGMENTS=2
       -e ARCHIVE_EVIDENCE_MAX_BYTES=268435456 -e CLUSTER_TIME_UNIT=us -e TRANSPORT_IDLE_MODE=backoff)
+# The cluster-kit settings (no default): every name=value line of cluster.env.example that starts with one of them.
+while IFS= read -r line; do
+    ENVS+=(-e "$line")
+done < <(grep -E '^(ENGINE_|RETENTION_|JOURNAL_RETENTION_|TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS=|TRANSPORT_DRIVER_)' \
+    "$HERE/env/cluster.env.example")
 RO=(--read-only --tmpfs "/tmp:rw,size=64m")
 
 # The licence and the third-party notices travel with the image.
@@ -80,13 +85,17 @@ docker run --rm --name "$ID-neg" "${RO[@]}" "$TAG" >/dev/null 2>&1 || rc=$?
 if [ "$rc" = 78 ]; then pass "no role or driver mode: exit 78"; else fail "no role or driver mode: exit $rc, expected 78"; fi
 rc=0
 docker run --rm --name "$ID-neg" "${RO[@]}" "${ENVS[@]}" -e TRANSPORT_DRIVER_MODE=external "$TAG" member embedded \
-    >/dev/null 2>&1 || rc=$?
+    /dev/shm/aeron-core >/dev/null 2>&1 || rc=$?
 if [ "$rc" = 78 ]; then pass "env driver mode contradicting the command: exit 78"; else fail "env driver mode contradicting the command: exit $rc, expected 78"; fi
+rc=0
+docker run --rm --name "$ID-neg" "${RO[@]}" "${ENVS[@]}" -e AERON_DIR=/dev/shm/aeron-elsewhere "$TAG" member embedded \
+    /dev/shm/aeron-core >/dev/null 2>&1 || rc=$?
+if [ "$rc" = 78 ]; then pass "env AERON_DIR contradicting the embedded directory: exit 78"; else fail "env AERON_DIR contradicting the embedded directory: exit $rc, expected 78"; fi
 
 # Embedded: one member to /health 200.
 docker volume create "$ID-state" >/dev/null
 docker run -d --name "$ID-emb" "${RO[@]}" --shm-size 512m -v "$ID-state:/var/lib/openexchange/core" \
-    -p 127.0.0.1::9306 -e AERON_DIR=/dev/shm/aeron-core "${ENVS[@]}" "$TAG" member embedded >/dev/null
+    -p 127.0.0.1::9306 "${ENVS[@]}" "$TAG" member embedded /dev/shm/aeron-core >/dev/null
 port=$(docker port "$ID-emb" 9306/tcp | head -1 | sed 's/.*://')
 if wait_health "$ID-emb" "$port" 120; then
     pass "embedded member: /health 200 on 9306 (read-only root: $(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$ID-emb"), uid $(docker exec "$ID-emb" id -u))"

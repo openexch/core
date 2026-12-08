@@ -61,7 +61,7 @@ public class OrderJournalDriverLossProcessTest {
 
     @Before
     public void defaultStride() {
-        System.clearProperty("cluster.port.stride");
+        com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
         ClusterPorts.resetStrideForTest();
     }
 
@@ -243,6 +243,7 @@ public class OrderJournalDriverLossProcessTest {
                     mainClass, "member"));
             final ProcessBuilder pb = new ProcessBuilder(cmd);
             final Map<String, String> env = pb.environment();
+            env.putAll(com.openexchange.core.KitTestSettings.MEMBER);
             env.put("BASE_DIR", base.resolve("state").toString());
             // external: the driver process's directory; embedded: the member's own, where the test's clients look
             env.put("AERON_DIR", clientDir());

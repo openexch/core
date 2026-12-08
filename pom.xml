@@ -36,7 +36,7 @@
         <!-- cluster-kit, Aeron and Agrona are pinned identical to the match engine so the two
              Aeron clusters share a substrate and one aeronmd can drive both. SBE is pinned
              independently of match. -->
-        <cluster-kit.version>0.1.47-runtime.20261206.authnoecho.g35de887</cluster-kit.version>
+        <cluster-kit.version>0.1.49-runtime.20261208.strictlifecycle.g87765a1</cluster-kit.version>
         <aeron.version>1.54.3</aeron.version>
         <agrona.version>2.7.2</agrona.version>
         <sbe.version>1.40.1</sbe.version>
@@ -224,6 +224,42 @@
                             <ARCHIVE_EVIDENCE_MAX_BYTES>268435456</ARCHIVE_EVIDENCE_MAX_BYTES>
                             <CLUSTER_TIME_UNIT>us</CLUSTER_TIME_UNIT>
                         </environmentVariables>
+                        <!-- No cluster-kit setting has a default: the in-JVM members of the cluster tests read these,
+                             at the deploy values of deploy/env/cluster.env.example. Child processes get them as
+                             environment from src/test KitTestSettings (KitTestSettingsTest keeps the two equal); a test
+                             that changes one puts it back with KitTestSettings.restore. -->
+                        <systemPropertyVariables>
+                            <cluster.port.stride>0</cluster.port.stride>
+                            <engine.shutdown.timeout.ms>4000</engine.shutdown.timeout.ms>
+                            <engine.fatal.exit.grace.ms>5000</engine.fatal.exit.grace.ms>
+                            <transport.external.driver.timeout.ms>30000</transport.external.driver.timeout.ms>
+                            <transport.driver.client.liveness.ms>5000</transport.driver.client.liveness.ms>
+                            <transport.driver.publication.unblock.ms>10000</transport.driver.publication.unblock.ms>
+                            <engine.quorum.wait.ms>120000</engine.quorum.wait.ms>
+                            <engine.rejoin.wait.ms>60000</engine.rejoin.wait.ms>
+                            <engine.rejoin.peer.window.ms>10000</engine.rejoin.peer.window.ms>
+                            <engine.leader.elect.wait.ms>300000</engine.leader.elect.wait.ms>
+                            <engine.rejoin.probe.term.length>65536</engine.rejoin.probe.term.length>
+                            <engine.rejoin.probe.stream.id>4306</engine.rejoin.probe.stream.id>
+                            <engine.catchup.refusals>3</engine.catchup.refusals>
+                            <engine.catchup.refusal.wait.ms>30000</engine.catchup.refusal.wait.ms>
+                            <retention.floor>apply</retention.floor>
+                            <retention.member.wait.ms>1800000</retention.member.wait.ms>
+                            <retention.member.wait.bytes>2147483648</retention.member.wait.bytes>
+                            <retention.recheck.max.ms>60000</retention.recheck.max.ms>
+                            <retention.probe.timeout.ms>5000</retention.probe.timeout.ms>
+                            <retention.offbox>off</retention.offbox>
+                            <retention.offbox.alarm.bytes>2147483648</retention.offbox.alarm.bytes>
+                            <retention.offbox.stale.ms>3600000</retention.offbox.stale.ms>
+                            <journal.retention.money>off</journal.retention.money>
+                            <journal.retention.order>off</journal.retention.order>
+                            <journal.retention.required.readers.money>money-projector</journal.retention.required.readers.money>
+                            <journal.retention.required.readers.order>oe-projector</journal.retention.required.readers.order>
+                            <journal.retention.poll.ms>60000</journal.retention.poll.ms>
+                            <journal.retention.pass.timeout.ms>10000</journal.retention.pass.timeout.ms>
+                            <journal.retention.alarm.bytes>2147483648</journal.retention.alarm.bytes>
+                            <journal.retention.stale.ms>3600000</journal.retention.stale.ms>
+                        </systemPropertyVariables>
                     </configuration>
                 </plugin>
                 <plugin>

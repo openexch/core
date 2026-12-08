@@ -95,7 +95,7 @@ public class EngineDriverLifecycleProcessTest {
         final String out = node.log();
         assertTrue("SIGTERM must exit 0 or 143, got " + exit.code + " after " + exit.ms + " ms: " + out,
                 exit.code == 0 || exit.code == 143);
-        assertTrue("within ENGINE_SHUTDOWN_TIMEOUT_MS (default 4000) plus slack: " + exit.ms, exit.ms < 6_000);
+        assertTrue("within ENGINE_SHUTDOWN_TIMEOUT_MS (4000) plus slack: " + exit.ms, exit.ms < 6_000);
         assertTrue("the close finished, not the bound: " + out, out.contains("stopped cleanly on JVM shutdown"));
     }
 
@@ -176,7 +176,8 @@ public class EngineDriverLifecycleProcessTest {
     }
 
     private static final class EngineLifecycleDefaults {
-        static final long FATAL_GRACE_MS = com.openexchange.cluster.EngineLifecycle.DEFAULT_FATAL_EXIT_GRACE_MS;
+        static final long FATAL_GRACE_MS =
+                Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("ENGINE_FATAL_EXIT_GRACE_MS"));
     }
 
     /**
@@ -326,6 +327,7 @@ public class EngineDriverLifecycleProcessTest {
                 "member"));
         final ProcessBuilder pb = new ProcessBuilder(cmd);
         final Map<String, String> env = pb.environment();
+        env.putAll(com.openexchange.core.KitTestSettings.MEMBER);
         env.put("BASE_DIR", base.resolve("state").toString());
         env.put("AERON_DIR", aeronDir.toString());
         env.put("TRANSPORT_DRIVER_MODE", "external");

@@ -61,7 +61,7 @@ public class JournalRetentionExternalDriverProcessTest {
 
     @Before
     public void stride() {
-        System.clearProperty("cluster.port.stride");
+        com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
         ClusterPorts.resetStrideForTest();
     }
 

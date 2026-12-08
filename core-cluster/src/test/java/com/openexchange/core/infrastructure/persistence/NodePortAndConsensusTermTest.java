@@ -27,7 +27,7 @@ public class NodePortAndConsensusTermTest {
 
     @After
     public void tearDown() {
-        System.clearProperty("cluster.port.stride");
+        com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
         System.clearProperty("core.node.port");
         System.clearProperty("transport.consensus.term.length");
         ClusterPorts.resetStrideForTest();

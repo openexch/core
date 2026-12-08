@@ -60,7 +60,7 @@ public class ReplicaBootRefusalProcessTest {
     }
 
     private Map<String, String> replicaEnv(final String hosts, final boolean credential) throws IOException {
-        final Map<String, String> env = new HashMap<>();
+        final Map<String, String> env = new HashMap<>(com.openexchange.core.KitTestSettings.REPLICA);
         env.put("CLUSTER_ADDRESSES", hosts);
         env.put("CLUSTER_PORT_BASE", "9300");
         env.put("CLUSTER_REPLICA_SLOT", "3");
@@ -123,7 +123,8 @@ public class ReplicaBootRefusalProcessTest {
     }
 
     /**
-     * The replica's port base, slot, state directory, idle mode, port stride and driver directory have no default: each
+     * The replica's port base, slot, state directory, idle mode, port stride, driver directory, lifecycle bounds and
+     * embedded driver client timeouts have no default: each
      * one missing exits 78 with its line, and an environment value and a {@code -D} property that disagree (the driver
      * mode included) exit 78 with the members' text. Nothing is created.
      */
@@ -136,6 +137,15 @@ public class ReplicaBootRefusalProcessTest {
         missing.put("TRANSPORT_IDLE_MODE", "CORE REPLICA BOOT GUARD: TRANSPORT_IDLE_MODE is required");
         missing.put("CLUSTER_PORT_STRIDE", "CORE REPLICA BOOT GUARD: CLUSTER_PORT_STRIDE is required");
         missing.put("AERON_DIR", "CORE REPLICA BOOT GUARD: AERON_DIR is required");
+        // the kit's lifecycle (EngineLifecycle.install) and the embedded driver's client timeouts: no default either
+        missing.put("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "[Core replica] REFUSED (exit 78): [LIFECYCLE] REFUSED"
+                + " TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS (or -Dtransport.external.driver.timeout.ms) is required");
+        missing.put("ENGINE_SHUTDOWN_TIMEOUT_MS", "[Core replica] REFUSED (exit 78): [LIFECYCLE] REFUSED"
+                + " ENGINE_SHUTDOWN_TIMEOUT_MS (or -Dengine.shutdown.timeout.ms) is required");
+        missing.put("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS",
+                "CORE REPLICA BOOT GUARD: TRANSPORT_DRIVER_CLIENT_LIVENESS_MS is required");
+        missing.put("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS",
+                "CORE REPLICA BOOT GUARD: TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS is required");
         for (final Map.Entry<String, String> row : missing.entrySet()) {
             final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
             env.put("CLUSTER_PORT_STRIDE", "100");

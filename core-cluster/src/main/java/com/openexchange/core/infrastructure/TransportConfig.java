@@ -371,8 +371,6 @@ public final class TransportConfig {
     public static final String DRIVER_CLIENT_LIVENESS_MS = "TRANSPORT_DRIVER_CLIENT_LIVENESS_MS";
     /** {@code TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS}: the embedded driver's publication unblock timeout. */
     public static final String DRIVER_PUBLICATION_UNBLOCK_MS = "TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS";
-    public static final long DEFAULT_DRIVER_CLIENT_LIVENESS_MS = 5_000;
-    public static final long DEFAULT_DRIVER_PUBLICATION_UNBLOCK_MS = 10_000;
     static final long MIN_DRIVER_CLIENT_LIVENESS_MS = 1_000;
     static final long MAX_DRIVER_CLIENT_LIVENESS_MS = 600_000;
     static final long MIN_DRIVER_PUBLICATION_UNBLOCK_MS = 2_000;
@@ -387,22 +385,19 @@ public final class TransportConfig {
      */
     public record DriverTimeouts(long clientLivenessMs, long publicationUnblockMs) {
 
-        /** The defaults: 5000 and 10000 ms. */
-        public static DriverTimeouts defaults() {
-            return new DriverTimeouts(DEFAULT_DRIVER_CLIENT_LIVENESS_MS, DEFAULT_DRIVER_PUBLICATION_UNBLOCK_MS);
-        }
-
         /**
-         * {@code TRANSPORT_DRIVER_CLIENT_LIVENESS_MS} (default 5000, 1000..600000) and
-         * {@code TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS} (default 10000, 2000..1200000, above the liveness).
+         * {@code TRANSPORT_DRIVER_CLIENT_LIVENESS_MS} (1000..600000) and {@code TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS}
+         * (2000..1200000, above the liveness), both required: neither has a default (the kit requires them of the
+         * replica's embedded driver; a member and the replica read them from the same cluster.env in either driver
+         * mode).
          *
          * @throws IllegalArgumentException naming the setting, its range or the liveness it must exceed
          */
         public static DriverTimeouts parse(final java.util.function.Function<String, String> env) {
-            final long liveness = millis(env, DRIVER_CLIENT_LIVENESS_MS, DEFAULT_DRIVER_CLIENT_LIVENESS_MS,
-                    MIN_DRIVER_CLIENT_LIVENESS_MS, MAX_DRIVER_CLIENT_LIVENESS_MS);
-            final long unblock = millis(env, DRIVER_PUBLICATION_UNBLOCK_MS, DEFAULT_DRIVER_PUBLICATION_UNBLOCK_MS,
-                    MIN_DRIVER_PUBLICATION_UNBLOCK_MS, MAX_DRIVER_PUBLICATION_UNBLOCK_MS);
+            final long liveness = millis(env, DRIVER_CLIENT_LIVENESS_MS, MIN_DRIVER_CLIENT_LIVENESS_MS,
+                    MAX_DRIVER_CLIENT_LIVENESS_MS);
+            final long unblock = millis(env, DRIVER_PUBLICATION_UNBLOCK_MS, MIN_DRIVER_PUBLICATION_UNBLOCK_MS,
+                    MAX_DRIVER_PUBLICATION_UNBLOCK_MS);
             if (unblock <= liveness) {
                 throw new IllegalArgumentException(DRIVER_PUBLICATION_UNBLOCK_MS + " " + unblock + " must exceed "
                         + DRIVER_CLIENT_LIVENESS_MS + " " + liveness + " (Aeron refuses the driver otherwise)");
@@ -417,10 +412,10 @@ public final class TransportConfig {
         }
 
         private static long millis(final java.util.function.Function<String, String> env, final String name,
-                                   final long defaultMs, final long min, final long max) {
+                                   final long min, final long max) {
             final String v = env.apply(name);
             if (v == null || v.isBlank()) {
-                return defaultMs;
+                throw new IllegalArgumentException(name + " is required: " + min + ".." + max + " ms");
             }
             final long ms;
             try {

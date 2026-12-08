@@ -103,6 +103,7 @@ public class RetiredSettingsProcessTest {
         pb.environment().keySet().removeIf(k -> k.startsWith("CORE_") || k.startsWith("ASSETS_")
                 || k.startsWith("AE_") || k.startsWith("RCS_") || k.startsWith("SNAPSHOT_") || k.startsWith("CLUSTER_")
                 || k.startsWith("TRANSPORT_") || k.startsWith("AERON_") || k.startsWith("BASE_DIR"));
+        pb.environment().putAll(com.openexchange.core.KitTestSettings.MEMBER);
         pb.environment().putAll(env);
         final File out = dir.resolve("out.txt").toFile();
         final File err = dir.resolve("err.txt").toFile();
