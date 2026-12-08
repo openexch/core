@@ -30,10 +30,12 @@ done
 
 ID=core-smoke-$$
 CTX=$(mktemp -d)
+SECRETS=$(mktemp)
 cleanup() {
     docker rm -f "$ID-emb" "$ID-drv" "$ID-ext" "$ID-neg" >/dev/null 2>&1 || true
     docker volume rm -f "$ID-state" "$ID-state2" "$ID-aeron" >/dev/null 2>&1 || true
     rm -rf "$CTX"
+    rm -f "$SECRETS"
 }
 trap cleanup EXIT
 FAILS=0
@@ -45,13 +47,19 @@ cp "$HERE/../LICENSE" "$HERE/../NOTICE" "$CTX/"
 docker build -q -f "$HERE/oci/Dockerfile" --build-context deploy="$HERE" -t "$TAG" "$CTX" >/dev/null
 pass "image $TAG built from $(sha256sum "$JAR" | cut -c1-12) $(basename "$JAR")"
 
-# The member's own REPLICA key (required): a throwaway secret, in the table and as the member's credential.
-SMOKE_SECRET=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
-ENVS=(-e CLUSTER_ADDRESSES=localhost -e CLUSTER_PORT_BASE=9300 -e CLUSTER_PORT_STRIDE=0 -e CLUSTER_NODE=0
+# The member's own REPLICA key (required): a throwaway secret, in the table and as the member's credential. It goes
+# to the containers through a 0600 env file (deleted on exit), never on a command line.
+chmod 600 "$SECRETS"
+{
+    secret=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+    printf 'CORE_AUTH_KEYS=1:REPLICA:%s::users=*\nCORE_AUTH_CREDENTIAL=1:REPLICA:%s\n' "$secret" "$secret"
+    unset secret
+} > "$SECRETS"
+ENVS=(--env-file "$SECRETS"
+      -e CLUSTER_ADDRESSES=localhost -e CLUSTER_PORT_BASE=9300 -e CLUSTER_PORT_STRIDE=0 -e CLUSTER_NODE=0
       -e BASE_DIR=/var/lib/openexchange/core
       -e JAVA_HEAP=512m -e TRANSPORT_LOG_TERM_LENGTH=8m -e TRANSPORT_TERM_LENGTH=1m
-      -e TRANSPORT_SNAPSHOT_TERM_LENGTH=1m -e "CORE_AUTH_KEYS=1:REPLICA:$SMOKE_SECRET::users=*"
-      -e "CORE_AUTH_CREDENTIAL=1:REPLICA:$SMOKE_SECRET"
+      -e TRANSPORT_SNAPSHOT_TERM_LENGTH=1m
       -e ARCHIVE_FILE_SYNC_LEVEL=0 -e ARCHIVE_HOST_RESTART_VERIFY=recent -e ARCHIVE_HOST_RESTART_MIN_SEGMENTS=2
       -e ARCHIVE_EVIDENCE_MAX_BYTES=268435456 -e CLUSTER_TIME_UNIT=us -e TRANSPORT_IDLE_MODE=backoff)
 # The cluster-kit settings (no default): every name=value line of cluster.env.example that starts with one of them.
