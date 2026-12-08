@@ -2,6 +2,7 @@
 package com.openexchange.core.replica;
 
 import com.openexchange.core.auth.CoreAuth;
+import com.openexchange.core.infrastructure.persistence.ClusterMembership;
 import com.openexchange.core.infrastructure.persistence.CoreLogApplier;
 import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.persistence.StatePaths;
@@ -26,7 +27,9 @@ import java.util.Objects;
 
 /**
  * Every replica setting with its
- * default, its range and its refusal text, in ONE table, parsed first in {@code CoreShadowReplicaMain} and refused
+ * default, its range and its refusal text, in ONE table ({@code CLUSTER_ADDRESSES}, {@code CLUSTER_PORT_BASE},
+ * {@code CLUSTER_REPLICA_SLOT} and {@code BASE_DIR} have no default: they are read with the members' reader,
+ * {@code ClusterMembership}, its ranges and its texts), parsed first in {@code CoreShadowReplicaMain} and refused
  * with the {@value #PREFIX} prefix before any Aeron component exists. The shared shadow keys ({@code SHADOW_RETAIN_N},
  * {@code SHADOW_FLOOR_MARGIN}, {@code SHADOW_DEEP_READ_PACE_MS}, {@code SHADOW_SCAN_PERIOD_MS},
  * {@code SHADOW_LOAD_TIMEOUT_MS}) are {@link SnapshotModeSettings}' with the member shadow ranges and texts.
@@ -51,12 +54,32 @@ public final class ReplicaSettings {
     /** 2 x the query interval max (86 400 000) + the cool-down max (3 600 000). */
     public static final long MAX_VERIFY_WAIT_MS = 2 * 86_400_000L + 3_600_000L;
 
-    /** A refused setting: exit 1 through the lifecycle's {@code startupFailed}, before any Aeron component. */
+    /**
+     * A refused setting: exit 78 ({@code EngineLifecycle.EXIT_CONFIG}, never restarted: a restart cannot fix a
+     * setting), before any Aeron component, the same rule as the members.
+     */
     public static final class Refused extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 
+        private final int exitCode;
+
+        /** A refused setting: exit 78. */
         Refused(final String message, final Throwable cause) {
+            this(message, cause, EngineLifecycle.EXIT_CONFIG);
+        }
+
+        private Refused(final String message, final Throwable cause, final int exitCode) {
             super(PREFIX + message, cause);
+            this.exitCode = exitCode;
+        }
+
+        /** The state of the host (a directory that cannot be written), not a setting: exit 1. */
+        static Refused hostState(final String message, final Throwable cause) {
+            return new Refused(message, cause, EngineLifecycle.EXIT_FATAL);
+        }
+
+        public int exitCode() {
+            return exitCode;
         }
     }
 
@@ -190,6 +213,11 @@ public final class ReplicaSettings {
             final String e = System.getenv(env);
             return e == null || e.isBlank() ? null : e;
         }
+        if (Key.CLUSTER_PORT_BASE.name().equals(env) || Key.CLUSTER_REPLICA_SLOT.name().equals(env)
+                || Key.BASE_DIR.name().equals(env)) {
+            // the members' check: the environment and the property must agree (ClusterMembership.Refused, exit 78)
+            return ClusterMembership.agreed(env, System.getenv(env), prop, System.getProperty(prop));
+        }
         return SnapshotModeSettings.Source.ENVIRONMENT.get(env, prop);
     };
 
@@ -253,7 +281,8 @@ public final class ReplicaSettings {
         try {
             MismatchDump.requireWritable(config.mismatchDir());
         } catch (final IllegalArgumentException notWritable) {
-            throw new Refused(notWritable.getMessage(), notWritable.getCause());
+            // the state of the host: exit 1 (a malformed path is refused by parse, exit 78)
+            throw Refused.hostState(notWritable.getMessage(), notWritable.getCause());
         }
     }
 
@@ -265,7 +294,11 @@ public final class ReplicaSettings {
     // ------------------------------------------------------------------------------------------------ the table
 
     private void read() {
-        driverMode = choice(Key.TRANSPORT_DRIVER_MODE, "embedded", "external|embedded",
+        if (raw(Key.TRANSPORT_DRIVER_MODE) == null) {
+            // the members' rule: no default driver mode
+            throw new IllegalArgumentException(Key.TRANSPORT_DRIVER_MODE.name() + " is required (external|embedded)");
+        }
+        driverMode = choice(Key.TRANSPORT_DRIVER_MODE, null, "external|embedded",
                 v -> ReplicaConfig.DriverMode.valueOf(v.toUpperCase(Locale.ROOT)));
         integer(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS, ReplicaConfig.DEFAULT_EXTERNAL_DRIVER_TIMEOUT_MS, 1,
                 86_400_000L);
@@ -292,9 +325,12 @@ public final class ReplicaSettings {
             throw new IllegalArgumentException("REPLICA_BACKUP_SOURCE=FOLLOWER needs >= 2 members; use ANY");
         }
 
-        final long base = integer(Key.CLUSTER_PORT_BASE, 9300, 1, 65_529); // base + 6 (the probe) fits 65535
+        // the port base and the slot have no default: the members' reader, its ranges and its refusal texts
+        final long base = ClusterMembership.parsePortBase(raw(Key.CLUSTER_PORT_BASE)); // base + 6 fits 65535
+        numbers.put(Key.CLUSTER_PORT_BASE, base);
         final long stride = integer(Key.CLUSTER_PORT_STRIDE, ClusterPorts.DEFAULT_STRIDE, 0, 10_000);
-        final long slot = integer(Key.CLUSTER_REPLICA_SLOT, 3, 0, 1000);
+        final long slot = ClusterMembership.parseReplicaSlot(raw(Key.CLUSTER_REPLICA_SLOT));
+        numbers.put(Key.CLUSTER_REPLICA_SLOT, slot);
         final long top = ClusterPorts.port((int)slot, (int)base, ClusterPorts.TRANSFER_OFFSET, (int)stride);
         if (top > 65_535) {
             throw new IllegalArgumentException("replica port " + top + " (CLUSTER_PORT_BASE=" + base + " + slot " + slot
@@ -312,8 +348,7 @@ public final class ReplicaSettings {
 
         final String dir = raw(Key.AERON_DIR);
         aeronDir = dir != null ? dir : CommonContext.getAeronDirectoryName() + "-core-replica" + slot + "-driver";
-        final String bd = raw(Key.BASE_DIR);
-        baseDir = bd != null ? new File(bd) : new File(System.getProperty("user.dir"), "core-replica" + slot);
+        baseDir = ClusterMembership.parseBaseDir(raw(Key.BASE_DIR));
 
         credentials = credential();
 
@@ -547,7 +582,7 @@ public final class ReplicaSettings {
     }
 
     private List<String> hosts() {
-        return com.openexchange.core.infrastructure.persistence.ClusterMembership.parseHosts(raw(Key.CLUSTER_ADDRESSES));
+        return ClusterMembership.parseHosts(raw(Key.CLUSTER_ADDRESSES));
     }
 
     private static boolean local(final String host) {

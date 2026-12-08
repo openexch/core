@@ -3,21 +3,14 @@ package com.openexchange.core.infrastructure;
 
 /**
  * Cluster/transport constants for the core. Deliberately <b>disjoint</b> from the matching
- * engine so the two Aeron clusters can co-reside without colliding on ports, shared-memory dirs, or
- * driver dirs.
- *
- * <ul>
- *   <li>Matching engine: cluster port base 9000 (node0 9000, node1 9100, node2 9200).</li>
- *   <li>core:   cluster port base <b>9300</b> (node0 9300, node1 9400, node2 9500).</li>
- * </ul>
+ * engine so the two Aeron clusters can co-reside without colliding on shared-memory dirs or
+ * driver dirs. The port base is not a constant: {@code CLUSTER_PORT_BASE} is a required setting
+ * (the deployment profiles give core 9300 and the matching engine 9000).
  */
 public final class InfrastructureConstants {
 
     private InfrastructureConstants() {
     }
-
-    /** Cluster consensus port base; each node uses base + nodeId*100 + fixed offsets. */
-    public static final int CLUSTER_PORT_BASE = 9300;
 
     /** Ports consumed per node (matches the Aeron ClusterConfig layout). */
     public static final int PORTS_PER_NODE = 100;

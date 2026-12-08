@@ -80,10 +80,10 @@ public class EmbeddedDriverDirProcessTest {
             final long cncInode = inode(driverDir);
             for (int attempt = 1; attempt <= 20; attempt++) {
                 final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), List.of("localhost"),
-                        freePort(), new CoreClusteredService(SnapshotModeSettings.defaults()));
+                        freePort(), base.resolve("state-" + attempt).toFile(),
+                        new CoreClusteredService(SnapshotModeSettings.defaults()));
                 cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
                 cfg.aeronDirectoryName(driverDir);
-                cfg.baseDir(base.resolve("state-" + attempt).toFile());
                 AutoCloseable took = null;
                 try {
                     if (control) {
@@ -231,7 +231,7 @@ public class EmbeddedDriverDirProcessTest {
                 + m.group());
     }
 
-    /** Control: a segment length below the log term refuses the boot with exit 1 and the text (Aeron would raise it). */
+    /** Control: a segment length below the log term refuses the boot with exit 78 and the text (Aeron would raise it). */
     @Test
     public void aSegmentLengthBelowTheLogTermRefusesTheBoot() throws Exception {
         final Path base = tmp("segrefuse");
@@ -240,7 +240,7 @@ public class EmbeddedDriverDirProcessTest {
         final Child member = child("segrefuse", base, base.resolve("aeron").toString(), profile);
         assertTrue("the member did not exit", member.process.waitFor(60, TimeUnit.SECONDS));
         final String out = Files.readString(member.log);
-        assertEquals(out, 1, member.process.exitValue());
+        assertEquals(out, 78, member.process.exitValue());
         assertTrue(out, out.contains("CORE BOOT GUARD: ARCHIVE_SEGMENT_LENGTH 1m below TRANSPORT_LOG_TERM_LENGTH 4m:"
                 + " Aeron would raise the log's segments to the term silently"));
         System.out.println("GREEN refusal: " + line(out, "ARCHIVE_SEGMENT_LENGTH"));
@@ -263,7 +263,7 @@ public class EmbeddedDriverDirProcessTest {
                 "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.util.zip=ALL-UNNAMED", "-Xmx512m", "-Daeron.threading.mode=SHARED",
                 "-Daeron.archive.threading.mode=SHARED", "-Daeron.archive.segment.file.length=1048576",
                 "-Daeron.dir=" + aeronDir, "-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp",
-                System.getProperty("java.class.path"), ENGINE_MAIN));
+                System.getProperty("java.class.path"), ENGINE_MAIN, "member"));
         final ProcessBuilder pb = new ProcessBuilder(cmd);
         final Map<String, String> e = pb.environment();
         e.put("BASE_DIR", state.toString());

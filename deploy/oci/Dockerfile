@@ -11,6 +11,7 @@
 #
 # Run (read-only root, non-root, state on a volume; the arguments are core-launch's: role, driver mode):
 #   docker run --read-only --tmpfs /tmp --shm-size 1g -v core-state:/var/lib/openexchange/core \
+#       -e BASE_DIR=/var/lib/openexchange/core \
 #       --env-file cluster.env --env-file member.env --env-file host.env --env-file secrets.env \
 #       <image> member embedded
 # External driver: run the cluster-tools image's aeronmd as the member's driver, share its network namespace
@@ -33,11 +34,12 @@ COPY --chmod=0444 core-cluster.jar /opt/openexchange/core/core-cluster.jar
 # The licence and the notices for everything this image ships (the bundled jars and the base image).
 COPY --chmod=0444 LICENSE NOTICE /usr/share/doc/openexchange/core/
 COPY --from=deploy --chmod=0555 bin/core-launch /opt/openexchange/core/bin/core-launch
-ENV BASE_DIR=/var/lib/openexchange/core
 USER openexchange
 VOLUME ["/var/lib/openexchange/core"]
-# Stride 0 at the default base 9300: UDP 9301-9305 (archive control, client, member, log, transfer), TCP 9306 the
+# The image sets no setting (BASE_DIR included): the run passes every one. With CLUSTER_PORT_BASE=9300 and stride 0:
+# UDP 9301-9305 (archive control, client, member, log, transfer), TCP 9306 the
 # node endpoint (/health, /ready, /metrics).
 EXPOSE 9301-9305/udp 9306/tcp
 # No default role or driver mode: core-launch refuses (78) a start that names neither.
+# The volume above is where BASE_DIR points in the run example; the image does not set it.
 ENTRYPOINT ["/opt/openexchange/core/bin/core-launch"]

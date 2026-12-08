@@ -487,6 +487,7 @@ public final class CoreClusteredService implements ClusteredService {
     private com.openexchange.cluster.NodeEndpoint nodeEndpoint;
     /** The probe endpoint's port, computed and checked by {@code ClusterConfig.create}; 0 until then. */
     private volatile int nodeEndpointPort;
+    private volatile boolean externalDriver;
     private com.openexchange.cluster.ConsensusReadiness consensusReadiness;
     // Per-message service-thread cost (apply vs drain), per-template cost and the last snapshot's
     // size/timings, served as /metrics by the node endpoint. Plain writes on this thread only; see
@@ -793,8 +794,7 @@ public final class CoreClusteredService implements ClusteredService {
         checkRestoredSessions(cluster);
         publishedGenesisId = new CoreShadowIdentity(engine).genesisId();
         capabilities = CoreMemberCompat.capabilities(memberCompat,
-                com.openexchange.core.infrastructure.TransportConfig.driverMode()
-                        == com.openexchange.core.infrastructure.TransportConfig.DriverMode.EXTERNAL);
+                externalDriver);
         publishRecorded();
         startNodeEndpoint();
         startDurability(cluster);
@@ -1369,6 +1369,15 @@ public final class CoreClusteredService implements ClusteredService {
                     + " of its money and order journal recordings: " + t);
             t.printStackTrace();
         }
+    }
+
+    /**
+     * Set by the node ({@code AeronCluster}) from its parsed {@code TRANSPORT_DRIVER_MODE} before launch: whether this
+     * member runs on an external media driver (a member capability). The service never reads the environment for it;
+     * a rig that does not set it runs on its own embedded driver.
+     */
+    public void externalDriver(final boolean external) {
+        this.externalDriver = external;
     }
 
     /** Set by {@code ClusterConfig.create} before launch: the port the probe endpoint binds. */

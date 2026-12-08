@@ -2,6 +2,7 @@
 package com.openexchange.core.projector;
 
 import com.openexchange.cluster.EngineLifecycle;
+import com.openexchange.core.config.SettingRefused;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.aeron.driver.MediaDriver;
@@ -17,8 +18,8 @@ import java.io.IOException;
  * Runs on the media driver {@link ProjectorDriver} selects: by default a lightweight embedded driver (own /dev/shm
  * dir, SHARED threading - the projector is backoff-idle by nature, it must never busy-spin on the shared box), in
  * production the external aeronmd at AERON_DIR ({@code PROJECTOR_DRIVER_MODE=external}); then one
- * {@link ProjectorAgent} thread and the metrics server. A setting it cannot use, or no active external driver within
- * the driver wait, exits 1 before anything starts. Then the money schema ({@link ProjectorSchema}): the packaged
+ * {@link ProjectorAgent} thread and the metrics server. A setting it cannot use exits 78, no active external driver
+ * within the driver wait exits 1, both before anything starts. Then the money schema ({@link ProjectorSchema}): the packaged
  * migrations the database does not record yet are applied; a database that disagrees with this jar refuses the start
  * (exit 78). Resumable purely from the Postgres high-water: safe to kill and
  * restart at any time (idempotent ON CONFLICT), and a duplicate instance is safe too (both converge
@@ -36,17 +37,10 @@ public final class ProjectorMain {
         com.openexchange.cluster.LogTimestamps.install();
         // Then, before the lifecycle: a deployment written for the retired names refuses before any setting is read.
         com.openexchange.core.config.RetiredSettings.refuseRetired("core-projector.jar");
-        final EngineLifecycle lifecycle;
-        try {
-            // First, before any thread starts (as the engines): owns the SIGTERM hook and parses its three settings.
-            lifecycle = EngineLifecycle.install(NAME, System.out::println);
-        } catch (final RuntimeException e) {
-            // Nothing has started yet (no pool, no driver, no hook): print and exit 1, never a silent default.
-            System.err.println("[PROJECTOR] FATAL (exit " + EngineLifecycle.EXIT_FATAL + "): start refused: " + e);
-            e.printStackTrace();
-            System.exit(EngineLifecycle.EXIT_FATAL);
-            return;
-        }
+        // First, before any thread starts (as the engines): owns the SIGTERM hook and parses its settings; a refused
+        // one exits 78 with its one line before anything starts.
+        final EngineLifecycle lifecycle = com.openexchange.core.config.LifecycleSettings.install(NAME,
+                System.out::println, System.out::println);
         try {
             run(lifecycle);
         } catch (final Throwable t) {
@@ -54,17 +48,21 @@ public final class ProjectorMain {
             // exit 78 with its one line, never restarted (the first recorded stop wins, so startupFailed keeps 78).
             if (t instanceof ProjectorSchema.Refused refused) {
                 lifecycle.fatal(refused.exitCode(), refused.getMessage());
+            } else if (t instanceof SettingRefused refused) {
+                // an invalid setting: exit 78 with its one line, never restarted
+                lifecycle.fatal(refused.exitCode(), "[PROJECTOR] " + refused.getMessage());
             }
-            // A refused setting, no active external driver within the wait, an unreachable Postgres: exit 1.
+            // No active external driver within the wait, an unreachable Postgres: exit 1.
             lifecycle.startupFailed(t);
         }
     }
 
     private static void run(final EngineLifecycle lifecycle) {
-        final ProjectorConfig config = ProjectorConfig.fromEnv();
-        final ProjectorDriver driverSettings = ProjectorDriver.fromEnv();
-        // Refused like an invalid PROJECTOR_DRIVER_MODE (exit 1 through startupFailed), before anything starts.
-        final ProjectorIdle.Mode idleMode = ProjectorIdle.fromEnv();
+        // The settings first, before anything starts: an invalid value (PROJECTOR_IDLE_MODE, PROJECTOR_DRIVER_MODE, a
+        // number that does not parse, an unreadable secret file) refuses the start with exit 78.
+        final ProjectorConfig config = SettingRefused.read(ProjectorConfig::fromEnv);
+        final ProjectorDriver driverSettings = SettingRefused.read(ProjectorDriver::fromEnv);
+        final ProjectorIdle.Mode idleMode = SettingRefused.read(ProjectorIdle::fromEnv);
         final boolean external = driverSettings.mode == ProjectorDriver.Mode.EXTERNAL;
         System.out.println("[PROJECTOR] driver mode " + driverSettings);
         System.out.println("[PROJECTOR] idle mode " + idleMode.name().toLowerCase(java.util.Locale.ROOT) + " ("

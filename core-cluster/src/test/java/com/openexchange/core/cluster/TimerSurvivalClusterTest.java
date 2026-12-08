@@ -237,9 +237,8 @@ public class TimerSurvivalClusterTest {
         final Member m = new Member(id);
         m.service = new TimerProbeService(id);
         TestAuth.install();
-        final ClusterConfig cfg = ClusterConfig.create(id, hosts, hosts, PORT_BASE, m.service);
+        final ClusterConfig cfg = ClusterConfig.create(id, hosts, hosts, PORT_BASE, new File(tmp, "node" + id), m.service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(new File(tmp, "node" + id));
         cfg.aeronDirectoryName(new File(tmp, "driver" + id).getAbsolutePath());
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);
         cfg.errorHandler(Throwable::printStackTrace);

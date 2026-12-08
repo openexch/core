@@ -29,9 +29,12 @@ public final class TransportConfig {
     private TransportConfig() {
     }
 
-    /** Driver mode. Defaults to EMBEDDED (single-process dev convenience for the core). */
+    /** Driver mode: {@code TRANSPORT_DRIVER_MODE} (or {@code transport.driver.mode}), required, no default. */
     public static DriverMode driverMode() {
-        final String value = envOrProp("TRANSPORT_DRIVER_MODE", "transport.driver.mode", "embedded");
+        final String value = envOrProp("TRANSPORT_DRIVER_MODE", "transport.driver.mode", null);
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("TRANSPORT_DRIVER_MODE is required (external|embedded)");
+        }
         try {
             return DriverMode.valueOf(value.trim().toUpperCase());
         } catch (final IllegalArgumentException e) {
@@ -99,7 +102,17 @@ public final class TransportConfig {
      * Small/co-located hosts set this down (snapshots are ~6MB); default 64m preserves prod.
      */
     public static String snapshotTermLength() {
-        return envOrProp("TRANSPORT_SNAPSHOT_TERM_LENGTH", "transport.snapshot.term.length", "64m");
+        final String value = envOrProp("TRANSPORT_SNAPSHOT_TERM_LENGTH", "transport.snapshot.term.length", "64m");
+        // checked here, in the settings phase: Aeron would refuse it only when the first snapshot opens its channel
+        try {
+            io.aeron.logbuffer.LogBufferDescriptor.checkTermLength(
+                    (int) Math.min(Integer.MAX_VALUE, org.agrona.SystemUtil.parseSize("TRANSPORT_SNAPSHOT_TERM_LENGTH",
+                            value.trim())));
+        } catch (final RuntimeException e) {
+            throw new IllegalArgumentException("TRANSPORT_SNAPSHOT_TERM_LENGTH '" + value + "' is not a term length"
+                    + " (a power of two in 64k..1g)", e);
+        }
+        return value.trim();
     }
 
     /** {@code TRANSPORT_LOG_TERM_LENGTH}. */

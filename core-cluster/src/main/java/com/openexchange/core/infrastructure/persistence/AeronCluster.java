@@ -10,6 +10,7 @@ import io.aeron.cluster.ClusteredMediaDriver;
 import io.aeron.cluster.ConsensusModule;
 import io.aeron.cluster.service.ClusteredServiceContainer;
 import com.openexchange.cluster.EngineLifecycle;
+import com.openexchange.core.config.SettingRefused;
 import org.agrona.ErrorHandler;
 
 import java.io.File;
@@ -19,14 +20,11 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
-import static java.lang.Integer.parseInt;
-
 /**
  * Core cluster node bootstrap. Wires a media driver (embedded by default) + archive +
- * consensus module + {@link CoreClusteredService} container on core-isolated ports/dirs. Config is
- * env-var-first: {@code CLUSTER_PORT_BASE} (default {@value InfrastructureConstants#CLUSTER_PORT_BASE}),
- * {@code CLUSTER_NODE} and {@code CLUSTER_ADDRESSES} (both required, read once by {@link ClusterMembership}),
- * {@code BASE_DIR}.
+ * consensus module + {@link CoreClusteredService} container on core-isolated ports/dirs. {@code CLUSTER_NODE},
+ * {@code CLUSTER_ADDRESSES}, {@code CLUSTER_PORT_BASE} and {@code BASE_DIR} are all required and read once by
+ * {@link ClusterMembership}: a missing or malformed one exits 78.
  * Idle mode defaults to BACKOFF (see {@code TransportConfig}) so the core does not busy-spin on a shared
  * box.
  */
@@ -58,7 +56,7 @@ public final class AeronCluster {
      */
     public AeronCluster() {
         // A fault goes to the log at ERROR; that a watchdog was armed, and with which bounds, is information.
-        final EngineLifecycle lifecycle = EngineLifecycle.install("Core node", msg -> log.error("%s", msg),
+        final EngineLifecycle lifecycle = com.openexchange.core.config.LifecycleSettings.install("Core node", msg -> log.error("%s", msg),
                 msg -> log.info("%s", msg));
         try {
             run(lifecycle);
@@ -68,9 +66,18 @@ public final class AeronCluster {
                 // and manual step. Nothing on disk was changed. The first recorded stop wins, so startupFailed below
                 // prints the trace and keeps 78.
                 lifecycle.fatal(refused.exitCode(), refused.line());
+            } else if (t instanceof StandbySnapshotBootGuard.Refused refused
+                    && refused.exitCode() == EngineLifecycle.EXIT_CONFIG) {
+                // a refused setting of the boot guard (CORE BOOT GUARD, already printed): exit 78, never restarted
+                lifecycle.fatal(refused.exitCode(), refused.getMessage());
             } else if (t instanceof ClusterMembership.Refused refused) {
-                // CLUSTER_NODE / CLUSTER_ADDRESSES missing, ambiguous or malformed: exit 78, never restarted
+                // CLUSTER_NODE / CLUSTER_ADDRESSES / CLUSTER_PORT_BASE / BASE_DIR missing, ambiguous or malformed:
+                // exit 78, never restarted
                 lifecycle.fatal(refused.exitCode(), refused.line());
+            } else if (t instanceof com.openexchange.core.config.SettingRefused refused) {
+                // a setting of the settings phase malformed, missing or ambiguous: exit 78 with its one line, never
+                // restarted
+                lifecycle.fatal(refused.exitCode(), "[CORE] " + refused.getMessage());
             } else if (t instanceof com.openexchange.cluster.time.ClusterTimeUnitSetting.Refused refused) {
                 // CLUSTER_TIME_UNIT absent, misspelled or unsupported, or -Daeron.cluster.clock set: exit 78, which
                 // the units never restart; the recovery is to set it to the profile's unit.
@@ -83,19 +90,27 @@ public final class AeronCluster {
     }
 
     private static void run(final EngineLifecycle lifecycle) {
-        final int portBase = getBasePort();
         final ClusterMembership membership = ClusterMembership.fromEnvironment();
+        final int portBase = membership.portBase();
         final int nodeId = membership.nodeId();
         final List<String> hostAddresses = membership.hosts();
         // guard row 1 (D1): the 3.5 settings are parsed under the boot guard FIRST, so a bad value is refused with
-        // the "CORE BOOT GUARD: " prefix and exit 1 before the service, the journal runtime or any Aeron component
+        // the "CORE BOOT GUARD: " prefix and exit 78 before the service, the journal runtime or any Aeron component
         // exists. The service takes the parsed settings; it never re-reads the environment.
         final SnapshotModeSettings snapshotModeSettings = StubModeBootGuard.enforce();
         // guard row 6: the log channel settings, the driver directory bound and the kernel's grant of the log socket
         // buffers, before any driver is launched or connected (every mode, both driver modes)
         final StubModeBootGuard.Transport transport = StubModeBootGuard.enforceTransport();
-        final ElectionTimingSettings electionTiming = ElectionTimingSettings.fromEnv();
+        // The settings phase: every setting below is read and checked before anything is launched. An
+        // IllegalArgumentException from one is a refused setting (SettingRefused, exit 78); the state of the host is
+        // checked after it (boot guards, member compat, the archive boot) and stays exit 1 unless it says otherwise.
+        final ElectionTimingSettings electionTiming = SettingRefused.read(ElectionTimingSettings::fromEnv);
+        final DriverMode driverMode = SettingRefused.read(TransportConfig::driverMode);
+        final java.util.function.Supplier<org.agrona.concurrent.IdleStrategy> idleStrategies =
+                SettingRefused.read(TransportConfig::idleStrategySupplier);
+        final String udpChannel = SettingRefused.read(() -> TransportConfig.udpChannel("aeron:udp"));
         final CoreClusteredService coreService = new CoreClusteredService(snapshotModeSettings);
+        coreService.externalDriver(driverMode == DriverMode.EXTERNAL);
 
         // Money journal: the ring is wired onto the engine NOW so the service thread can journal from
         // the first command, replayed or live. Whether it DOES is the cluster's replicated setting,
@@ -109,20 +124,28 @@ public final class AeronCluster {
         // a bad setting refuses boot here, before any Aeron component exists
         final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime =
                 com.openexchange.core.infrastructure.journal.OrderJournalRuntime.create(nodeId,
-                        com.openexchange.core.infrastructure.journal.OrderJournalSettings.fromEnv());
+                        SettingRefused.read(com.openexchange.core.infrastructure.journal.OrderJournalSettings::fromEnv));
         coreService.setOrderJournal(orderJournalRuntime.journal(), orderJournalRuntime.settings());
 
         // Balance feed side-channel (dark unless BALANCE_FEED_CHANNEL is set): the conflation store
         // is wired NOW so the service thread taps live balance updates from the first applied
         // command; the publisher thread starts inside the launch path once the media driver is up.
-        final com.openexchange.core.infrastructure.feed.BalanceFeedRuntime feedRuntime =
-                com.openexchange.core.infrastructure.feed.BalanceFeedRuntime.createIfEnabled(nodeId);
+        final com.openexchange.core.infrastructure.feed.BalanceFeedRuntime feedRuntime = SettingRefused.read(
+                () -> com.openexchange.core.infrastructure.feed.BalanceFeedRuntime.createIfEnabled(nodeId));
         if (feedRuntime != null) {
             coreService.setBalanceFeed(feedRuntime.store());
         }
 
-        final ClusterConfig clusterConfig = ClusterConfig.create(nodeId, hostAddresses, hostAddresses, portBase,
-                coreService);
+        // the layout from the settings: CORE_NODE_PORT, TRANSPORT_CONSENSUS_TERM_LENGTH, TRANSPORT_SNAPSHOT_TERM_LENGTH,
+        // ARCHIVE_SEGMENT_LENGTH, CLUSTER_TIME_UNIT and the CORE_AUTH_KEYS table are parsed here
+        final File resolvedBaseDir = membership.baseDir();
+        final ClusterConfig clusterConfig = SettingRefused.read(() -> ClusterConfig.create(nodeId, hostAddresses,
+                hostAddresses, portBase, resolvedBaseDir, coreService));
+        // The journal retention settings (JOURNAL_RETENTION_MONEY, _ORDER, the required readers, the poll, the pass
+        // budget and the two alarm bounds)
+        SettingRefused.check(() -> com.openexchange.cluster.journal.JournalRetention.Settings.fromEnv(
+                com.openexchange.core.infrastructure.journal.CoreJournalProfiles.MONEY_NAME,
+                com.openexchange.core.infrastructure.journal.CoreJournalProfiles.ORDER_NAME));
         // the archive's replay cap from the settings parsed above, the instance /health reports
         clusterConfig.archiveReplayCap(orderJournalRuntime.settings());
 
@@ -132,13 +155,9 @@ public final class AeronCluster {
                 StubModeBootGuard.endpointOf(clusterConfig.archiveContext().controlChannel()),
                 StubModeBootGuard.memberArchiveEndpoints(clusterConfig.consensusModuleContext().clusterMembers()));
 
-        final File resolvedBaseDir = getBaseDir(nodeId);
-        clusterConfig.baseDir(resolvedBaseDir);
         if (pathLooksEphemeral(resolvedBaseDir.getAbsolutePath())) {
             log.warn(TMPFS_STATE_WARNING);
         }
-
-        final DriverMode driverMode = TransportConfig.driverMode();
 
         final ErrorHandler errorHandler = (Throwable t) -> {
             AERON_ERROR_COUNT.incrementAndGet();
@@ -159,10 +178,10 @@ public final class AeronCluster {
         clusterConfig.errorHandler(errorHandler);
 
         // Idle strategies for all agents: BACKOFF by default (never busy-spin on a shared box).
-        clusterConfig.idleStrategySupplier(TransportConfig.idleStrategySupplier());
+        clusterConfig.idleStrategySupplier(idleStrategies);
 
-        clusterConfig.consensusModuleContext().ingressChannel(TransportConfig.udpChannel("aeron:udp"));
-        clusterConfig.consensusModuleContext().egressChannel(TransportConfig.udpChannel("aeron:udp"));
+        clusterConfig.consensusModuleContext().ingressChannel(udpChannel);
+        clusterConfig.consensusModuleContext().egressChannel(udpChannel);
         // rcv-wnd, so-rcvbuf and so-sndbuf on the URI: the log image gets them under either driver mode
         clusterConfig.consensusModuleContext().logChannel(transport.log().uri());
 
@@ -174,8 +193,8 @@ public final class AeronCluster {
                 .terminationTimeoutNs(TimeUnit.SECONDS.toNanos(2))
                 .sessionTimeoutNs(InfrastructureConstants.SESSION_TIMEOUT_NS);
 
-        // Refuse to boot on standby-snapshot state before any driver/archive/CM thread starts.
-        // A refusal propagates to the lifecycle's startupFailed: printed, exit 1.
+        // Refuse to boot on standby-snapshot state before any driver/archive/CM thread starts: state of the cluster
+        // directory exits 1, the accept-standby-snapshots property (a setting) exits 78.
         clusterConfig.enforceBootGuards();
         // RETENTION_OFFBOX=off with an off-box watermark file in the cluster directory refuses the same way: a
         // setting that was lost must not turn a bounded purge into an unbounded one.
@@ -188,11 +207,6 @@ public final class AeronCluster {
         clusterConfig.memberCompat(own, com.openexchange.cluster.MemberCompat.fatalOnRefusal(lifecycle, build));
         com.openexchange.cluster.MemberCompat.bootCheck(lifecycle, clusterConfig.consensusModuleContext().clusterDir(),
                 own, build);
-        // The journal retention settings (JOURNAL_RETENTION_MONEY, _ORDER, the required readers, the poll, the pass
-        // budget and the two alarm bounds): a bad value refuses the start here, before anything is launched.
-        com.openexchange.cluster.journal.JournalRetention.Settings.fromEnv(
-                com.openexchange.core.infrastructure.journal.CoreJournalProfiles.MONEY_NAME,
-                com.openexchange.core.infrastructure.journal.CoreJournalProfiles.ORDER_NAME);
 
         // The archive boot, before anything is launched: the four durability settings of the profile (no default: a
         // missing or malformed one refuses with 78), then the member archive prepared (it also holds both journals):
@@ -393,24 +407,8 @@ public final class AeronCluster {
         return launched;
     }
 
-    private static File getBaseDir(final int nodeId) {
-        final String baseDir = System.getenv("BASE_DIR");
-        if (null == baseDir || baseDir.isEmpty()) {
-            return new File(System.getProperty("user.dir"), "core-node" + nodeId);
-        }
-        return new File(baseDir);
-    }
-
     /** {@link StatePaths#looksEphemeral}: the tmpfs startup warning's predicate (kept here for its callers). */
     static boolean pathLooksEphemeral(final String path) {
         return StatePaths.looksEphemeral(path);
-    }
-
-    private static int getBasePort() {
-        String portBaseString = System.getenv("CLUSTER_PORT_BASE");
-        if (null == portBaseString || portBaseString.isEmpty()) {
-            portBaseString = System.getProperty("port.base", String.valueOf(InfrastructureConstants.CLUSTER_PORT_BASE));
-        }
-        return parseInt(portBaseString);
     }
 }

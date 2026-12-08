@@ -10,11 +10,31 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
-/** The strict reader of CLUSTER_NODE and CLUSTER_ADDRESSES: no default, no silent pick between env and property. */
+/**
+ * The strict reader of CLUSTER_NODE, CLUSTER_ADDRESSES, CLUSTER_PORT_BASE and BASE_DIR: no default, no silent pick
+ * between env and property.
+ */
 public class ClusterMembershipTest {
 
+    /** Reads {@code env} with a valid port base and state directory unless the row gives its own. */
     private static ClusterMembership read(final Map<String, String> env, final Map<String, String> props) {
-        return ClusterMembership.from(env::get, props::get);
+        final Map<String, String> e = new HashMap<>(env);
+        if (!props.containsKey("port.base")) {
+            e.putIfAbsent("CLUSTER_PORT_BASE", "9300");
+        }
+        e.putIfAbsent("BASE_DIR", "/var/lib/openexchange/core");
+        return ClusterMembership.from(e::get, props::get);
+    }
+
+    /** Reads exactly {@code env}, nothing added. */
+    private static String bareRefusal(final Map<String, String> env) {
+        try {
+            ClusterMembership.from(env::get, k -> null);
+        } catch (final IllegalArgumentException e) {
+            return e.getMessage();
+        }
+        fail("expected a refusal");
+        return null;
     }
 
     private static Map<String, String> map(final String... kv) {
@@ -84,6 +104,46 @@ public class ClusterMembershipTest {
                 refusal(map("CLUSTER_NODE", "3", "CLUSTER_ADDRESSES", "a,b,c"), map()));
         assertEquals("CLUSTER_NODE 1 names no member: CLUSTER_ADDRESSES lists 1 host",
                 refusal(map("CLUSTER_NODE", "1", "CLUSTER_ADDRESSES", "a"), map()));
+    }
+
+    @Test
+    public void thePortBaseAndStateDirectoryAreRead() {
+        final ClusterMembership m = read(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a",
+                "CLUSTER_PORT_BASE", " 9000 ", "BASE_DIR", "/srv/core"), map());
+        assertEquals(9000, m.portBase());
+        assertEquals(new java.io.File("/srv/core"), m.baseDir());
+        assertEquals(9300,
+                read(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a"), map("port.base", "9300")).portBase());
+    }
+
+    @Test
+    public void aMissingPortBaseIsRefusedNotDefaulted() {
+        assertEquals("CLUSTER_PORT_BASE is required (the first port of the member's port block)",
+                bareRefusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "BASE_DIR", "/srv/core")));
+        assertEquals("CLUSTER_PORT_BASE is required (the first port of the member's port block)",
+                bareRefusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_BASE", " ",
+                        "BASE_DIR", "/srv/core")));
+    }
+
+    @Test
+    public void aPortBaseOutsideItsRangeIsRefused() {
+        for (final String bad : new String[]{"x", "0", "-1", "65530", "9300.0"}) {
+            assertEquals("CLUSTER_PORT_BASE '" + bad + "' is not a port base (an integer in 1..65529)",
+                    refusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_BASE", bad), map()));
+        }
+        assertEquals(65_529, read(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_BASE", "65529"),
+                map()).portBase());
+        assertEquals("CLUSTER_PORT_BASE='9300' and -Dport.base='9000' disagree; set one",
+                refusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_BASE", "9300"),
+                        map("port.base", "9000")));
+    }
+
+    @Test
+    public void aMissingOrRelativeStateDirectoryIsRefusedNotDefaulted() {
+        assertEquals("BASE_DIR is required (the state directory, on disk)",
+                bareRefusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_BASE", "9300")));
+        assertEquals("BASE_DIR 'core-node0' is not an absolute path",
+                refusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "BASE_DIR", "core-node0"), map()));
     }
 
     @Test

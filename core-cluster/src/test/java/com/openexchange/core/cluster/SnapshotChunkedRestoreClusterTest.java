@@ -360,9 +360,8 @@ public class SnapshotChunkedRestoreClusterTest {
     private static Node boot(final List<String> hosts, final File baseDir, final String aeronDir) {
         final CoreClusteredService service = new CoreClusteredService();
         TestAuth.install();
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
+        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, baseDir, service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(baseDir);
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);
         cfg.errorHandler(Throwable::printStackTrace);

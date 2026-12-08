@@ -198,9 +198,8 @@ public class OrderJournalDriverLossProcessTest {
             this.portBase = portBase;
             this.probePort = portBase + com.openexchange.cluster.ClusterPorts.NODE_ENDPOINT_OFFSET; // node 0, stride 0
             this.external = external;
-            this.layout = ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), portBase,
+            this.layout = ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), portBase, base.resolve("state").toFile(),
                     new TimerPerOrderControlService());
-            layout.baseDir(base.resolve("state").toFile());
             layout.aeronDirectoryName(clientDir());
         }
 
@@ -241,7 +240,7 @@ public class OrderJournalDriverLossProcessTest {
             cmd.addAll(jvmArgs);
             cmd.addAll(List.of("-Dcore.auth.keys=" + TestAuth.KEYS, "-Dsnapshot.interval.minutes=0",
                     "-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", System.getProperty("java.class.path"),
-                    mainClass));
+                    mainClass, "member"));
             final ProcessBuilder pb = new ProcessBuilder(cmd);
             final Map<String, String> env = pb.environment();
             env.put("BASE_DIR", base.resolve("state").toString());

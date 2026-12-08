@@ -21,11 +21,11 @@ import static org.junit.Assert.assertTrue;
  * Boot refusals on the production entry point in a child JVM: the exit status and the
  * stderr a process manager sees, and nothing launched (no Aeron directory, no replica state directory).
  * <ul>
- *   <li>{@code CORE_ROLE=replica} with the argument {@code member}: exit 1,
+ *   <li>{@code CORE_ROLE=replica} with the argument {@code member}: exit 78,
  *       {@code CORE_ROLE=replica conflicts with the argument 'member'}; control: the same alias with the argument
  *       {@code replica} is no conflict and the child reaches the settings (refused there for its missing
  *       {@code CLUSTER_ADDRESSES}, never with the conflict text);</li>
- *   <li>members on non-local hosts without {@code CLUSTER_REPLICA_ADDRESS}: exit 1,
+ *   <li>members on non-local hosts without {@code CLUSTER_REPLICA_ADDRESS}: exit 78,
  *       {@code CORE REPLICA BOOT GUARD: CLUSTER_REPLICA_ADDRESS is required when members are not local}, before any
  *       Aeron component; control: local members without the address pass that guard and the child is refused at the
  *       next one (the credential), never with the address text.</li>
@@ -62,6 +62,8 @@ public class ReplicaBootRefusalProcessTest {
     private Map<String, String> replicaEnv(final String hosts, final boolean credential) throws IOException {
         final Map<String, String> env = new HashMap<>();
         env.put("CLUSTER_ADDRESSES", hosts);
+        env.put("CLUSTER_PORT_BASE", "9300");
+        env.put("CLUSTER_REPLICA_SLOT", "3");
         env.put("AERON_DIR", dir().resolve("aeron-must-not-exist").toString());
         env.put("BASE_DIR", dir().resolve("state-must-not-exist").toString());
         env.put("TRANSPORT_DRIVER_MODE", "embedded");
@@ -79,43 +81,81 @@ public class ReplicaBootRefusalProcessTest {
     }
 
     @Test(timeout = 180_000)
-    public void aRoleAliasThatConflictsWithTheArgumentExitsOne() throws Exception {
+    public void aRoleAliasThatConflictsWithTheArgumentExits78() throws Exception {
         final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
         env.put("CORE_ROLE", "replica");
         final ReplicaChild c = ReplicaChild.start(dir(), "role-conflict", env, List.of("member"));
-        assertEquals("exit status" + c.tails(), 1, c.awaitExit(EXIT_MS));
+        assertEquals("exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
         assertTrue("stderr names the conflict" + c.tails(), c.err().contains(CONFLICT));
         assertNothingLaunched(c);
-        System.out.println("GREEN role conflict: exit 1, " + ReplicaChild.line(c.err(), CONFLICT));
+        System.out.println("GREEN role conflict: exit 78, " + ReplicaChild.line(c.err(), CONFLICT));
 
         // control: the same alias and a matching argument is no conflict; the settings refuse the missing addresses
         final Map<String, String> ctl = new HashMap<>(env);
         ctl.remove("CLUSTER_ADDRESSES");
         final ReplicaChild k = ReplicaChild.start(dir(), "role-match-control", ctl, List.of("replica"));
-        assertEquals("control exit status" + k.tails(), 1, k.awaitExit(EXIT_MS));
+        assertEquals("control exit status" + k.tails(), 78, k.awaitExit(EXIT_MS));
         assertFalse("the conflict text without a conflict" + k.tails(), k.err().contains("conflicts with the argument"));
         assertTrue("the control reached the settings" + k.tails(), k.err().contains(NO_ADDRESSES));
         System.out.println("NC ROLE_MATCH -> " + ReplicaChild.line(k.err(), NO_ADDRESSES));
     }
 
     @Test(timeout = 180_000)
-    public void nonLocalMembersWithoutAReplicaAddressExitOneBeforeAnyAeronComponent() throws Exception {
+    public void nonLocalMembersWithoutAReplicaAddressExit78BeforeAnyAeronComponent() throws Exception {
         final ReplicaChild c = ReplicaChild.start(dir(), "no-replica-address",
                 replicaEnv("10.0.0.1,10.0.0.2,10.0.0.3", true), List.of("replica"));
-        assertEquals("exit status" + c.tails(), 1, c.awaitExit(EXIT_MS));
+        assertEquals("exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
         assertTrue("stderr names the precondition" + c.tails(), c.err().contains(ADDRESS));
         assertNothingLaunched(c);
-        System.out.println("GREEN replica address: exit 1, " + ReplicaChild.line(c.err(), ADDRESS));
+        System.out.println("GREEN replica address: exit 78, " + ReplicaChild.line(c.err(), ADDRESS));
 
         // control: local members need no address; the next guard (the credential) refuses instead
         final Map<String, String> local = replicaEnv("localhost,localhost,localhost", false);
         local.put("CLUSTER_PORT_STRIDE", "100"); // co-located: the collision guard needs a stride
         final ReplicaChild k = ReplicaChild.start(dir(), "local-members-control", local, List.of("replica"));
-        assertEquals("control exit status" + k.tails(), 1, k.awaitExit(EXIT_MS));
+        assertEquals("control exit status" + k.tails(), 78, k.awaitExit(EXIT_MS));
         assertFalse("the address text for local members" + k.tails(), k.err().contains("CLUSTER_REPLICA_ADDRESS"));
         assertTrue("the control passed the address guard" + k.tails(), k.err().contains(NO_CREDENTIAL));
         assertNothingLaunched(k);
         System.out.println("NC LOCAL_MEMBERS_NEED_NO_ADDRESS -> " + ReplicaChild.line(k.err(), NO_CREDENTIAL));
+    }
+
+    /**
+     * The replica's port base, slot and state directory have no default: each one missing exits 78 with its line, and
+     * an environment value and a {@code -D} property that disagree exit 78 with the members' text. Nothing is created.
+     */
+    @Test(timeout = 180_000)
+    public void aMissingOrAmbiguousPortBaseSlotOrStateDirExits78() throws Exception {
+        final Map<String, String> missing = new java.util.LinkedHashMap<>();
+        missing.put("CLUSTER_PORT_BASE", "CORE REPLICA BOOT GUARD: CLUSTER_PORT_BASE is required");
+        missing.put("CLUSTER_REPLICA_SLOT", "CORE REPLICA BOOT GUARD: CLUSTER_REPLICA_SLOT is required");
+        missing.put("BASE_DIR", "CORE REPLICA BOOT GUARD: BASE_DIR is required");
+        for (final Map.Entry<String, String> row : missing.entrySet()) {
+            final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
+            env.put("CLUSTER_PORT_STRIDE", "100");
+            env.remove(row.getKey());
+            final ReplicaChild c = ReplicaChild.start(dir(), "missing-" + row.getKey(), env, List.of("replica"));
+            assertEquals(row.getKey() + " exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
+            assertTrue(row.getKey() + " names the setting" + c.tails(), c.err().contains(row.getValue()));
+            assertNothingLaunched(c);
+        }
+        final Map<String, String[]> disagree = new java.util.LinkedHashMap<>();
+        disagree.put("CLUSTER_PORT_BASE", new String[] {"port.base", "9500"});
+        disagree.put("CLUSTER_REPLICA_SLOT", new String[] {"cluster.replica.slot", "4"});
+        disagree.put("BASE_DIR", new String[] {"base.dir", "/var/lib/elsewhere"});
+        for (final Map.Entry<String, String[]> row : disagree.entrySet()) {
+            final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
+            env.put("CLUSTER_PORT_STRIDE", "100");
+            final String property = row.getValue()[0];
+            final String other = row.getValue()[1];
+            final ReplicaChild c = ReplicaChild.start(dir(), "disagree-" + row.getKey(), env,
+                    List.of("-D" + property + "=" + other), List.of("replica"));
+            assertEquals(row.getKey() + " exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
+            assertTrue(row.getKey() + " names both" + c.tails(), c.err().contains("CORE REPLICA BOOT GUARD: "
+                    + row.getKey() + "='" + env.get(row.getKey()) + "' and -D" + property + "='" + other
+                    + "' disagree; set one"));
+            assertNothingLaunched(c);
+        }
     }
 
     /**
@@ -124,7 +164,7 @@ public class ReplicaBootRefusalProcessTest {
      * starts, so it is stopped by the test).
      */
     @Test(timeout = 180_000)
-    public void anUnwritableMismatchDirExitsOneBeforeAnyAeronComponent() throws Exception {
+    public void anUnwritableMismatchDirExits1BeforeAnyAeronComponent() throws Exception {
         final Path file = Files.createFile(dir().resolve("plain-file"));
         final String bad = file.resolve("mismatch").toString();
         final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
@@ -132,6 +172,7 @@ public class ReplicaBootRefusalProcessTest {
         env.put("REPLICA_MISMATCH_DIR", bad);
         final ReplicaChild c = ReplicaChild.start(dir(), "mismatch-dir", env, List.of("replica"));
         final String text = "CORE REPLICA BOOT GUARD: REPLICA_MISMATCH_DIR is not writable: " + bad;
+        // a directory that cannot be written is the state of the host, not a setting: exit 1
         assertEquals("exit status" + c.tails(), 1, c.awaitExit(EXIT_MS));
         assertTrue("stderr names the dir" + c.tails(), c.err().contains(text));
         assertNothingLaunched(c);

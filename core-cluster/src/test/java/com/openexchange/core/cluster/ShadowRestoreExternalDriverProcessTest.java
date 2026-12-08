@@ -822,9 +822,8 @@ public class ShadowRestoreExternalDriverProcessTest {
             this.nodeId = nodeId;
             this.members = members;
             // the same layout the child derives (CLUSTER_NODE, the hosts, BASE_DIR); built for its paths and contexts
-            this.layout = ClusterConfig.create(nodeId, hosts(members), hosts(members), portBase,
+            this.layout = ClusterConfig.create(nodeId, hosts(members), hosts(members), portBase, base.resolve("state").toFile(),
                     new TimerPerOrderControlService());
-            layout.baseDir(base.resolve("state").toFile());
             layout.aeronDirectoryName(aeronDir.toString());
         }
 
@@ -878,7 +877,7 @@ public class ShadowRestoreExternalDriverProcessTest {
             }
             cmd.addAll(List.of("-Dcore.auth.keys=" + TestAuth.KEYS, "-Dsnapshot.interval.minutes=0",
                     "-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", System.getProperty("java.class.path"),
-                    mainClass));
+                    mainClass, "member"));
             final ProcessBuilder pb = new ProcessBuilder(cmd);
             final Map<String, String> env = pb.environment();
             env.put("BASE_DIR", base.resolve("state").toString());
