@@ -1971,7 +1971,7 @@ public final class CoreClusteredService implements ClusteredService {
         // The cursor the image just serialized holds: same thread, no apply in between. A stub holds no feed state
         // (and inside a skip window the live engine can be ahead of P_cm), so it reports none, like the hash.
         final long feedCursor = stub ? com.openexchange.core.infrastructure.metrics.CoreNodeMetrics.UNKNOWN_FEED_CURSOR
-                : engine.feed().lastAppliedJournalSeq();
+                : engine.metricsView().feedCursor();
         final long serializedNs = System.nanoTime();
         // The CRC32C the envelope already carries over the payload; a stub carries no state, so no hash
         final long stateHash = stub ? com.openexchange.core.infrastructure.metrics.CoreNodeMetrics.UNKNOWN_HASH
@@ -2355,7 +2355,7 @@ public final class CoreClusteredService implements ClusteredService {
             // The identity of the image this node now runs on: the bytes some member wrote at this position
             // ... and the feed cursor it holds: read before any replayed frame can move it
             nodeMetrics.stampRestoredSnapshot(cluster == null ? -1L : cluster.logPosition(),
-                    snapshotStateHash(image, imageLength), engine.feed().lastAppliedJournalSeq());
+                    snapshotStateHash(image, imageLength), engine.metricsView().feedCursor());
             snapshotModeCounters.set(SnapshotModeCounters.C.RESTORE_PATH, SnapshotModeCounters.PATH_FULL);
             checkOrderJournalAfterFullRestore();
             final BalanceSnapshotCodec.Decoded decoded = applier.lastRestored();
