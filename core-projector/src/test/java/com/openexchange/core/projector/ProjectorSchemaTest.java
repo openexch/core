@@ -19,7 +19,7 @@ import static org.junit.Assert.assertTrue;
 public class ProjectorSchemaTest {
 
     @Test
-    public void theJarCarriesV001ToV005InOrderWithTheirSha256() {
+    public void theJarCarriesV001ToV006InOrderWithTheirSha256() {
         final List<ProjectorSchema.Migration> packaged = ProjectorSchema.packaged();
         assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS, packaged.stream().map(ProjectorSchema.Migration::name)
                 .toList());

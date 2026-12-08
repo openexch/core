@@ -59,6 +59,13 @@ public final class PostgresMoneyJournalStore {
 
     private static final String MAX_SEQ = "SELECT COALESCE(MAX(journal_seq), 0) FROM money_journal";
 
+    /** The high-water and the stored genesis, one statement (one snapshot). */
+    private static final String IDENTITY = "SELECT (SELECT COALESCE(MAX(journal_seq), 0) FROM money_journal), "
+            + "(SELECT genesis_id FROM money_journal_genesis WHERE singleton)";
+
+    private static final String INSERT_GENESIS =
+            "INSERT INTO money_journal_genesis (singleton, genesis_id) VALUES (TRUE, ?) ON CONFLICT (singleton) DO NOTHING";
+
     /** The columns of the projection's tables as the login sees them (its search path's first schema). */
     private static final String COLUMNS = """
             SELECT table_name, column_name FROM information_schema.columns
@@ -103,7 +110,7 @@ public final class PostgresMoneyJournalStore {
             WHERE p.singleton AND p.through_seq + 1 = (SELECT MIN(j.journal_seq) FROM money_journal j)
             """;
     /** SQLSTATE undefined_table: a schema older than V003 has no retention mark, so nothing was deleted by it. */
-    private static final String UNDEFINED_TABLE = "42P01";
+    static final String UNDEFINED_TABLE = "42P01";
     /** SQLSTATE insufficient_privilege: the mark exists and this login may not read it (V003 applied as another role). */
     public static final String INSUFFICIENT_PRIVILEGE = "42501";
 
@@ -170,15 +177,30 @@ public final class PostgresMoneyJournalStore {
      * back and the caller retries; the high-water never advances past an uncommitted record.
      */
     public void project(final List<MoneyJournalRecord> records) throws SQLException {
-        project(records, 0);
+        project(records, 0, NO_GENESIS);
+    }
+
+    /** {@link #project(List, long, long)} checks no genesis: seeding a history by hand (tests, tools). */
+    public static final long NO_GENESIS = 0L;
+
+    /**
+     * The stored history is not the one the projector may write into; {@link #project(List, long, long)} rolled the
+     * transaction back and committed nothing.
+     */
+    public abstract static sealed class HistoryRefused extends RuntimeException permits HistoryBehind, GenesisMismatch {
+        HistoryRefused(final String message) {
+            super(message);
+        }
+
+        /** The projector's park reason. */
+        public abstract String reason();
     }
 
     /**
-     * The stored history went below what the projector had committed: {@link #project(List, long)} found
-     * {@code MAX(journal_seq)} below the value it was given (the history was emptied, truncated, or restored from an
-     * older copy under the running projector). Nothing of the batch is committed.
+     * {@code MAX(journal_seq)} is below the journalSeq the projector committed: the history was emptied, truncated, or
+     * restored from an older copy under the running projector.
      */
-    public static final class HistoryBehind extends RuntimeException {
+    public static final class HistoryBehind extends HistoryRefused {
         public final long storedHighWater;
         public final long committed;
 
@@ -188,16 +210,69 @@ public final class PostgresMoneyJournalStore {
             this.storedHighWater = storedHighWater;
             this.committed = committed;
         }
+
+        @Override
+        public String reason() {
+            return "HISTORY_RESET";
+        }
+    }
+
+    /** The history names another genesis than the projector's, or holds rows and names none. */
+    public static final class GenesisMismatch extends HistoryRefused {
+        GenesisMismatch(final String message) {
+            super(message);
+        }
+
+        @Override
+        public String reason() {
+            return "GENESIS_MISMATCH";
+        }
     }
 
     /**
-     * As {@link #project(List)}, and first, in the same transaction, the check that the stored history still reaches
-     * {@code committed} (the highest journalSeq this projector saw durably stored): a {@code MAX(journal_seq)} below it
-     * rolls the transaction back and throws {@link HistoryBehind}. Without it, a history emptied under a running
-     * projector would take the next batch as if nothing had happened, and the projector would go on reporting a cursor
-     * the history does not hold. {@code committed} 0 checks nothing.
+     * The history as one snapshot: its high-water ({@code MAX(journal_seq)}, 0 when empty) and the genesis
+     * {@code money_journal_genesis} names (null: no row).
      */
-    public void project(final List<MoneyJournalRecord> records, final long committed) throws SQLException {
+    public record HistoryIdentity(long highWater, Long genesisId) {
+        /**
+         * Why a projector of {@code genesisId} may not bind to this history, else null: it names another genesis, or it
+         * holds rows and names none.
+         */
+        public String refusal(final long genesisId) {
+            if (this.genesisId != null && this.genesisId != genesisId) {
+                return "the money history is of genesis " + this.genesisId + " (high-water " + highWater
+                        + "), this projector follows genesis " + genesisId;
+            }
+            if (this.genesisId == null && highWater > 0) {
+                return "the money history holds rows up to journalSeq " + highWater + " and names no genesis "
+                        + "(money_journal_genesis is empty), this projector follows genesis " + genesisId;
+            }
+            return null;
+        }
+    }
+
+    /** {@link HistoryIdentity} as committed now, read in one statement. */
+    public HistoryIdentity identity() throws SQLException {
+        try (Connection conn = dataSource.getConnection()) {
+            return identity(conn);
+        }
+    }
+
+    /**
+     * As {@link #project(List)}, and first, in the same transaction:
+     * <ul>
+     *   <li>the stored history still reaches {@code committed} (the highest journalSeq this projector saw durably
+     *       stored): a {@code MAX(journal_seq)} below it throws {@link HistoryBehind}. Without it, a history emptied
+     *       under a running projector would take the next batch as if nothing had happened, and the projector would go
+     *       on reporting a cursor the history does not hold. {@code committed} 0 checks nothing;</li>
+     *   <li>the history is of {@code genesisId}: {@code money_journal_genesis} names it, or names none on an empty
+     *       history, which this transaction then records as of {@code genesisId}. Another genesis, or a history with
+     *       rows that names none, throws {@link GenesisMismatch}. {@link #NO_GENESIS} checks and writes nothing.</li>
+     * </ul>
+     * Either throw rolls the transaction back: nothing of the batch is committed.
+     */
+    public void project(final List<MoneyJournalRecord> records, final long committed, final long genesisId)
+            throws SQLException {
         if (records.isEmpty()) {
             return;
         }
@@ -205,14 +280,26 @@ public final class PostgresMoneyJournalStore {
             conn.setAutoCommit(false);
             try (PreparedStatement header = conn.prepareStatement(INSERT_HEADER);
                  PreparedStatement leg = conn.prepareStatement(INSERT_LEG)) {
-                if (committed > 0) {
-                    final long stored;
-                    try (PreparedStatement max = conn.prepareStatement(MAX_SEQ); ResultSet rs = max.executeQuery()) {
-                        stored = rs.next() ? rs.getLong(1) : 0L;
-                    }
-                    if (stored < committed) {
+                if (committed > 0 || genesisId != NO_GENESIS) {
+                    final HistoryIdentity id = identity(conn);
+                    if (id.highWater() < committed) {
                         conn.rollback();
-                        throw new HistoryBehind(stored, committed);
+                        throw new HistoryBehind(id.highWater(), committed);
+                    }
+                    if (genesisId != NO_GENESIS) {
+                        String refusal = id.refusal(genesisId);
+                        if (refusal == null && id.genesisId() == null) {
+                            // an empty history: it becomes the history of this genesis with this commit
+                            try (PreparedStatement ins = conn.prepareStatement(INSERT_GENESIS)) {
+                                ins.setLong(1, genesisId);
+                                ins.executeUpdate();
+                            }
+                            refusal = identity(conn).refusal(genesisId); // another writer may have named it first
+                        }
+                        if (refusal != null) {
+                            conn.rollback();
+                            throw new GenesisMismatch(refusal);
+                        }
                     }
                 }
                 for (final MoneyJournalRecord r : records) {
@@ -294,6 +381,15 @@ public final class PostgresMoneyJournalStore {
                 return PrunedMark.NONE;
             }
             throw e;
+        }
+    }
+
+    private static HistoryIdentity identity(final Connection conn) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(IDENTITY); ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            final long highWater = rs.getLong(1);
+            final long g = rs.getLong(2);
+            return new HistoryIdentity(highWater, rs.wasNull() ? null : g);
         }
     }
 

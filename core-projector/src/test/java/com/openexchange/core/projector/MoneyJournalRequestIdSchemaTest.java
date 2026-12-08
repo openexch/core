@@ -23,6 +23,7 @@ public class MoneyJournalRequestIdSchemaTest {
     private static final String V003 = "V003__money_history_retention.sql";
     private static final String V004 = "V004__money_journal_request_id.sql";
     private static final String V005 = "V005__cluster_time_us.sql";
+    private static final String V006 = "V006__money_journal_genesis.sql";
     /** A lookup of one request: the user and both halves (JournalRecords.record(5): user 1005, 0x5EED, 5). */
     private static final String LOOKUP = "SELECT journal_seq FROM money_journal WHERE user_id = 1005 "
             + "AND request_id_high = 24301 AND request_id_low = 5";
@@ -34,11 +35,11 @@ public class MoneyJournalRequestIdSchemaTest {
         procs.close();
     }
 
-    /** V001 to V005 in deploy order; the projector writes, the view reads, retention deletes. */
+    /** V001 to V006 in deploy order; the projector writes, the view reads, retention deletes. */
     @Test
     public void theMigrationsInDeployOrderServeTheProjectorTheViewAndRetention() throws Exception {
         assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
-        procs.startPostgres(List.of(V001, V002, V003, V004, V005));
+        procs.startPostgres(List.of(V001, V002, V003, V004, V005, V006));
         try (InProcessJournalSource source = new InProcessJournalSource(procs);
              InProcessProjector p = new InProcessProjector(procs, "core", List.of(source.endpoint())).start()) {
             source.newRecording().publish(JournalRecords.range(1, 9));

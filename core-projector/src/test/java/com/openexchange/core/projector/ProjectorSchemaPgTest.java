@@ -27,7 +27,7 @@ import static org.junit.Assume.assumeTrue;
 /**
  * The projector applies its packaged migrations itself ({@link ProjectorSchema}), on a real PostgreSQL:
  * <ul>
- *   <li>an empty database gets V001 to V005, each recorded with its sha256; a second start applies nothing;</li>
+ *   <li>an empty database gets V001 to V006, each recorded with its sha256; a second start applies nothing;</li>
  *   <li>a recorded sha256 that differs, a gap in the record, a recorded version the jar does not carry, and a
  *       database migrated by hand (relations, no record) each refuse and change nothing;</li>
  *   <li>appliers starting at once take turns on the advisory lock: one applies, the others find the work done;</li>
@@ -108,14 +108,14 @@ public class ProjectorSchemaPgTest {
         assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS, again.present());
         assertEquals("the record is untouched", before, procs.query("SELECT string_agg(recorded_at::text, ',' "
                 + "ORDER BY version) FROM " + ProjectorSchema.RECORD));
-        // a database at V003 gets V004 and V005 only
+        // a database at V003 gets V004 to V006 only
         procs.createEmptyDatabase("core_v3");
         try (Connection c = DriverManager.getConnection(procs.jdbcUrl("core_v3"), "core", "")) {
             assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS.subList(0, 3),
                     ProjectorSchema.migrate(c, packaged.subList(0, 3), System.out::println).applied());
             final ProjectorSchema.Outcome rest = ProjectorSchema.migrate(c, packaged, System.out::println);
             assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS.subList(0, 3), rest.present());
-            assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS.subList(3, 5), rest.applied());
+            assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS.subList(3, 6), rest.applied());
         }
     }
 
@@ -138,6 +138,7 @@ public class ProjectorSchemaPgTest {
         final List<ProjectorSchema.Migration> edited = new ArrayList<>(packaged.subList(0, 4));
         edited.add(ProjectorSchema.migration(packaged.get(4).name(), (packaged.get(4).sql() + "\n-- edited\n")
                 .getBytes(StandardCharsets.UTF_8)));
+        edited.add(packaged.get(5));
         r = refused(edited);
         assertTrue(r.getMessage(), r.getMessage().contains("V005 is recorded as V005__cluster_time_us.sql with sha256 "
                 + packaged.get(4).sha256()));
@@ -166,14 +167,14 @@ public class ProjectorSchemaPgTest {
         migrate(packaged);
         // an older jar (V001 to V003) over this schema
         ProjectorSchema.Refused r = refused(packaged.subList(0, 3));
-        assertTrue(r.getMessage(), r.getMessage().startsWith("money schema refused: the database records version 5 "
-                + "(V005__cluster_time_us.sql), which this build does not carry (it carries V001 to V003)"));
-        // a newer build's V006 recorded
+        assertTrue(r.getMessage(), r.getMessage().startsWith("money schema refused: the database records version 6 "
+                + "(V006__money_journal_genesis.sql), which this build does not carry (it carries V001 to V003)"));
+        // a newer build's V007 recorded
         procs.query("INSERT INTO " + ProjectorSchema.RECORD + " (version, name, sha256, how) VALUES "
-                + "(6, 'V006__future.sql', 'x', 'applied')");
+                + "(7, 'V007__future.sql', 'x', 'applied')");
         r = refused(packaged);
-        assertTrue(r.getMessage(), r.getMessage().contains("records version 6 (V006__future.sql)"));
-        assertEquals("6", procs.query("SELECT max(version) FROM " + ProjectorSchema.RECORD));
+        assertTrue(r.getMessage(), r.getMessage().contains("records version 7 (V007__future.sql)"));
+        assertEquals("7", procs.query("SELECT max(version) FROM " + ProjectorSchema.RECORD));
     }
 
     @Test
@@ -236,7 +237,7 @@ public class ProjectorSchemaPgTest {
                 foundDone += o.applied().isEmpty() && o.present().equals(ProjectorProcesses.PROJECTOR_MIGRATIONS)
                         ? 1 : 0;
             }
-            assertEquals("one applier applied V001 to V005", 1, appliedAll);
+            assertEquals("one applier applied V001 to V006", 1, appliedAll);
             assertEquals("three found them recorded", 3, foundDone);
         } finally {
             pool.shutdownNow();
@@ -245,8 +246,8 @@ public class ProjectorSchemaPgTest {
              var s = c.createStatement();
              var rs = s.executeQuery("SELECT count(*), count(DISTINCT version) FROM " + ProjectorSchema.RECORD)) {
             rs.next();
-            assertEquals(5, rs.getInt(1));
-            assertEquals(5, rs.getInt(2));
+            assertEquals(6, rs.getInt(1));
+            assertEquals(6, rs.getInt(2));
         }
     }
 
@@ -256,7 +257,7 @@ public class ProjectorSchemaPgTest {
         final Path base = procs.dir("projector-schema-race-");
         final ProjectorProcesses.Projector a = procs.projectorOnDatabase(base, Map.of(), "core");
         final ProjectorProcesses.Projector b = procs.projectorOnDatabase(base, Map.of(), "core");
-        final String done = "[PROJECTOR] money schema: V001 to V005 recorded in " + ProjectorSchema.RECORD;
+        final String done = "[PROJECTOR] money schema: V001 to V006 recorded in " + ProjectorSchema.RECORD;
         ProjectorProcesses.awaitLine(a.process(), a.log(), done, 60_000);
         ProjectorProcesses.awaitLine(b.process(), b.log(), done, 60_000);
         final String both = a.out() + b.out();

@@ -171,13 +171,168 @@ public class ProjectorGenesisCursorTest {
         }
     }
 
+    // ---- the genesis of the history ----
+
+    @Test
+    public void theFirstCommitIntoAnEmptyHistoryRecordsItsGenesis() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres();
+        try (InProcessJournalSource source = new InProcessJournalSource(procs)) {
+            source.newRecording();
+            try (InProcessProjector p = projector(List.of(source.endpoint()), GENESIS).start()) {
+                InProcessProjector.await(() -> p.state.cursor.bound(), 60_000, () -> "not bound: " + p.state.render());
+                assertEquals("bound to the empty history, nothing committed: no genesis yet", "", storedGenesis());
+                source.publish(JournalRecords.range(1, 2));
+                InProcessProjector.await(() -> p.state.halted || p.hasRows(2), 60_000,
+                        () -> "not projected: " + p.state.render());
+                assertEquals("7", storedGenesis());
+            }
+        }
+        exec("TRUNCATE money_journal_leg, money_journal");
+        assertEquals("a rebuild empties the genesis with the rows", "", storedGenesis());
+    }
+
+    @Test
+    public void aHistoryOfAnotherGenesisIsRefusedAtTheBind() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres();
+        try (InProcessJournalSource source = new InProcessJournalSource(procs)) {
+            source.newRecording().publish(JournalRecords.range(1, 3));
+            try (InProcessProjector p = projector(List.of(source.endpoint()), GENESIS).start()) {
+                InProcessProjector.await(() -> p.state.halted || p.hasRows(3), 60_000,
+                        () -> "genesis 7 was not projected: " + p.state.render());
+            }
+            try (InProcessProjector p = projector(List.of(source.endpoint()), NEXT_GENESIS).start()) {
+                awaitRefused(p, "GENESIS_MISMATCH");
+                assertTrue(p.refusals.get(0), p.refusals.get(0).contains(
+                        "the money history is of genesis 7 (high-water 3), this projector follows genesis 8"));
+                assertEquals("it never bound", 0, p.state.epochs);
+                assertEquals(3, p.rows());
+                assertEquals("7", storedGenesis());
+            }
+        }
+    }
+
+    @Test
+    public void aHistoryWithRowsAndNoGenesisIsRefusedAtTheBind() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres();
+        seed(1, 3); // rows written without a genesis (by hand, or a history from before V006)
+        try (InProcessJournalSource source = new InProcessJournalSource(procs)) {
+            source.newRecording().publish(JournalRecords.range(1, 3));
+            try (InProcessProjector p = projector(List.of(source.endpoint()), GENESIS).start()) {
+                awaitRefused(p, "GENESIS_MISMATCH");
+                assertTrue(p.refusals.get(0), p.refusals.get(0).contains("names no genesis"));
+                assertEquals("", storedGenesis());
+            }
+        }
+    }
+
+    @Test
+    public void aHistoryOfAnotherGenesisRestoredUnderARunningProjectorIsRefusedAtTheNextCommit() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres();
+        try (InProcessJournalSource source = new InProcessJournalSource(procs)) {
+            source.newRecording().publish(JournalRecords.range(1, 2));
+            try (InProcessProjector p = projector(List.of(source.endpoint()), NEXT_GENESIS).start()) {
+                InProcessProjector.await(() -> p.state.halted || p.hasRows(2), 60_000,
+                        () -> "genesis 8 was not projected: " + p.state.render());
+                assertEquals(new ProjectorState.Cursor(NEXT_GENESIS, 0, 2), p.state.cursor);
+                // a dump of genesis 7's history (five movements and its genesis row) restored under the projector
+                exec("TRUNCATE money_journal_leg, money_journal");
+                seed(1, 5);
+                exec("INSERT INTO money_journal_genesis (singleton, genesis_id) VALUES (TRUE, 7)");
+                source.publish(JournalRecords.record(3));
+                awaitRefused(p, "GENESIS_MISMATCH");
+                assertTrue(p.refusals.get(0), p.refusals.get(0).contains("committing journalSeq 3..3: the money "
+                        + "history is of genesis 7 (high-water 5), this projector follows genesis 8"));
+                assertEquals("genesis 7's history is untouched", 5, p.rows());
+                assertEquals("7", storedGenesis());
+            }
+        }
+    }
+
+    @Test
+    public void aGenesisTheLoginMayNotReadParks() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres();
+        exec("CREATE ROLE other_login LOGIN; GRANT SELECT, INSERT ON money_journal, money_journal_leg TO other_login");
+        try (InProcessJournalSource source = new InProcessJournalSource(procs)) {
+            source.newRecording().publish(JournalRecords.range(1, 2));
+            try (InProcessProjector p = new InProcessProjector(procs, "core", List.of(source.endpoint()), true, true,
+                    ProjectorConfig.DEFAULT_GAP_UNFILLED_PARK_MS, "other_login", GENESIS).start()) {
+                InProcessProjector.await(() -> p.state.halted || p.state.errors > 2, 60_000,
+                        () -> "neither parked nor retried: " + p.state.render());
+                assertTrue("an unreadable genesis is retried forever: " + p.state.render(), p.state.halted);
+                assertEquals("GENESIS_UNREADABLE", p.state.haltReason);
+                assertEquals(ProjectorState.Cursor.UNBOUND, p.state.cursor);
+                assertEquals(0, p.rows());
+            }
+        }
+    }
+
+    // ---- a failed commit does not move the cursor ----
+
+    @Test
+    public void aCommitThatFailsLeavesTheCursorWhereTheLastCommitPutIt() throws Exception {
+        assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
+        procs.startPostgres();
+        try (InProcessJournalSource source = new InProcessJournalSource(procs)) {
+            source.newRecording().publish(JournalRecords.range(1, 3));
+            try (InProcessProjector p = projector(List.of(source.endpoint()), GENESIS).start()) {
+                InProcessProjector.await(() -> p.state.halted || p.hasRows(3), 60_000,
+                        () -> "not projected: " + p.state.render());
+                exec("CREATE FUNCTION refuse_seq_4() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                        + "RAISE EXCEPTION 'test: journalSeq 4 refused'; END $$; "
+                        + "CREATE TRIGGER refuse_seq_4 BEFORE INSERT ON money_journal FOR EACH ROW "
+                        + "WHEN (NEW.journal_seq = 4) EXECUTE FUNCTION refuse_seq_4()");
+                source.publish(JournalRecords.record(4));
+                InProcessProjector.await(() -> p.state.pgFlushFailures >= 2, 60_000,
+                        () -> "the commit of journalSeq 4 never failed: " + p.state.render());
+                assertFalse(p.state.render(), p.state.halted);
+                assertEquals("the cursor did not move past the last commit", 3, p.state.cursor.lastJournalSeq());
+                assertEquals(3, p.state.cursor.committed());
+                assertEquals(3L, gauge(new ProjectorMetricsServer(p.state).render(), "projector_last_journal_seq"));
+                assertEquals(3, p.rows());
+                exec("DROP TRIGGER refuse_seq_4 ON money_journal");
+                InProcessProjector.await(() -> p.state.halted || p.hasRows(4), 60_000,
+                        () -> "journalSeq 4 was not projected after the fault cleared: " + p.state.render());
+                InProcessProjector.await(() -> p.state.cursor.lastJournalSeq() == 4, 10_000,
+                        () -> "the cursor did not reach 4: " + p.state.render());
+            }
+        }
+    }
+
     // ---- helpers ----
 
+    /** Rows of journalSeq {@code from..to} written straight into the history, with no genesis. */
+    private void seed(final long from, final long to) throws Exception {
+        final com.zaxxer.hikari.HikariConfig cfg = new com.zaxxer.hikari.HikariConfig();
+        cfg.setJdbcUrl(procs.jdbcUrl("core"));
+        cfg.setUsername("core");
+        cfg.setMaximumPoolSize(1);
+        try (com.zaxxer.hikari.HikariDataSource ds = new com.zaxxer.hikari.HikariDataSource(cfg)) {
+            final java.util.List<MoneyJournalRecord> rows = new java.util.ArrayList<>();
+            for (long s = from; s <= to; s++) {
+                rows.add(MoneyJournalRecord.deposit(s, 1001L, 2, 5L, 5L * s, 1_000L + s, 64L * s, 0x5EEDL, s));
+            }
+            new PostgresMoneyJournalStore(ds).project(rows);
+        }
+    }
+
+    private String storedGenesis() throws Exception {
+        return procs.query("SELECT COALESCE(string_agg(genesis_id::text, ','), '') FROM money_journal_genesis");
+    }
+
     private void awaitRefused(final InProcessProjector p) throws Exception {
+        awaitRefused(p, "HISTORY_RESET");
+    }
+
+    private void awaitRefused(final InProcessProjector p, final String reason) throws Exception {
         InProcessProjector.await(() -> p.state.halted, 90_000,
-                () -> "a history below the committed cursor was not refused: " + p.state.render());
+                () -> "a history the projector may not use was not refused: " + p.state.render());
         Thread.sleep(300);
-        assertEquals("HISTORY_RESET", p.state.haltReason);
+        assertEquals(reason, p.state.haltReason);
         assertEquals("the cursor is withdrawn", ProjectorState.Cursor.UNBOUND, p.state.cursor);
         final String metrics = new ProjectorMetricsServer(p.state).render();
         assertEquals(-1L, gauge(metrics, "projector_journal_genesis_id"));
