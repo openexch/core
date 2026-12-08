@@ -453,6 +453,12 @@ final class ReplicaRig implements AutoCloseable {
                 .memberHosts(rig.hosts)
                 .portBase(rig.portBase)
                 .portStride(STRIDE)
+                // no default in the kit: the embedded driver and its client timeouts at the test values
+                .driverMode(ReplicaConfig.DriverMode.EMBEDDED)
+                .driverClientLivenessMs(Long.parseLong(
+                        com.openexchange.core.KitTestSettings.REPLICA.get("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS")))
+                .driverPublicationUnblockMs(Long.parseLong(
+                        com.openexchange.core.KitTestSettings.REPLICA.get("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS")))
                 .slot(slot)
                 .replicaAddress("localhost")
                 .baseDir(replicaBase(name))
