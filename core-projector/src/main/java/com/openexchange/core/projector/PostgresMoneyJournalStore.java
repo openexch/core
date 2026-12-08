@@ -170,6 +170,34 @@ public final class PostgresMoneyJournalStore {
      * back and the caller retries; the high-water never advances past an uncommitted record.
      */
     public void project(final List<MoneyJournalRecord> records) throws SQLException {
+        project(records, 0);
+    }
+
+    /**
+     * The stored history went below what the projector had committed: {@link #project(List, long)} found
+     * {@code MAX(journal_seq)} below the value it was given (the history was emptied, truncated, or restored from an
+     * older copy under the running projector). Nothing of the batch is committed.
+     */
+    public static final class HistoryBehind extends RuntimeException {
+        public final long storedHighWater;
+        public final long committed;
+
+        HistoryBehind(final long storedHighWater, final long committed) {
+            super("the money history's high-water " + storedHighWater + " is below journalSeq " + committed
+                    + ", which this projector committed");
+            this.storedHighWater = storedHighWater;
+            this.committed = committed;
+        }
+    }
+
+    /**
+     * As {@link #project(List)}, and first, in the same transaction, the check that the stored history still reaches
+     * {@code committed} (the highest journalSeq this projector saw durably stored): a {@code MAX(journal_seq)} below it
+     * rolls the transaction back and throws {@link HistoryBehind}. Without it, a history emptied under a running
+     * projector would take the next batch as if nothing had happened, and the projector would go on reporting a cursor
+     * the history does not hold. {@code committed} 0 checks nothing.
+     */
+    public void project(final List<MoneyJournalRecord> records, final long committed) throws SQLException {
         if (records.isEmpty()) {
             return;
         }
@@ -177,6 +205,16 @@ public final class PostgresMoneyJournalStore {
             conn.setAutoCommit(false);
             try (PreparedStatement header = conn.prepareStatement(INSERT_HEADER);
                  PreparedStatement leg = conn.prepareStatement(INSERT_LEG)) {
+                if (committed > 0) {
+                    final long stored;
+                    try (PreparedStatement max = conn.prepareStatement(MAX_SEQ); ResultSet rs = max.executeQuery()) {
+                        stored = rs.next() ? rs.getLong(1) : 0L;
+                    }
+                    if (stored < committed) {
+                        conn.rollback();
+                        throw new HistoryBehind(stored, committed);
+                    }
+                }
                 for (final MoneyJournalRecord r : records) {
                     bindHeader(header, r);
                     header.addBatch();

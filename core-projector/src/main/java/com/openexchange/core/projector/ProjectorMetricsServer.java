@@ -13,7 +13,9 @@ import java.nio.charset.StandardCharsets;
  * Minimal Prometheus {@code /metrics} + JSON {@code /health} endpoint for the money projector.
  * JDK-built-in HTTP server on its own daemon thread, mirroring the settlement bridge's metrics
  * server: zero dependencies, reads {@link ProjectorState}'s volatile single-writer fields.
- * {@code /health} flips to 503 the instant the projector halts on a detected gap.
+ * {@code /health} flips to 503 the instant the projector halts on a detected gap. The cursor series
+ * ({@code projector_journal_genesis_id}, {@code projector_epoch_high_water}, {@code projector_last_journal_seq}) are
+ * rendered from one {@link ProjectorState.Cursor} snapshot.
  */
 public final class ProjectorMetricsServer {
 
@@ -117,11 +119,19 @@ public final class ProjectorMetricsServer {
                 "Bytes recorded in the followed journal recording not yet delivered to the projector; "
                         + "sustained >0 while rows_projected is flat = the projector is behind",
                 state.sourceBacklogBytes);
+        // The cursor: one snapshot, read once, so the three series below always belong together.
+        final ProjectorState.Cursor cursor = state.cursor;
         gauge(sb, "projector_last_journal_seq",
-                "journalSeq of the last record durably committed to Postgres", state.lastJournalSeq);
+                "journalSeq of the last record durably committed to Postgres (the bound high-water before the first "
+                        + "commit); -1 while projector_journal_genesis_id is unbound", cursor.lastJournalSeq());
         gauge(sb, "projector_epoch_high_water",
-                "Postgres high-water (MAX(journal_seq)) as of the start of the current epoch",
-                state.epochHighWater);
+                "Postgres high-water (MAX(journal_seq)) as of the start of the current epoch; -1 before the projector "
+                        + "has bound to a journal", cursor.epochHighWater());
+        gauge(sb, "projector_journal_genesis_id",
+                "Genesis id of the core money journal the two cursor series above belong to (PROJECTOR_CORE_GENESIS_ID),"
+                        + " from the same snapshot; -1 before the projector has bound to a journal, when the setting is"
+                        + " unset, and after a refused history reset. Accept the cursor only when this equals the genesis"
+                        + " you write under", cursor.genesisId());
         return sb.toString();
     }
 

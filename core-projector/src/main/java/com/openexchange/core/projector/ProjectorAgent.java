@@ -50,6 +50,14 @@ import java.util.Set;
  * column this build writes (SCHEMA: a migration not applied), checked at the start of every epoch.
  * A parked projector keeps serving /health and /metrics; a human decides, then restarts it.
  *
+ * The cursor ({@link ProjectorState#cursor}: the genesis id, the epoch high-water and the last committed journalSeq,
+ * one snapshot) is what a retention pusher delivers to the core members. It is bound at the first epoch that read the
+ * high-water and attached to a source, under the configured genesis ({@link ProjectorConfig#genesisId}). A Postgres
+ * history that goes below what this process committed (emptied, truncated or restored under it: seen as a lower
+ * high-water at an epoch start, or by the check inside every commit) is REFUSED (HISTORY_RESET): the cursor is unbound
+ * at once, the projector parks, and the refusal handler ends the process (exit 1 in production), so the next process
+ * binds from the history as it is. It never carries a cursor of one history over to another.
+ *
  * Source death is detected the same three ways as the settlement bridge, because a dead source
  * otherwise looks exactly like a quiet market: (1) a replay image that existed and vanished; (2) a
  * replay that never connects within {@link #CONNECT_TIMEOUT_MS}; (3) a periodic archive probe (the
@@ -124,6 +132,8 @@ public final class ProjectorAgent implements Runnable {
     /** Set by a gap on the current source: the epoch ends and the next one reads another source. */
     private boolean epochOver;
     private long lastStatusLogMs;
+    /** Called once when a history reset is refused, after the projector parked; production ends the process. */
+    private java.util.function.Consumer<String> onRefusal = text -> { };
 
     public ProjectorAgent(final ProjectorConfig config, final String aeronDirectoryName,
                           final ProjectorState state, final PostgresMoneyJournalStore store) {
@@ -173,6 +183,15 @@ public final class ProjectorAgent implements Runnable {
         return this;
     }
 
+    /**
+     * What a refused history reset does after the projector parked and unbound its cursor: production ends the process
+     * (the lifecycle's fatal, exit 1), so the restart binds from the history as it is. Call before the start.
+     */
+    public ProjectorAgent onRefusal(final java.util.function.Consumer<String> handler) {
+        onRefusal = handler;
+        return this;
+    }
+
     /** The idle strategy of the agent's follow loop (tests). */
     IdleStrategy idleStrategy() {
         return idle;
@@ -217,6 +236,12 @@ public final class ProjectorAgent implements Runnable {
             return;
         }
         final long hwm = store.highWater();
+        final ProjectorState.Cursor bound = state.cursor;
+        if (bound.bound() && hwm < bound.committed()) {
+            refuseHistoryReset("at the start of epoch " + (state.epochs + 1) + " the Postgres high-water is " + hwm
+                    + ", below journalSeq " + bound.committed() + " which this process committed");
+            return;
+        }
         if (hwm != gapHighWater) {
             clearGap(); // the high-water moved: an earlier gap was filled
         }
@@ -227,7 +252,6 @@ public final class ProjectorAgent implements Runnable {
         pending.clear();
         duplicates.clear();
         epochOver = false;
-        state.epochHighWater = hwm;
         state.sourceBacklogBytes = 0;
         state.epochs++;
         System.out.println("[PROJECTOR] epoch " + state.epochs + ": Postgres high-water journalSeq=" + hwm);
@@ -244,6 +268,9 @@ public final class ProjectorAgent implements Runnable {
                 ProjectorIdle.newStrategy(idleMode))) {
             currentSource = source.endpoint();
             state.journalSource = currentSource;
+            // bound: the high-water this epoch resumes from, under the genesis the projector follows
+            state.cursor = bound.bound() ? bound.withHighWater(hwm)
+                    : new ProjectorState.Cursor(config.genesisId, hwm, hwm);
             followChain(source);
         }
     }
@@ -645,6 +672,23 @@ public final class ProjectorAgent implements Runnable {
         }
     }
 
+    /**
+     * The money history in Postgres is below what this process committed: it was emptied, truncated or restored from an
+     * older copy under the running projector (or a genesis reset it). Every value this process holds belongs to the
+     * history it had: the cursor is unbound first (nothing stale is published, not even for one scrape), the projector
+     * parks, then the refusal handler ends the process. Refused rather than reset in place: a new process starts from
+     * nothing but the history as it is and the configured genesis, so no field of the old history can survive.
+     */
+    private void refuseHistoryReset(final String what) {
+        state.cursor = ProjectorState.Cursor.UNBOUND;
+        final String text = "*** HALTED - MONEY HISTORY RESET UNDER THE PROJECTOR *** " + what + ": the history was "
+                + "emptied, truncated or restored from an older copy while this projector ran. Its cursor belonged to "
+                + "the history it had and is withdrawn; nothing is projected. The process ends and the next one binds "
+                + "from the history as it is (genesis " + config.genesisId + ").";
+        park("HISTORY_RESET", text);
+        onRefusal.accept(text);
+    }
+
     private void park(final String reason, final String text) {
         state.haltReason = reason;
         state.halted = true;
@@ -665,15 +709,21 @@ public final class ProjectorAgent implements Runnable {
         if (state.halted || pending.isEmpty()) {
             return;
         }
+        final ProjectorState.Cursor before = state.cursor;
         try {
-            store.project(pending);
+            store.project(pending, before.committed());
             state.connectedToPg = true;
             state.rowsProjected += pending.size();
-            state.lastJournalSeq = pending.get(pending.size() - 1).journalSeq();
+            final long last = pending.get(pending.size() - 1).journalSeq();
+            state.cursor = before.withLast(last);
             pending.clear();
-            if (state.lastJournalSeq > gapHighWater) {
+            if (last > gapHighWater) {
                 clearGap(); // another source filled the gap
             }
+        } catch (PostgresMoneyJournalStore.HistoryBehind e) {
+            state.connectedToPg = true;
+            refuseHistoryReset("committing journalSeq " + pending.get(0).journalSeq() + ".."
+                    + pending.get(pending.size() - 1).journalSeq() + ": " + e.getMessage());
         } catch (SQLException e) {
             state.pgFlushFailures++;
             state.connectedToPg = false;

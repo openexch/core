@@ -56,6 +56,17 @@ public final class ProjectorConfig {
 
     public static final long DEFAULT_GAP_UNFILLED_PARK_MS = 60_000;
 
+    /** The setting that names the genesis of the core whose money journal this projector follows. */
+    public static final String GENESIS_ID_ENV = "PROJECTOR_CORE_GENESIS_ID";
+    /**
+     * The genesis id of the core whose money journal this projector follows ({@link #GENESIS_ID_ENV}), or
+     * {@link ProjectorState.Cursor#NONE} when unset. The money journal's records carry no genesis id, so the projector
+     * cannot read it from what it follows: it publishes this value with its cursor
+     * ({@code projector_journal_genesis_id}) and a consumer accepts the cursor only under this genesis. Unset is not a
+     * default genesis: the cursor is then published with genesis -1, which no consumer accepts.
+     */
+    public final long genesisId;
+
     public ProjectorConfig(
             final List<String> journalArchiveEndpoints,
             final int archiveControlStreamId,
@@ -79,7 +90,26 @@ public final class ProjectorConfig {
             final int metricsPort,
             final String localHost,
             final long gapUnfilledParkMs) {
+        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword, haltOnGap,
+                metricsPort, localHost, gapUnfilledParkMs, ProjectorState.Cursor.NONE);
+    }
+
+    public ProjectorConfig(
+            final List<String> journalArchiveEndpoints,
+            final int archiveControlStreamId,
+            final String postgresUrl,
+            final String postgresUser,
+            final String postgresPassword,
+            final boolean haltOnGap,
+            final int metricsPort,
+            final String localHost,
+            final long gapUnfilledParkMs,
+            final long genesisId) {
         requireNoCredentialInUrl(postgresUrl);
+        if (genesisId != ProjectorState.Cursor.NONE && genesisId < 1) {
+            throw new IllegalArgumentException(GENESIS_ID_ENV + "=" + genesisId + " is not a genesis id (an integer in 1.."
+                    + Long.MAX_VALUE + ")");
+        }
         if (gapUnfilledParkMs <= 0) {
             throw new IllegalArgumentException("PROJECTOR_GAP_UNFILLED_PARK_MS must be > 0, got " + gapUnfilledParkMs);
         }
@@ -92,6 +122,7 @@ public final class ProjectorConfig {
         this.metricsPort = metricsPort;
         this.localHost = localHost;
         this.gapUnfilledParkMs = gapUnfilledParkMs;
+        this.genesisId = genesisId;
     }
 
     public static ProjectorConfig fromEnv() {
@@ -110,7 +141,24 @@ public final class ProjectorConfig {
                         "the /metrics and /health port, 0 for an ephemeral one")),
                 required("PROJECTOR_LOCAL_HOST", "the host the members' archives reply to"),
                 IntegerSetting.parseLong("PROJECTOR_GAP_UNFILLED_PARK_MS",
-                        envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))));
+                        envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))),
+                genesisId(System.getenv(GENESIS_ID_ENV)));
+    }
+
+    /**
+     * {@link #GENESIS_ID_ENV}: unset or blank is {@link ProjectorState.Cursor#NONE} (no genesis known: the cursor is
+     * published under genesis -1); anything else must be an integer in 1..2^63-1, else the start is refused (exit 78).
+     */
+    static long genesisId(final String raw) {
+        if (raw == null || raw.isBlank()) {
+            return ProjectorState.Cursor.NONE;
+        }
+        final long id = IntegerSetting.parseLong(GENESIS_ID_ENV, raw.trim());
+        if (id < 1) {
+            throw new IllegalArgumentException(GENESIS_ID_ENV + "=" + id + " is not a genesis id (an integer in 1.."
+                    + Long.MAX_VALUE + ")");
+        }
+        return id;
     }
 
     /** A stream id setting: an integer in 1..2^31-1. */
