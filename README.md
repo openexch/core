@@ -171,7 +171,7 @@ Each member keeps its money journal (stream 4101) and its order journal (stream 
 | variable | default | meaning |
 |---|---|---|
 | `JOURNAL_RETENTION_MONEY`, `JOURNAL_RETENTION_ORDER` | `off` | `off`: nothing of that journal is ever purged. `report`: evaluated, logged and exported, nothing purged. `readers`: purge behind the registered readers |
-| `JOURNAL_RETENTION_REQUIRED_READERS_MONEY`, `JOURNAL_RETENTION_REQUIRED_READERS_ORDER` | empty | reader names, separated by commas, that must have a valid file on the member; one that has none holds the journal. `none` (in any case, alone or in the list) refuses the boot with exit 78: the money projector must be a required reader of the money journal and the order projector of the order journal |
+| `JOURNAL_RETENTION_REQUIRED_READERS_MONEY`, `JOURNAL_RETENTION_REQUIRED_READERS_ORDER` | empty | reader names, separated by commas, that must have a valid file on the member; one that has none holds the journal. `none` (in any case, alone or in the list) refuses the boot with exit 78: the money projector must be a required reader of the money journal and the order projector of the order journal. With the journal's mode other than `off`, an unset or empty list refuses the boot with 78 too (the journal is pruned only behind its required readers); with `off` it may be unset |
 | `JOURNAL_RETENTION_POLL_MS` | `60000` | the interval between two passes (1000..3600000) |
 | `JOURNAL_RETENTION_PASS_TIMEOUT_MS` | `10000` | the budget of one pass over one journal (1000..600000) |
 | `JOURNAL_RETENTION_ALARM_BYTES` | `2147483648` | bytes of one journal a member holds above which every pass prints a CRITICAL line; an alarm, not a limit (1048576..1099511627776) |
@@ -192,7 +192,7 @@ Turning it on, in this order, on a build every member runs:
 1. Roll every member with both modes unset (`off`): nothing changes, and `core_journal_retention_retained_bytes` and `core_journal_retention_agent_state` appear.
 2. Register every reader on every member (the first `set`, with its current cursor) and start whatever delivers the cursors.
 3. Set `JOURNAL_RETENTION_REQUIRED_READERS_MONEY` and `JOURNAL_RETENTION_REQUIRED_READERS_ORDER` to the registered reader names on every member, so a reader file that is lost holds the journal instead of releasing it.
-4. Set both modes to `report` on every member. Per member, `core_journal_retention_state` must be 0, `_safe_seq` must follow the readers' cursors, and the `report: would purge` lines must name what you expect.
+4. Set both modes to `report` on every member (a mode other than `off` needs step 3's list, or the member refuses to boot). Per member, `core_journal_retention_state` must be 0, `_safe_seq` must follow the readers' cursors, and the `report: would purge` lines must name what you expect.
 5. `JOURNAL_RETENTION_ORDER=readers` only once the order projector has been tested against a member that purges under it (a purged source is left for another, a resume position below a recording's new start is dropped). Until then the order journal stays at `report`. Start with one follower, since readers prefer followers, and watch the projector for a halt or a gap before the other members follow.
 6. `JOURNAL_RETENTION_MONEY` stays at `report` until it is confirmed on the installation that a genesis wipes the member's archive directory: the money journal's records carry no epoch, so recordings a previous genesis left in the same archive would be read as this genesis'.
 

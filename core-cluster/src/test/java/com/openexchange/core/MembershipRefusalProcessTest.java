@@ -219,6 +219,18 @@ public class MembershipRefusalProcessTest {
     }
 
     @Test
+    public void aPruningJournalWithoutRequiredReadersExits78() throws Exception {
+        assertRefused(run(with("JOURNAL_RETENTION_MONEY", "readers")),
+                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_MONEY is required with"
+                        + " JOURNAL_RETENTION_MONEY=readers: the money journal is pruned only behind its required"
+                        + " readers; name them");
+        assertRefused(run(with("JOURNAL_RETENTION_ORDER", "report")),
+                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_ORDER is required with"
+                        + " JOURNAL_RETENTION_ORDER=report: the order journal is pruned only behind its required"
+                        + " readers; name them");
+    }
+
+    @Test
     public void aBadElectionTimingExits78() throws Exception {
         assertRefused(run(with("CORE_ELECTION_TIMEOUT_MS", "soon")),
                 "[CORE] setting refused: CORE_ELECTION_TIMEOUT_MS='soon' is not an integer");

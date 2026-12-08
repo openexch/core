@@ -55,12 +55,14 @@ public class RestoreAfterJournalPurgeClusterTest {
     @Before
     public void settings() {
         System.setProperty("journal.retention.order", "readers");
+        System.setProperty("journal.retention.required.readers.order", "oe-projector");
         System.setProperty("journal.retention.poll.ms", "1000");
     }
 
     @After
     public void clear() {
         System.clearProperty("journal.retention.order");
+        System.clearProperty("journal.retention.required.readers.order");
         System.clearProperty("journal.retention.poll.ms");
         JournalRetention.Seams.reset();
     }

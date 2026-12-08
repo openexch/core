@@ -82,6 +82,7 @@ public class JournalRetentionExternalDriverProcessTest {
         final Map<String, String> env = new HashMap<>();
         env.put("SNAPSHOT_MODE", "off");
         env.put("JOURNAL_RETENTION_ORDER", "readers");
+        env.put("JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "oe-projector");
         env.put("JOURNAL_RETENTION_POLL_MS", "1000");
         // the log's receiver window is at least 64k and at most half its term, and a segment is never below the
         // log term: 128k segments, the smallest the boot accepts

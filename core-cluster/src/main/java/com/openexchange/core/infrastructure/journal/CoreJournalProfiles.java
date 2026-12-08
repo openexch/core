@@ -63,9 +63,10 @@ public final class CoreJournalProfiles {
     /**
      * The journal retention settings of this process for both journals (cluster-kit's
      * {@code JournalRetention.Settings}), after the core's own rule: {@code JOURNAL_RETENTION_REQUIRED_READERS_MONEY}
-     * and {@code JOURNAL_RETENTION_REQUIRED_READERS_ORDER} may not be {@code none}. The money projector reads the money
-     * journal and the order projector the order journal; a list that says no reader is required would let retention
-     * release records neither has applied.
+     * and {@code JOURNAL_RETENTION_REQUIRED_READERS_ORDER} may not be {@code none}, and with the journal's mode other
+     * than {@code off} they may not be unset or empty either. The money projector reads the money journal and the
+     * order projector the order journal; a list that names no reader would let retention release records neither has
+     * applied. With the mode {@code off} the list may be unset.
      *
      * @throws IllegalArgumentException naming the setting (exit 78 in the settings phase), or the kit's refusal
      */
@@ -91,7 +92,22 @@ public final class CoreJournalProfiles {
                 }
             }
         }
-        return com.openexchange.cluster.journal.JournalRetention.Settings.parse(source, MONEY_NAME, ORDER_NAME);
+        final com.openexchange.cluster.journal.JournalRetention.Settings settings =
+                com.openexchange.cluster.journal.JournalRetention.Settings.parse(source, MONEY_NAME, ORDER_NAME);
+        for (final String journal : List.of(MONEY_NAME, ORDER_NAME)) {
+            final com.openexchange.cluster.journal.JournalRetention.Mode mode = settings.mode(journal);
+            if (mode != com.openexchange.cluster.journal.JournalRetention.Mode.OFF
+                    && settings.requiredReaders(journal).isEmpty()) {
+                final String upper = journal.toUpperCase(java.util.Locale.ROOT);
+                throw new IllegalArgumentException(
+                        com.openexchange.cluster.journal.JournalRetention.Settings.REQUIRED_ENV_PREFIX + upper
+                                + " is required with "
+                                + com.openexchange.cluster.journal.JournalRetention.Settings.MODE_ENV_PREFIX + upper
+                                + "=" + mode.text() + ": the " + journal + " journal is pruned only behind its required"
+                                + " readers; name them");
+            }
+        }
+        return settings;
     }
 
     private CoreJournalProfiles() {
