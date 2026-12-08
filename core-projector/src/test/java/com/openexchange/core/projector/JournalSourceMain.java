@@ -72,7 +72,8 @@ public final class JournalSourceMain {
                         new AeronArchive.Context().aeronDirectoryName(aeronDir).controlRequestChannel(control)
                                 .controlResponseChannel("aeron:udp?endpoint=localhost:0"),
                         com.openexchange.cluster.journal.JournalReaders.ENGINE_CORE, 0, () -> Long.parseLong(args[6]),
-                        com.openexchange.cluster.journal.JournalRetention.Settings.fromEnv("money"),
+                        com.openexchange.cluster.journal.JournalRetention.Settings.fromEnv("money")
+                                .releaseForbidden("money", java.util.Set.of("money-projector")),
                         java.util.List.of(new com.openexchange.cluster.journal.JournalProfile("money",
                                 ProjectorConfig.MONEY_JOURNAL_STREAM_ID, "aeron:ipc",
                                 com.openexchange.core.infrastructure.journal.generated.JournalDepositDecoder.SCHEMA_ID,
