@@ -821,7 +821,10 @@ public class ShadowRestoreExternalDriverProcessTest {
                     members > 1 ? ClusterPorts.SHARED_HOST_STRIDE : 0);
             this.nodeId = nodeId;
             this.members = members;
-            // the same layout the child derives (CLUSTER_NODE, the hosts, BASE_DIR); built for its paths and contexts
+            // the same layout the child derives (CLUSTER_NODE, the hosts, BASE_DIR); built for its paths and contexts.
+            // ClusterConfig.create requires the member's key table and REPLICA credential (the child gets them as
+            // environment, KitTestSettings.MEMBER)
+            TestAuth.install();
             this.layout = ClusterConfig.create(nodeId, hosts(members), hosts(members), portBase, base.resolve("state").toFile(),
                     new TimerPerOrderControlService());
             layout.aeronDirectoryName(aeronDir.toString());
