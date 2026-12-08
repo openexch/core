@@ -96,7 +96,7 @@ public final class CoreMetricsView {
     public long coreBehaviorVersion() { return engine.coreConfig().behaviorVersion(); }
 
     // Tick counters and the per-market quote the core holds. Plain reads of node-local counters and of
-    // MarketRisk fields the service thread maintains (marketId 1..5; slot 0 is unused).
+    // MarketRisk fields the service thread maintains (marketId 1..Market.MAX_ID; slot 0 is unused).
     public long ticksApplied() { return o().tickAppliedCount(); }
     public long ticksStale() { return o().staleTicks(); }
     public long ticksInvalid() { return o().invalidTickCount(); }

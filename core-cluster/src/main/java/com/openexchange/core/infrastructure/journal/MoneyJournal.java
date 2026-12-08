@@ -70,9 +70,13 @@ public final class MoneyJournal implements MoneyJournalSink {
         return writerConnected;
     }
 
-    /** Called by the writer agent, on its own thread, right after its recorded publication is open. */
-    void markWriterConnected() {
-        writerConnected = true;
+    /**
+     * Called by the writer agent, on its own thread: {@code true} right after its recorded publication is open,
+     * {@code false} when a connect attempt starts or fails, when the publication turns unusable, and on close, so
+     * a reconnect never reports the previous connection.
+     */
+    void writerConnected(final boolean connected) {
+        writerConnected = connected;
     }
 
     /** The ring the {@link MoneyJournalWriterAgent} drains. */

@@ -13,6 +13,7 @@ import static com.openexchange.core.application.engine.order.OrderRig.ONE;
 import static com.openexchange.core.application.engine.order.OrderRig.USD;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 
 /** (risk spec C1, C4, C5, C6, C9, C10, C13, C16, C17, C20; K11 row 7): the seven checks on log time. */
 public class RiskChecksTest {
@@ -268,6 +269,14 @@ public class RiskChecksTest {
                         .divide(java.math.BigInteger.valueOf(10_000L)).longValueExact(), OrderEngine.bps(v, b));
             }
         }
+    }
+
+    @Test
+    public void bpsRefusesANegativeValueOrBps() {
+        assertThrows(IllegalArgumentException.class, () -> OrderEngine.bps(-1L, 100));
+        assertThrows(IllegalArgumentException.class, () -> OrderEngine.bps(Long.MIN_VALUE, 100));
+        assertThrows(IllegalArgumentException.class, () -> OrderEngine.bps(10_000L, -1));
+        assertThrows(IllegalArgumentException.class, () -> OrderEngine.bps(10_000L, Integer.MIN_VALUE));
     }
 
     @Test

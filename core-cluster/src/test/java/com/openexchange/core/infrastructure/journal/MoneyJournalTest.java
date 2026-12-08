@@ -47,6 +47,24 @@ public class MoneyJournalTest {
     }
 
     @Test
+    public void writerConnectedIsClearedOnAReconnectAttemptAndOnClose() {
+        final MoneyJournal journal = new MoneyJournal(1 << 16);
+        final MoneyJournalWriterAgent agent = new MoneyJournalWriterAgent(journal, () -> {
+            throw new IllegalStateException("archive unreachable");
+        }, "aeron:ipc", 1);
+        assertFalse(journal.writerConnected());
+
+        journal.writerConnected(true); // a previous connection
+        journal.onDeposit(1L, 300L, 0, 1L, 1L, 1L, 0L, 1L, 1L); // non-empty ring: the agent attempts a connect
+        assertEquals(0, agent.doWork());
+        assertFalse("a failed reconnect never reports the previous connection", journal.writerConnected());
+
+        journal.writerConnected(true);
+        agent.onClose();
+        assertFalse("a closed writer is not connected", journal.writerConnected());
+    }
+
+    @Test
     public void allFourRecordTypesRoundTripInAppendOrder() {
         final MoneyJournal journal = new MoneyJournal(1 << 16);
 
