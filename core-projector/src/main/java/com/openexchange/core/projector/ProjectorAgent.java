@@ -48,7 +48,18 @@ import java.util.Set;
  *    than this build's (a deposit or withdrawal written before the journal carried its requestId);
  * A retention mark the login may not read PARKS it too (RETENTION_MARK), and so does a projection schema without a
  * column this build writes (SCHEMA: a migration not applied), checked at the start of every epoch.
- * A parked projector keeps serving /health and /metrics; a human decides, then restarts it.
+ * A parked projector keeps serving /health and /metrics, with its cursor withdrawn (-1); a human decides, then restarts
+ * it.
+ *
+ * The cursor ({@link ProjectorState#cursor}: the genesis id, the epoch high-water and the last committed journalSeq,
+ * one snapshot) is what a retention pusher delivers to the core members. It is bound at the first epoch that read the
+ * high-water and attached to a source, under the configured genesis ({@link ProjectorConfig#genesisId}). A Postgres
+ * history that goes below what this process committed (emptied, truncated or restored under it: seen as a lower
+ * high-water at an epoch start, or by the check inside every commit) is REFUSED (HISTORY_RESET): the cursor is unbound
+ * at once, the projector parks, and the refusal handler ends the process (exit 1 in production), so the next process
+ * binds from the history as it is. A history of another genesis ({@code money_journal_genesis}, written with the first
+ * commit into an empty history, read at every bind and inside every commit) is refused the same way
+ * (GENESIS_MISMATCH). It never carries a cursor of one history over to another.
  *
  * Source death is detected the same three ways as the settlement bridge, because a dead source
  * otherwise looks exactly like a quiet market: (1) a replay image that existed and vanished; (2) a
@@ -124,6 +135,8 @@ public final class ProjectorAgent implements Runnable {
     /** Set by a gap on the current source: the epoch ends and the next one reads another source. */
     private boolean epochOver;
     private long lastStatusLogMs;
+    /** Called once when a history reset is refused, after the projector parked; production ends the process. */
+    private java.util.function.Consumer<String> onRefusal = text -> { };
 
     public ProjectorAgent(final ProjectorConfig config, final String aeronDirectoryName,
                           final ProjectorState state, final PostgresMoneyJournalStore store) {
@@ -173,6 +186,15 @@ public final class ProjectorAgent implements Runnable {
         return this;
     }
 
+    /**
+     * What a refused history reset does after the projector parked and unbound its cursor: production ends the process
+     * (the lifecycle's fatal, exit 1), so the restart binds from the history as it is. Call before the start.
+     */
+    public ProjectorAgent onRefusal(final java.util.function.Consumer<String> handler) {
+        onRefusal = handler;
+        return this;
+    }
+
     /** The idle strategy of the agent's follow loop (tests). */
     IdleStrategy idleStrategy() {
         return idle;
@@ -216,7 +238,37 @@ public final class ProjectorAgent implements Runnable {
                     + "(ProjectorSchema), so the schema changed under it; restart it. Nothing is projected.");
             return;
         }
-        final long hwm = store.highWater();
+        final PostgresMoneyJournalStore.HistoryIdentity history;
+        try {
+            history = store.identity();
+        } catch (SQLException e) {
+            if (PostgresMoneyJournalStore.INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+                park("GENESIS_UNREADABLE", "*** HALTED - HISTORY GENESIS UNREADABLE *** " + e.getMessage() + ": this "
+                        + "login may not read money_journal_genesis, so the genesis of the history cannot be checked. "
+                        + "V006 must be applied as the projector's own login (the owner of money_journal); fix the "
+                        + "ownership, then restart the projector. Nothing is projected.");
+                return;
+            }
+            if (!PostgresMoneyJournalStore.UNDEFINED_TABLE.equals(e.getSQLState())) {
+                throw e;
+            }
+            park("SCHEMA", "*** HALTED - MONEY PROJECTION SCHEMA INCOMPLETE *** " + e.getMessage() + ": the "
+                    + "money_journal_genesis table (V006) is gone, so the history's genesis cannot be read; restart the "
+                    + "projector. Nothing is projected.");
+            return;
+        }
+        final long hwm = history.highWater();
+        final String genesisRefusal = history.refusal(config.genesisId);
+        if (genesisRefusal != null) {
+            refuseHistory("GENESIS_MISMATCH", "at the start of epoch " + (state.epochs + 1) + " " + genesisRefusal);
+            return;
+        }
+        final ProjectorState.Cursor bound = state.cursor;
+        if (bound.bound() && hwm < bound.committed()) {
+            refuseHistory("HISTORY_RESET", "at the start of epoch " + (state.epochs + 1) + " the Postgres high-water is "
+                    + hwm + ", below journalSeq " + bound.committed() + " which this process committed");
+            return;
+        }
         if (hwm != gapHighWater) {
             clearGap(); // the high-water moved: an earlier gap was filled
         }
@@ -227,7 +279,6 @@ public final class ProjectorAgent implements Runnable {
         pending.clear();
         duplicates.clear();
         epochOver = false;
-        state.epochHighWater = hwm;
         state.sourceBacklogBytes = 0;
         state.epochs++;
         System.out.println("[PROJECTOR] epoch " + state.epochs + ": Postgres high-water journalSeq=" + hwm);
@@ -244,6 +295,9 @@ public final class ProjectorAgent implements Runnable {
                 ProjectorIdle.newStrategy(idleMode))) {
             currentSource = source.endpoint();
             state.journalSource = currentSource;
+            // bound: the high-water this epoch resumes from, under the genesis the projector follows
+            state.cursor = bound.bound() ? bound.withHighWater(hwm)
+                    : new ProjectorState.Cursor(config.genesisId, hwm, hwm);
             followChain(source);
         }
     }
@@ -645,7 +699,31 @@ public final class ProjectorAgent implements Runnable {
         }
     }
 
+    /**
+     * The money history in Postgres is not the one this process may write into or publish a cursor for: it is below what
+     * this process committed (HISTORY_RESET: emptied, truncated or restored from an older copy under the running
+     * projector), or it is of another genesis, or holds rows and names none (GENESIS_MISMATCH). Every value this process
+     * holds belongs to the history it had: the cursor is unbound first (nothing stale is published, not even for one
+     * scrape), the projector parks, then the refusal handler ends the process. Refused rather than reset in place: a new
+     * process starts from nothing but the history as it is and the configured genesis, so no field of the old history
+     * can survive, and a history of another genesis is never projected into.
+     */
+    private void refuseHistory(final String reason, final String what) {
+        final String text = "*** HALTED - " + reason + " *** " + what + ". The cursor is withdrawn and nothing is "
+                + "projected. A history emptied or restored under the projector: the process ends and the next one binds "
+                + "from the history as it is. A history of another genesis: empty it (TRUNCATE money_journal, "
+                + "money_journal_leg) or start the projector of its genesis (this one follows genesis "
+                + config.genesisId + ").";
+        park(reason, text);
+        onRefusal.accept(text);
+    }
+
+    /**
+     * Parks the projector. The cursor is withdrawn first, whatever the reason: a parked projector publishes no cursor
+     * (all three cursor series -1), so no consumer can deliver one while it is halted.
+     */
     private void park(final String reason, final String text) {
+        state.cursor = ProjectorState.Cursor.UNBOUND;
         state.haltReason = reason;
         state.halted = true;
         pending.clear(); // uncommitted records are re-read after the restart; nothing past the fault is committed
@@ -665,15 +743,21 @@ public final class ProjectorAgent implements Runnable {
         if (state.halted || pending.isEmpty()) {
             return;
         }
+        final ProjectorState.Cursor before = state.cursor;
         try {
-            store.project(pending);
+            store.project(pending, before.committed(), config.genesisId);
             state.connectedToPg = true;
             state.rowsProjected += pending.size();
-            state.lastJournalSeq = pending.get(pending.size() - 1).journalSeq();
+            final long last = pending.get(pending.size() - 1).journalSeq();
+            state.cursor = before.withLast(last);
             pending.clear();
-            if (state.lastJournalSeq > gapHighWater) {
+            if (last > gapHighWater) {
                 clearGap(); // another source filled the gap
             }
+        } catch (PostgresMoneyJournalStore.HistoryRefused e) {
+            state.connectedToPg = true;
+            refuseHistory(e.reason(), "committing journalSeq " + pending.get(0).journalSeq() + ".."
+                    + pending.get(pending.size() - 1).journalSeq() + ": " + e.getMessage());
         } catch (SQLException e) {
             state.pgFlushFailures++;
             state.connectedToPg = false;

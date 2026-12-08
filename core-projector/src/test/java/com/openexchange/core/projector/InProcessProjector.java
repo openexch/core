@@ -23,10 +23,15 @@ import static org.junit.Assert.fail;
  */
 final class InProcessProjector implements AutoCloseable {
 
+    /** The genesis id the tests that do not name one start the projector under. */
+    static final long TEST_GENESIS = 1L;
+
     final ProjectorState state = new ProjectorState();
     final HikariDataSource dataSource;
     final PostgresMoneyJournalStore store;
     final ProjectorAgent agent;
+    /** The texts of the refusals the agent's handler received (production ends the process on the first). */
+    final java.util.List<String> refusals = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final MediaDriver driver;
     private Thread thread;
 
@@ -44,6 +49,13 @@ final class InProcessProjector implements AutoCloseable {
     InProcessProjector(final ProjectorProcesses procs, final String database, final List<String> endpoints,
                        final boolean compareDuplicates, final boolean switchSourceOnGap,
                        final long gapUnfilledParkMs, final String user) {
+        this(procs, database, endpoints, compareDuplicates, switchSourceOnGap, gapUnfilledParkMs, user, TEST_GENESIS);
+    }
+
+    /** As above, following the money journal of genesis {@code genesisId}. */
+    InProcessProjector(final ProjectorProcesses procs, final String database, final List<String> endpoints,
+                       final boolean compareDuplicates, final boolean switchSourceOnGap,
+                       final long gapUnfilledParkMs, final String user, final long genesisId) {
         final HikariConfig cfg = new HikariConfig();
         cfg.setJdbcUrl(procs.jdbcUrl(database));
         cfg.setUsername(user);
@@ -56,9 +68,9 @@ final class InProcessProjector implements AutoCloseable {
                 .threadingMode(ThreadingMode.SHARED).termBufferSparseFile(true)
                 .dirDeleteOnStart(true).dirDeleteOnShutdown(true));
         final ProjectorConfig config = new ProjectorConfig(endpoints, 10, procs.jdbcUrl(database), user, "", true, 0,
-                "localhost", gapUnfilledParkMs);
+                "localhost", gapUnfilledParkMs, genesisId);
         agent = new ProjectorAgent(config, driver.aeronDirectoryName(), state, store, null, compareDuplicates,
-                switchSourceOnGap);
+                switchSourceOnGap).onRefusal(refusals::add);
     }
 
     InProcessProjector start() {

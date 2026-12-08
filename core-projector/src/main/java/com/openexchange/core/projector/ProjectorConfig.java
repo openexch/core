@@ -18,7 +18,7 @@ import java.util.List;
  * core-cluster.
  *
  * <p>No connection setting has a default: the archive endpoints, the archive control stream id, the database URL and
- * user, the metrics port and the local host are required, and a missing or malformed one refuses the start (exit
+ * user, the metrics port, the local host and the core genesis id are required, and a missing or malformed one refuses the start (exit
  * 78). A number that does not parse is refused as {@code <NAME>=<value>: not an integer}.</p>
  */
 public final class ProjectorConfig {
@@ -56,18 +56,15 @@ public final class ProjectorConfig {
 
     public static final long DEFAULT_GAP_UNFILLED_PARK_MS = 60_000;
 
-    public ProjectorConfig(
-            final List<String> journalArchiveEndpoints,
-            final int archiveControlStreamId,
-            final String postgresUrl,
-            final String postgresUser,
-            final String postgresPassword,
-            final boolean haltOnGap,
-            final int metricsPort,
-            final String localHost) {
-        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword, haltOnGap,
-                metricsPort, localHost, DEFAULT_GAP_UNFILLED_PARK_MS);
-    }
+    /** The setting that names the genesis of the core whose money journal this projector follows. */
+    public static final String GENESIS_ID_ENV = "PROJECTOR_CORE_GENESIS_ID";
+    /**
+     * The genesis id of the core whose money journal this projector follows ({@link #GENESIS_ID_ENV}), required, in
+     * 1..2^63-1. The money journal's records carry no genesis id, so the projector cannot read it from what it follows:
+     * it publishes this value with its cursor ({@code projector_journal_genesis_id}) and a consumer accepts the cursor
+     * only under this genesis.
+     */
+    public final long genesisId;
 
     public ProjectorConfig(
             final List<String> journalArchiveEndpoints,
@@ -78,8 +75,13 @@ public final class ProjectorConfig {
             final boolean haltOnGap,
             final int metricsPort,
             final String localHost,
-            final long gapUnfilledParkMs) {
+            final long gapUnfilledParkMs,
+            final long genesisId) {
         requireNoCredentialInUrl(postgresUrl);
+        if (genesisId < 1) {
+            throw new IllegalArgumentException(GENESIS_ID_ENV + "=" + genesisId + " is not a genesis id (an integer in 1.."
+                    + Long.MAX_VALUE + ")");
+        }
         if (gapUnfilledParkMs <= 0) {
             throw new IllegalArgumentException("PROJECTOR_GAP_UNFILLED_PARK_MS must be > 0, got " + gapUnfilledParkMs);
         }
@@ -92,6 +94,7 @@ public final class ProjectorConfig {
         this.metricsPort = metricsPort;
         this.localHost = localHost;
         this.gapUnfilledParkMs = gapUnfilledParkMs;
+        this.genesisId = genesisId;
     }
 
     public static ProjectorConfig fromEnv() {
@@ -110,7 +113,25 @@ public final class ProjectorConfig {
                         "the /metrics and /health port, 0 for an ephemeral one")),
                 required("PROJECTOR_LOCAL_HOST", "the host the members' archives reply to"),
                 IntegerSetting.parseLong("PROJECTOR_GAP_UNFILLED_PARK_MS",
-                        envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))));
+                        envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))),
+                genesisId(System.getenv(GENESIS_ID_ENV)));
+    }
+
+    /**
+     * {@link #GENESIS_ID_ENV}: required, an integer in 1..2^63-1; unset, blank, not an integer or out of range refuses
+     * the start (exit 78) before anything starts.
+     */
+    static long genesisId(final String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException(GENESIS_ID_ENV + " is required (the genesis id of the core whose money "
+                    + "journal this projector follows, 1.." + Long.MAX_VALUE + ")");
+        }
+        final long id = IntegerSetting.parseLong(GENESIS_ID_ENV, raw.trim());
+        if (id < 1) {
+            throw new IllegalArgumentException(GENESIS_ID_ENV + "=" + id + " is not a genesis id (an integer in 1.."
+                    + Long.MAX_VALUE + ")");
+        }
+        return id;
     }
 
     /** A stream id setting: an integer in 1..2^31-1. */

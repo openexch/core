@@ -65,6 +65,7 @@ public final class ProjectorMain {
         final ProjectorIdle.Mode idleMode = SettingRefused.read(ProjectorIdle::fromEnv);
         final boolean external = driverSettings.mode == ProjectorDriver.Mode.EXTERNAL;
         System.out.println("[PROJECTOR] driver mode " + driverSettings);
+        System.out.println("[PROJECTOR] genesis " + config.genesisId + " (" + ProjectorConfig.GENESIS_ID_ENV + ")");
         System.out.println("[PROJECTOR] idle mode " + idleMode.name().toLowerCase(java.util.Locale.ROOT) + " ("
                 + ProjectorIdle.MODE_ENV + ")" + (external ? ": agent and archive clients (the external driver is not ours)"
                 : ": agent, archive clients and the embedded driver"));
@@ -120,7 +121,10 @@ public final class ProjectorMain {
                 System.err.println("[PROJECTOR] Aeron error: " + t);
                 lifecycle.onError(t, external);
             };
-            agent = new ProjectorAgent(config, aeronDirectoryName, state, store, aeronErrors, idleMode);
+            // A money history reset under the running projector: it parked and withdrew its cursor; end the process
+            // (exit 1, restarted by the units) so the next one binds from the history as it is.
+            agent = new ProjectorAgent(config, aeronDirectoryName, state, store, aeronErrors, idleMode)
+                    .onRefusal(text -> lifecycle.fatal(EngineLifecycle.EXIT_FATAL, "[PROJECTOR] " + text));
             thread = new Thread(agent, "money-projector");
             thread.setDaemon(false);
             thread.start();
