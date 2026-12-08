@@ -132,7 +132,8 @@ public class EngineDriverLifecycleProcessTest {
         final Path log = base.resolve("engine.log");
         final long t0 = System.nanoTime();
         final Map<String, String> env = new java.util.HashMap<>(Map.of("CLUSTER_ADDRESSES", "localhost,localhost,localhost",
-                "ENGINE_QUORUM_WAIT_MS", "3000", "TRANSPORT_DRIVER_MODE", "embedded"));
+                "ENGINE_QUORUM_WAIT_MS", "3000", "TRANSPORT_DRIVER_MODE", "embedded",
+                "AERON_DIR", shm.resolve("aeron") + "-core-0-driver"));
         final Process engine = engine(base, shm, freePort(), log, env, List.of("-Daeron.dir=" + shm.resolve("aeron")));
         final Exit exit = awaitExit(engine, 30_000, t0);
         System.out.println("W12 lone member (embedded), quorum wait 3000 ms: exit=" + exit.code + " after " + exit.ms
@@ -159,7 +160,7 @@ public class EngineDriverLifecycleProcessTest {
         final Path log = base.resolve("engine.log");
         final Process engine = engine(base, shm, probePort, log,
                 new java.util.HashMap<>(Map.of("ENGINE_QUORUM_WAIT_MS", Long.toString(waitMs), "TRANSPORT_DRIVER_MODE",
-                        "embedded")),
+                        "embedded", "AERON_DIR", shm.resolve("aeron") + "-core-0-driver")),
                 List.of("-Daeron.dir=" + shm.resolve("aeron"),
                         "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:" + jdwp));
         try (OnStartHold hold = new OnStartHold(jdwp,
@@ -339,6 +340,7 @@ public class EngineDriverLifecycleProcessTest {
         // the probe port is computed (base + node 0 x stride 0 + the kit's endpoint offset): derive the base from the
         // free port so the computed port is that port, and pass it as an agreeing override
         env.put("CLUSTER_PORT_BASE", String.valueOf(probePort - com.openexchange.cluster.ClusterPorts.NODE_ENDPOINT_OFFSET));
+        env.put("CLUSTER_PORT_STRIDE", "0");
         env.put(PROBE_PORT_ENV, String.valueOf(probePort));
         env.putAll(extraEnv);
         final Process p = pb.redirectErrorStream(true).redirectOutput(log.toFile()).start();

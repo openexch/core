@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core;
 
-import com.openexchange.core.infrastructure.TransportConfig;
 import com.openexchange.core.infrastructure.persistence.AeronCluster;
+import com.openexchange.core.infrastructure.persistence.ClusterMembership;
 import com.openexchange.core.replica.CoreShadowReplicaMain;
 
 import java.util.Arrays;
@@ -14,8 +14,8 @@ import java.util.Locale;
  * {@code java -jar core-cluster.jar replica} starts the shadow replica, a fourth process that is not a member.
  *
  * <p>The role has no default. {@code CORE_ROLE} ({@code -Dcore.role}) is an alias for images that cannot pass
- * arguments; no role at all, an argument and an alias that disagree, an unknown role or a second argument are refused
- * with exit 78 before anything starts.</p>
+ * arguments; no role at all, {@code CORE_ROLE} and {@code -Dcore.role} that disagree, an argument and an alias that
+ * disagree, an unknown role or a second argument are refused with exit 78 before anything starts.</p>
  */
 public final class Main {
 
@@ -36,7 +36,9 @@ public final class Main {
         com.openexchange.core.config.RetiredSettings.refuseRetired("core-cluster.jar");
         final Role role;
         try {
-            role = role(args, TransportConfig.envOrProp(ROLE_ENV, ROLE_PROPERTY, null));
+            // the members' check: CORE_ROLE and -Dcore.role both set and different is refused
+            role = role(args, ClusterMembership.agreed(ROLE_ENV, System.getenv(ROLE_ENV), ROLE_PROPERTY,
+                    System.getProperty(ROLE_PROPERTY)));
         } catch (final IllegalArgumentException refused) {
             System.err.println("FATAL: core-cluster.jar refused to start: " + refused.getMessage());
             // a refused setting: exit 78, which the units never restart

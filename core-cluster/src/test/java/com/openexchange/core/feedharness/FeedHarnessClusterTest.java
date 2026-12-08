@@ -331,6 +331,7 @@ public class FeedHarnessClusterTest {
                 e.put("CLUSTER_PORT_BASE", Integer.toString(base));
                 e.put("CLUSTER_PORT_STRIDE", "100");
                 e.put("TRANSPORT_DRIVER_MODE", "embedded");
+                e.put("AERON_DIR", new File(tmp, "core" + i + "-driver") + "-core-" + i + "-driver");
                 e.put("BASE_DIR", new File(tmp, "core" + i).getAbsolutePath());
                 e.put("CORE_AUTH_KEYS", T1Keys.table(true));
                 e.put("CORE_NODE_PORT", Integer.toString(ClusterPorts.port(i, base, ClusterPorts.NODE_ENDPOINT_OFFSET, 100)));

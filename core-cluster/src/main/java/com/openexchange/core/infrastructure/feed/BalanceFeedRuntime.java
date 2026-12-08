@@ -68,7 +68,7 @@ public final class BalanceFeedRuntime implements AutoCloseable {
         final String stream = envOrProp("BALANCE_FEED_STREAM_ID", "balance.feed.stream.id");
         final int streamId = stream == null
                 ? InfrastructureConstants.BALANCE_FEED_STREAM_ID
-                : Integer.parseInt(stream);
+                : com.openexchange.core.config.IntegerSetting.parseInt("BALANCE_FEED_STREAM_ID", stream);
         log.info("Balance feed enabled: node=%d channel=%s stream=%d (conflated latest-value "
                 + "side-channel; authoritative balances remain the cluster)", nodeId, channel, streamId);
         return new BalanceFeedRuntime(nodeId, channel, streamId);

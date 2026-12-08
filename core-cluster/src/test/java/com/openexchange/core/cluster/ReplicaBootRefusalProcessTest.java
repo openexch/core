@@ -67,6 +67,8 @@ public class ReplicaBootRefusalProcessTest {
         env.put("AERON_DIR", dir().resolve("aeron-must-not-exist").toString());
         env.put("BASE_DIR", dir().resolve("state-must-not-exist").toString());
         env.put("TRANSPORT_DRIVER_MODE", "embedded");
+        env.put("TRANSPORT_IDLE_MODE", "backoff");
+        env.put("CLUSTER_PORT_STRIDE", "0");
         if (credential) {
             env.put("CORE_AUTH_CREDENTIAL", REPLICA_CREDENTIAL);
         }
@@ -121,8 +123,9 @@ public class ReplicaBootRefusalProcessTest {
     }
 
     /**
-     * The replica's port base, slot and state directory have no default: each one missing exits 78 with its line, and
-     * an environment value and a {@code -D} property that disagree exit 78 with the members' text. Nothing is created.
+     * The replica's port base, slot, state directory, idle mode, port stride and driver directory have no default: each
+     * one missing exits 78 with its line, and an environment value and a {@code -D} property that disagree (the driver
+     * mode included) exit 78 with the members' text. Nothing is created.
      */
     @Test(timeout = 180_000)
     public void aMissingOrAmbiguousPortBaseSlotOrStateDirExits78() throws Exception {
@@ -130,6 +133,9 @@ public class ReplicaBootRefusalProcessTest {
         missing.put("CLUSTER_PORT_BASE", "CORE REPLICA BOOT GUARD: CLUSTER_PORT_BASE is required");
         missing.put("CLUSTER_REPLICA_SLOT", "CORE REPLICA BOOT GUARD: CLUSTER_REPLICA_SLOT is required");
         missing.put("BASE_DIR", "CORE REPLICA BOOT GUARD: BASE_DIR is required");
+        missing.put("TRANSPORT_IDLE_MODE", "CORE REPLICA BOOT GUARD: TRANSPORT_IDLE_MODE is required");
+        missing.put("CLUSTER_PORT_STRIDE", "CORE REPLICA BOOT GUARD: CLUSTER_PORT_STRIDE is required");
+        missing.put("AERON_DIR", "CORE REPLICA BOOT GUARD: AERON_DIR is required");
         for (final Map.Entry<String, String> row : missing.entrySet()) {
             final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
             env.put("CLUSTER_PORT_STRIDE", "100");
@@ -143,6 +149,7 @@ public class ReplicaBootRefusalProcessTest {
         disagree.put("CLUSTER_PORT_BASE", new String[] {"port.base", "9500"});
         disagree.put("CLUSTER_REPLICA_SLOT", new String[] {"cluster.replica.slot", "4"});
         disagree.put("BASE_DIR", new String[] {"base.dir", "/var/lib/elsewhere"});
+        disagree.put("TRANSPORT_DRIVER_MODE", new String[] {"transport.driver.mode", "external"});
         for (final Map.Entry<String, String[]> row : disagree.entrySet()) {
             final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
             env.put("CLUSTER_PORT_STRIDE", "100");
@@ -156,6 +163,23 @@ public class ReplicaBootRefusalProcessTest {
                     + "' disagree; set one"));
             assertNothingLaunched(c);
         }
+    }
+
+    /**
+     * {@code CORE_ROLE} and {@code -Dcore.role} that disagree exit 78 with both named, before any setting is read and
+     * nothing created; the argument agrees with the environment, so only the property is the odd one out.
+     */
+    @Test(timeout = 180_000)
+    public void aRoleEnvAndPropertyThatDisagreeExit78() throws Exception {
+        final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
+        env.put("CORE_ROLE", "replica");
+        final ReplicaChild c = ReplicaChild.start(dir(), "role-property", env, List.of("-Dcore.role=member"),
+                List.of("replica"));
+        assertEquals("exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
+        final String text = "CORE_ROLE='replica' and -Dcore.role='member' disagree; set one";
+        assertTrue("stderr names both" + c.tails(), c.err().contains(text));
+        assertNothingLaunched(c);
+        System.out.println("GREEN role property: exit 78, " + ReplicaChild.line(c.err(), text));
     }
 
     /**

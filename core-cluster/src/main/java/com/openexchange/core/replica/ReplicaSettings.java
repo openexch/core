@@ -13,7 +13,6 @@ import com.openexchange.cluster.auth.ClusterSessionClass;
 import com.openexchange.cluster.replica.MismatchDump;
 import com.openexchange.cluster.replica.ReplicaConfig;
 import com.openexchange.cluster.replica.ReplicaContexts;
-import io.aeron.CommonContext;
 import io.aeron.cluster.ClusterBackup;
 import org.agrona.SystemUtil;
 
@@ -214,7 +213,9 @@ public final class ReplicaSettings {
             return e == null || e.isBlank() ? null : e;
         }
         if (Key.CLUSTER_PORT_BASE.name().equals(env) || Key.CLUSTER_REPLICA_SLOT.name().equals(env)
-                || Key.BASE_DIR.name().equals(env)) {
+                || Key.BASE_DIR.name().equals(env) || Key.TRANSPORT_DRIVER_MODE.name().equals(env)
+                || Key.TRANSPORT_IDLE_MODE.name().equals(env) || Key.CLUSTER_PORT_STRIDE.name().equals(env)
+                || Key.AERON_DIR.name().equals(env)) {
             // the members' check: the environment and the property must agree (ClusterMembership.Refused, exit 78)
             return ClusterMembership.agreed(env, System.getenv(env), prop, System.getProperty(prop));
         }
@@ -304,7 +305,11 @@ public final class ReplicaSettings {
                 86_400_000L);
         // The replica shares the members' TRANSPORT_IDLE_MODE and runs every one of its agents, its embedded driver and
         // its archive on that mode: "sleep" is the 1 ms sleep of the members, not a backoff.
-        idleMode = choice(Key.TRANSPORT_IDLE_MODE, "backoff", "busy_spin|backoff|sleep", v -> {
+        if (raw(Key.TRANSPORT_IDLE_MODE) == null) {
+            // the members' rule: no default idle mode
+            throw new IllegalArgumentException(Key.TRANSPORT_IDLE_MODE.name() + " is required (busy_spin|backoff|sleep)");
+        }
+        idleMode = choice(Key.TRANSPORT_IDLE_MODE, null, "busy_spin|backoff|sleep", v -> {
             switch (v.toLowerCase(Locale.ROOT)) {
                 case "busy_spin":
                     return ReplicaConfig.IdleMode.BUSY_SPIN;
@@ -328,7 +333,8 @@ public final class ReplicaSettings {
         // the port base and the slot have no default: the members' reader, its ranges and its refusal texts
         final long base = ClusterMembership.parsePortBase(raw(Key.CLUSTER_PORT_BASE)); // base + 6 fits 65535
         numbers.put(Key.CLUSTER_PORT_BASE, base);
-        final long stride = integer(Key.CLUSTER_PORT_STRIDE, ClusterPorts.DEFAULT_STRIDE, 0, 10_000);
+        final long stride = ClusterMembership.parsePortStride(raw(Key.CLUSTER_PORT_STRIDE));
+        numbers.put(Key.CLUSTER_PORT_STRIDE, stride);
         final long slot = ClusterMembership.parseReplicaSlot(raw(Key.CLUSTER_REPLICA_SLOT));
         numbers.put(Key.CLUSTER_REPLICA_SLOT, slot);
         final long top = ClusterPorts.port((int)slot, (int)base, ClusterPorts.TRANSFER_OFFSET, (int)stride);
@@ -347,7 +353,11 @@ public final class ReplicaSettings {
                 n -> Key.TRANSPORT_CONSENSUS_TERM_LENGTH.name().equals(n) ? raw(Key.TRANSPORT_CONSENSUS_TERM_LENGTH) : null);
 
         final String dir = raw(Key.AERON_DIR);
-        aeronDir = dir != null ? dir : CommonContext.getAeronDirectoryName() + "-core-replica" + slot + "-driver";
+        if (dir == null) {
+            // the members' rule: no default driver directory
+            throw new IllegalArgumentException(Key.AERON_DIR.name() + " is required (the media driver directory)");
+        }
+        aeronDir = dir;
         baseDir = ClusterMembership.parseBaseDir(raw(Key.BASE_DIR));
 
         credentials = credential();

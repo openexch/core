@@ -40,6 +40,9 @@ public class ReplicaSettingsTest {
         m.put("CLUSTER_REPLICA_SLOT", "3");
         m.put("BASE_DIR", "/var/lib/openexchange/core-replica");
         m.put("TRANSPORT_DRIVER_MODE", "embedded");
+        m.put("TRANSPORT_IDLE_MODE", "backoff");
+        m.put("CLUSTER_PORT_STRIDE", "0");
+        m.put("AERON_DIR", "/dev/shm/aeron-openexchange-core-replica");
         return m;
     }
 
@@ -75,7 +78,6 @@ public class ReplicaSettingsTest {
 
     private static final Range[] RANGES = {
             new Range("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", 1, 86_400_000L),
-            new Range("CLUSTER_PORT_STRIDE", 0, 10_000, new String[] {"CLUSTER_REPLICA_SLOT", "1"}),
             new Range("CLUSTER_ID", 0, Integer.MAX_VALUE),
             new Range("REPLICA_MEMBER_BACKUP_WINDOW_MS", 1000, 3_600_000L,
                     new String[] {"REPLICA_VERIFY_WAIT_MS", Long.toString(ReplicaSettings.MAX_VERIFY_WAIT_MS)}),
@@ -223,7 +225,7 @@ public class ReplicaSettingsTest {
         assertEquals(0, s.numeric(ReplicaSettings.Key.CLUSTER_ID));
         assertEquals("shared shadow keys", 3, s.shared().retainN());
         assertEquals(ShadowFloor.Margin.PREVIOUS_VERIFIED, s.shared().floorMargin());
-        assertTrue("aeron dir names the replica slot: " + s.aeronDir(), s.aeronDir().endsWith("-core-replica3-driver"));
+        assertEquals("/dev/shm/aeron-openexchange-core-replica", s.aeronDir());
         assertEquals(new File("/var/lib/openexchange/core-replica"), s.baseDir());
         assertEquals(ClusterSessionClass.REPLICA, s.credentials().sessionClass());
         assertEquals(List.of(), s.warnings());
@@ -396,6 +398,23 @@ public class ReplicaSettingsTest {
         assertEquals("BASE_DIR is required (the state directory, on disk)", refusal("BASE_DIR", null));
         assertEquals("TRANSPORT_DRIVER_MODE is required (external|embedded)", refusal("TRANSPORT_DRIVER_MODE", null));
         assertEquals("BASE_DIR 'core-replica3' is not an absolute path", refusal("BASE_DIR", "core-replica3"));
+    }
+
+    /** The idle mode, the port stride and the driver directory have no default either: the members' rules. */
+    @Test
+    public void theIdleModeTheStrideAndTheDriverDirectoryAreRequiredNotDefaulted() {
+        assertEquals("TRANSPORT_IDLE_MODE is required (busy_spin|backoff|sleep)", refusal("TRANSPORT_IDLE_MODE", null));
+        assertEquals("CLUSTER_PORT_STRIDE is required (0 when each member has its own host, 100 when they share one)",
+                refusal("CLUSTER_PORT_STRIDE", null));
+        assertEquals("AERON_DIR is required (the media driver directory)", refusal("AERON_DIR", null));
+        assertEquals(0, with("CLUSTER_PORT_STRIDE", "0").numeric(ReplicaSettings.Key.CLUSTER_PORT_STRIDE));
+        assertEquals(10_000, with("CLUSTER_PORT_STRIDE", "10000", "CLUSTER_REPLICA_SLOT", "1")
+                .numeric(ReplicaSettings.Key.CLUSTER_PORT_STRIDE));
+        assertEquals("CLUSTER_PORT_STRIDE '-1' is not a port stride (an integer in 0..10000)",
+                refusal("CLUSTER_PORT_STRIDE", "-1"));
+        assertEquals("CLUSTER_PORT_STRIDE '10001' is not a port stride (an integer in 0..10000)",
+                refusal("CLUSTER_PORT_STRIDE", "10001"));
+        assertEquals("CLUSTER_PORT_STRIDE=12x: not an integer", refusal("CLUSTER_PORT_STRIDE", "12x"));
     }
 
     @Test

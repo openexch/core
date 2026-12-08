@@ -35,7 +35,9 @@ public class MembershipRefusalProcessTest {
         e.put("CLUSTER_NODE", "0");
         e.put("CLUSTER_ADDRESSES", "localhost");
         e.put("CLUSTER_PORT_BASE", String.valueOf(TestPorts.base()));
+        e.put("CLUSTER_PORT_STRIDE", "0");
         e.put("BASE_DIR", dir.resolve("state").toString());
+        e.put("AERON_DIR", dir.resolve("aeron-driver").toString());
         e.put("TRANSPORT_DRIVER_MODE", "embedded");
         e.put("TRANSPORT_IDLE_MODE", "backoff");
         e.put("TRANSPORT_LOG_TERM_LENGTH", "4m");
@@ -156,6 +158,64 @@ public class MembershipRefusalProcessTest {
         assertRefused(run(with("TRANSPORT_IDLE_MODE", "yield")),
                 "[CORE] setting refused: Invalid TRANSPORT_IDLE_MODE/transport.idle.mode 'yield'"
                         + " (expected busy_spin|backoff|sleep)");
+    }
+
+    @Test
+    public void aDriverModeEnvAndPropertyThatDisagreeExit78() throws Exception {
+        assertRefused(run(MembershipRefusalProcessTest::member, List.of("-Dtransport.driver.mode=external")),
+                "[CORE] setting refused: TRANSPORT_DRIVER_MODE='embedded' and -Dtransport.driver.mode='external'"
+                        + " disagree; set one");
+    }
+
+    @Test
+    public void aRoleEnvAndPropertyThatDisagreeExit78() throws Exception {
+        assertRefused(run(with("CORE_ROLE", "member"), List.of("-Dcore.role=replica")),
+                "FATAL: core-cluster.jar refused to start: CORE_ROLE='member' and -Dcore.role='replica' disagree;"
+                        + " set one");
+    }
+
+    @Test
+    public void anUnsetIdleModeExits78() throws Exception {
+        assertRefused(run(with("TRANSPORT_IDLE_MODE", null)),
+                "[CORE] setting refused: TRANSPORT_IDLE_MODE is required (busy_spin|backoff|sleep)");
+    }
+
+    @Test
+    public void anUnsetPortStrideExits78() throws Exception {
+        assertRefused(run(with("CLUSTER_PORT_STRIDE", null)),
+                "[CLUSTER-MEMBERSHIP] REFUSED CLUSTER_PORT_STRIDE is required (0 when each member has its own host,"
+                        + " 100 when they share one)");
+    }
+
+    @Test
+    public void anUnsetDriverDirectoryExits78() throws Exception {
+        assertRefused(run(with("AERON_DIR", null)),
+                "[CORE] setting refused: AERON_DIR is required (the media driver directory)");
+    }
+
+    @Test
+    public void aMtuThatIsNotAnIntegerExits78() throws Exception {
+        assertRefused(run(with("TRANSPORT_MTU", "jumbo")), "[CORE] setting refused: TRANSPORT_MTU=jumbo: not an integer");
+    }
+
+    @Test
+    public void aBalanceFeedStreamIdThatIsNotAnIntegerExits78() throws Exception {
+        assertRefused(run(dir -> {
+            final Map<String, String> e = member(dir);
+            e.put("BALANCE_FEED_CHANNEL", "aeron:ipc");
+            e.put("BALANCE_FEED_STREAM_ID", "4201x");
+            return e;
+        }), "[CORE] setting refused: BALANCE_FEED_STREAM_ID=4201x: not an integer");
+    }
+
+    @Test
+    public void noRequiredReaderForAJournalExits78() throws Exception {
+        assertRefused(run(with("JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "none")),
+                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_MONEY=none: the money journal's readers must"
+                        + " be named (its projector at least); none is refused");
+        assertRefused(run(with("JOURNAL_RETENTION_REQUIRED_READERS_ORDER", "oe-projector,NONE")),
+                "[CORE] setting refused: JOURNAL_RETENTION_REQUIRED_READERS_ORDER=oe-projector,NONE: the order journal's"
+                        + " readers must be named (its projector at least); none is refused");
     }
 
     @Test

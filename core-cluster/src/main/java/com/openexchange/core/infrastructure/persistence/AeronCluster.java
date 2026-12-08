@@ -106,8 +106,11 @@ public final class AeronCluster {
         // checked after it (boot guards, member compat, the archive boot) and stays exit 1 unless it says otherwise.
         final ElectionTimingSettings electionTiming = SettingRefused.read(ElectionTimingSettings::fromEnv);
         final DriverMode driverMode = SettingRefused.read(TransportConfig::driverMode);
+        final TransportConfig.IdleMode idleMode = SettingRefused.read(TransportConfig::idleMode);
         final java.util.function.Supplier<org.agrona.concurrent.IdleStrategy> idleStrategies =
                 SettingRefused.read(TransportConfig::idleStrategySupplier);
+        // AERON_DIR: the member's media driver directory in both driver modes (the aeronmd's, or its own), no default
+        final String aeronDir = SettingRefused.read(TransportConfig::aeronDir);
         final String udpChannel = SettingRefused.read(() -> TransportConfig.udpChannel("aeron:udp"));
         final CoreClusteredService coreService = new CoreClusteredService(snapshotModeSettings);
         coreService.externalDriver(driverMode == DriverMode.EXTERNAL);
@@ -141,11 +144,10 @@ public final class AeronCluster {
         final File resolvedBaseDir = membership.baseDir();
         final ClusterConfig clusterConfig = SettingRefused.read(() -> ClusterConfig.create(nodeId, hostAddresses,
                 hostAddresses, portBase, resolvedBaseDir, coreService));
+        clusterConfig.aeronDirectoryName(aeronDir);
         // The journal retention settings (JOURNAL_RETENTION_MONEY, _ORDER, the required readers, the poll, the pass
         // budget and the two alarm bounds)
-        SettingRefused.check(() -> com.openexchange.cluster.journal.JournalRetention.Settings.fromEnv(
-                com.openexchange.core.infrastructure.journal.CoreJournalProfiles.MONEY_NAME,
-                com.openexchange.core.infrastructure.journal.CoreJournalProfiles.ORDER_NAME));
+        SettingRefused.check(com.openexchange.core.infrastructure.journal.CoreJournalProfiles::retentionSettings);
         // the archive's replay cap from the settings parsed above, the instance /health reports
         clusterConfig.archiveReplayCap(orderJournalRuntime.settings());
 
@@ -217,17 +219,17 @@ public final class AeronCluster {
         final java.util.function.Consumer<String> archiveLog = AeronCluster::archiveLine;
         final CoreArchiveBoot archiveBoot = CoreArchiveBoot.prepare(clusterConfig, durability, build, archiveLog,
                 driverMode == DriverMode.EXTERNAL
-                        ? CoreArchiveBoot.externalDriverPeers(clusterConfig, TransportConfig.aeronDir(nodeId),
+                        ? CoreArchiveBoot.externalDriverPeers(clusterConfig, aeronDir,
                                 archiveLog)
                         : null);
         coreService.archiveBoot(archiveBoot);
 
         log.info("Core node %d starting: portBase=%d driverMode=%s idle=%s memberCompat=%s %s",
-                nodeId, portBase, driverMode, TransportConfig.idleMode(), own, electionTiming);
+                nodeId, portBase, driverMode, idleMode, own, electionTiming);
 
         try {
             if (driverMode == DriverMode.EXTERNAL) {
-                launchWithExternalDriver(clusterConfig, nodeId, lifecycle, journalRuntime, orderJournalRuntime,
+                launchWithExternalDriver(clusterConfig, aeronDir, lifecycle, journalRuntime, orderJournalRuntime,
                         feedRuntime, archiveBoot);
             } else {
                 launchWithEmbeddedDriver(clusterConfig, lifecycle, journalRuntime, orderJournalRuntime, feedRuntime,
@@ -252,12 +254,11 @@ public final class AeronCluster {
     }
 
     private static void launchWithExternalDriver(
-            final ClusterConfig clusterConfig, final int nodeId, final EngineLifecycle lifecycle,
+            final ClusterConfig clusterConfig, final String aeronDir, final EngineLifecycle lifecycle,
             final com.openexchange.core.infrastructure.journal.MoneyJournalRuntime journalRuntime,
             final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime,
             final com.openexchange.core.infrastructure.feed.BalanceFeedRuntime feedRuntime,
             final CoreArchiveBoot archiveBoot) {
-        final String aeronDir = TransportConfig.aeronDir(nodeId);
         log.info("Driver mode EXTERNAL: connecting to media driver at %s", aeronDir);
         final long driverWaitMs = EngineLifecycle.driverWaitMs();
         lifecycle.awaitExternalDriver(aeronDir, driverWaitMs);

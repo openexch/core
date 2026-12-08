@@ -277,6 +277,9 @@ public class EmbeddedDriverDirProcessTest {
         e.put("CLUSTER_NODE", "0");
         e.put("CLUSTER_ADDRESSES", "localhost");
         e.put("CLUSTER_PORT_BASE", String.valueOf(portBase));
+        e.put("CLUSTER_PORT_STRIDE", "0");
+        // the member's own driver directory: where the derived name under -Daeron.dir used to put it
+        e.put("AERON_DIR", aeronDir + "-core-0-driver");
         e.put("CORE_NODE_PORT", String.valueOf(probePort));
         e.putAll(env);
         // an empty value in env means unset: the profile shape that sets nothing

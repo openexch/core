@@ -50,6 +50,7 @@ public class ProjectorSigtermProcessTest {
         env.remove(ProjectorDriver.AERON_DIR_ENV);
         env.put("PROJECTOR_POSTGRES_URL", "jdbc:postgresql://127.0.0.1:" + pgPort + "/core");
         env.put("PROJECTOR_POSTGRES_USER", "core");
+        env.put("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "10");
         env.put("PROJECTOR_METRICS_PORT", String.valueOf(metricsPort));
         // No core: the agent keeps retrying its archive connect, as it does while the core is down.
         env.put("PROJECTOR_CORE_JOURNAL_ARCHIVES", "localhost:" + ProjectorProcesses.freePort());
