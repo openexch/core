@@ -1349,9 +1349,7 @@ public final class CoreClusteredService implements ClusteredService {
                             cluster.context().archiveContext().clone(),
                             com.openexchange.cluster.journal.JournalReaders.ENGINE_CORE, clusterId,
                             () -> publishedGenesisId,
-                            com.openexchange.cluster.journal.JournalRetention.Settings.fromEnv(
-                                    com.openexchange.core.infrastructure.journal.CoreJournalProfiles.MONEY_NAME,
-                                    com.openexchange.core.infrastructure.journal.CoreJournalProfiles.ORDER_NAME),
+                            com.openexchange.core.infrastructure.journal.CoreJournalProfiles.retentionSettings(),
                             com.openexchange.core.infrastructure.journal.CoreJournalProfiles.ALL)
                             .offBox(offBoxMode, () -> {
                                 final int counterId = io.aeron.cluster.service.ClusterCounters.find(counters,

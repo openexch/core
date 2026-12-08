@@ -46,6 +46,7 @@ public class JournalRetentionClusterTest {
     @Test
     public void theOrderJournalStartRisesOnEveryMemberBehindARealReader() throws Exception {
         try (RetentionStory s = new RetentionStory(16300, "cjr-order", "journal.retention.order", "readers",
+                "journal.retention.required.readers.order", "oe-projector",
                 "journal.retention.poll.ms", "1000").boot(600)) {
             final Reader reader = s.new Reader(order(), "oe-projector");
             // registered on every member before the reader first starts
@@ -114,6 +115,7 @@ public class JournalRetentionClusterTest {
     @Test
     public void theMoneyJournalArmedAfterItsReaderWasRegisteredIsPurgedToo() throws Exception {
         try (RetentionStory s = new RetentionStory(16500, "cjr-money", "journal.retention.money", "readers",
+                "journal.retention.required.readers.money", "money-projector",
                 "journal.retention.poll.ms", "1000").boot(50)) {
             final Reader reader = s.new Reader(money(), "money-projector");
             s.setAll(money(), "money-projector", 0);
@@ -156,6 +158,7 @@ public class JournalRetentionClusterTest {
     @Test
     public void aDarkMoneyJournalIsNoJournalAndNoAlarm() throws Exception {
         try (RetentionStory s = new RetentionStory(16600, "cjr-dark", "journal.retention.money", "readers",
+                "journal.retention.required.readers.money", "money-projector",
                 "journal.retention.poll.ms", "1000").boot(10)) {
             s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.status(m, money()).report != null), 30_000,
                     "a first pass on every member");
@@ -181,6 +184,7 @@ public class JournalRetentionClusterTest {
     @Test
     public void aDeadReaderHoldsWithAlarmsUntilAnOperatorReleasesIt() throws Exception {
         try (RetentionStory s = new RetentionStory(16700, "cjr-dead", "journal.retention.order", "readers",
+                "journal.retention.required.readers.order", "oe-projector",
                 "journal.retention.poll.ms", "1000", "journal.retention.alarm.bytes", "1048576",
                 "journal.retention.stale.ms", "2000").boot(600)) {
             // no reader at all: held, CRITICAL, on /health, still ready
@@ -266,6 +270,7 @@ public class JournalRetentionClusterTest {
     @Test
     public void aPurgeUnderASlowReplayIsRefusedCountedAndDoneOnALaterPass() throws Exception {
         try (RetentionStory s = new RetentionStory(16900, "cjr-slow", "journal.retention.order", "readers",
+                "journal.retention.required.readers.order", "oe-projector",
                 "journal.retention.poll.ms", "1000").boot(300)) {
             s.orders(2_600);
             final long head = s.orderHead();
@@ -322,6 +327,7 @@ public class JournalRetentionClusterTest {
     @Test
     public void underOffBoxRequiredNoRecordAboveTheWatermarkIsPurged() throws Exception {
         try (RetentionStory s = new RetentionStory(17700, "cjr-offbox", "journal.retention.order", "readers",
+                "journal.retention.required.readers.order", "oe-projector",
                 "journal.retention.poll.ms", "1000", "retention.offbox", "required").boot(300)) {
             s.orders(2_600);
             final long head = s.orderHead();

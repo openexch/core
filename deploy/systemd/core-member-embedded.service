@@ -13,6 +13,8 @@ Conflicts=core-member.service
 StartLimitIntervalSec=0
 
 [Service]
+# The member's own driver directory: tmpfs, and not the host driver's, so an aeronmd left running is never taken over.
+Environment=AERON_DIR=/dev/shm/aeron-openexchange-core-embedded
 Environment=BASE_DIR=/var/lib/openexchange/core
 EnvironmentFile=/etc/openexchange/core/cluster.env
 EnvironmentFile=/etc/openexchange/core/member.env

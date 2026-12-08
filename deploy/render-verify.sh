@@ -17,8 +17,9 @@
 #   ports     the node endpoint port is base + id * stride + 6, computed by the engine; an explicit CORE_NODE_PORT
 #             override must equal it. Rendered at stride 0 (one member per host, no override) and at stride 100
 #             (several members per host, with the override written)
-#   units     every unit restarts on failure but not on 78, backs off, runs as the engine user; the external units
-#             bind to, order after and are wanted by their own driver, whose AERON_DIR default they share
+#   units     every unit restarts on failure but not on 78, backs off, runs as the engine user and sets AERON_DIR (the
+#             engine has no default); the external units bind to, order after and are wanted by their own driver,
+#             whose AERON_DIR they share; an embedded unit's AERON_DIR is no driver unit's
 #   analyze   systemd-analyze verify --root=<host> on every unit (when systemd-analyze exists)
 #   launcher  sh -n and shellcheck (local binary, else the pinned koalaman/shellcheck image when docker has it);
 #             core-launch refuses contradictions with 78 and builds the expected java command
@@ -71,8 +72,8 @@ render_host() { # root kind(member|replica) id stride
     : > "$root/opt/openexchange/core/core-cluster.jar"
     local hosts="" i
     for i in $(seq 0 $((MEMBERS - 1))); do hosts="${hosts:+$hosts,}core-$i.example.internal"; done
-    printf 'CLUSTER_ADDRESSES=%s\nCLUSTER_PORT_BASE=%s\nCLUSTER_PORT_STRIDE=%s\n' "$hosts" "$BASE" "$stride" \
-        > "$root/etc/openexchange/core/cluster.env"
+    printf 'CLUSTER_ADDRESSES=%s\nCLUSTER_PORT_BASE=%s\nCLUSTER_PORT_STRIDE=%s\nTRANSPORT_IDLE_MODE=backoff\n' \
+        "$hosts" "$BASE" "$stride" > "$root/etc/openexchange/core/cluster.env"
     local port=$((BASE + id * stride + 6))
     if [ "$kind" = member ]; then
         printf 'CLUSTER_NODE=%s\n' "$id" > "$root/etc/openexchange/core/member.env"
@@ -159,9 +160,17 @@ check_units() { # dir
             RestartSteps=6 RestartMaxDelaySec=60s StartLimitIntervalSec=0 User=openexchange; do
             unit_has "$u" "$line" || { fail units "$name lacks $line"; ok=0; }
         done
+        [ -n "$(sed -n 's/^Environment=AERON_DIR=//p' "$u")" ] ||
+            { fail units "$name sets no AERON_DIR (the engine has no default)"; ok=0; }
         case "$name" in
             *-embedded.service)
                 if grep -q aeronmd@ "$u"; then fail units "$name (embedded) depends on a driver unit"; ok=0; fi
+                # an embedded engine never shares its directory with the aeronmd an external unit uses
+                local own uses
+                own=$(sed -n 's/^Environment=AERON_DIR=//p' "$u")
+                uses=$(cat "$dir"/core-0/etc/systemd/system/core-*.service | grep -c -x -- "Environment=AERON_DIR=$own" ||
+                    true)
+                [ "$uses" = 1 ] || { fail units "$name AERON_DIR '$own' is also another unit's"; ok=0; }
                 grep -q -- 'embedded$' <(sed -n 's/^ExecStart=//p' "$u") ||
                     { fail units "$name does not start the embedded driver mode"; ok=0; }
                 ;;
@@ -178,7 +187,7 @@ check_units() { # dir
                 mine=$(sed -n 's/^Environment=AERON_DIR=//p' "$u")
                 theirs=$(sed -n 's/^Environment=AERON_DIR=//p' "$dir/core-0/etc/systemd/system/aeronmd@.service" | sed "s/%i/$inst/g")
                 [ "$mine" = "$theirs" ] ||
-                    { fail units "$name AERON_DIR default '$mine' is not its driver's '$theirs'"; ok=0; }
+                    { fail units "$name AERON_DIR '$mine' is not its driver's '$theirs'"; ok=0; }
                 ;;
         esac
     done
@@ -250,9 +259,11 @@ check_launcher() { # launcher
     run 78 CLUSTER_NODE=0 -- member embedded || { fail launcher "a start without JAVA_HEAP was not refused (rc $rc)"; ok=0; }
     run 78 JAVA_HEAP=1g CLUSTER_NODE=0 -- member external ||
         { fail launcher "external without AERON_DIR was not refused (rc $rc)"; ok=0; }
-    run 78 JAVA_HEAP=1g CLUSTER_NODE=0 CPU_SET=a-b -- member embedded ||
+    run 78 JAVA_HEAP=1g CLUSTER_NODE=0 -- member embedded ||
+        { fail launcher "embedded without AERON_DIR was not refused (rc $rc)"; ok=0; }
+    run 78 JAVA_HEAP=1g CLUSTER_NODE=0 AERON_DIR=/x CPU_SET=a-b -- member embedded ||
         { fail launcher "a malformed CPU_SET was not refused (rc $rc)"; ok=0; }
-    run 78 JAVA_HEAP=1g CLUSTER_NODE=0 -- member embedded extra ||
+    run 78 JAVA_HEAP=1g CLUSTER_NODE=0 AERON_DIR=/x -- member embedded extra ||
         { fail launcher "a third argument was not refused (rc $rc)"; ok=0; }
     if run 0 JAVA_HEAP=1g CLUSTER_NODE=1 AERON_DIR=/dev/shm/x JAVA_OPTS="-Da=1 -Db=2" -- member external; then
         local args; args=$(tr '\n' ' ' < "$tmp/args")
@@ -315,7 +326,14 @@ if [ $SELF_TEST = 1 ]; then
     expect_fail "an external unit not wanted by its driver" "core-replica.service is not WantedBy=aeronmd@core-replica.service" check_units "$neg"
     render "$neg" 0
     sed -i 's|^Environment=AERON_DIR=.*|Environment=AERON_DIR=/dev/shm/elsewhere|' "$neg/core-0/etc/systemd/system/core-member.service"
-    expect_fail "a member AERON_DIR off its driver's" "AERON_DIR default '/dev/shm/elsewhere'" check_units "$neg"
+    expect_fail "a member AERON_DIR off its driver's" "AERON_DIR '/dev/shm/elsewhere' is not its driver's" check_units "$neg"
+    render "$neg" 0
+    sed -i '/^Environment=AERON_DIR=/d' "$neg/core-0/etc/systemd/system/core-replica-embedded.service"
+    expect_fail "a unit without AERON_DIR" "core-replica-embedded.service sets no AERON_DIR" check_units "$neg"
+    render "$neg" 0
+    sed -i 's|^Environment=AERON_DIR=.*|Environment=AERON_DIR=/dev/shm/aeron-openexchange-core|' \
+        "$neg/core-0/etc/systemd/system/core-member-embedded.service"
+    expect_fail "an embedded unit on its driver's directory" "core-member-embedded.service AERON_DIR '/dev/shm/aeron-openexchange-core' is also another unit's" check_units "$neg"
     if command -v systemd-analyze >/dev/null 2>&1; then
         render "$neg" 0
         sed -i 's/^Restart=on-failure$/Restart=sometimes/' "$neg/core-2/etc/systemd/system/core-member-embedded.service"

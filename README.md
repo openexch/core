@@ -63,9 +63,9 @@ The feed harness jar used by cluster-tools' compatibility tests is built with `m
 
 ## Configuration
 
-Every setting is read from the environment first, then from a JVM system property. Most then fall back to a default; a setting marked required (for example `CLUSTER_NODE` and `CLUSTER_ADDRESSES`) has none. Every setting is read and checked before anything is launched: a missing, malformed or ambiguous one refuses the boot with exit 78 and one line naming it (`[CORE] setting refused: ...`, or the reader's own prefix), which the units never restart. The state of the host (what the kernel grants, a directory that cannot be written, a file that cannot be read) is not a setting: it fails the start with exit 1. The role has no default: `java -jar core-cluster.jar member|replica`, or `CORE_ROLE` where an image cannot pass an argument. `CORE_AUTH_KEYS` is parsed in that same phase: a malformed table refuses the boot with 78. The sources of truth are:
+Every setting is read from the environment first, then from a JVM system property. Most then fall back to a default; a setting marked required (for example `CLUSTER_NODE` and `CLUSTER_ADDRESSES`) has none. Every setting is read and checked before anything is launched: a missing, malformed or ambiguous one refuses the boot with exit 78 and one line naming it (`[CORE] setting refused: ...`, or the reader's own prefix), which the units never restart. The state of the host (what the kernel grants, a directory that cannot be written, a file that cannot be read) is not a setting: it fails the start with exit 1. The role has no default: `java -jar core-cluster.jar member|replica`, or `CORE_ROLE` where an image cannot pass an argument. `CORE_ROLE` and `-Dcore.role`, `TRANSPORT_DRIVER_MODE` and `-Dtransport.driver.mode`, and every other required membership and transport setting go through one check: the environment value and the property both set and different refuse the boot (exit 78) with the setting named. A number that does not parse refuses as `<NAME>=<value>: not an integer`. `CORE_AUTH_KEYS` is parsed in that same phase: a malformed table refuses the boot with 78. The sources of truth are:
 
-- `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/ClusterMembership.java`: cluster membership (`CLUSTER_NODE`, `CLUSTER_ADDRESSES`; an environment value and a property that disagree are refused).
+- `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/ClusterMembership.java`: cluster membership (`CLUSTER_NODE`, `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `BASE_DIR`; an environment value and a property that disagree are refused).
 - `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/AeronCluster.java`: port base and state directory.
 - `core-cluster/src/main/java/com/openexchange/core/infrastructure/TransportConfig.java`: media driver and transport.
 - `core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence/SnapshotModeSettings.java`: snapshot stub and restore settings, each with its default and allowed range.
@@ -78,11 +78,11 @@ The main engine settings:
 | `CLUSTER_NODE` | required | this member's id: an index into `CLUSTER_ADDRESSES` |
 | `CLUSTER_ADDRESSES` | required | comma-separated member hosts, in member-id order, no empty entry |
 | `CLUSTER_PORT_BASE` | required | base of the member's port range, 1..65529 |
-| `CLUSTER_PORT_STRIDE` | `0` | per-member port offset; set `100` when several members share one host (read by cluster-kit) |
+| `CLUSTER_PORT_STRIDE` | required | per-member port offset, 0..10000: `0` when each member has its own host, `100` when several share one (cluster-kit computes the ports from it) |
 | `BASE_DIR` | required | cluster and archive state, the durable ledger; an absolute path. A path under `/tmp` or `/dev/shm` logs a warning at startup |
 | `TRANSPORT_DRIVER_MODE` | none, required (members and the replica) | `embedded`, or `external` to attach to a running `aeronmd` |
-| `AERON_DIR` | derived: Aeron's directory (`aeron.dir`, by default `/dev/shm/aeron-<user>`) + `-core-<id>-driver` | media driver directory; transport state only, never the money record. `core-launch` requires it in external mode |
-| `TRANSPORT_IDLE_MODE` | `backoff` | `busy_spin` for dedicated cores |
+| `AERON_DIR` | required (members and the replica) | media driver directory in both driver modes: the host `aeronmd`'s with `external`, the engine's own driver with `embedded`; transport state only, never the money record |
+| `TRANSPORT_IDLE_MODE` | required (members and the replica) | `backoff` (a shared host), `busy_spin` (dedicated cores) or `sleep` (a small host, 1 ms sleeps) |
 | `TRANSPORT_INTERFACE`, `TRANSPORT_MTU` (`8192`), `TRANSPORT_TERM_LENGTH` (`16m`), `TRANSPORT_LOG_TERM_LENGTH` (`64m`), `TRANSPORT_SNAPSHOT_TERM_LENGTH` (`64m`) | | transport tuning |
 | `TRANSPORT_LOG_RCV_WINDOW` | min(16m, term/2), logged at boot | the log channel's receiver window (`rcv-wnd`), 64k..`TRANSPORT_LOG_TERM_LENGTH`/2. Unset, it derives min(16m, `TRANSPORT_LOG_TERM_LENGTH`/2) (a 16m term gets 8m, the fixture's 1m term 512k, 32m and 64m terms 16m) and the boot guard's line names it: `[BOOT-GUARD] log channel <uri> rcv-wnd 8m derived (min(16m, term/2) of 16m): ...`; a term below 128k cannot derive a legal window and refuses. An explicit value is taken as given (`rcv-wnd <w> set`); above half the term it refuses the boot |
 | `TRANSPORT_LOG_SO_RCVBUF`, `TRANSPORT_LOG_SO_SNDBUF` | `16m` | the log channel's socket buffers (64k..1g); `SO_RCVBUF` below the window refuses the boot |
@@ -94,7 +94,7 @@ The main engine settings:
 | `CORE_DRIVER_DIR_ACTIVE_MS` | `10000` | embedded mode: a driver directory whose heartbeat is at most this old belongs to a live driver and refuses the boot (2000..600000); external mode ignores it |
 | `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` | `5000` | embedded mode: the member driver's client liveness timeout (1000..600000). It is also the longest whole-process pause (a frozen VM, a stopped container) a member survives: after a longer stall the member's own Aeron clients close themselves and the member exits 1 for a supervised restart. External mode takes `aeron.client.liveness.timeout` from the aeronmd's properties instead |
 | `TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS` | `10000` | embedded mode: the member driver's publication unblock timeout (2000..1200000); it must exceed `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` or the boot refuses (Aeron's rule). External mode: `aeron.publication.unblock.timeout` |
-| `BALANCE_FEED_CHANNEL`, `BALANCE_FEED_STREAM_ID` | unset (off) | optional balance update side channel |
+| `BALANCE_FEED_CHANNEL`, `BALANCE_FEED_STREAM_ID` | unset (off); stream `4201` | optional balance update side channel; a stream id that is not an integer refuses the boot |
 | `CORE_LEADER_HEARTBEAT_INTERVAL_MS` | `100` | how often the leader sends a heartbeat |
 | `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval |
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |
@@ -171,7 +171,7 @@ Each member keeps its money journal (stream 4101) and its order journal (stream 
 | variable | default | meaning |
 |---|---|---|
 | `JOURNAL_RETENTION_MONEY`, `JOURNAL_RETENTION_ORDER` | `off` | `off`: nothing of that journal is ever purged. `report`: evaluated, logged and exported, nothing purged. `readers`: purge behind the registered readers |
-| `JOURNAL_RETENTION_REQUIRED_READERS_MONEY`, `JOURNAL_RETENTION_REQUIRED_READERS_ORDER` | empty | reader names, separated by commas, that must have a valid file on the member; one that has none holds the journal |
+| `JOURNAL_RETENTION_REQUIRED_READERS_MONEY`, `JOURNAL_RETENTION_REQUIRED_READERS_ORDER` | empty | reader names, separated by commas, that must have a valid file on the member; one that has none holds the journal. `none` (in any case, alone or in the list) refuses the boot with exit 78: the money projector must be a required reader of the money journal and the order projector of the order journal. With the journal's mode other than `off`, an unset or empty list refuses the boot with 78 too (the journal is pruned only behind its required readers); with `off` it may be unset |
 | `JOURNAL_RETENTION_POLL_MS` | `60000` | the interval between two passes (1000..3600000) |
 | `JOURNAL_RETENTION_PASS_TIMEOUT_MS` | `10000` | the budget of one pass over one journal (1000..600000) |
 | `JOURNAL_RETENTION_ALARM_BYTES` | `2147483648` | bytes of one journal a member holds above which every pass prints a CRITICAL line; an alarm, not a limit (1048576..1099511627776) |
@@ -192,7 +192,7 @@ Turning it on, in this order, on a build every member runs:
 1. Roll every member with both modes unset (`off`): nothing changes, and `core_journal_retention_retained_bytes` and `core_journal_retention_agent_state` appear.
 2. Register every reader on every member (the first `set`, with its current cursor) and start whatever delivers the cursors.
 3. Set `JOURNAL_RETENTION_REQUIRED_READERS_MONEY` and `JOURNAL_RETENTION_REQUIRED_READERS_ORDER` to the registered reader names on every member, so a reader file that is lost holds the journal instead of releasing it.
-4. Set both modes to `report` on every member. Per member, `core_journal_retention_state` must be 0, `_safe_seq` must follow the readers' cursors, and the `report: would purge` lines must name what you expect.
+4. Set both modes to `report` on every member (a mode other than `off` needs step 3's list, or the member refuses to boot). Per member, `core_journal_retention_state` must be 0, `_safe_seq` must follow the readers' cursors, and the `report: would purge` lines must name what you expect.
 5. `JOURNAL_RETENTION_ORDER=readers` only once the order projector has been tested against a member that purges under it (a purged source is left for another, a resume position below a recording's new start is dropped). Until then the order journal stays at `report`. Start with one follower, since readers prefer followers, and watch the projector for a halt or a gap before the other members follow.
 6. `JOURNAL_RETENTION_MONEY` stays at `report` until it is confirmed on the installation that a genesis wipes the member's archive directory: the money journal's records carry no epoch, so recordings a previous genesis left in the same archive would be read as this genesis'.
 
@@ -277,7 +277,7 @@ Migration `V005__cluster_time_us.sql` (applied by the projector after V004, in o
 
 A record at or below the PostgreSQL high-water is never inserted. It is compared field by field (legs and log position included) with its stored rows, and a difference or a missing row parks the projector with PAYLOAD_CONFLICT. A dense gap on one source commits everything below it, and the next epoch reads the next configured source; only a gap that every source shows at the same high-water parks the projector (GAP). While no source has filled a gap, `projector_gap_pending` is 1 and `projector_gap_high_water` is the committed high-water below it; if no other source delivers anything within `PROJECTOR_GAP_UNFILLED_PARK_MS` (default 60000) the projector parks with reason GAP. `PROJECTOR_HALT_ON_GAP=false` projects past a gap and leaves a hole below the high-water: a source that later delivers the skipped record parks it with PAYLOAD_CONFLICT, so use it only with a manual repair.
 
-Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1.
+Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas), `PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID` (the members' archive control request stream id, `10` unless they set another), `PROJECTOR_POSTGRES_URL` (no credential in it), `PROJECTOR_POSTGRES_USER`, `PROJECTOR_METRICS_PORT` (`/metrics` and `/health`, 0..65535, 0 for an ephemeral port) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. A number that does not parse refuses as `<NAME>=<value>: not an integer`. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1.
 
 Idle mode: `PROJECTOR_IDLE_MODE=busy_spin|backoff|sleep` (default `backoff`; an unknown value refuses the start, exit 78), the stack profile's idle setting as the core members read it from `TRANSPORT_IDLE_MODE`. It sets the agent's idle, the archive clients' idle and, with `PROJECTOR_DRIVER_MODE=embedded`, every idle strategy of the projector's own media driver (an external driver is not the projector's to set). `sleep` is a 1 ms sleep: up to 1 ms of wake-up latency, nothing of the process spins or yields. The start log prints the effective mode (`[PROJECTOR] idle mode ...`, and `idleMode=` in the `starting` line).
 
@@ -334,7 +334,7 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 
 ### Replica
 
-`java -jar core-cluster.jar replica` (or `CORE_ROLE=replica`) starts a fourth process that is not a member: it follows the cluster through Aeron `ClusterBackup`, applies the log into its own engine and writes the shadow images members restore from. Behaviour, trust after a restart, fences and readiness are in cluster-kit's `docs/replica.md`. Every setting is parsed and range-checked at boot; a bad value exits 78 (never restarted) with a `CORE REPLICA BOOT GUARD:` line before anything starts. The cluster settings above (`CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `TRANSPORT_*`) apply as well.
+`java -jar core-cluster.jar replica` (or `CORE_ROLE=replica`) starts a fourth process that is not a member: it follows the cluster through Aeron `ClusterBackup`, applies the log into its own engine and writes the shadow images members restore from. Behaviour, trust after a restart, fences and readiness are in cluster-kit's `docs/replica.md`. Every setting is parsed and range-checked at boot; a bad value exits 78 (never restarted) with a `CORE REPLICA BOOT GUARD:` line before anything starts. The cluster settings above (`CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `TRANSPORT_*`, `AERON_DIR`) apply as well, with the same rules: `CLUSTER_PORT_STRIDE`, `TRANSPORT_DRIVER_MODE`, `TRANSPORT_IDLE_MODE` and `AERON_DIR` are required, and an environment value and a `-D` property that disagree are refused (78).
 
 | variable | default | meaning |
 |---|---|---|
@@ -382,7 +382,7 @@ it exits 1; wipe `BASE_DIR`. Switch a member to `SNAPSHOT_MODE=shadow` only when
 by as much as `shadow_trigger_total{kind="ALIGNED"}`, and `shadow_replica_verified` is 1. Details in cluster-kit's
 `docs/replica.md` ("Live oracle").
 
-HTTP endpoints: each engine member serves `/health`, `/ready` and `/metrics` on its probe port. The projector serves them on `PROJECTOR_METRICS_PORT` (default 9601).
+HTTP endpoints: each engine member serves `/health`, `/ready` and `/metrics` on its probe port. The projector serves them on `PROJECTOR_METRICS_PORT` (required).
 
 ## Order load generator
 

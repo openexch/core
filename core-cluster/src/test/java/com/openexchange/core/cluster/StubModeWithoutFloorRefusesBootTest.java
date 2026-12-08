@@ -98,6 +98,7 @@ public class StubModeWithoutFloorRefusesBootTest {
         e.put("CLUSTER_NODE", "0");
         e.put("CLUSTER_ADDRESSES", "localhost");
         e.put("CLUSTER_PORT_BASE", String.valueOf(portBase));
+        e.put("CLUSTER_PORT_STRIDE", "0");
         e.put("CORE_NODE_PORT", String.valueOf(probePort));
         e.putAll(env);
         final Process p = pb.redirectErrorStream(true).redirectOutput(log.toFile()).start();

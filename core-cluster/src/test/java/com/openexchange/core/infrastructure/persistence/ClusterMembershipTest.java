@@ -11,16 +11,19 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
 /**
- * The strict reader of CLUSTER_NODE, CLUSTER_ADDRESSES, CLUSTER_PORT_BASE and BASE_DIR: no default, no silent pick
- * between env and property.
+ * The strict reader of CLUSTER_NODE, CLUSTER_ADDRESSES, CLUSTER_PORT_BASE, CLUSTER_PORT_STRIDE and BASE_DIR: no
+ * default, no silent pick between env and property.
  */
 public class ClusterMembershipTest {
 
-    /** Reads {@code env} with a valid port base and state directory unless the row gives its own. */
+    /** Reads {@code env} with a valid port base, stride and state directory unless the row gives its own. */
     private static ClusterMembership read(final Map<String, String> env, final Map<String, String> props) {
         final Map<String, String> e = new HashMap<>(env);
         if (!props.containsKey("port.base")) {
             e.putIfAbsent("CLUSTER_PORT_BASE", "9300");
+        }
+        if (!props.containsKey("cluster.port.stride")) {
+            e.putIfAbsent("CLUSTER_PORT_STRIDE", "0");
         }
         e.putIfAbsent("BASE_DIR", "/var/lib/openexchange/core");
         return ClusterMembership.from(e::get, props::get);
@@ -141,9 +144,30 @@ public class ClusterMembershipTest {
     @Test
     public void aMissingOrRelativeStateDirectoryIsRefusedNotDefaulted() {
         assertEquals("BASE_DIR is required (the state directory, on disk)",
-                bareRefusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_BASE", "9300")));
+                bareRefusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_BASE", "9300",
+                        "CLUSTER_PORT_STRIDE", "0")));
         assertEquals("BASE_DIR 'core-node0' is not an absolute path",
                 refusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "BASE_DIR", "core-node0"), map()));
+    }
+
+    @Test
+    public void thePortStrideIsRequiredRangedAndAgreed() {
+        assertEquals("CLUSTER_PORT_STRIDE is required (0 when each member has its own host, 100 when they share one)",
+                bareRefusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_BASE", "9300",
+                        "BASE_DIR", "/srv/core")));
+        assertEquals(100, read(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_STRIDE", " 100 "), map())
+                .portStride());
+        assertEquals(10_000, read(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a"),
+                map("cluster.port.stride", "10000")).portStride());
+        for (final String bad : new String[]{"-1", "10001"}) {
+            assertEquals("CLUSTER_PORT_STRIDE '" + bad + "' is not a port stride (an integer in 0..10000)",
+                    refusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_STRIDE", bad), map()));
+        }
+        assertEquals("CLUSTER_PORT_STRIDE=1e2: not an integer",
+                refusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_STRIDE", "1e2"), map()));
+        assertEquals("CLUSTER_PORT_STRIDE='0' and -Dcluster.port.stride='100' disagree; set one",
+                refusal(map("CLUSTER_NODE", "0", "CLUSTER_ADDRESSES", "a", "CLUSTER_PORT_STRIDE", "0"),
+                        map("cluster.port.stride", "100")));
     }
 
     @Test

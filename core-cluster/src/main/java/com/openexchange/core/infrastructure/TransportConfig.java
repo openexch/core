@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure;
 
-import io.aeron.CommonContext;
+import com.openexchange.core.infrastructure.persistence.ClusterMembership;
 import org.agrona.concurrent.BackoffIdleStrategy;
 import org.agrona.concurrent.BusySpinIdleStrategy;
 import org.agrona.concurrent.IdleStrategy;
@@ -13,12 +13,10 @@ import java.util.function.Supplier;
  * Transport-layer configuration for the core's Aeron media driver and channels. Read
  * env-var-first with a system-property fallback.
  *
- * <p><b>Default idle mode is BACKOFF, not busy-spin</b> — the opposite of the matching engine's
- * default. The core co-resides with the live matching engine on one box; a busy-spin core would peg cores
- * and starve the money stack. Backoff parks when idle. A future dedicated deployment opts into
- * {@code TRANSPORT_IDLE_MODE=busy_spin}. A small host (a demo box with a few vCPUs) sets
- * {@code TRANSPORT_IDLE_MODE=sleep}: every agent sleeps 1 ms when idle, the same strategy as the matching engine's
- * {@code sleep}, trading up to 1 ms of wake-up latency for near-zero idle CPU.</p>
+ * <p>The driver mode, the idle mode and the driver directory have no default. {@code TRANSPORT_IDLE_MODE=backoff}
+ * parks when idle (a host shared with other engines); {@code busy_spin} is for dedicated cores; {@code sleep} (a small
+ * host with a few vCPUs) sleeps 1 ms when idle, the same strategy as the matching engine's {@code sleep}, trading up
+ * to 1 ms of wake-up latency for near-zero idle CPU.</p>
  */
 public final class TransportConfig {
 
@@ -29,25 +27,51 @@ public final class TransportConfig {
     private TransportConfig() {
     }
 
-    /** Driver mode: {@code TRANSPORT_DRIVER_MODE} (or {@code transport.driver.mode}), required, no default. */
+    public static final String DRIVER_MODE_ENV = "TRANSPORT_DRIVER_MODE";
+    public static final String DRIVER_MODE_PROPERTY = "transport.driver.mode";
+    public static final String IDLE_MODE_ENV = "TRANSPORT_IDLE_MODE";
+    public static final String IDLE_MODE_PROPERTY = "transport.idle.mode";
+    public static final String AERON_DIR_ENV = "AERON_DIR";
+    public static final String AERON_DIR_PROPERTY = "aeron.driver.dir";
+
+    /**
+     * Driver mode: {@code TRANSPORT_DRIVER_MODE} (or {@code transport.driver.mode}), required, no default; the
+     * environment and the property both set and different is refused.
+     */
     public static DriverMode driverMode() {
-        final String value = envOrProp("TRANSPORT_DRIVER_MODE", "transport.driver.mode", null);
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException("TRANSPORT_DRIVER_MODE is required (external|embedded)");
+        return driverMode(System.getenv(DRIVER_MODE_ENV), System.getProperty(DRIVER_MODE_PROPERTY));
+    }
+
+    /** {@link #driverMode()} from the raw environment and property values (null when unset). */
+    static DriverMode driverMode(final String envValue, final String propertyValue) {
+        final String value = ClusterMembership.agreed(DRIVER_MODE_ENV, envValue, DRIVER_MODE_PROPERTY, propertyValue);
+        if (value == null) {
+            throw new IllegalArgumentException(DRIVER_MODE_ENV + " is required (external|embedded)");
         }
         try {
-            return DriverMode.valueOf(value.trim().toUpperCase());
+            return DriverMode.valueOf(value.toUpperCase(java.util.Locale.ROOT));
         } catch (final IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "Invalid TRANSPORT_DRIVER_MODE/transport.driver.mode '" + value + "' (expected external|embedded)");
         }
     }
 
-    /** Idle profile. Defaults to BACKOFF so the core never busy-spins on a shared box. */
+    /**
+     * Idle profile: {@code TRANSPORT_IDLE_MODE} (or {@code transport.idle.mode}), required, no default; the
+     * environment and the property both set and different is refused.
+     */
     public static IdleMode idleMode() {
-        final String value = envOrProp("TRANSPORT_IDLE_MODE", "transport.idle.mode", "backoff");
+        return idleMode(System.getenv(IDLE_MODE_ENV), System.getProperty(IDLE_MODE_PROPERTY));
+    }
+
+    /** {@link #idleMode()} from the raw environment and property values (null when unset). */
+    static IdleMode idleMode(final String envValue, final String propertyValue) {
+        final String value = ClusterMembership.agreed(IDLE_MODE_ENV, envValue, IDLE_MODE_PROPERTY, propertyValue);
+        if (value == null) {
+            throw new IllegalArgumentException(IDLE_MODE_ENV + " is required (busy_spin|backoff|sleep)");
+        }
         try {
-            return IdleMode.valueOf(value.trim().toUpperCase());
+            return IdleMode.valueOf(value.toUpperCase(java.util.Locale.ROOT));
         } catch (final IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "Invalid TRANSPORT_IDLE_MODE/transport.idle.mode '" + value + "' (expected busy_spin|backoff|sleep)");
@@ -67,14 +91,21 @@ public final class TransportConfig {
     }
 
     /**
-     * aeron.dir this process uses to reach its media driver (external mode / explicit override).
-     * Term buffers here are ephemeral by design (transport-only state, not the money record); this
-     * defaulting onto tmpfs is intentional and does not need the durability warning that the
-     * cluster/archive state dir gets (see {@code AeronCluster.pathLooksEphemeral}).
+     * {@code AERON_DIR} (or {@code aeron.driver.dir}), required, no default: the media driver directory of this member,
+     * the host aeronmd's with the external driver and the member's own with the embedded one. Term buffers here are
+     * transport state only, never the money record, so tmpfs is the right place for it.
      */
-    public static String aeronDir(final int nodeId) {
-        return envOrProp("AERON_DIR", "aeron.driver.dir",
-                CommonContext.getAeronDirectoryName() + "-core-" + nodeId + "-driver");
+    public static String aeronDir() {
+        return aeronDir(System.getenv(AERON_DIR_ENV), System.getProperty(AERON_DIR_PROPERTY));
+    }
+
+    /** {@link #aeronDir()} from the raw environment and property values (null when unset). */
+    static String aeronDir(final String envValue, final String propertyValue) {
+        final String value = ClusterMembership.agreed(AERON_DIR_ENV, envValue, AERON_DIR_PROPERTY, propertyValue);
+        if (value == null) {
+            throw new IllegalArgumentException(AERON_DIR_ENV + " is required (the media driver directory)");
+        }
+        return value;
     }
 
     public static String networkInterface() {
@@ -83,7 +114,8 @@ public final class TransportConfig {
     }
 
     public static int mtuLength() {
-        return Integer.parseInt(envOrProp("TRANSPORT_MTU", "transport.mtu", "8192"));
+        return com.openexchange.core.config.IntegerSetting.parseInt("TRANSPORT_MTU",
+                envOrProp("TRANSPORT_MTU", "transport.mtu", "8192"));
     }
 
     public static String termLength() {

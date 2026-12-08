@@ -50,7 +50,7 @@ ENVS=(-e CLUSTER_ADDRESSES=localhost -e CLUSTER_PORT_BASE=9300 -e CLUSTER_PORT_S
       -e JAVA_HEAP=512m -e TRANSPORT_LOG_TERM_LENGTH=8m -e TRANSPORT_TERM_LENGTH=1m
       -e TRANSPORT_SNAPSHOT_TERM_LENGTH=1m -e CORE_AUTH_KEYS=
       -e ARCHIVE_FILE_SYNC_LEVEL=0 -e ARCHIVE_HOST_RESTART_VERIFY=recent -e ARCHIVE_HOST_RESTART_MIN_SEGMENTS=2
-      -e ARCHIVE_EVIDENCE_MAX_BYTES=268435456 -e CLUSTER_TIME_UNIT=us)
+      -e ARCHIVE_EVIDENCE_MAX_BYTES=268435456 -e CLUSTER_TIME_UNIT=us -e TRANSPORT_IDLE_MODE=backoff)
 RO=(--read-only --tmpfs "/tmp:rw,size=64m")
 
 # The licence and the third-party notices travel with the image.
@@ -86,7 +86,7 @@ if [ "$rc" = 78 ]; then pass "env driver mode contradicting the command: exit 78
 # Embedded: one member to /health 200.
 docker volume create "$ID-state" >/dev/null
 docker run -d --name "$ID-emb" "${RO[@]}" --shm-size 512m -v "$ID-state:/var/lib/openexchange/core" \
-    -p 127.0.0.1::9306 "${ENVS[@]}" "$TAG" member embedded >/dev/null
+    -p 127.0.0.1::9306 -e AERON_DIR=/dev/shm/aeron-core "${ENVS[@]}" "$TAG" member embedded >/dev/null
 port=$(docker port "$ID-emb" 9306/tcp | head -1 | sed 's/.*://')
 if wait_health "$ID-emb" "$port" 120; then
     pass "embedded member: /health 200 on 9306 (read-only root: $(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$ID-emb"), uid $(docker exec "$ID-emb" id -u))"

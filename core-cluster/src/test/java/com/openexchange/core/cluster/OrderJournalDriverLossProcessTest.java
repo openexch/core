@@ -244,9 +244,8 @@ public class OrderJournalDriverLossProcessTest {
             final ProcessBuilder pb = new ProcessBuilder(cmd);
             final Map<String, String> env = pb.environment();
             env.put("BASE_DIR", base.resolve("state").toString());
-            if (external) {
-                env.put("AERON_DIR", shm.toString());
-            }
+            // external: the driver process's directory; embedded: the member's own, where the test's clients look
+            env.put("AERON_DIR", clientDir());
             env.put("TRANSPORT_DRIVER_MODE", external ? "external" : "embedded");
             env.put("TRANSPORT_IDLE_MODE", "backoff");
             env.put("TRANSPORT_LOG_TERM_LENGTH", "4m");
@@ -257,6 +256,7 @@ public class OrderJournalDriverLossProcessTest {
             env.put("CLUSTER_NODE", "0");
             env.put("CLUSTER_ADDRESSES", "localhost");
             env.put("CLUSTER_PORT_BASE", String.valueOf(portBase));
+            env.put("CLUSTER_PORT_STRIDE", "0");
             env.put("CORE_NODE_PORT", String.valueOf(probePort));
             env.put("SNAPSHOT_MODE", "off");
             engine = pb.redirectErrorStream(true).redirectOutput(logFile().toFile()).start();

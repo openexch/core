@@ -57,6 +57,59 @@ public final class CoreJournalProfiles {
     /** Both, in the order the retention passes them. */
     public static final List<JournalProfile> ALL = List.of(MONEY, ORDER);
 
+    /** The reader list that names no reader, refused for both journals. */
+    static final String NO_READERS = "none";
+
+    /**
+     * The journal retention settings of this process for both journals (cluster-kit's
+     * {@code JournalRetention.Settings}), after the core's own rule: {@code JOURNAL_RETENTION_REQUIRED_READERS_MONEY}
+     * and {@code JOURNAL_RETENTION_REQUIRED_READERS_ORDER} may not be {@code none}, and with the journal's mode other
+     * than {@code off} they may not be unset or empty either. The money projector reads the money journal and the
+     * order projector the order journal; a list that names no reader would let retention release records neither has
+     * applied. With the mode {@code off} the list may be unset.
+     *
+     * @throws IllegalArgumentException naming the setting (exit 78 in the settings phase), or the kit's refusal
+     */
+    public static com.openexchange.cluster.journal.JournalRetention.Settings retentionSettings() {
+        return retentionSettings(com.openexchange.cluster.journal.JournalRetention.Settings.Source.PROCESS);
+    }
+
+    /** {@link #retentionSettings()} from a given source (tests). */
+    public static com.openexchange.cluster.journal.JournalRetention.Settings retentionSettings(
+            final com.openexchange.cluster.journal.JournalRetention.Settings.Source source) {
+        for (final String journal : List.of(MONEY_NAME, ORDER_NAME)) {
+            final String env = com.openexchange.cluster.journal.JournalRetention.Settings.REQUIRED_ENV_PREFIX
+                    + journal.toUpperCase(java.util.Locale.ROOT);
+            final String raw = source.get(env,
+                    com.openexchange.cluster.journal.JournalRetention.Settings.REQUIRED_PROP_PREFIX + journal);
+            if (raw == null) {
+                continue;
+            }
+            for (final String part : raw.split(",", -1)) {
+                if (NO_READERS.equalsIgnoreCase(part.trim())) {
+                    throw new IllegalArgumentException(env + "=" + raw.trim() + ": the " + journal + " journal's"
+                            + " readers must be named (its projector at least); none is refused");
+                }
+            }
+        }
+        final com.openexchange.cluster.journal.JournalRetention.Settings settings =
+                com.openexchange.cluster.journal.JournalRetention.Settings.parse(source, MONEY_NAME, ORDER_NAME);
+        for (final String journal : List.of(MONEY_NAME, ORDER_NAME)) {
+            final com.openexchange.cluster.journal.JournalRetention.Mode mode = settings.mode(journal);
+            if (mode != com.openexchange.cluster.journal.JournalRetention.Mode.OFF
+                    && settings.requiredReaders(journal).isEmpty()) {
+                final String upper = journal.toUpperCase(java.util.Locale.ROOT);
+                throw new IllegalArgumentException(
+                        com.openexchange.cluster.journal.JournalRetention.Settings.REQUIRED_ENV_PREFIX + upper
+                                + " is required with "
+                                + com.openexchange.cluster.journal.JournalRetention.Settings.MODE_ENV_PREFIX + upper
+                                + "=" + mode.text() + ": the " + journal + " journal is pruned only behind its required"
+                                + " readers; name them");
+            }
+        }
+        return settings;
+    }
+
     private CoreJournalProfiles() {
     }
 }

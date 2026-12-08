@@ -13,6 +13,9 @@ Conflicts=core-replica.service
 StartLimitIntervalSec=0
 
 [Service]
+# The replica's own driver directory: tmpfs, and not the host driver's, so an aeronmd left running is never taken
+# over.
+Environment=AERON_DIR=/dev/shm/aeron-openexchange-core-replica-embedded
 Environment=BASE_DIR=/var/lib/openexchange/core-replica
 EnvironmentFile=/etc/openexchange/core/cluster.env
 EnvironmentFile=/etc/openexchange/core-replica/replica.env

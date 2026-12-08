@@ -183,7 +183,9 @@ public class RecordingLogStandbyGuardTest {
         pb.environment().put("CLUSTER_NODE", "0");
         pb.environment().put("CLUSTER_ADDRESSES", "localhost");
         pb.environment().put("CLUSTER_PORT_BASE", String.valueOf(freePort()));
+        pb.environment().put("CLUSTER_PORT_STRIDE", "0");
         pb.environment().put("TRANSPORT_DRIVER_MODE", "embedded");
+        pb.environment().put("TRANSPORT_IDLE_MODE", "backoff");
         return pb.redirectErrorStream(true).redirectOutput(log.toFile()).start();
     }
 

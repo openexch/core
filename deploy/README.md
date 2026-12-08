@@ -26,7 +26,7 @@ The external media driver unit, `aeronmd@.service`, ships with cluster-tools (`d
 
    | File | Scope | Holds |
    |---|---|---|
-   | `cluster.env` | the same on every host (members and replica) | `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, the four archive durability settings (`ARCHIVE_FILE_SYNC_LEVEL`, `ARCHIVE_HOST_RESTART_VERIFY`, `ARCHIVE_HOST_RESTART_MIN_SEGMENTS`, `ARCHIVE_EVIDENCE_MAX_BYTES`, required), `CLUSTER_TIME_UNIT` (required by the members and the replica), transport settings |
+   | `cluster.env` | the same on every host (members and replica) | `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `TRANSPORT_IDLE_MODE` (all three required), the four archive durability settings (`ARCHIVE_FILE_SYNC_LEVEL`, `ARCHIVE_HOST_RESTART_VERIFY`, `ARCHIVE_HOST_RESTART_MIN_SEGMENTS`, `ARCHIVE_EVIDENCE_MAX_BYTES`, required), `CLUSTER_TIME_UNIT` (required by the members and the replica), transport settings |
    | `member.env` | this host | `CLUSTER_NODE` (and `CORE_NODE_PORT` only as an optional override) |
    | `host.env` | this host | `JAVA_HEAP`, `CPU_SET`, `JAVA_OPTS` |
    | `secrets.env` | root:root 0600 | `CORE_AUTH_KEYS` (systemd reads it before dropping privileges) |
@@ -51,8 +51,11 @@ accepted only when it equals the rule's number (any other value refuses the boot
   only once its `cnc.dat` exists. When the driver stops or dies, systemd stops the member; when systemd restarts the
   driver, the member comes back with it (the member is `WantedBy=` its driver). Stopping only the member keeps it
   stopped. Stopping the driver stops both.
-- Embedded: the driver runs inside the JVM; no driver unit.
-- `core-launch` sets `TRANSPORT_DRIVER_MODE` from the unit and refuses an env file that says otherwise.
+- Embedded: the driver runs inside the JVM; no driver unit. Its directory is the unit's `AERON_DIR`, which is no
+  driver unit's, so a host `aeronmd` left running is never taken over.
+- Every unit sets `AERON_DIR`: the engine has no default for it.
+- `core-launch` sets `TRANSPORT_DRIVER_MODE` from the unit and refuses an env file that says otherwise; the engine
+  refuses a `-Dtransport.driver.mode` or `-Dcore.role` in `JAVA_OPTS` that disagrees with it (exit 78).
 - `Restart=on-failure` with a backoff from 2 s to 60 s; exit 78 (a refused setting) is not restarted, exit 0 (the
   cluster was terminated) is not restarted, 143 (SIGTERM) is a clean stop.
 
@@ -75,13 +78,14 @@ CPUQuota=400%
 ```sh
 docker build -f deploy/oci/Dockerfile --build-context deploy=deploy -t openexchange/core <dir with core-cluster.jar, LICENSE, NOTICE>
 docker run --read-only --tmpfs /tmp --shm-size 1g -v core-state:/var/lib/openexchange/core \
-    -e BASE_DIR=/var/lib/openexchange/core \
+    -e BASE_DIR=/var/lib/openexchange/core -e AERON_DIR=/dev/shm/aeron-core \
     --env-file cluster.env --env-file member.env --env-file host.env --env-file secrets.env \
     openexchange/core member embedded
 ```
 
 The image runs as uid 10001 with a read-only root; state lives on the `/var/lib/openexchange/core` volume, which the
-run names as `BASE_DIR` (the image sets no setting). For the
+run names as `BASE_DIR`; `AERON_DIR` names the driver directory on the container's tmpfs (the image sets no
+setting). For the
 external driver, run the cluster-tools image's `aeronmd` as a sidecar: the member shares its network namespace
 (`--network container:<driver>`) and its driver directory (a shared tmpfs volume, `AERON_DIR` in both), and is
 started with `member external`.

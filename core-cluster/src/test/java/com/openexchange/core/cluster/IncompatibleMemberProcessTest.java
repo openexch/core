@@ -112,7 +112,12 @@ public class IncompatibleMemberProcessTest {
             }
         }
         jvm.addAll(List.of(props));
-        n.startEngine(env(embedded), jvm, SEAM_MAIN);
+        final Map<String, String> env = env(embedded);
+        if (embedded) {
+            // the member's own driver directory, not the test's client driver at aeronDir
+            env.put("AERON_DIR", n.aeronDir + "-emb-core-" + n.nodeId + "-driver");
+        }
+        n.startEngine(env, jvm, SEAM_MAIN);
     }
 
     private Clients clients(final List<Node> nodes) throws InterruptedException {

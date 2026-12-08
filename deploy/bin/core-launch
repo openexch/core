@@ -16,7 +16,7 @@
 #   JAVA_OPTS     optional: more JVM flags (split on spaces), appended after the defaults so they win.
 #   CPU_SET       optional: a taskset CPU list, for example 2-5. Empty: unpinned.
 #   BASE_DIR      required: the state root (on disk, never tmpfs). Created when missing; must be writable.
-#   AERON_DIR     required with external: the directory of the host aeronmd this process connects to.
+#   AERON_DIR     required: the media driver directory (external: the host aeronmd's; embedded: the engine's own).
 #   CLUSTER_NODE  required for member: this member's id.
 #   CLUSTER_REPLICA_SLOT  required for replica: the replica's port slot.
 #   CORE_JAR      optional: default /opt/openexchange/core/core-cluster.jar.
@@ -67,6 +67,8 @@ else
 fi
 if [ "$mode" = external ]; then
     [ -n "${AERON_DIR:-}" ] || refuse "AERON_DIR is required with the external driver (the host aeronmd's directory)"
+else
+    [ -n "${AERON_DIR:-}" ] || refuse "AERON_DIR is required with the embedded driver (the engine's own driver directory)"
 fi
 
 case "${JAVA_HEAP:-}" in

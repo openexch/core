@@ -891,9 +891,7 @@ public class ShadowRestoreExternalDriverProcessTest {
             env.put("TRANSPORT_SNAPSHOT_TERM_LENGTH", "4m");
             env.put("CLUSTER_NODE", Integer.toString(nodeId));
             env.put("CLUSTER_ADDRESSES", String.join(",", hosts(members)));
-            if (members > 1) {
-                env.put("CLUSTER_PORT_STRIDE", Integer.toString(ClusterPorts.SHARED_HOST_STRIDE));
-            }
+            env.put("CLUSTER_PORT_STRIDE", members > 1 ? Integer.toString(ClusterPorts.SHARED_HOST_STRIDE) : "0");
             env.put("CLUSTER_PORT_BASE", String.valueOf(portBase));
             env.put("CORE_NODE_PORT", String.valueOf(probePort));
             env.put("SNAPSHOT_MODE", "shadow");

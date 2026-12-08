@@ -8,10 +8,11 @@ import java.util.function.UnaryOperator;
 
 /**
  * The one reader of a member's boot settings: {@code CLUSTER_NODE} (or {@code -Dnode.id}),
- * {@code CLUSTER_ADDRESSES} (or {@code -Dcluster.addresses}), {@code CLUSTER_PORT_BASE} (or {@code -Dport.base}) and
- * {@code BASE_DIR}. Strict: a missing value, a value the environment and the system property both give differently, a
- * node id that is not a non-negative integer, an empty host entry, a node id that names no host, a port base outside
- * 1..{@value #PORT_BASE_MAX} and a state directory that is not an absolute path are refused; nothing is defaulted. The
+ * {@code CLUSTER_ADDRESSES} (or {@code -Dcluster.addresses}), {@code CLUSTER_PORT_BASE} (or {@code -Dport.base}),
+ * {@code CLUSTER_PORT_STRIDE} (or {@code -Dcluster.port.stride}) and {@code BASE_DIR}. Strict: a missing value, a value
+ * the environment and the system property both give differently, a node id that is not a non-negative integer, an
+ * empty host entry, a node id that names no host, a port base outside 1..{@value #PORT_BASE_MAX}, a stride outside
+ * 0..{@value #PORT_STRIDE_MAX} and a state directory that is not an absolute path are refused; nothing is defaulted. The
  * launcher reads it once and hands the result on; nothing else in the member reads these settings. Belongs in
  * cluster-kit (the ME reads the same settings); it moves there with the next kit release that carries it.
  */
@@ -24,6 +25,10 @@ public final class ClusterMembership {
     public static final String PORT_BASE_ENV = "CLUSTER_PORT_BASE";
     public static final String PORT_BASE_PROPERTY = "port.base";
     public static final String BASE_DIR_ENV = "BASE_DIR";
+    public static final String PORT_STRIDE_ENV = "CLUSTER_PORT_STRIDE";
+    public static final String PORT_STRIDE_PROPERTY = "cluster.port.stride";
+    /** The highest port stride. */
+    public static final int PORT_STRIDE_MAX = 10_000;
     /** The highest port base: base + the node endpoint offset (6) still fits 65535. */
     public static final int PORT_BASE_MAX = 65_529;
     public static final String REPLICA_SLOT_ENV = "CLUSTER_REPLICA_SLOT";
@@ -55,12 +60,15 @@ public final class ClusterMembership {
     private final int nodeId;
     private final List<String> hosts;
     private final int portBase;
+    private final int portStride;
     private final File baseDir;
 
-    private ClusterMembership(final int nodeId, final List<String> hosts, final int portBase, final File baseDir) {
+    private ClusterMembership(final int nodeId, final List<String> hosts, final int portBase, final int portStride,
+                              final File baseDir) {
         this.nodeId = nodeId;
         this.hosts = hosts;
         this.portBase = portBase;
+        this.portStride = portStride;
         this.baseDir = baseDir;
     }
 
@@ -90,6 +98,7 @@ public final class ClusterMembership {
                     + hosts.size() + (hosts.size() == 1 ? " host" : " hosts"));
         }
         return new ClusterMembership(id, hosts, parsePortBase(one(env, properties, PORT_BASE_ENV, PORT_BASE_PROPERTY)),
+                parsePortStride(one(env, properties, PORT_STRIDE_ENV, PORT_STRIDE_PROPERTY)),
                 parseBaseDir(trimmed(env.apply(BASE_DIR_ENV))));
     }
 
@@ -114,6 +123,30 @@ public final class ClusterMembership {
                     + PORT_BASE_MAX + ")");
         }
         return base;
+    }
+
+    /**
+     * A {@code CLUSTER_PORT_STRIDE} value: required, an integer in 0..{@value #PORT_STRIDE_MAX} ({@code 0} when every
+     * member has a host of its own, {@code 100} when several share one). cluster-kit's port arithmetic reads the same
+     * setting; requiring it here means no member falls back to the kit's default. Shared with the replica.
+     */
+    public static int parsePortStride(final String raw) {
+        final String value = trimmed(raw);
+        if (value == null) {
+            throw new Refused(PORT_STRIDE_ENV + " is required (0 when each member has its own host, 100 when they"
+                    + " share one)");
+        }
+        final int stride;
+        try {
+            stride = Integer.parseInt(value);
+        } catch (final NumberFormatException e) {
+            throw new Refused(PORT_STRIDE_ENV + "=" + value + ": not an integer");
+        }
+        if (stride < 0 || stride > PORT_STRIDE_MAX) {
+            throw new Refused(PORT_STRIDE_ENV + " '" + value + "' is not a port stride (an integer in 0.."
+                    + PORT_STRIDE_MAX + ")");
+        }
+        return stride;
     }
 
     /**
@@ -210,6 +243,11 @@ public final class ClusterMembership {
     /** {@code CLUSTER_PORT_BASE}: the first port of the member's port block. */
     public int portBase() {
         return portBase;
+    }
+
+    /** {@code CLUSTER_PORT_STRIDE}: the port distance between two members' blocks. */
+    public int portStride() {
+        return portStride;
     }
 
     /** {@code BASE_DIR}: the member's state directory (absolute). */
