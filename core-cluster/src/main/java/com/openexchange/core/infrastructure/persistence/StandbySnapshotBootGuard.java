@@ -5,8 +5,6 @@ import io.aeron.cluster.ConsensusModule;
 import io.aeron.cluster.RecordingLog;
 
 import java.io.File;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * Boot guard: this engine never accepts or replicates standby snapshots. Aeron 1.53 replicates
@@ -16,9 +14,11 @@ import java.util.List;
  * <li>the consensus-module context (G-A1) or the system property
  *     {@code aeron.cluster.accept.standby.snapshots} (G-A2) enables acceptance;</li>
  * <li>the cluster dir is unset (G-R0), or its {@code recording.log} cannot be read (G-R2);</li>
- * <li>any STANDBY_SNAPSHOT entry exists, valid or invalidated (G-R3).</li>
+ * <li>any STANDBY_SNAPSHOT entry exists, valid or invalidated, that is not exactly this member's peer seed (G-R3):
+ *     the kit's {@link com.openexchange.cluster.SeedFromPeer#checkBoot} admits the entries a seed write put there for
+ *     this member and cluster (PENDING) or an applied seed whose snapshot is local (APPLIED), and nothing else.</li>
  * </ol>
- * An absent {@code recording.log} is genesis and passes (G-R1). The guard only reads the log.
+ * An absent {@code recording.log} is genesis and passes (G-R1). The guard only reads the cluster directory.
  */
 public final class StandbySnapshotBootGuard {
 
@@ -82,26 +82,20 @@ public final class StandbySnapshotBootGuard {
         if (clusterDir == null) {
             throw new Refused("consensus module clusterDir is not set");
         }
-        if (new File(clusterDir, RecordingLog.RECORDING_LOG_FILE_NAME).exists()) {
-            final List<String> standby = new ArrayList<>();
-            try (RecordingLog log = new RecordingLog(clusterDir, false)) {
-                for (final RecordingLog.Entry e : log.entries()) {
-                    if (e.type == RecordingLog.ENTRY_TYPE_STANDBY_SNAPSHOT) {
-                        standby.add("{index=" + e.entryIndex + " recordingId=" + e.recordingId
-                                + " leadershipTermId=" + e.leadershipTermId + " logPosition=" + e.logPosition
-                                + " serviceId=" + e.serviceId + " archiveEndpoint=" + e.archiveEndpoint
-                                + " isValid=" + e.isValid + "}");
-                    }
-                }
-            } catch (final RuntimeException ex) {
-                throw new Refused("cannot read " + new File(clusterDir, RecordingLog.RECORDING_LOG_FILE_NAME)
-                        + ": " + ex, ex);
-            }
-            if (!standby.isEmpty()) {
-                throw new Refused(standby.size() + " STANDBY_SNAPSHOT recording-log entr"
-                        + (standby.size() == 1 ? "y" : "ies") + " in " + clusterDir
-                        + " (restore the cluster dir from a peer or a clean genesis): " + String.join(", ", standby));
-            }
+        final com.openexchange.cluster.SeedFromPeer.BootState seed;
+        try {
+            seed = com.openexchange.cluster.SeedFromPeer.checkBoot(clusterDir, ctx.clusterMemberId(), ctx.clusterId());
+        } catch (final com.openexchange.cluster.SeedFromPeer.Refused refused) {
+            throw new Refused(refused.getMessage() + " (restore the cluster dir from a peer seed or a clean genesis)",
+                    refused);
+        } catch (final RuntimeException ex) {
+            throw new Refused("cannot read " + new File(clusterDir, RecordingLog.RECORDING_LOG_FILE_NAME) + ": " + ex,
+                    ex);
+        }
+        if (seed != com.openexchange.cluster.SeedFromPeer.BootState.NONE) {
+            System.out.println("[BOOT-GUARD] peer seed " + seed + " acceptStandbySnapshots=false clusterDir="
+                    + clusterDir);
+            return;
         }
         System.out.println("[BOOT-GUARD] standby=0 acceptStandbySnapshots=false clusterDir=" + clusterDir);
     }

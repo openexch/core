@@ -796,6 +796,7 @@ public final class CoreClusteredService implements ClusteredService {
 
     private void applyOnStart(Cluster cluster, Image snapshotImage) {
         this.cluster = cluster;
+        checkPeerSeed(cluster, memberId(), snapshotImage != null);
         wireProducer();
         if (consensusReadiness != null) { consensusReadiness.start(cluster.aeron()); }
         this.idleStrategy = cluster.idleStrategy();
@@ -826,6 +827,29 @@ public final class CoreClusteredService implements ClusteredService {
         // Started, not ready: the snapshot is loaded but the log replay may
         // still be running. Readiness waits for current consensus and application evidence.
         readiness.started();
+    }
+
+    /**
+     * A member seeded from a peer (kit {@link com.openexchange.cluster.SeedFromPeer}): before anything is loaded, the
+     * seed's snapshot must be the one Aeron replicated at start and handed over; otherwise this member refuses to start
+     * (the throw fails the callback: readiness reports application-callback-failed and the container stops) instead of
+     * running on an empty or partial state.
+     */
+    private static void checkPeerSeed(final Cluster cluster, final int memberId, final boolean snapshotLoaded) {
+        final io.aeron.cluster.service.ClusteredServiceContainer.Context context = cluster.context();
+        final java.io.File clusterDir = context == null ? null : context.clusterDir();
+        if (clusterDir == null) {
+            return; // in-process unit tests with a stand-in Cluster: no cluster directory
+        }
+        try {
+            // the member id ClusterConfig handed over: the cluster's own memberId() is still -1 this early
+            com.openexchange.cluster.SeedFromPeer.afterReplication(clusterDir, memberId, snapshotLoaded);
+        } catch (final com.openexchange.cluster.SeedFromPeer.Refused refused) {
+            System.err.println("CORE PEER SEED REFUSED: " + refused.getMessage());
+            throw refused;
+        } catch (final java.io.IOException e) {
+            throw new java.io.UncheckedIOException("CORE PEER SEED: cannot record the applied seed", e);
+        }
     }
 
     /**
