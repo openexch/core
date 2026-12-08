@@ -164,13 +164,19 @@ public class CoreConfigCrossCheckTest {
     }
 
     @Test
-    public void adoptWithAnExtraMarketIdNineFailsFast() {
+    public void adoptWithAnExtraMarketIdNineIsRefusedBeforeTheCrossCheck() {
+        // market 9 is above the order engine's markets: structurally INVALID on every replica, never recorded, no halt
         final Node n = new Node();
         final CoreConfigCommand c = config(1, 1);
         c.markets = Arrays.copyOf(c.markets, c.markets.length + 1);
         c.markets[c.markets.length - 1] = new MarketDef(9, "BTC-ETH", 1, 2, TICK, MIN, MAX, LOT);
-        assertAdoptedAndHalted(n, c);
-        assertEquals(6, n.cfg().recorded().markets.length);
+        n.markNow();
+        n.apply(c);
+        final CoreEngineEvent.AdminAck ack = n.onlyAdminAck();
+        assertEquals(AdminResult.REJECTED, ack.result());
+        assertEquals(CoreRejectReason.INVALID.code(), ack.reason());
+        assertNull("an invalid config is never recorded", n.cfg().recorded());
+        assertEquals("structural rejects never reach the cross-check", 0, n.failFastCalls);
     }
 
     @Test

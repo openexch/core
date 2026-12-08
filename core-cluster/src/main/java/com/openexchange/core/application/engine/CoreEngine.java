@@ -242,6 +242,11 @@ public final class CoreEngine {
         return orderJournal;
     }
 
+    /** The money journal sink the engine writes to ({@link MoneyJournalSink#NO_OP} until one is set). */
+    public MoneyJournalSink moneyJournal() {
+        return journal;
+    }
+
     public void setMoneyJournalSink(MoneyJournalSink journalSink) {
         this.journal = journalSink == null ? MoneyJournalSink.NO_OP : journalSink;
     }
@@ -500,10 +505,15 @@ public final class CoreEngine {
 
     /** Non-throwing market lookup: the apply path must never throw on input. */
     private static Market marketOrNull(int marketId) {
-        if (marketId < 1 || marketId >= Market.ALL.length + 1) {
+        if (marketId < 1 || marketId > Market.MAX_ID) {
             return null;
         }
-        return Market.ALL[marketId - 1].marketId() == marketId ? Market.ALL[marketId - 1] : null;
+        for (final Market m : Market.ALL) {
+            if (m.marketId() == marketId) {
+                return m;
+            }
+        }
+        return null;
     }
 
     // ---- money journal (movements only; holds/releases never journal: they do not change totals) ----

@@ -682,6 +682,19 @@ public final class BalanceSnapshotCodec {
         if (count != UserRisk.MARKET_SLOTS || (long) count * MarketRisk.SNAPSHOT_BYTES != limit - pos) {
             throw new IllegalStateException("balance snapshot MARKET_STATE section declares " + count + " markets");
         }
+        // Every slot's risk record passes the same check a RiskConfigSet does before any slot is installed: an image
+        // with a collar or slippage outside [0, MarketRisk.MAX_BPS] (or any other invalid field) is refused.
+        for (int id = 0, r = pos; id < count; id++, r += MarketRisk.SNAPSHOT_BYTES) {
+            final int priceCollarBps = src.getInt(r + 96);
+            final int marketBuySlippageBps = src.getInt(r + 112);
+            if (!MarketRisk.valid(src.getLong(r + 8), src.getLong(r + 16), src.getLong(r + 24), src.getLong(r + 32),
+                    priceCollarBps, src.getInt(r + 100), src.getInt(r + 104), src.getInt(r + 108), src.getLong(r + 40),
+                    marketBuySlippageBps)) {
+                throw new IllegalStateException("balance snapshot MARKET_STATE section: market " + id
+                        + " carries an invalid risk record (priceCollarBps " + priceCollarBps + ", marketBuySlippageBps "
+                        + marketBuySlippageBps + "; MarketRisk.valid)");
+            }
+        }
         for (int id = 0; id < count; id++) {
             final MarketRisk m = engine.orders().market(id);
             m.configVersion = src.getLong(pos); pos += 8;

@@ -3,6 +3,7 @@ package com.openexchange.core.application.engine.gate;
 
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
+import com.openexchange.core.domain.Market;
 
 /**
  * The replicated order-entry gate (K5 item 3, hardening B4): one global switch (marketId 0) and one per
@@ -19,7 +20,7 @@ import com.openexchange.core.domain.GateState;
 public final class OrderEntryGate {
 
     public static final int GLOBAL = 0;
-    public static final int MARKETS = 5;
+    public static final int MARKETS = Market.MAX_ID;
     /** The highest GateReason code (ME_BEHAVIOR 8); a bit above it is refused on restore. */
     public static final int MAX_REASON_BIT = 8;
 

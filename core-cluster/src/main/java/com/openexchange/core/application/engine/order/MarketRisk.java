@@ -5,9 +5,12 @@ package com.openexchange.core.application.engine.order;
  * Per-market replicated state (risk spec B3; layout section 4): the full RiskConfigSet record with its
  * version, the manual circuit breaker, the collar reference (last applied trade) and the top of book from
  * the last applied MarketTick (market-buy budget; triggers). Genesis = today's boot defaults for
- * marketId 1..5 with the collar and slippage in basis points.
+ * marketId 1..Market.MAX_ID with the collar and slippage in basis points.
  */
 public final class MarketRisk {
+
+    /** The highest basis-point value of the collar and the market-buy slippage: 100%. */
+    public static final int MAX_BPS = 10_000;
 
     /** Section 4 record: 12 longs, 5 ints, 1 byte (layout page). */
     public static final int SNAPSHOT_BYTES = 8 * 12 + 4 * 5 + 1;
@@ -42,9 +45,9 @@ public final class MarketRisk {
                                 final int maxOpenOrders, final long maxPositionPerMarket, final int marketBuySlippageBps) {
         return minQuantity >= 1 && maxQuantity >= 1 && minQuantity <= maxQuantity
                 && minNotional >= 0 && maxNotional >= 0 && minNotional <= maxNotional
-                && priceCollarBps >= 0 && maxOrdersPerSec >= 1 && maxOrdersPerMin >= maxOrdersPerSec
+                && priceCollarBps >= 0 && priceCollarBps <= MAX_BPS && maxOrdersPerSec >= 1 && maxOrdersPerMin >= maxOrdersPerSec
                 && maxOpenOrders >= 1 && maxPositionPerMarket >= 1
-                && marketBuySlippageBps >= 0 && marketBuySlippageBps <= 10_000;
+                && marketBuySlippageBps >= 0 && marketBuySlippageBps <= MAX_BPS;
     }
 
     public boolean sameConfig(final long minQuantity, final long maxQuantity, final long minNotional, final long maxNotional,

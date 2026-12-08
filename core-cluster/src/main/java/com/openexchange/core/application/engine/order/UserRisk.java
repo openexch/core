@@ -2,6 +2,7 @@
 package com.openexchange.core.application.engine.order;
 
 import com.openexchange.cluster.time.ClusterTime;
+import com.openexchange.core.domain.Market;
 
 /**
  * Per-user replicated risk state (risk spec B2; layout section 3, 80 B): fixed-window rate counters keyed
@@ -10,7 +11,7 @@ import com.openexchange.cluster.time.ClusterTime;
  */
 public final class UserRisk {
 
-    public static final int MARKET_SLOTS = 6; // marketId 1..5, slot 0 unused
+    public static final int MARKET_SLOTS = Market.MAX_ID + 1; // marketId 1..Market.MAX_ID, slot 0 unused
     public static final int SNAPSHOT_BYTES = 8 + 8 + 4 + 8 + 4 + MARKET_SLOTS * 8;
 
     public final long userId;

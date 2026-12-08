@@ -45,7 +45,7 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
         return out;
     }
 
-    /** The {@code market} label values of the per-market quote gauges: marketId 1..5. */
+    /** The {@code market} label values of the per-market quote gauges: marketId 1..{@code Market.MAX_ID}. */
     static final String[] MARKET_LABELS = marketLabels();
 
     private static String[] marketLabels() {

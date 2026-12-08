@@ -2,12 +2,16 @@
 package com.openexchange.core.application.engine.config;
 
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.gate.OrderEntryGate;
+import com.openexchange.core.application.engine.order.OrderEngine;
+import com.openexchange.core.application.engine.order.UserRisk;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.CoreScenarioRunner;
 import com.openexchange.core.determinism.RecordingCoreSink;
 import com.openexchange.core.domain.AdminResult;
 import com.openexchange.core.domain.ConfigKind;
 import com.openexchange.core.domain.CoreRejectReason;
+import com.openexchange.core.domain.Market;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 import com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef;
 import com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef;
@@ -71,6 +75,34 @@ public final class CoreConfigStateMachineTest {
     }
     @Test public void row1_negativeMarketIdIsInvalid() {
         assertStructuralReject(c -> withMarket(c, 0, market(c.markets[0], -1, c.markets[0].symbol())));
+    }
+    @Test public void restoreRefusesAStructurallyInvalidConfigBeforeInstallingIt() {
+        final CoreConfigCommand c = base(1, 1);
+        final int last = c.markets.length - 1;
+        final CoreConfigCommand corrupt = withMarket(c, last, market(c.markets[last], Integer.MAX_VALUE - 1, c.markets[last].symbol()));
+        try {
+            sm.restore(corrupt);
+            org.junit.Assert.fail("a corrupt marketId was restored");
+        } catch (final IllegalStateException expected) {
+            assertEquals("balance snapshot CORE_CONFIG: marketId 2147483646 above 5: the core runs markets 1 to 5 (Market.MAX_ID)",
+                    expected.getMessage());
+        }
+        assertNull("nothing installed: no table sized by the corrupt id", sm.recorded());
+    }
+    @Test public void row1_marketIdAboveTheOrderEngineMarketsIsInvalid() {
+        // one source: Market.MAX_ID; every per-market bound derives from it
+        assertEquals(5, Market.MAX_ID);
+        assertEquals(Market.MAX_ID, OrderEngine.MARKETS);
+        assertEquals(Market.MAX_ID, OrderEntryGate.MARKETS);
+        assertEquals(Market.MAX_ID + 1, UserRisk.MARKET_SLOTS);
+        final CoreConfigCommand c = base(1, 1);
+        final int last = c.markets.length - 1;
+        assertEquals("the base table runs market 5, the highest the order engine holds", 5, c.markets[last].marketId());
+        assertNull(CoreConfigStateMachine.invalidReason(c));
+        final CoreConfigCommand six = withMarket(base(1, 1), last, market(c.markets[last], 6, c.markets[last].symbol()));
+        assertEquals("marketId 6 above 5: the core runs markets 1 to 5 (Market.MAX_ID)",
+                CoreConfigStateMachine.invalidReason(six));
+        assertStructuralReject(x -> withMarket(x, last, market(x.markets[last], 6, x.markets[last].symbol())));
     }
     @Test public void row1_emptySymbolIsInvalid() {
         assertStructuralReject(c -> withMarket(c, 0, market(c.markets[0], c.markets[0].marketId(), "")));
@@ -396,10 +428,13 @@ public final class CoreConfigStateMachineTest {
     }
 
     @Test public void row5_higherVersionWithAMarketAddedIsRejected() {
+        // v1 already runs markets 1 to 5, every id the order engine holds: an added market is above 5, refused as
+        // structurally INVALID before the table comparison, with the same ack and the recorded table kept
         final CoreConfigCommand c = base(2, 1);
         final MarketDef[] ms = Arrays.copyOf(c.markets, c.markets.length + 1);
         ms[ms.length - 1] = new MarketDef(6, "ETH-BTC", 2, 1, TICK, MIN, MAX, LOT);
         c.markets = ms;
+        assertTrue(CoreConfigStateMachine.invalidReason(c).startsWith("marketId 6 above 5"));
         assertTableChangeRejected(c);
     }
 

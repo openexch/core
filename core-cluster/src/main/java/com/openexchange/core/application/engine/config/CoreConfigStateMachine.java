@@ -152,8 +152,15 @@ public final class CoreConfigStateMachine {
         return recorded == null ? 0L : recorded.configVersion;
     }
 
-    /** Restore (section 8): install the recorded config without decisions; the caller then cross-checks. */
+    /**
+     * Restore (section 8): install the recorded config without decisions; the caller then cross-checks. An image whose
+     * config fails the structural rule is refused before anything is installed (a corrupt marketId never sizes a table).
+     */
     public void restore(final CoreConfigCommand config) {
+        final String invalid = invalidReason(config);
+        if (invalid != null) {
+            throw new IllegalStateException("balance snapshot CORE_CONFIG: " + invalid);
+        }
         install(config);
     }
 
@@ -266,6 +273,12 @@ public final class CoreConfigStateMachine {
         for (final MarketDef m : c.markets) {
             if (m.marketId() <= 0 || !marketIds.add(m.marketId())) {
                 return "marketId " + m.marketId();
+            }
+            // The order engine, its risk rows and the per-user positions hold markets 1..Market.MAX_ID only; a higher id
+            // would be recorded here and refused as UNKNOWN_MARKET there.
+            if (m.marketId() > Market.MAX_ID) {
+                return "marketId " + m.marketId() + " above " + Market.MAX_ID + ": the core runs markets 1 to "
+                        + Market.MAX_ID + " (Market.MAX_ID)";
             }
             if (!printable(m.symbol(), MAX_SYMBOL)) {
                 return "symbol " + m.symbol();

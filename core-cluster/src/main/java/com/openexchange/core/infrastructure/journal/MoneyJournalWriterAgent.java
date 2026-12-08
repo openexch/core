@@ -97,13 +97,16 @@ public final class MoneyJournalWriterAgent implements Agent {
             return false;
         }
         lastConnectAttemptMs = wallMs;
+        journal.writerConnected(false);
         try {
             archive = AeronArchive.connect(archiveClientContext.get());
             publication = archive.addRecordedExclusivePublication(channel, streamId);
+            journal.writerConnected(true);
             log.info("Money journal writer connected: channel=%s stream=%d session=%d",
                     channel, streamId, publication.sessionId());
             return true;
         } catch (Exception e) {
+            journal.writerConnected(false);
             connectFailures = connectFailures + 1;
             CloseHelper.quietClose(archive);
             archive = null;
@@ -121,6 +124,7 @@ public final class MoneyJournalWriterAgent implements Agent {
         long result;
         while ((result = publication.offer(buffer, index, length)) < 0) {
             if (result == Publication.CLOSED || result == Publication.MAX_POSITION_EXCEEDED) {
+                journal.writerConnected(false);
                 throw new IllegalStateException("money journal publication unusable: " + result);
             }
             offerIdle.idle();
@@ -164,6 +168,7 @@ public final class MoneyJournalWriterAgent implements Agent {
 
     @Override
     public void onClose() {
+        journal.writerConnected(false);
         CloseHelper.quietClose(publication);
         CloseHelper.quietClose(archive);
     }

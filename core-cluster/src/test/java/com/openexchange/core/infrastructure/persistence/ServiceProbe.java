@@ -352,6 +352,12 @@ public final class ServiceProbe {
         return service.engine().isMoneyJournalEnabled();
     }
 
+    /** Whether the service's money journal writer has connected to the archive (false when no journal is set). */
+    public static boolean moneyJournalWriterConnected(final CoreClusteredService service) {
+        return service.engine().moneyJournal() instanceof com.openexchange.core.infrastructure.journal.MoneyJournal journal
+                && journal.writerConnected();
+    }
+
     /**
      * Review F8, contract 6.4: {@code ShadowRestore.Faults.afterTailFrames(n, hook)}; the next {@code onStart}'s tail
      * runs {@code hook} on the service thread after its {@code n}-th applied frame.
