@@ -38,6 +38,7 @@ public final class CoreMetricsView {
     public long feedDuplicateUnverified() { return engine.feed().duplicateUnverifiedCount(); }
     public long feedDuplicateMismatch() { return engine.feed().duplicateMismatchCount(); }
     public long feedCursor() { return engine.feed().lastAppliedJournalSeq(); }
+    public long feedBoundEpoch() { return engine.feed().boundMeEpoch(); }
     public long feedLatchReason() { return engine.feed().haltReason().code(); }
     public long gateReasonsGlobal() { return engine.gate().reasons(OrderEntryGate.GLOBAL); }
     public long feedLanesBehind() { return engine.feed().lanesBehind(); }
