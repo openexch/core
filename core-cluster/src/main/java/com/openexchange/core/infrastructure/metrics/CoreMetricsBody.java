@@ -152,6 +152,11 @@ public final class CoreMetricsBody {
                     + "core_snapshot_last_log_position, unsigned decimal; equal on every healthy member "
                     + "running the same snapshot layout", "gauge", snapshot.stateHash());
         }
+        // Same holder as the position: the cursor the image at that position holds, never a later live value
+        appendSeries(sb, "core_snapshot_feed_cursor Feed cursor (lastAppliedJournalSeq of the match settlement "
+                + "journal) held by the full snapshot image at core_snapshot_last_log_position; a restart from that "
+                + "image resumes the feed after it (-1 = no full image yet, or the last snapshot was a stub)",
+                "gauge", snapshot.feedCursor());
         appendSecondsGauge(sb, "core_snapshot_last_serialize_seconds",
                 "Service-thread time to serialize the ledger for the last snapshot (-1 = never)",
                 metrics.lastSnapshotSerializeNanos());

@@ -18,6 +18,7 @@ import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
+import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import io.aeron.cluster.ClusteredMediaDriver;
 import io.aeron.cluster.RecordingLog;
 import io.aeron.cluster.client.AeronCluster;
@@ -46,6 +47,10 @@ import static org.junit.Assert.fail;
  * bound by the FRESH
  * record from a registered BRIDGE, a GAP latch, a service snapshot, a cold restart on the same dirs: the restored node
  * reports the same FeedPositionReport, the missing entries then apply and reach-clear the latch, and ADMIN OPEN passes.
+ *
+ * <p>Along the way {@code core_snapshot_feed_cursor}: -1 before any snapshot, the cursor the image holds once taken and
+ * after the restore from it, unchanged while later entries apply, and the new cursor at the next snapshot and after a
+ * second cold restart from that one.</p>
  */
 public class FeedStateRestoreClusterTest {
 
@@ -215,14 +220,44 @@ public class FeedStateRestoreClusterTest {
     }
 
     private static boolean hasValidServiceSnapshot(final File clusterDir) {
+        return newestServiceSnapshotPosition(clusterDir, -1L) >= 0;
+    }
+
+    /** The log position of the newest valid service snapshot above {@code after}, or -1. */
+    private static long newestServiceSnapshotPosition(final File clusterDir, final long after) {
+        long newest = -1L;
         try (RecordingLog recordingLog = new RecordingLog(clusterDir, false)) {
             for (final RecordingLog.Entry entry : recordingLog.entries()) {
-                if (entry.type == RecordingLog.ENTRY_TYPE_SNAPSHOT && entry.isValid && entry.serviceId == 0) {
-                    return true;
+                if (entry.type == RecordingLog.ENTRY_TYPE_SNAPSHOT && entry.isValid && entry.serviceId == 0
+                        && entry.logPosition > after && entry.logPosition > newest) {
+                    newest = entry.logPosition;
                 }
             }
         }
-        return false;
+        return newest;
+    }
+
+    /** Deposits until a valid service snapshot above {@code after} exists; returns its log position. */
+    private long snapshotAbove(final AeronCluster tool, final File clusterDir, final long after) throws InterruptedException {
+        final long deadline = System.currentTimeMillis() + 30_000;
+        long position;
+        while ((position = newestServiceSnapshotPosition(clusterDir, after)) < 0) {
+            if (System.currentTimeMillis() > deadline) {
+                fail("no valid service snapshot above " + after + " within 30 s");
+            }
+            for (int i = 0; i < 128; i++) {
+                offer(tool, deposit(9));
+            }
+            Thread.sleep(200);
+        }
+        return position;
+    }
+
+    /** {@code core_snapshot_feed_cursor} and {@code core_snapshot_last_log_position} from one scrape. */
+    private static String[] snapshotCursor(final Node node) {
+        final String body = ServiceProbe.nodeMetricsText(node.service);
+        return new String[] {ServiceProbe.seriesValue(body, "core_snapshot_feed_cursor"),
+                ServiceProbe.seriesValue(body, "core_snapshot_last_log_position")};
     }
 
     private static void register(final AeronCluster client, final SessionClass cls) {
@@ -262,21 +297,16 @@ public class FeedStateRestoreClusterTest {
             final String before = bridgeCap.await(bridge, f -> f.startsWith("FEEDPOS corr=" + 0xFE1L), "the feed report");
             assertTrue(before, before.contains("epoch=" + GENESIS) && before.contains("jseq=1") && before.contains("halted=TRUE")
                     && before.contains("reason=GAP"));
+            final File clusterDir = node.cfg.consensusModuleContext().clusterDir();
+            assertTrue("no snapshot yet", !hasValidServiceSnapshot(clusterDir));
+            assertEquals("before any snapshot the snapshot feed cursor reads -1", "-1", snapshotCursor(node)[0]);
 
             // a service snapshot that holds the latch, then a cold restart on the same dirs
             final Capture toolCap = new Capture();
             tool = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.TOOL), toolCap);
-            final File clusterDir = node.cfg.consensusModuleContext().clusterDir();
-            final long snapshotDeadline = System.currentTimeMillis() + 30_000;
-            while (!hasValidServiceSnapshot(clusterDir)) {
-                if (System.currentTimeMillis() > snapshotDeadline) {
-                    fail("no valid service snapshot within 30 s");
-                }
-                for (int i = 0; i < 128; i++) {
-                    offer(tool, deposit(9));
-                }
-                Thread.sleep(200);
-            }
+            final long firstSnapshot = snapshotAbove(tool, clusterDir, -1L);
+            assertEquals("the taken snapshot holds cursor 1, paired with its own position",
+                    List.of("1", Long.toString(firstSnapshot)), List.of(snapshotCursor(node)));
             CloseHelper.quietCloseAll(tool, bridge, admin);
             tool = null; bridge = null; admin = null;
             node.close();
@@ -295,6 +325,8 @@ public class FeedStateRestoreClusterTest {
             assertEquals(1L, restored.lastAppliedJournalSeq());
             assertEquals(com.openexchange.core.domain.FeedHaltReason.GAP, restored.haltReason()); // The GAP record
             assertEquals("the GAP record survived the cold restart (section 12)", 1, restored.laneHaltCount());
+            assertEquals("the restored node reports the cursor of the image it loaded",
+                    List.of("1", Long.toString(firstSnapshot)), List.of(snapshotCursor(node)));
 
             // the missing entries are delivered: the GAP reach-clears, the held entry then applies
             offer(bridge2, engineConfig(2, 2, ConfigDecision.BUMP));
@@ -304,12 +336,31 @@ public class FeedStateRestoreClusterTest {
             offer(bridge2, query(0xFE3L));
             final String healed = bridgeCap2.await(bridge2, f -> f.startsWith("FEEDPOS corr=" + 0xFE3L), "the healed report");
             assertTrue(healed, healed.contains("jseq=5") && healed.contains("halted=FALSE") && healed.contains("reason=NONE"));
+            assertEquals("entries applied after the snapshot do not move its feed cursor",
+                    List.of("1", Long.toString(firstSnapshot)), List.of(snapshotCursor(node)));
 
             final Capture adminCap2 = new Capture();
             admin2 = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.ADMIN), adminCap2);
             offer(admin2, gateOpen(0xAD9L));
             final String open = adminCap2.await(admin2, f -> f.startsWith("ADMINACK ref=73"), "ADMIN OPEN must be acked");
             assertTrue("ADMIN OPEN passes once the epoch is bound and the latch is gone: " + open, open.contains("result=ACCEPTED"));
+
+            // the next snapshot holds the healed cursor, and a second cold restart restores it from that image
+            tool = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.TOOL), new Capture());
+            final long secondSnapshot = snapshotAbove(tool, clusterDir, firstSnapshot);
+            assertEquals("the next snapshot holds cursor 5", List.of("5", Long.toString(secondSnapshot)),
+                    List.of(snapshotCursor(node)));
+            CloseHelper.quietCloseAll(admin2, bridge2, tool);
+            admin2 = null; bridge2 = null; tool = null;
+            node.close();
+            node = boot(hosts, baseDir, aeronDir);
+            final Capture bridgeCap3 = new Capture();
+            bridge2 = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.BRIDGE), bridgeCap3);
+            register(bridge2, SessionClass.BRIDGE);
+            bridgeCap3.await(bridge2, f -> f.startsWith("ADMINACK ref=80"), "the twice restarted node acks the bridge");
+            assertEquals(5L, node.service.engine().feed().lastAppliedJournalSeq());
+            assertEquals("the second restart restores the cursor of the second image",
+                    List.of("5", Long.toString(secondSnapshot)), List.of(snapshotCursor(node)));
         } finally {
             CloseHelper.quietCloseAll(admin2, bridge2, tool, bridge, admin);
             if (node != null) {

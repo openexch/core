@@ -26,10 +26,11 @@ import java.math.BigDecimal;
  * so the default is exact and the knob exists for the day it is not. The effective value is
  * exported as {@code core_apply_sample_shift}.</p>
  *
- * <p>Snapshot identity: the last snapshot's log position and state hash are ONE immutable
+ * <p>Snapshot identity: the last snapshot's log position, state hash and feed cursor are ONE immutable
  * {@link SnapshotIdentity} behind one volatile reference, replaced whole on every stamp. A scraper
- * that reads it once renders a pair some snapshot really had; two plain fields could pair an old
- * position with a new hash and read as a false divergence for one scrape. The holder is allocated
+ * that reads it once renders a triple some snapshot really had; plain fields could pair an old
+ * position with a new hash (a false divergence for one scrape) or with a newer feed cursor (a match
+ * journal pruned past what the snapshot at that position holds). The holder is allocated
  * once per snapshot taken or restored, never on the per-command path.</p>
  */
 public final class CoreNodeMetrics {
@@ -56,14 +57,19 @@ public final class CoreNodeMetrics {
     /** {@link SnapshotIdentity#stateHash()} when no hash is known: before any snapshot, or a stub. */
     public static final long UNKNOWN_HASH = -1L;
 
+    /** {@link SnapshotIdentity#feedCursor()} when the image carries no feed cursor: before any snapshot, or a stub. */
+    public static final long UNKNOWN_FEED_CURSOR = -1L;
+
     /**
-     * The log position of the last snapshot this node took or restored from, and the CRC32C of that
-     * snapshot's payload as an unsigned 32-bit value ({@link #UNKNOWN_HASH} when none is known). The
-     * hash is a function of the replicated state at that position only, so every healthy member
-     * reports the same pair. Telemetry: it decides nothing.
+     * The log position of the last snapshot this node took or restored from, the CRC32C of that
+     * snapshot's payload as an unsigned 32-bit value ({@link #UNKNOWN_HASH} when none is known), and
+     * the feed cursor ({@code FeedState.lastAppliedJournalSeq}) that image holds
+     * ({@link #UNKNOWN_FEED_CURSOR} when none is known). Hash and cursor are functions of the
+     * replicated state at that position only, so every healthy member reports the same triple.
+     * Telemetry: it decides nothing in the core.
      */
-    public record SnapshotIdentity(long logPosition, long stateHash) {
-        static final SnapshotIdentity NONE = new SnapshotIdentity(-1L, UNKNOWN_HASH);
+    public record SnapshotIdentity(long logPosition, long stateHash, long feedCursor) {
+        static final SnapshotIdentity NONE = new SnapshotIdentity(-1L, UNKNOWN_HASH, UNKNOWN_FEED_CURSOR);
 
         public boolean hasHash() {
             return stateHash >= 0;
@@ -194,28 +200,35 @@ public final class CoreNodeMetrics {
 
     /**
      * A snapshot this node took. {@code stateHash} is the payload CRC32C of a full image, or
-     * {@link #UNKNOWN_HASH} for a stub (it carries no state).
+     * {@link #UNKNOWN_HASH} for a stub (it carries no state); {@code feedCursor} is the feed cursor
+     * the full image was serialized with, or {@link #UNKNOWN_FEED_CURSOR} for a stub.
      */
     public void stampSnapshot(final long epochMs, final long bytes, final long chunks, final long serializeNanos,
                               final long offerNanos, final long recordNanos, final long logPosition,
-                              final long stateHash) {
+                              final long stateHash, final long feedCursor) {
         lastSnapshotMs = epochMs;
         lastSnapshotBytes = bytes;
         lastSnapshotChunks = chunks;
         lastSnapshotSerializeNanos = serializeNanos;
         lastSnapshotOfferNanos = offerNanos;
         lastSnapshotRecordNanos = recordNanos;
-        snapshotIdentity = new SnapshotIdentity(logPosition, stateHash < 0 ? UNKNOWN_HASH : stateHash);
+        snapshotIdentity = identity(logPosition, stateHash, feedCursor);
         publish();
     }
 
     /**
-     * The full image this node restored from at start: its log position and payload CRC32C. Only the
-     * identity moves; the age, size and timings stay those of a snapshot this node took (-1 = never).
+     * The full image this node restored from at start: its log position, payload CRC32C and the feed
+     * cursor it held. Only the identity moves; the age, size and timings stay those of a snapshot this
+     * node took (-1 = never).
      */
-    public void stampRestoredSnapshot(final long logPosition, final long stateHash) {
-        snapshotIdentity = new SnapshotIdentity(logPosition, stateHash < 0 ? UNKNOWN_HASH : stateHash);
+    public void stampRestoredSnapshot(final long logPosition, final long stateHash, final long feedCursor) {
+        snapshotIdentity = identity(logPosition, stateHash, feedCursor);
         publish();
+    }
+
+    private static SnapshotIdentity identity(final long logPosition, final long stateHash, final long feedCursor) {
+        return new SnapshotIdentity(logPosition, stateHash < 0 ? UNKNOWN_HASH : stateHash,
+                feedCursor < 0 ? UNKNOWN_FEED_CURSOR : feedCursor);
     }
 
     public void setRole(final int roleCode) {
