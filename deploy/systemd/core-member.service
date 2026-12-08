@@ -2,8 +2,9 @@
 #
 # One core cluster member per host, external media driver (the prod mode): this file is the same on every host.
 # Host data lives in the env files: cluster.env (the same on every host), member.env (CLUSTER_NODE, the node
-# endpoint port), host.env (heap, CPU set, JVM flags), secrets.env (the key table, root:root 0600; systemd reads it
-# before dropping privileges, the engine user cannot). Needs aeronmd@core.service (cluster-tools deploy/systemd).
+# endpoint port), host.env (heap, CPU set, JVM flags), secrets.env (the key table and this member's own REPLICA
+# credential, root:root 0600; systemd reads it before dropping privileges, the engine user cannot). Needs
+# aeronmd@core.service (cluster-tools deploy/systemd).
 
 [Unit]
 Description=Open Exchange core member (external media driver)

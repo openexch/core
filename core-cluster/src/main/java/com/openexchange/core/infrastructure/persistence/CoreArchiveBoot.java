@@ -175,6 +175,7 @@ public final class CoreArchiveBoot implements AutoCloseable {
                     }
                     try (AeronArchive archive = AeronArchive.connect(LogExtent.remoteContext(aeron, null,
                             peer.archiveEndpoint(), LogExtent.hostOf(self.archiveEndpoint()), timeoutMs,
+                            cfg.peerCredentials().supplier(),
                             t -> log.accept("[ARCHIVE-TAIL] peer " + peer.id() + " archive: " + t)))) {
                         final LogExtent extent = LogExtent.byStream(archive, cm.logStreamId());
                         if (extent == null) {
@@ -186,7 +187,8 @@ public final class CoreArchiveBoot implements AutoCloseable {
                     }
                 }
             } catch (final RuntimeException e) {
-                log.accept("[ARCHIVE-TAIL] peer log starts not read: " + e);
+                // a peer archive that refuses this member's credential is named as the configuration error it is
+                log.accept("[ARCHIVE-TAIL] peer log starts not read: " + LogExtent.describeFailure(e));
                 return null;
             }
             final long[] out = new long[starts.size()];

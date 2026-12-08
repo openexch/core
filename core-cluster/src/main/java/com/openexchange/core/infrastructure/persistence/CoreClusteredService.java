@@ -570,6 +570,22 @@ public final class CoreClusteredService implements ClusteredService {
         this.sessionAuthorisation = authorisation;
     }
 
+    // This member's REPLICA credential (CORE_AUTH_CREDENTIAL), wired by ClusterConfig: what the retention floor's read
+    // of the leader's log start, the shadow puller (startup and running) and the leader's remote floor present to a
+    // peer's archive. Null only when the service runs without ClusterConfig; then those refuse to arm (the kit
+    // requires a credential), loudly.
+    private volatile io.aeron.security.CredentialsSupplier peerArchiveCredentials;
+
+    /** Wired before launch by ClusterConfig with this member's REPLICA credential. */
+    public void peerArchiveCredentials(final io.aeron.security.CredentialsSupplier credentials) {
+        this.peerArchiveCredentials = java.util.Objects.requireNonNull(credentials, "credentials");
+    }
+
+    /** What this member presents to its peers' archives; null until ClusterConfig wired it. */
+    io.aeron.security.CredentialsSupplier peerArchiveCredentials() {
+        return peerArchiveCredentials;
+    }
+
     /** Wired before launch; the context owns the same-process consensus evidence. */
     public void readinessConsensus(final io.aeron.cluster.ConsensusModule.Context context) {
         consensusReadiness = new com.openexchange.cluster.ConsensusReadiness(context, readiness);
@@ -1251,7 +1267,9 @@ public final class CoreClusteredService implements ClusteredService {
                         .reportWatermark(
                                 com.openexchange.cluster.ClusterMemberPositions.from(
                                         cluster.aeron(), cluster.context()),
-                                () -> isLeader)
+                                () -> isLeader,
+                                // a follower reads the leader's log start presenting this member's REPLICA credential
+                                peerArchiveCredentials)
                         // The off-box bound, in both snapshot modes: one more minimum on top of this member's own
                         // floor and the retention floor (RETENTION_OFFBOX, default off: no bound). It is a separate
                         // input of the pruner, so the ShadowFloor stays the pruner's watermark below.
@@ -1266,7 +1284,7 @@ public final class CoreClusteredService implements ClusteredService {
                             shadowCounters, shadowVerdicts,
                             new com.openexchange.cluster.shadow.ShadowHousekeeping.Counters(),
                             () -> publishedGenesisId, cluster.context().errorHandler(), pullSettings(), pullHost(),
-                            this::leaderNow, "shadow-puller-core-" + cluster.memberId())
+                            peerArchiveCredentials, this::leaderNow, "shadow-puller-core-" + cluster.memberId())
                             .leaderArchiveEndpoint(shadowProducer::leaderArchiveEndpoint)
                             .tailReadBudget(tailReadBudget);
                     // the producer's slot is the cluster member id (cluster.memberId() is still -1 in onStart: the
@@ -2487,8 +2505,8 @@ public final class CoreClusteredService implements ClusteredService {
         } catch (final IllegalArgumentException ownEndpoint) {
             throw new ShadowRestore.Halt("FATAL shadow restore: " + ownEndpoint.getMessage(), ownEndpoint);
         }
-        return new ShadowRestore.StartupPull(ps, pullHost(), this::leaderNow, readiness::unavailable,
-                p -> startupPuller = p);
+        return new ShadowRestore.StartupPull(ps, pullHost(), peerArchiveCredentials, this::leaderNow,
+                readiness::unavailable, p -> startupPuller = p);
     }
 
     /** The snapshot image as offered: the v4 payload written at the envelope's payload offset, then sealed. */

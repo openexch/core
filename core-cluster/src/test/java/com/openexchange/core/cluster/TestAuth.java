@@ -44,12 +44,23 @@ public final class TestAuth {
             "7:TREASURY:" + SECRET_TREASURY_ANY + "::users=*",
             "8:REPLICA:" + SECRET_REPLICA + "::users=*");
 
+    /**
+     * The members' own credential ({@code CORE_AUTH_CREDENTIAL}, class REPLICA, a key of {@link #KEYS}): what an
+     * in-process member presents to its peers' archives. The test members share key 8; a deployment gives each
+     * member a key of its own.
+     */
+    public static final String MEMBER_CREDENTIAL = "8:REPLICA:" + SECRET_REPLICA;
+
     private TestAuth() {
     }
 
-    /** Publish the test key table where ClusterConfig reads it. Idempotent. */
+    /**
+     * Publish the test key table and the members' REPLICA credential where ClusterConfig reads them (a member refuses
+     * to start without the credential). Idempotent.
+     */
     public static void install() {
         System.setProperty(CoreAuth.POLICY.keysProperty(), KEYS);
+        System.setProperty(CoreAuth.POLICY.credentialProperty(), MEMBER_CREDENTIAL);
     }
 
     public static CredentialsSupplier credentials(final SessionClass sessionClass) {

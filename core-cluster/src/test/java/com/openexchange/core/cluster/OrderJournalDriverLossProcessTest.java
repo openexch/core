@@ -198,6 +198,9 @@ public class OrderJournalDriverLossProcessTest {
             this.portBase = portBase;
             this.probePort = portBase + com.openexchange.cluster.ClusterPorts.NODE_ENDPOINT_OFFSET; // node 0, stride 0
             this.external = external;
+            // ClusterConfig.create requires the member's key table and REPLICA credential (the child gets them as
+            // environment, KitTestSettings.MEMBER)
+            TestAuth.install();
             this.layout = ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), portBase, base.resolve("state").toFile(),
                     new TimerPerOrderControlService());
             layout.aeronDirectoryName(clientDir());

@@ -56,7 +56,14 @@ public final class KitTestSettings {
             "JOURNAL_RETENTION_POLL_MS", "60000",
             "JOURNAL_RETENTION_PASS_TIMEOUT_MS", "10000",
             "JOURNAL_RETENTION_ALARM_BYTES", "2147483648",
-            "JOURNAL_RETENTION_STALE_MS", "3600000");
+            "JOURNAL_RETENTION_STALE_MS", "3600000",
+            // not kit settings: the member's key table and its own REPLICA credential, which a member requires
+            // (ClusterConfig); in-JVM members read them from TestAuth.install(), not from the surefire properties
+            "CORE_AUTH_KEYS", com.openexchange.core.cluster.TestAuth.KEYS,
+            "CORE_AUTH_CREDENTIAL", com.openexchange.core.cluster.TestAuth.MEMBER_CREDENTIAL);
+
+    /** The entries of {@link #MEMBER} that are the member's auth, not kit settings (no surefire property). */
+    public static final java.util.Set<String> MEMBER_AUTH = java.util.Set.of("CORE_AUTH_KEYS", "CORE_AUTH_CREDENTIAL");
 
     /** The system property the in-JVM members read for {@code env}: lower case, {@code _} as {@code .}. */
     public static String property(final String env) {
@@ -73,7 +80,7 @@ public final class KitTestSettings {
             return;
         }
         for (final Map.Entry<String, String> e : MEMBER.entrySet()) {
-            if (property(e.getKey()).equals(property)) {
+            if (!MEMBER_AUTH.contains(e.getKey()) && property(e.getKey()).equals(property)) {
                 System.setProperty(property, e.getValue());
                 return;
             }

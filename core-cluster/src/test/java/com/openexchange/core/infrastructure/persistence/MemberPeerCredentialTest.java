@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openexchange.core.infrastructure.persistence;
+
+import com.openexchange.cluster.auth.AuthKeyTable;
+import com.openexchange.cluster.auth.ClusterCredentials;
+import com.openexchange.core.auth.CoreAuth;
+import com.openexchange.core.cluster.TestAuth;
+import com.openexchange.core.infrastructure.generated.SessionClass;
+import org.junit.After;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * A member's own REPLICA credential ({@code CORE_AUTH_CREDENTIAL}) reaches every session it opens to a peer's archive.
+ * {@code ClusterConfig.create} resolves it (required, class REPLICA, a key of {@code CORE_AUTH_KEYS}) and hands it to the
+ * member archive's replication client and to the service; every production call of a cluster-kit API that takes a peer
+ * archive credential passes that one credential (a source scan of {@code core-cluster/src/main}, one row per call site).
+ * The refusals on the real entry point (exit 78, the secret never echoed) are {@code MembershipRefusalProcessTest}'s.
+ */
+public class MemberPeerCredentialTest {
+
+    /** A state directory the configuration names; these tests never launch anything in it. */
+    private static final java.io.File CONFIG_ONLY_DIR =
+            new java.io.File(System.getProperty("java.io.tmpdir"), "core-config-test");
+
+    private static final byte[] MEMBER = TestAuth.credentialsOf(SessionClass.REPLICA).encode();
+
+    @After
+    public void tearDown() {
+        System.clearProperty(CoreAuth.POLICY.keysProperty());
+        System.clearProperty(CoreAuth.POLICY.credentialProperty());
+    }
+
+    private static ClusterConfig config(final CoreClusteredService service) {
+        return ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), 29_500, CONFIG_ONLY_DIR, service);
+    }
+
+    @Test
+    public void createHandsTheMemberCredentialToTheReplicationClientAndTheService() {
+        TestAuth.install();
+        final CoreClusteredService service = new CoreClusteredService();
+        final ClusterConfig cfg = config(service);
+        assertArrayEquals("the config's credential", MEMBER, cfg.peerCredentials().encode());
+        // the client the member archive opens to a peer's archive for every replication (log catch-up, snapshots)
+        assertArrayEquals("the archive's replication client", MEMBER,
+                cfg.archiveContext().archiveClientContext().credentialsSupplier().encodedCredentials());
+        // the retention floor, the shadow puller (startup and running) and the remote floor read it from the service
+        assertNotNull(service.peerArchiveCredentials());
+        assertArrayEquals("the service's peer credential", MEMBER, service.peerArchiveCredentials().encodedCredentials());
+    }
+
+    @Test
+    public void theMemberRuleRefusesUnsetAnotherClassAndAKeyOutsideTheTable() {
+        final AuthKeyTable keys = AuthKeyTable.fromSpec(TestAuth.KEYS, CoreAuth.POLICY);
+        final String secret = "ab".repeat(32);
+        final String[][] rows = {
+                {null, "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is not set"},
+                {"2:TOOL:" + "22".repeat(32), "CORE_AUTH_CREDENTIAL claims class TOOL (keyId 2)"},
+                {"99:REPLICA:" + secret, "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential, keyId 99) does not authenticate"},
+                {"8:REPLICA:" + secret, "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential, keyId 8) does not authenticate"},
+        };
+        for (final String[] row : rows) {
+            if (row[0] == null) {
+                System.clearProperty(CoreAuth.POLICY.credentialProperty());
+            } else {
+                System.setProperty(CoreAuth.POLICY.credentialProperty(), row[0]);
+            }
+            try {
+                CoreAuth.requireMemberCredential(keys);
+                fail("accepted " + row[1]);
+            } catch (final IllegalArgumentException refused) {
+                assertTrue(refused.getMessage(), refused.getMessage().startsWith(row[1]));
+                assertFalse("never the secret: " + refused.getMessage(), refused.getMessage().contains(secret));
+                assertEquals("no cause that could carry the value", null, refused.getCause());
+            }
+        }
+        System.setProperty(CoreAuth.POLICY.credentialProperty(), TestAuth.MEMBER_CREDENTIAL);
+        final ClusterCredentials ok = CoreAuth.requireMemberCredential(keys);
+        assertArrayEquals(MEMBER, ok.encode());
+    }
+
+    @Test
+    public void createRefusesAMemberWithoutItsCredential() {
+        TestAuth.install();
+        System.clearProperty(CoreAuth.POLICY.credentialProperty());
+        try {
+            config(new CoreClusteredService());
+            fail("a member without CORE_AUTH_CREDENTIAL was configured");
+        } catch (final IllegalArgumentException refused) {
+            // the node's settings phase turns this into exit 78 (SettingRefused)
+            assertTrue(refused.getMessage(), refused.getMessage().startsWith("CORE_AUTH_CREDENTIAL"));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------- the call sites
+
+    /** A call of a kit API that takes a peer archive credential, and the argument that must carry the member's. */
+    private record Site(String file, Pattern call, int argument, String expected, int count) { }
+
+    private static final List<Site> SITES = List.of(
+            // the catch-up watchdog's read of the leader's log start (both driver modes)
+            new Site("AeronCluster.java", Pattern.compile("\\blifecycle\\.watchQuorum\\("), 2,
+                    "clusterConfig.peerCredentials().supplier()", 2),
+            // the peers' log-start read before launch (external driver mode)
+            new Site("CoreArchiveBoot.java", Pattern.compile("\\bLogExtent\\.remoteContext\\("), 5,
+                    "cfg.peerCredentials().supplier()", 1),
+            // the retention floor's read of the leader's log start
+            new Site("CoreClusteredService.java", Pattern.compile("\\.reportWatermark\\("), 2,
+                    "peerArchiveCredentials", 1),
+            // the member's shadow housekeeping: the running puller and the leader's remote floor
+            new Site("CoreClusteredService.java", Pattern.compile("\\bnew MemberShadowHousekeeping\\("), 12,
+                    "peerArchiveCredentials", 1),
+            // the startup pull (3b) of the shadow restore
+            new Site("CoreClusteredService.java", Pattern.compile("\\bnew ShadowRestore\\.StartupPull\\("), 2,
+                    "peerArchiveCredentials", 1),
+            new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bnew ShadowPuller\\("), 7, "peerCredentials", 1),
+            new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bshadow\\.RemoteFloor\\("), 8,
+                    "peerCredentials", 1),
+            new Site("ShadowRestore.java", Pattern.compile("\\bnew ShadowPuller\\("), 7, "pull.credentials()", 1),
+            // the bundle capture: the staging archive presents CORE_AUTH_CREDENTIAL (class REPLICA, required)
+            new Site("BundleCaptureMain.java", Pattern.compile("\\bBundleCapture\\.run\\("), 2,
+                    "com.openexchange.core.auth.CoreAuth.POLICY", 1));
+
+    /** Every kit API that takes a peer archive credential: a call outside {@link #SITES} is an unchecked site. */
+    private static final Pattern ANY = Pattern.compile("\\b(watchQuorum|remoteContext|reportWatermark|ShadowPuller|"
+            + "RemoteFloor|StagingArchive\\.launch|BundleCapture\\.(run|capture))\\(");
+
+    private static Path persistenceSources() {
+        Path p = Path.of("").toAbsolutePath();
+        while (p != null && !Files.exists(p.resolve("core-cluster").resolve("pom.xml"))) {
+            p = p.getParent();
+        }
+        if (p == null) {
+            throw new AssertionError("no repository root above " + Path.of("").toAbsolutePath());
+        }
+        return p.resolve("core-cluster/src/main/java/com/openexchange/core/infrastructure/persistence");
+    }
+
+    @Test
+    public void everyPeerArchiveCallSitePassesTheMemberCredential() throws IOException {
+        final List<String> wrong = new ArrayList<>();
+        for (final Site s : SITES) {
+            final String code = ArchiveLaunchSitesTest.code(Files.readString(persistenceSources().resolve(s.file())));
+            final Matcher m = s.call().matcher(code);
+            int found = 0;
+            while (m.find()) {
+                found++;
+                final List<String> args = ArchiveLaunchSitesTest.arguments(code, m.end() - 1);
+                final String arg = s.argument() < args.size() ? args.get(s.argument()) : "<none>";
+                if (!arg.equals(s.expected())) {
+                    wrong.add(s.file() + " " + s.call() + " argument " + s.argument() + " is '" + arg + "', not '"
+                            + s.expected() + "'");
+                }
+            }
+            if (found != s.count()) {
+                wrong.add(s.file() + " " + s.call() + ": " + found + " call(s), the table expects " + s.count());
+            }
+        }
+        assertEquals("every call site presents the member's credential", List.of(), wrong);
+    }
+
+    @Test
+    public void noProductionCallOfACredentialTakingKitApiIsOutsideTheTable() throws IOException {
+        final Map<String, Long> expected = new java.util.TreeMap<>();
+        for (final Site s : SITES) {
+            // the core's own seams (the housekeeping, the startup pull) are rows of the table, not kit calls
+            if (!s.call().pattern().contains("MemberShadowHousekeeping") && !s.call().pattern().contains("StartupPull")) {
+                expected.merge(s.file(), (long)s.count(), Long::sum);
+            }
+        }
+        final Map<String, Long> found = new java.util.TreeMap<>();
+        try (java.util.stream.Stream<Path> files = Files.walk(persistenceSources().getParent().getParent())) {
+            for (final Path f : files.filter(p -> p.toString().endsWith(".java")).toList()) {
+                final String code = ArchiveLaunchSitesTest.code(Files.readString(f));
+                final Matcher m = ANY.matcher(code);
+                long n = 0;
+                while (m.find()) {
+                    final String before = code.substring(Math.max(0, m.start() - 40), m.start());
+                    // the declarations of AeronCluster's two private watchQuorum helpers are not calls
+                    if (before.matches("(?s).*\\b(ConsensusModule|ClusteredMediaDriver)\\s*$")) {
+                        continue;
+                    }
+                    n++;
+                }
+                if (n > 0) {
+                    found.put(f.getFileName().toString(), n);
+                }
+            }
+        }
+        // AeronCluster also calls its own two watchQuorum(lifecycle, ...) helpers: two more matches than kit calls
+        found.computeIfPresent("AeronCluster.java", (k, v) -> v - 2);
+        assertEquals("credential-taking kit calls per file", expected, found);
+    }
+}

@@ -29,6 +29,11 @@ import static org.junit.Assert.assertTrue;
  */
 public class RecordingLogStandbyGuardTest {
 
+    static {
+        // ClusterConfig.create reads the key table and the member's REPLICA credential (required)
+        com.openexchange.core.cluster.TestAuth.install();
+    }
+
     private static final String PROP = "aeron.cluster.accept.standby.snapshots";
     private static final String ENDPOINT = "localhost:20599";
 
