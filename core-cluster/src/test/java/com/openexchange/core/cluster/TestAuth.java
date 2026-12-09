@@ -17,10 +17,10 @@ import java.util.HexFormat;
 
 /**
  * The test key table (K6 v1) and the client-side helpers every in-process cluster test uses: one key per
- * session class, a TREASURY key scoped to user 7 only, and a RegisterSession encoder. {@link #install()}
- * publishes the table through the same system property the production launcher reads, so
- * {@code ClusterConfig.create} installs the real authenticator in tests. The members' own credential is never a
- * system property (the kit refuses one): an in-process member gets it from {@link #memberEnv()}, its environment.
+ * session class, a TREASURY key scoped to user 7 only, and a RegisterSession encoder. An in-process member gets the
+ * table ({@code CORE_AUTH_KEYS}) and its own credential from {@link #memberEnv()}, its environment, so
+ * {@code ClusterConfig.create} installs the real authenticator in tests. Neither is ever a system property: the kit
+ * refuses both.
  */
 public final class TestAuth {
 
@@ -55,9 +55,12 @@ public final class TestAuth {
      */
     public static final String MEMBER_CREDENTIAL = "9:REPLICA:" + SECRET_MEMBER;
 
-    /** An in-process member's environment: its own credential, {@code CORE_AUTH_CREDENTIAL}, and nothing else. */
+    /**
+     * An in-process member's environment: the key table, {@code CORE_AUTH_KEYS}, and its own credential,
+     * {@code CORE_AUTH_CREDENTIAL}, and nothing else.
+     */
     public static final java.util.Map<String, String> MEMBER_ENV =
-            java.util.Map.of(CoreAuth.POLICY.credentialEnv(), MEMBER_CREDENTIAL);
+            java.util.Map.of(CoreAuth.POLICY.keysEnv(), KEYS, CoreAuth.POLICY.credentialEnv(), MEMBER_CREDENTIAL);
 
     /** {@link #MEMBER_ENV} as the lookup {@code ClusterConfig.create} takes. */
     public static java.util.function.Function<String, String> memberEnv() {
@@ -70,11 +73,6 @@ public final class TestAuth {
     }
 
     private TestAuth() {
-    }
-
-    /** Publish the test key table where ClusterConfig reads it. Idempotent. */
-    public static void install() {
-        System.setProperty(CoreAuth.POLICY.keysProperty(), KEYS);
     }
 
     public static CredentialsSupplier credentials(final SessionClass sessionClass) {

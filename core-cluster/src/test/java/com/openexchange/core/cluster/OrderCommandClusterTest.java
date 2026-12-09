@@ -190,7 +190,6 @@ public class OrderCommandClusterTest {
 
     @Test
     public void aGatewayOrderIsAckedDispatchedToTheForwarderAndBroadcastToGateways() throws Exception {
-        TestAuth.install();
         final File tmp = new File(System.getProperty("java.io.tmpdir"), "core-orders-" + PORT_BASE);
         IoUtil.delete(tmp, true);
         final String aeronDir = new File(tmp, "driver").getAbsolutePath();

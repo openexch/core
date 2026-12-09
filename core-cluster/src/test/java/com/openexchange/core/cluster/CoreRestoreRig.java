@@ -105,7 +105,6 @@ final class CoreRestoreRig {
      * before launch) so a refused restore is recorded instead of killing the surefire fork.
      */
     static Node boot(final File baseDir, final String aeronDir, final Runnable failFast) {
-        TestAuth.install();
         final CoreClusteredService service = new CoreClusteredService();
         try {
             final Field f = CoreClusteredService.class.getDeclaredField("failFast");

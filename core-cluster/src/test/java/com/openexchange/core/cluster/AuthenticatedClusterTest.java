@@ -156,7 +156,6 @@ public class AuthenticatedClusterTest {
 
     @Test
     public void sessionsAreAuthenticatedClassedScopedAndRegistered() throws Exception {
-        TestAuth.install();
         final File tmp = new File(System.getProperty("java.io.tmpdir"), "core-auth-" + PORT_BASE);
         IoUtil.delete(tmp, true);
         final String aeronDir = new File(tmp, "driver").getAbsolutePath();

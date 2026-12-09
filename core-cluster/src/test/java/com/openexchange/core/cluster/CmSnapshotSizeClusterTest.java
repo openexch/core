@@ -144,7 +144,6 @@ public class CmSnapshotSizeClusterTest {
         IoUtil.delete(tmp, true);
         System.setProperty("cluster.port.stride", Integer.toString(ClusterPorts.SHARED_HOST_STRIDE));
         ClusterPorts.resetStrideForTest();
-        TestAuth.install();
         final TimerPerOrderControlService service = new TimerPerOrderControlService();
         final List<String> hosts = List.of("localhost");
         final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, hosts, portBase, new File(tmp, "node0"), service);

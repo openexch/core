@@ -44,7 +44,6 @@ public class MemberPeerCredentialTest {
 
     @After
     public void tearDown() {
-        System.clearProperty(CoreAuth.POLICY.keysProperty());
         System.clearProperty(CoreAuth.POLICY.credentialProperty());
     }
 
@@ -60,7 +59,6 @@ public class MemberPeerCredentialTest {
 
     @Test
     public void createHandsTheMemberCredentialToTheReplicationClientAndTheService() {
-        TestAuth.install();
         final CoreClusteredService service = new CoreClusteredService();
         final ClusterConfig cfg = config(service);
         assertArrayEquals("the config's credential", MEMBER, cfg.peerCredentials().encode());
@@ -79,7 +77,6 @@ public class MemberPeerCredentialTest {
      */
     @Test
     public void theTestMembersPresentAKeyOfTheirOwnNotTheReplicas() {
-        TestAuth.install();
         final CoreClusteredService service = new CoreClusteredService();
         final ClusterConfig cfg = config(service);
         final byte[][] presented = {
@@ -146,7 +143,6 @@ public class MemberPeerCredentialTest {
      */
     @Test
     public void aSetCredentialPropertyIsRefusedEvenWithAValidEnvironment() {
-        TestAuth.install();
         final AuthKeyTable keys = AuthKeyTable.fromSpec(TestAuth.KEYS, CoreAuth.POLICY);
         for (final String value : new String[] {TestAuth.MEMBER_CREDENTIAL, "", "x"}) {
             System.setProperty(CoreAuth.POLICY.credentialProperty(), value);
@@ -170,9 +166,49 @@ public class MemberPeerCredentialTest {
         }
     }
 
+    /**
+     * The key table is read from {@code CORE_AUTH_KEYS} only: a set {@code -Dcore.auth.keys} is refused beside a valid
+     * environment, whatever its value, and the refusal names the property, never a value.
+     */
+    @Test
+    public void aSetKeysPropertyIsRefusedEvenWithAValidEnvironment() {
+        final String secret = "a7".repeat(32);
+        for (final String value : new String[] {"8:REPLICA:" + secret + "::users=*", "", "x"}) {
+            System.setProperty("core.auth.keys", value);
+            try {
+                config(new CoreClusteredService());
+                fail("ClusterConfig.create accepted a set -Dcore.auth.keys '" + value + "'");
+            } catch (final IllegalArgumentException refused) {
+                // the node's settings phase turns this into exit 78 (SettingRefused)
+                assertEquals("-Dcore.auth.keys is set; the core key table is read only from the environment variable"
+                        + " CORE_AUTH_KEYS (a system property shows the secrets in the process list): remove the"
+                        + " property", refused.getMessage());
+                assertFalse(refused.getMessage().contains(secret.substring(0, 16)));
+                assertEquals(null, refused.getCause());
+            } finally {
+                System.clearProperty("core.auth.keys");
+            }
+        }
+    }
+
+    /** The table comes from the environment the caller passes: the member's own key authenticates against it. */
+    @Test
+    public void theKeyTableComesFromTheEnvironment() {
+        final CoreClusteredService service = new CoreClusteredService();
+        final ClusterConfig cfg = config(service);
+        assertArrayEquals(MEMBER, cfg.peerCredentials().encode());
+        try {
+            config(Map.of(CoreAuth.POLICY.credentialEnv(), TestAuth.MEMBER_CREDENTIAL)::get, new CoreClusteredService());
+            fail("a member whose environment holds no key table was configured");
+        } catch (final IllegalArgumentException refused) {
+            // an empty table authenticates nobody, its own credential included
+            assertTrue(refused.getMessage(), refused.getMessage().startsWith("CORE_AUTH_CREDENTIAL (keyId 9) does not"
+                    + " authenticate"));
+        }
+    }
+
     @Test
     public void createRefusesAMemberWithoutItsCredential() {
-        TestAuth.install();
         try {
             config(name -> null, new CoreClusteredService());
             fail("a member without CORE_AUTH_CREDENTIAL was configured");

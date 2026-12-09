@@ -824,7 +824,6 @@ public class ShadowRestoreExternalDriverProcessTest {
             // the same layout the child derives (CLUSTER_NODE, the hosts, BASE_DIR); built for its paths and contexts.
             // ClusterConfig.create requires the member's key table and REPLICA credential (the child gets them as
             // environment, KitTestSettings.MEMBER)
-            TestAuth.install();
             this.layout = ClusterConfig.create(TestAuth.memberEnv(), nodeId, hosts(members), hosts(members), portBase, base.resolve("state").toFile(),
                     new TimerPerOrderControlService());
             layout.aeronDirectoryName(aeronDir.toString());
@@ -878,7 +877,7 @@ public class ShadowRestoreExternalDriverProcessTest {
                 cmd.add("-Daeron.dir=" + aeronDir.resolveSibling(dir.substring(0, dir.length()
                         - ("-core-" + nodeId + "-driver").length())));
             }
-            cmd.addAll(List.of("-Dcore.auth.keys=" + TestAuth.KEYS, "-Dsnapshot.interval.minutes=0",
+            cmd.addAll(List.of("-Dsnapshot.interval.minutes=0",
                     "-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", System.getProperty("java.class.path"),
                     mainClass, "member"));
             final ProcessBuilder pb = new ProcessBuilder(cmd);

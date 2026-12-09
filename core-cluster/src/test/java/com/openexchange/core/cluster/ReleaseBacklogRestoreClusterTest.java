@@ -227,7 +227,6 @@ public class ReleaseBacklogRestoreClusterTest {
     }
 
     private static Node boot(final List<String> hosts, final File baseDir, final String aeronDir) {
-        TestAuth.install();
         final CoreClusteredService service = new CoreClusteredService();
         // the jar ships {4}: no seam needed
         final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, baseDir, service);

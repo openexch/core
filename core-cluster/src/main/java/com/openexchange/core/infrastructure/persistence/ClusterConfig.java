@@ -119,13 +119,20 @@ public final class ClusterConfig {
         // (exit 78) before any Aeron component.
         final com.openexchange.cluster.time.ClusterTimeUnitSetting timeUnit =
                 com.openexchange.cluster.time.ClusterTimeUnitSetting.fromEnv();
-        // The node-local key table (CORE_AUTH_KEYS / -Dcore.auth.keys), parsed once: a malformed table refuses the boot
-        // before any launch. Then this member's own credential (CORE_AUTH_CREDENTIAL from env only, class REPLICA,
-        // required, a key of that table): what it presents to its peers' archives. Unset, another class, not in the
-        // table or a set -Dcore.auth.credential refuses the boot (an IllegalArgumentException: exit 78 in the node's
-        // settings phase); the message never carries the secret.
-        final com.openexchange.cluster.auth.AuthKeyTable authKeys =
-                com.openexchange.cluster.auth.AuthKeyTable.fromEnvironment(com.openexchange.core.auth.CoreAuth.POLICY);
+        // The node-local key table (CORE_AUTH_KEYS from env only), parsed once: a malformed table or a set
+        // -Dcore.auth.keys refuses the boot before any launch (exit 78; the message never carries a value). Then this
+        // member's own credential (CORE_AUTH_CREDENTIAL from env only, class REPLICA, required, a key of that table):
+        // what it presents to its peers' archives. Unset, another class, not in the table or a set
+        // -Dcore.auth.credential refuses the boot (an IllegalArgumentException: exit 78 in the node's settings phase);
+        // the message never carries the secret.
+        final com.openexchange.cluster.auth.AuthKeyTable authKeys;
+        try {
+            authKeys = com.openexchange.cluster.auth.AuthKeyTable.fromEnvironment(
+                    com.openexchange.core.auth.CoreAuth.POLICY, java.util.Objects.requireNonNull(env, "env"));
+        } catch (final IllegalStateException setProperty) {
+            // no cause; the kit's fixed text names the property and the variable, never a value
+            throw new IllegalArgumentException(setProperty.getMessage());
+        }
         final com.openexchange.cluster.auth.ClusterCredentials peerCredentials =
                 com.openexchange.core.auth.CoreAuth.requireMemberCredential(
                         java.util.Objects.requireNonNull(env, "env"), authKeys);
@@ -222,10 +229,9 @@ public final class ClusterConfig {
                 .maxConcurrentSessions(50)
                 // The clock of the configured unit; the service binds the unit the log reports and cross-checks it.
                 .clusterClock(timeUnit.newClock());
-        // Every session authenticates against the node-local key table (-Dcore.auth.keys /
-        // CORE_AUTH_KEYS); the minted principal rides the SessionOpen log event to every member. An unset table
-        // rejects every session, loudly, by design. The one kit copy of the authenticator with the core
-        // policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a fail-closed window
+        // Every session authenticates against the node-local key table (CORE_AUTH_KEYS); the minted principal rides
+        // the SessionOpen log event to every member. An unset table rejects every session, loudly, by design. The one
+        // kit copy of the authenticator with the core policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a fail-closed window
         // for Aeron's shared backup session id (-1) that outlives the session timeout (review DEFECT-1).
         // The table and the member credential were parsed above, before any context.
         consensusModuleContext.authenticatorSupplier(() -> new com.openexchange.cluster.auth.ClusterAuthenticator(
