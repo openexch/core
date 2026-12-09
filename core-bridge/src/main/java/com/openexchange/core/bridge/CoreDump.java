@@ -93,16 +93,26 @@ public final class CoreDump {
             System.err.println("CoreDump: refusing to start: " + e.getMessage());
             return EXIT_SETTING_REFUSED;
         }
-        return run(driverChoice, config, MediaDriver::launch, System.out);
+        return run(driverChoice, config, System::getenv, MediaDriver::launch, System.out);
     }
 
     /**
-     * The dump on an already chosen driver. {@code launcher} starts the embedded driver; it is a parameter so a
-     * test can see whether one was started (it never is in external mode).
+     * The dump on an already chosen driver. {@code env} is the lookup of the tool's credential
+     * ({@code CORE_AUTH_CREDENTIAL}: {@code System::getenv} in production). {@code launcher} starts the embedded
+     * driver; it is a parameter so a test can see whether one was started (it never is in external mode).
      */
     static int run(final CoreDumpDriver driverChoice, final BridgeConfig config,
+                   final Function<String, String> env,
                    final Function<MediaDriver.Context, MediaDriver> launcher, final PrintStream out) {
         final SnapshotCollector collector = new SnapshotCollector();
+        // the credential first: unset, malformed or a set -Dcore.auth.credential is a refused setting, before any driver
+        final com.openexchange.cluster.auth.ClusterCredentials credentials;
+        try {
+            credentials = com.openexchange.core.auth.CoreAuth.requireCredential(env);
+        } catch (final IllegalStateException refused) {
+            System.err.println("CoreDump: refusing to start: " + refused.getMessage());
+            return EXIT_SETTING_REFUSED;
+        }
 
         final MediaDriver driver;
         final String aeronDir;
@@ -131,7 +141,7 @@ public final class CoreDump {
         AeronCluster cluster = null;
         try {
             cluster = AeronCluster.connect(new AeronCluster.Context()
-                    .credentialsSupplier(toolCredentials().supplier())
+                    .credentialsSupplier(credentials.supplier())
                     .messageTimeoutNs(java.util.concurrent.TimeUnit.SECONDS.toNanos(8))
                     .aeronDirectoryName(aeronDir)
                     .ingressChannel("aeron:udp?term-length=4m")
@@ -364,15 +374,5 @@ public final class CoreDump {
                     .append('}');
             return sb.toString();
         }
-    }
-
-    /** An ADMIN or TOOL credential from CORE_AUTH_CREDENTIAL (environment only). */
-    private static com.openexchange.core.auth.CoreCredentials toolCredentials() {
-        final com.openexchange.core.auth.CoreCredentials c = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
-        if (c == null) {
-            throw new IllegalStateException("Core credentials missing: set " + com.openexchange.core.auth.CoreCredentials.ENV
-                    + " to keyId:ADMIN:secretHex (or keyId:TOOL:...)");
-        }
-        return c;
     }
 }

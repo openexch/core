@@ -81,7 +81,7 @@ public class CoreDumpDriverTest {
         final BridgeConfig config = new BridgeConfig(List.of("localhost"), 24600, "localhost:0", "localhost");
 
         final int exit = CoreDump.run(CoreDumpDriver.parse("external", dir.getAbsolutePath()), config,
-                ctx -> {
+                CoreDumpDriverModeTest.TOOL_ENV::get, ctx -> {
                     throw new AssertionError(CoreDumpDriverModeTest.EMBEDDED_IN_EXTERNAL);
                 },
                 new PrintStream(out, true, StandardCharsets.UTF_8));

@@ -58,7 +58,8 @@ public final class KitTestSettings {
             "JOURNAL_RETENTION_ALARM_BYTES", "2147483648",
             "JOURNAL_RETENTION_STALE_MS", "3600000",
             // not kit settings: the member's key table and its own REPLICA credential, which a member requires
-            // (ClusterConfig); in-JVM members read them from TestAuth.install(), not from the surefire properties
+            // (ClusterConfig); in-JVM members read the table from TestAuth.install() and the credential from
+            // TestAuth.memberEnv(), never from a system property
             "CORE_AUTH_KEYS", com.openexchange.core.cluster.TestAuth.KEYS,
             "CORE_AUTH_CREDENTIAL", com.openexchange.core.cluster.TestAuth.MEMBER_CREDENTIAL);
 

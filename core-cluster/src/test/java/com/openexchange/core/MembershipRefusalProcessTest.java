@@ -316,7 +316,20 @@ public class MembershipRefusalProcessTest {
     @Test
     public void aMemberWithoutItsCredentialExits78() throws Exception {
         assertRefused(run(with("CORE_AUTH_CREDENTIAL", null)),
-                "[CORE] setting refused: CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is not set");
+                "[CORE] setting refused: CORE_AUTH_CREDENTIAL is not set");
+    }
+
+    /**
+     * The credential is read from the environment only: a set {@code -Dcore.auth.credential} refuses the boot even
+     * beside a valid environment value, and the refusal names the property, never its value.
+     */
+    @Test
+    public void aMemberWithTheCredentialPropertySetExits78() throws Exception {
+        final String secret = "9c".repeat(32);
+        final Run r = run(MembershipRefusalProcessTest::member, List.of("-Dcore.auth.credential=9:REPLICA:" + secret));
+        assertRefused(r, "[CORE] setting refused: -Dcore.auth.credential is set; the client credential is read only"
+                + " from the environment variable CORE_AUTH_CREDENTIAL");
+        assertNoSecret(r, secret);
     }
 
     @Test
@@ -349,7 +362,7 @@ public class MembershipRefusalProcessTest {
     public void aMalformedMemberCredentialExits78() throws Exception {
         final String secret = "ef".repeat(31);
         final Run r = run(with("CORE_AUTH_CREDENTIAL", "8:REPLICA:" + secret));
-        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is malformed");
+        assertRefused(r, "[CORE] setting refused: CORE_AUTH_CREDENTIAL is malformed");
         assertNoSecret(r, secret);
     }
 

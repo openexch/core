@@ -25,7 +25,7 @@ public class CoreCredentialsShimTest {
 
     @After
     public void clear() {
-        System.clearProperty(CoreCredentials.PROPERTY);
+        System.clearProperty(CoreAuth.POLICY.credentialProperty());
     }
 
     /** A guard, not a RED: the constants are inlined at compile time, so no stub shim can make it fail. */
@@ -34,9 +34,7 @@ public class CoreCredentialsShimTest {
         assertEquals(1, CoreCredentials.VERSION);
         assertEquals(32, CoreCredentials.SECRET_LENGTH);
         assertEquals(38, CoreCredentials.ENCODED_LENGTH);
-        assertEquals("core.auth.credential", CoreCredentials.PROPERTY);
         assertEquals("CORE_AUTH_CREDENTIAL", CoreCredentials.ENV);
-        assertEquals(CoreAuth.POLICY.credentialProperty(), CoreCredentials.PROPERTY);
         assertEquals(CoreAuth.POLICY.credentialEnv(), CoreCredentials.ENV);
     }
 
@@ -84,14 +82,18 @@ public class CoreCredentialsShimTest {
         assertEquals(SessionClass.REPLICA, new CoreCredentials(SessionClass.REPLICA, 7, secret).sessionClass());
     }
 
+    /** The environment only: a set {@code -Dcore.auth.credential} (any value, blank included) is refused. */
     @Test
-    public void fromEnvironmentReadsThePropertyThenTheEnv() {
+    public void fromEnvironmentRefusesASetProperty() {
         // A developer shell that carries CORE_AUTH_CREDENTIAL would otherwise turn this red
         org.junit.Assume.assumeTrue(System.getenv(CoreCredentials.ENV) == null);
         assertNull(CoreCredentials.fromEnvironment());
-        System.setProperty(CoreCredentials.PROPERTY, "3:BRIDGE:" + SA);
-        assertEquals(SessionClass.BRIDGE, CoreCredentials.fromEnvironment().sessionClass());
-        System.setProperty(CoreCredentials.PROPERTY, "  ");
-        assertNull(CoreCredentials.fromEnvironment());
+        for (final String value : new String[] {"3:BRIDGE:" + SA, "  "}) {
+            System.setProperty(CoreAuth.POLICY.credentialProperty(), value);
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    CoreCredentials::fromEnvironment);
+            org.junit.Assert.assertTrue(e.getMessage(), e.getMessage().startsWith("-Dcore.auth.credential is set"));
+            org.junit.Assert.assertFalse(e.getMessage(), e.getMessage().contains(SA));
+        }
     }
 }

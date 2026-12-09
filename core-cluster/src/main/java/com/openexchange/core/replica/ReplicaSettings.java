@@ -37,7 +37,8 @@ import java.util.Objects;
  * ({@code REPLICA_MEMBER_BACKUP_WINDOW_MS}, default 11 000 = the members' session timeout + 1 s, {@code CFG:188-189})
  * is a setting: a cool-down or a query interval below {@code window + 1000} is a CRITICAL line, never a refusal.
  * Each setting is read as environment variable first, then system property, else its
- * default; {@code CORE_AUTH_CREDENTIAL} keeps the kit's order (system property first, {@code AuthPolicy}).</p>
+ * default; {@code CORE_AUTH_CREDENTIAL} is read from the environment only (the kit's rule: a set
+ * {@code -Dcore.auth.credential} is refused).</p>
  *
  * <p>Boot guards beyond the ranges: {@code REPLICA_BACKUP_SOURCE=FOLLOWER} with one member (the backup
  * agent would spin on a one-element publication group); {@code CLUSTER_REPLICA_ADDRESS} defaults to {@code localhost}
@@ -202,15 +203,13 @@ public final class ReplicaSettings {
             ClusterPorts.LOG_OFFSET, ClusterPorts.TRANSFER_OFFSET,
     };
 
-    /** The production source: env (non-empty) then system property; the credential in the kit's order. */
+    /**
+     * The production source: env (non-empty) then system property; the credential from the environment only (a set
+     * property is refused by {@link #credential()}).
+     */
     static final SnapshotModeSettings.Source ENVIRONMENT = (env, prop) -> {
         if (Key.CORE_AUTH_CREDENTIAL.name().equals(env)) {
-            final String p = System.getProperty(prop);
-            if (p != null && !p.isBlank()) {
-                return p;
-            }
-            final String e = System.getenv(env);
-            return e == null || e.isBlank() ? null : e;
+            return System.getenv(env);
         }
         if (Key.CLUSTER_PORT_BASE.name().equals(env) || Key.CLUSTER_REPLICA_SLOT.name().equals(env)
                 || Key.BASE_DIR.name().equals(env) || Key.TRANSPORT_DRIVER_MODE.name().equals(env)
@@ -643,29 +642,13 @@ public final class ReplicaSettings {
     }
 
     /**
-     * The kit's client start-up rule ({@code ClusterCredentials.requireFromEnvironment}); its texts name the
-     * environment variable only, since the credential belongs in the environment ({@code secrets.env}) and a property
-     * would put the secret on the command line.
+     * The kit's client start-up rule ({@code CoreAuth.requireCredential}, class REPLICA) on this source's value of
+     * {@code CORE_AUTH_CREDENTIAL}: the environment only, a set {@code -Dcore.auth.credential} refused. Its texts name
+     * the environment variable only and never the value.
      */
     private ClusterCredentials credential() {
-        final String env = CoreAuth.POLICY.credentialEnv();
-        final String spec = raw(Key.CORE_AUTH_CREDENTIAL);
-        if (spec == null) {
-            throw new IllegalStateException(env + " is not set; this client cannot authenticate to the "
-                    + CoreAuth.POLICY.engine() + " cluster");
-        }
-        final ClusterCredentials c;
-        try {
-            c = ClusterCredentials.fromSpec(spec, env);
-        } catch (final IllegalArgumentException e) {
-            // the kit's message is complete and never carries the value; no cause, a printed stack trace shows it
-            throw new IllegalStateException(e.getMessage());
-        }
-        if (c.sessionClass() != ClusterSessionClass.REPLICA) {
-            throw new IllegalStateException(env + " claims class " + c.sessionClass() + " (keyId " + c.keyId()
-                    + "); this client must present [" + ClusterSessionClass.REPLICA + "]");
-        }
-        return c;
+        return CoreAuth.requireCredential(
+                name -> source.get(name, Key.CORE_AUTH_CREDENTIAL.property()), ClusterSessionClass.REPLICA);
     }
 
     // ------------------------------------------------------------------------------------------------ results

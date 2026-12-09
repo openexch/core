@@ -265,7 +265,7 @@ public class TransportLogChannelTest {
         try {
             System.setProperty(prop, "1m");
             System.setProperty("transport.log.term.length", "1m");
-            assertEquals(1024 * 1024, ClusterConfig.create(0, java.util.List.of("localhost"), 9300, CONFIG_ONLY_DIR,
+            assertEquals(1024 * 1024, ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 0, java.util.List.of("localhost"), 9300, CONFIG_ONLY_DIR,
                     new io.aeron.cluster.service.ClusteredService() {
                         @Override
                         public void onStart(final io.aeron.cluster.service.Cluster c, final io.aeron.Image i) {

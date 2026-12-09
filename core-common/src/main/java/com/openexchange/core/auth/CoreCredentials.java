@@ -16,7 +16,6 @@ public final class CoreCredentials {
     public static final int VERSION = ClusterCredentials.VERSION;
     public static final int SECRET_LENGTH = ClusterCredentials.SECRET_LENGTH;
     public static final int ENCODED_LENGTH = ClusterCredentials.ENCODED_LENGTH;
-    public static final String PROPERTY = "core.auth.credential";
     public static final String ENV = "CORE_AUTH_CREDENTIAL";
 
     private final ClusterCredentials kit;
@@ -47,8 +46,10 @@ public final class CoreCredentials {
     }
 
     /**
-     * From {@code CORE_AUTH_CREDENTIAL} (set it in the environment; the {@code -Dcore.auth.credential} property is
-     * still read first, the kit's order, but puts the secret on the command line); null when neither is set.
+     * From the environment variable {@code CORE_AUTH_CREDENTIAL}; null when it is unset or blank.
+     *
+     * @throws IllegalArgumentException a set {@code -Dcore.auth.credential} (the kit refuses it: it would put the
+     *                                  secret on the command line) or a malformed value; never the value in the text
      */
     public static CoreCredentials fromEnvironment() {
         final ClusterCredentials c = ClusterCredentials.fromEnvironment(CoreAuth.POLICY);

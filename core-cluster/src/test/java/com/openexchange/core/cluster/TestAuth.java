@@ -19,7 +19,8 @@ import java.util.HexFormat;
  * The test key table (K6 v1) and the client-side helpers every in-process cluster test uses: one key per
  * session class, a TREASURY key scoped to user 7 only, and a RegisterSession encoder. {@link #install()}
  * publishes the table through the same system property the production launcher reads, so
- * {@code ClusterConfig.create} installs the real authenticator in tests.
+ * {@code ClusterConfig.create} installs the real authenticator in tests. The members' own credential is never a
+ * system property (the kit refuses one): an in-process member gets it from {@link #memberEnv()}, its environment.
  */
 public final class TestAuth {
 
@@ -54,6 +55,15 @@ public final class TestAuth {
      */
     public static final String MEMBER_CREDENTIAL = "9:REPLICA:" + SECRET_MEMBER;
 
+    /** An in-process member's environment: its own credential, {@code CORE_AUTH_CREDENTIAL}, and nothing else. */
+    public static final java.util.Map<String, String> MEMBER_ENV =
+            java.util.Map.of(CoreAuth.POLICY.credentialEnv(), MEMBER_CREDENTIAL);
+
+    /** {@link #MEMBER_ENV} as the lookup {@code ClusterConfig.create} takes. */
+    public static java.util.function.Function<String, String> memberEnv() {
+        return MEMBER_ENV::get;
+    }
+
     /** {@link #MEMBER_CREDENTIAL} as credentials. */
     public static CoreCredentials memberCredentials() {
         return CoreCredentials.fromSpec(MEMBER_CREDENTIAL);
@@ -62,13 +72,9 @@ public final class TestAuth {
     private TestAuth() {
     }
 
-    /**
-     * Publish the test key table and the members' REPLICA credential where ClusterConfig reads them (a member refuses
-     * to start without the credential). Idempotent.
-     */
+    /** Publish the test key table where ClusterConfig reads it. Idempotent. */
     public static void install() {
         System.setProperty(CoreAuth.POLICY.keysProperty(), KEYS);
-        System.setProperty(CoreAuth.POLICY.credentialProperty(), MEMBER_CREDENTIAL);
     }
 
     public static CredentialsSupplier credentials(final SessionClass sessionClass) {

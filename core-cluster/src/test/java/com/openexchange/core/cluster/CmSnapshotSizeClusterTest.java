@@ -147,7 +147,7 @@ public class CmSnapshotSizeClusterTest {
         TestAuth.install();
         final TimerPerOrderControlService service = new TimerPerOrderControlService();
         final List<String> hosts = List.of("localhost");
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, hosts, portBase, new File(tmp, "node0"), service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, hosts, portBase, new File(tmp, "node0"), service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         final String driverDir = new File(tmp, "driver").getAbsolutePath();
         cfg.aeronDirectoryName(driverDir);

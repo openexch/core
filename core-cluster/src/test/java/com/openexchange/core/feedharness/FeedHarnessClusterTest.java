@@ -76,7 +76,6 @@ public class FeedHarnessClusterTest {
             IoUtil.delete(tmp, true);
         }
         System.clearProperty(CoreAuth.POLICY.keysProperty());
-        System.clearProperty(CoreAuth.POLICY.credentialProperty());
         FeedHarnessSeams.clear();
         STORY_DIRS.forEach(d -> IoUtil.delete(d.toFile(), true));
         STORY_DIRS.clear();
@@ -87,7 +86,6 @@ public class FeedHarnessClusterTest {
         System.setProperty("cluster.port.stride", Integer.toString(ClusterPorts.SHARED_HOST_STRIDE));
         ClusterPorts.resetStrideForTest();
         System.setProperty(CoreAuth.POLICY.keysProperty(), keys);
-        System.setProperty(CoreAuth.POLICY.credentialProperty(), T1Keys.MEMBER);
         tmp = new File(System.getProperty("java.io.tmpdir"), "s9h-t1-" + portBase);
         IoUtil.delete(tmp, true);
         final List<String> hosts = new ArrayList<>();
@@ -96,7 +94,7 @@ public class FeedHarnessClusterTest {
         }
         for (int i = 0; i < n; i++) {
             final Member m = new Member(i);
-            m.cfg = ClusterConfig.create(i, hosts, hosts, portBase, new File(tmp, "node" + i), new CoreClusteredService());
+            m.cfg = ClusterConfig.create(Map.of(CoreAuth.POLICY.credentialEnv(), T1Keys.MEMBER)::get, i, hosts, hosts, portBase, new File(tmp, "node" + i), new CoreClusteredService());
             m.cfg.memberCompat(m.cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
             m.cfg.aeronDirectoryName(new File(tmp, "driver" + i).getAbsolutePath());
             m.cfg.idleStrategySupplier(BackoffIdleStrategy::new);

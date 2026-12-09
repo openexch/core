@@ -94,7 +94,13 @@ public final class ClusterConfig {
         this.clusteredServiceContexts = clusteredServiceContexts;
     }
 
+    /**
+     * @param env the lookup of the member's credential ({@code CORE_AUTH_CREDENTIAL}): {@code System::getenv} in
+     *            production, a map of its own for an in-process test member; a set {@code -Dcore.auth.credential} is
+     *            refused either way
+     */
     public static ClusterConfig create(
+            final java.util.function.Function<String, String> env,
             final int startingMemberId,
             final int memberId,
             final List<String> ingressHostnames,
@@ -114,14 +120,15 @@ public final class ClusterConfig {
         final com.openexchange.cluster.time.ClusterTimeUnitSetting timeUnit =
                 com.openexchange.cluster.time.ClusterTimeUnitSetting.fromEnv();
         // The node-local key table (CORE_AUTH_KEYS / -Dcore.auth.keys), parsed once: a malformed table refuses the boot
-        // before any launch. Then this member's own credential (CORE_AUTH_CREDENTIAL, class REPLICA, required, a key of
-        // that table): what it presents to its peers' archives. Unset, another class or not in the table refuses the
-        // boot (an IllegalArgumentException: exit 78 in the node's settings phase); the message never carries the
-        // secret.
+        // before any launch. Then this member's own credential (CORE_AUTH_CREDENTIAL from env only, class REPLICA,
+        // required, a key of that table): what it presents to its peers' archives. Unset, another class, not in the
+        // table or a set -Dcore.auth.credential refuses the boot (an IllegalArgumentException: exit 78 in the node's
+        // settings phase); the message never carries the secret.
         final com.openexchange.cluster.auth.AuthKeyTable authKeys =
                 com.openexchange.cluster.auth.AuthKeyTable.fromEnvironment(com.openexchange.core.auth.CoreAuth.POLICY);
         final com.openexchange.cluster.auth.ClusterCredentials peerCredentials =
-                com.openexchange.core.auth.CoreAuth.requireMemberCredential(authKeys);
+                com.openexchange.core.auth.CoreAuth.requireMemberCredential(
+                        java.util.Objects.requireNonNull(env, "env"), authKeys);
 
         final String clusterMembers = clusterMembers(startingMemberId, ingressHostnames, clusterHostnames, portBase);
 
@@ -319,6 +326,7 @@ public final class ClusterConfig {
      * There is no fallback directory: the caller names it.
      */
     public static ClusterConfig create(
+            final java.util.function.Function<String, String> env,
             final int nodeId,
             final List<String> ingressHostnames,
             final List<String> clusterHostnames,
@@ -326,19 +334,20 @@ public final class ClusterConfig {
             final File stateDir,
             final ClusteredService clusteredService,
             final ClusteredService... additionalServices) {
-        final ClusterConfig config = create(0, nodeId, ingressHostnames, clusterHostnames, portBase,
+        final ClusterConfig config = create(env, 0, nodeId, ingressHostnames, clusterHostnames, portBase,
                 java.util.Objects.requireNonNull(stateDir, "stateDir"), clusteredService, additionalServices);
         config.baseDir(stateDir);
         return config;
     }
 
     public static ClusterConfig create(
+            final java.util.function.Function<String, String> env,
             final int nodeId,
             final List<String> hostnames,
             final int portBase,
             final File stateDir,
             final ClusteredService clusteredService) {
-        return create(nodeId, hostnames, hostnames, portBase, stateDir, clusteredService);
+        return create(env, nodeId, hostnames, hostnames, portBase, stateDir, clusteredService);
     }
 
     /**

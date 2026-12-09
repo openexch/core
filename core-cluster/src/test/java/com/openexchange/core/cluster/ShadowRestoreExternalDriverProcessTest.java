@@ -825,7 +825,7 @@ public class ShadowRestoreExternalDriverProcessTest {
             // ClusterConfig.create requires the member's key table and REPLICA credential (the child gets them as
             // environment, KitTestSettings.MEMBER)
             TestAuth.install();
-            this.layout = ClusterConfig.create(nodeId, hosts(members), hosts(members), portBase, base.resolve("state").toFile(),
+            this.layout = ClusterConfig.create(TestAuth.memberEnv(), nodeId, hosts(members), hosts(members), portBase, base.resolve("state").toFile(),
                     new TimerPerOrderControlService());
             layout.aeronDirectoryName(aeronDir.toString());
         }

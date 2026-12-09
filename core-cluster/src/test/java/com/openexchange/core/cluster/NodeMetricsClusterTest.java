@@ -61,7 +61,7 @@ public class NodeMetricsClusterTest {
         final List<String> hosts = List.of("localhost");
         final CoreClusteredService service = new CoreClusteredService();
         TestAuth.install();
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, new File(tmp, "node0"), service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, new File(tmp, "node0"), service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);

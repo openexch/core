@@ -130,7 +130,7 @@ final class CoreFeedClient implements AutoCloseable, EgressListener {
         final com.openexchange.core.auth.CoreCredentials c = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
         if (c == null) {
             throw new IllegalStateException("Core credentials missing: set " + com.openexchange.core.auth.CoreCredentials.ENV
-                    + " (or -D" + com.openexchange.core.auth.CoreCredentials.PROPERTY + ") to keyId:BRIDGE:secretHex");
+                    + " to keyId:BRIDGE:secretHex");
         }
         if (c.sessionClass() != com.openexchange.core.infrastructure.generated.SessionClass.BRIDGE) {
             throw new IllegalStateException("the bridge must present a BRIDGE credential, got " + c.sessionClass());
