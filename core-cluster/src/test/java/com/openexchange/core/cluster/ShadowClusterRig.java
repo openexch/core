@@ -442,7 +442,6 @@ final class ShadowClusterRig implements AutoCloseable {
     }
 
     void boot(final Member m) {
-        TestAuth.install();
         m.service = m.settings == null ? new CoreClusteredService() : new CoreClusteredService(m.settings);
         ServiceProbe.swapFailFast(m.service, () -> m.halts.add("failFast at " + System.currentTimeMillis()));
         if (m.faults.length > 0) {

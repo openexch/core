@@ -17,7 +17,7 @@ public class KitTestSettingsTest {
     public void theSurefirePropertiesAreTheKitTestSettings() {
         for (final Map.Entry<String, String> e : KitTestSettings.MEMBER.entrySet()) {
             if (KitTestSettings.MEMBER_AUTH.contains(e.getKey())) {
-                continue; // the member's auth, not a kit setting: TestAuth.install() sets it for in-JVM members
+                continue; // the member's auth, not a kit setting: TestAuth.memberEnv() holds it for in-JVM members
             }
             assertEquals(e.getKey(), e.getValue(), System.getProperty(KitTestSettings.property(e.getKey())));
         }

@@ -21,7 +21,6 @@ public class NodePortAndConsensusTermTest {
 
     static {
         // ClusterConfig.create reads the key table and the member's REPLICA credential (required)
-        com.openexchange.core.cluster.TestAuth.install();
     }
 
     /** A state directory the configuration names; these tests never launch anything in it. */

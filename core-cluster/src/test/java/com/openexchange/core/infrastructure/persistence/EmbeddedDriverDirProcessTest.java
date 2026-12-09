@@ -45,7 +45,6 @@ public class EmbeddedDriverDirProcessTest {
 
     static {
         // ClusterConfig.create reads the key table and the member's REPLICA credential (required)
-        com.openexchange.core.cluster.TestAuth.install();
     }
 
     private static final String ENGINE_MAIN = "com.openexchange.core.Main";

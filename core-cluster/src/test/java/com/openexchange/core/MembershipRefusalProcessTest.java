@@ -332,6 +332,20 @@ public class MembershipRefusalProcessTest {
         assertNoSecret(r, secret);
     }
 
+    /**
+     * The key table is read from the environment only: a set {@code -Dcore.auth.keys} refuses the boot even beside a
+     * valid {@code CORE_AUTH_KEYS}, and the refusal names the property, never its value.
+     */
+    @Test
+    public void aMemberWithTheKeysPropertySetExits78() throws Exception {
+        final String secret = "7e".repeat(32);
+        final Run r = run(MembershipRefusalProcessTest::member, List.of("-Dcore.auth.keys=9:REPLICA:" + secret
+                + "::users=*"));
+        assertRefused(r, "[CORE] setting refused: -Dcore.auth.keys is set; the core key table is read only from the"
+                + " environment variable CORE_AUTH_KEYS");
+        assertNoSecret(r, secret);
+    }
+
     @Test
     public void aMemberCredentialOfAnotherClassExits78() throws Exception {
         final String secret = "5a".repeat(32);

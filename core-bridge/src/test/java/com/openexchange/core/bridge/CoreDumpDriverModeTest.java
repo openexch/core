@@ -98,9 +98,12 @@ public class CoreDumpDriverModeTest {
     /** The tool's environment: a TOOL key in CORE_AUTH_CREDENTIAL, like any tool. */
     static final java.util.Map<String, String> TOOL_ENV =
             java.util.Map.of("CORE_AUTH_CREDENTIAL", "2:TOOL:" + TOOL_SECRET);
-    /** The in-JVM member's environment: its own REPLICA key. */
-    private static final java.util.Map<String, String> MEMBER_ENV =
-            java.util.Map.of("CORE_AUTH_CREDENTIAL", "5:REPLICA:" + MEMBER_SECRET);
+    /** The in-JVM member's environment: the key table and its own REPLICA key. */
+    private static final java.util.Map<String, String> MEMBER_ENV = java.util.Map.of(
+            "CORE_AUTH_KEYS", "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*;3:BRIDGE:"
+                    + BRIDGE_SECRET + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*;5:REPLICA:" + MEMBER_SECRET
+                    + "::users=*",
+            "CORE_AUTH_CREDENTIAL", "5:REPLICA:" + MEMBER_SECRET);
 
     private static File tmp;
     private static String clusterDriverDir;
@@ -111,11 +114,6 @@ public class CoreDumpDriverModeTest {
     public static void startClusterAndFund() {
         tmp = new File(System.getProperty("java.io.tmpdir"), "coredump-driver-" + CORE_PORT_BASE);
         IoUtil.delete(tmp, true);
-        System.setProperty(com.openexchange.core.auth.CoreAuth.POLICY.keysProperty(),
-                "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*;3:BRIDGE:" + BRIDGE_SECRET
-                        + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*;5:REPLICA:" + MEMBER_SECRET
-                        + "::users=*");
-
         final ClusterConfig cfg = ClusterConfig.create(MEMBER_ENV::get, 0, List.of("localhost"), CORE_PORT_BASE,
                 new File(tmp, "node0"), new CoreClusteredService());
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
