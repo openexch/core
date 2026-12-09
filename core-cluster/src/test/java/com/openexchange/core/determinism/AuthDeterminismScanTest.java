@@ -79,6 +79,10 @@ public class AuthDeterminismScanTest {
         CLUSTER_ALLOWLIST.put("com/openexchange/core/infrastructure/persistence/BundleCaptureMain.java",
                 new Allowed(EnumSet.allOf(AuthRule.class),
                         "standalone capture tool main, an archive client in its own process"));
+        CLUSTER_ALLOWLIST.put("com/openexchange/core/CoreSettingNames.java",
+                new Allowed(EnumSet.of(AuthRule.AUTH_SETTING_NAME),
+                        "the boot's accepted-settings list: names the key table and credential settings so the"
+                                + " auth policy's own refusal fires for them; reads nothing"));
         CLUSTER_ALLOWLIST.put("com/openexchange/core/replica/ReplicaSettings.java",
                 new Allowed(EnumSet.allOf(AuthRule.class),
                         "replica process settings: the credential it presents as a cluster client"));
