@@ -18,7 +18,9 @@ import static org.junit.Assert.assertTrue;
  * The ingress gate judges a frame where every member applies the log, so every member must judge it alike. A padded
  * deposit (a block one byte longer than its version's root, and a frame with one trailing byte) is refused by every
  * member of a three-member cluster, including a follower that was down while the frames were appended and reads
- * them when it catches up; the members' state images are equal.
+ * them when it catches up; the members' state images are equal. The TOOL session that sent them is answered with one
+ * {@code OrderReject{INVALID}} per padded frame. A member restarted after a snapshot taken past the padded frames
+ * loads that snapshot (it never judges them again) and reaches the same state.
  *
  * <p>A build that accepted the longer block (g2) would credit it: such a build may never share a log with this one,
  * which is what the generation of {@link CoreMemberCompat#MEMBER_COMPAT} states (the validator refuses another
@@ -56,8 +58,10 @@ public class PaddedFrameEveryMemberClusterTest {
             rig.kill(late);
 
             final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+            final int rejectsBefore = tool.in.rejects;
             // 1. the root block declared one byte longer, the frame one byte longer: a g2 build applied this
             int length = enc.deposit(9_001, PADDED_USER, Asset.USD.id(), ShadowClusterRig.ONE);
+            final int depositTemplate = enc.buf.getShort(2, ByteOrder.LITTLE_ENDIAN) & 0xFFFF;
             final int root = enc.buf.getShort(0, ByteOrder.LITTLE_ENDIAN) & 0xFFFF;
             enc.buf.putShort(0, (short)(root + 1), ByteOrder.LITTLE_ENDIAN);
             enc.buf.putByte(length, (byte)0);
@@ -81,6 +85,28 @@ public class PaddedFrameEveryMemberClusterTest {
                     rig.awaitImagesEqual(leader, m, 60_000);
                 }
             }
+            // the sender is told, once per padded frame, with the frame's correlation id
+            rig.await(() -> tool.in.rejects - rejectsBefore >= 2, 30_000,
+                    () -> "the TOOL session got " + (tool.in.rejects - rejectsBefore) + " rejects, not 2");
+            assertEquals("one OrderReject{INVALID} per padded frame",
+                    java.util.List.of("ref=" + depositTemplate + " reason=INVALID corr=9001",
+                            "ref=" + depositTemplate + " reason=INVALID corr=9002"),
+                    tool.in.rejectTexts.subList(rejectsBefore, tool.in.rejectTexts.size()));
+
+            // a member restarted after a snapshot past the padded frames loads it: it never judges them again
+            final long snapshot = rig.snapshotAll();
+            final ShadowClusterRig.Member joiner = rig.followerOtherThan(leader, null);
+            rig.kill(joiner);
+            tool.deposits(3);
+            rig.restart(joiner);
+            rig.awaitReady(joiner, 120_000);
+            tool.deposits(1);
+            rig.awaitImagesEqual(leader, joiner, 60_000);
+            assertEquals("member " + joiner.id + " started from the snapshot at " + snapshot
+                    + ", after the padded frames", 0, shapeRejects(joiner));
+            assertTrue("member " + joiner.id + " holds the snapshot at " + snapshot,
+                    rig.snapshots(joiner).stream().anyMatch(e -> e[0] == snapshot));
+
             for (final ShadowClusterRig.Member m : rig.members) {
                 assertTrue("no fail-fast on member " + m.id + ": " + m.halts, m.halts.isEmpty());
             }

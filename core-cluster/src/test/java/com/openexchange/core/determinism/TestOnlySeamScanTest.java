@@ -17,21 +17,26 @@ import static org.junit.Assert.assertEquals;
 
 /**
  * The release guard of the test-only switches that relax the ingress gate or the member version: the demuxer's
- * constructor that raises the accepted wire version ({@code new CoreSbeDemuxer(engine, version)}), its
- * {@code *ForTest} setters (a raised version, stand-in group lengths) and the kit's {@code MemberCompat.TestSeam}.
- * Only tests reach them: no main source of any core module calls one, so a release jar never does. The demuxer itself,
- * which declares them and delegates its production constructor to the version-taking one at the jar's own version, is
- * the one exempt file. Comments do not count.
+ * constructor that raises the accepted wire version ({@code new CoreSbeDemuxer(engine, version)}), every {@code *ForTest}
+ * method (the demuxer's raised version and stand-in group lengths among them) and the kit's
+ * {@code MemberCompat.TestSeam}. Only tests reach them: no main source calls one, so a release jar never does. No
+ * file is exempt: a {@code *ForTest} method's own declaration is the one thing that is not a call, and a method
+ * reference to one is refused like a call. Comments do not count.
  */
 public class TestOnlySeamScanTest {
 
     private static final Pattern TEST_SEAM = Pattern.compile("\\bTestSeam\\b");
     /** Two or more arguments: the version-raising constructor. */
     private static final Pattern RAISED_VERSION_DEMUXER = Pattern.compile("new\\s+CoreSbeDemuxer\\s*\\([^;)]*,");
-    /** A call of a {@code *ForTest} method (a declaration starts with its return type). */
-    private static final Pattern FOR_TEST_CALL = Pattern.compile("(?<!void\\s)\\b\\w+ForTest\\s*\\(");
+    /** A {@code *ForTest} name used as a call or a method reference. */
+    private static final Pattern FOR_TEST = Pattern.compile("(::\\s*)?\\b\\w+ForTest\\b(\\s*\\()?");
+    /** What may stand before the name on a declaration line: modifiers, type parameters and the return type. */
+    private static final Pattern DECLARATION_PREFIX = Pattern.compile(
+            "\\s*(?:(?:public|protected|private|static|final|synchronized|abstract)\\s+)*(?:<[^>]*>\\s*)?"
+                    + "[\\w$.]+(?:<[^>]*>)?(?:\\[\\])*\\s+");
+    private static final java.util.Set<String> NOT_A_TYPE = java.util.Set.of("return", "new", "throw", "else",
+            "case", "yield", "assert");
     private static final Pattern COMMENTS = Pattern.compile("//[^\\n]*|/\\*(?s:.*?)\\*/");
-    private static final String EXEMPT = "CoreSbeDemuxer.java";
 
     @Rule
     public final TemporaryFolder tmp = new TemporaryFolder();
@@ -43,23 +48,41 @@ public class TestOnlySeamScanTest {
         }
         try (Stream<Path> files = Files.walk(root)) {
             for (final Path f : (Iterable<Path>)files.filter(p -> p.toString().endsWith(".java"))::iterator) {
-                if (f.getFileName().toString().equals(EXEMPT)) {
-                    continue;
-                }
                 // blank the comments, keep the line breaks so line numbers stay true
                 final String code = COMMENTS.matcher(Files.readString(f))
                         .replaceAll(m -> m.group().replaceAll("[^\\n]", " "));
                 final String[] lines = code.split("\n", -1);
                 for (int i = 0; i < lines.length; i++) {
-                    for (final Pattern p : List.of(TEST_SEAM, RAISED_VERSION_DEMUXER, FOR_TEST_CALL)) {
-                        if (p.matcher(lines[i]).find()) {
-                            found.add(root.relativize(f) + ":" + (i + 1) + " " + lines[i].strip());
-                        }
+                    if (TEST_SEAM.matcher(lines[i]).find() || RAISED_VERSION_DEMUXER.matcher(lines[i]).find()
+                            || forTestUse(lines[i])) {
+                        found.add(root.relativize(f) + ":" + (i + 1) + " " + lines[i].strip());
                     }
                 }
             }
         }
         return found;
+    }
+
+    /** True when the line calls or references a {@code *ForTest} method; its own declaration is not a use. */
+    static boolean forTestUse(final String line) {
+        final java.util.regex.Matcher m = FOR_TEST.matcher(line);
+        while (m.find()) {
+            if (m.group(1) != null) {
+                return true;
+            }
+            if (m.group(2) == null) {
+                continue;
+            }
+            final String before = line.substring(0, m.start());
+            if (!DECLARATION_PREFIX.matcher(before).matches()) {
+                return true;
+            }
+            final String[] words = before.strip().split("\\s+");
+            if (NOT_A_TYPE.contains(words[words.length - 1])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Test
@@ -72,7 +95,10 @@ public class TestOnlySeamScanTest {
         assertEquals("a main source reaches a test-only switch", List.of(), found);
     }
 
-    /** Control: each rule fires on a planted call by file and line; comments and declarations do not count. */
+    /**
+     * Control: each rule fires on a planted use by file and line, in the demuxer's own file too (no file is exempt);
+     * comments, declarations and the one-argument constructor do not count.
+     */
     @Test
     public void eachRuleFiresOnAPlantedCall() throws IOException {
         final Path root = tmp.getRoot().toPath();
@@ -84,12 +110,19 @@ public class TestOnlySeamScanTest {
                 "  // new CoreSbeDemuxer(e, 13); TestSeam; d.setEntryLengthsForTest(x);",
                 "  void setThingForTest(int x) { }",
                 "  void ok(E e) { var d = new CoreSbeDemuxer(e); }",
+                "  Runnable r = d::resetForTest;",
+                "  int f() { return countForTest(); }",
                 "}", ""));
-        Files.writeString(root.resolve(EXEMPT), "class CoreSbeDemuxer { CoreSbeDemuxer(E e) { this(e, 12); } }\n");
+        Files.writeString(root.resolve("CoreSbeDemuxer.java"), String.join("\n",
+                "class CoreSbeDemuxer {",
+                "  CoreSbeDemuxer(E e) { this(e, 12); }",
+                "  public static final int limitForTest(final int x) { return x; }",
+                "  void start() { setMaxSupportedVersionForTest(99); }",
+                "}", ""));
         final List<String> found = findings(root);
-        assertEquals(found.toString(), 3, found.size());
-        assertEquals("Boot.java:2", found.get(0).substring(0, "Boot.java:2".length()));
-        assertEquals("Boot.java:3", found.get(1).substring(0, "Boot.java:3".length()));
-        assertEquals("Boot.java:4", found.get(2).substring(0, "Boot.java:4".length()));
+        assertEquals(found.toString(), 6, found.size());
+        final List<String> where = found.stream().map(x -> x.substring(0, x.indexOf(' '))).sorted().toList();
+        assertEquals(List.of("Boot.java:2", "Boot.java:3", "Boot.java:4", "Boot.java:8", "Boot.java:9",
+                "CoreSbeDemuxer.java:4"), where);
     }
 }

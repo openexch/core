@@ -1463,9 +1463,11 @@ public final class CoreSbeDemuxer {
     /**
      * The ORIGIN {@code OrderReject{INVALID}} for a frame refused before any decode, naming its template, with the
      * frame's correlationId when its template starts with one and the frame holds it (else 0) and {@code detail} the
-     * refused value (the header version, the declared block, the frame length). Only to a session that takes ORIGIN
-     * replies: GATEWAY, ADMIN, TOOL, TREASURY and the in-process trusted caller. A FORWARDER or BRIDGE feed, a REPLICA
-     * and a session without a principal get none. Egress only: no replicated state changes.
+     * refused value (the header version, the declared block, the frame length). Only to a session of class GATEWAY,
+     * ADMIN, TOOL or TREASURY; every other class (a FORWARDER or BRIDGE feed, a REPLICA) and a session without a
+     * principal get none. A frame shorter than the message header gets no reply at all: it never reaches this method,
+     * because it holds no template to name ({@link #rejectFrameBounds} only counts it). Egress only: no replicated
+     * state changes.
      */
     private void replyRefused(final SessionAuthority authority, final int templateId, final long detail) {
         final SessionClass c = authority.sessionClass();
