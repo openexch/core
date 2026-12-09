@@ -570,20 +570,59 @@ public final class CoreClusteredService implements ClusteredService {
         this.sessionAuthorisation = authorisation;
     }
 
-    // This member's REPLICA credential (CORE_AUTH_CREDENTIAL), wired by ClusterConfig: what the retention floor's read
-    // of the leader's log start, the shadow puller (startup and running) and the leader's remote floor present to a
-    // peer's archive. Null only when the service runs without ClusterConfig; then those refuse to arm (the kit
-    // requires a credential), loudly.
-    private volatile io.aeron.security.CredentialsSupplier peerArchiveCredentials;
+    /**
+     * The readers that open a session to a peer's archive: the retention floor's read of the leader's log start, the
+     * running shadow puller with the leader's remote floor, and the startup pull (3b). ClusterConfig builds them around
+     * this member's REPLICA credential ({@code CORE_AUTH_CREDENTIAL}); the service hands them their inputs and never
+     * holds the credential.
+     */
+    interface PeerArchiveReaders {
+        /** {@code pruner} with its retention floor armed: a follower reads the leader's log start. */
+        com.openexchange.cluster.SnapshotLogPruner retentionFloor(com.openexchange.cluster.SnapshotLogPruner pruner,
+                                                                  com.openexchange.cluster.ClusterMemberPositions positions,
+                                                                  java.util.function.BooleanSupplier isLeader);
 
-    /** Wired before launch by ClusterConfig with this member's REPLICA credential. */
-    public void peerArchiveCredentials(final io.aeron.security.CredentialsSupplier credentials) {
-        this.peerArchiveCredentials = java.util.Objects.requireNonNull(credentials, "credentials");
+        /** The member's shadow housekeeping: {@link MemberShadowHousekeeping}'s inputs but the credential. */
+        MemberShadowHousekeeping shadowHousekeeping(java.io.File clusterDir, io.aeron.archive.client.AeronArchive.Context archiveContext,
+                                                    int clusterId, SnapshotModeSettings settings,
+                                                    SnapshotModeCounters snapshotModeCounters,
+                                                    com.openexchange.cluster.shadow.ShadowCounters shadowCounters,
+                                                    com.openexchange.cluster.shadow.ShadowVerdicts verdicts,
+                                                    com.openexchange.cluster.shadow.ShadowHousekeeping.Counters counters,
+                                                    java.util.function.LongSupplier genesisId,
+                                                    org.agrona.ErrorHandler fatalErrors,
+                                                    com.openexchange.cluster.shadow.ShadowPullSettings pullSettings,
+                                                    String responseHost, java.util.function.BooleanSupplier leaderNow,
+                                                    String pullerThreadName);
+
+        /** The startup pull (3b): {@link ShadowRestore.StartupPull}'s inputs but the credential. */
+        ShadowRestore.StartupPull startupPull(com.openexchange.cluster.shadow.ShadowPullSettings settings,
+                                              String responseHost, java.util.function.BooleanSupplier leaderNow,
+                                              java.util.function.Consumer<String> status,
+                                              java.util.function.Consumer<com.openexchange.cluster.shadow.ShadowPuller> created);
     }
 
-    /** What this member presents to its peers' archives; null until ClusterConfig wired it. */
-    io.aeron.security.CredentialsSupplier peerArchiveCredentials() {
-        return peerArchiveCredentials;
+    // Wired before launch by ClusterConfig. Null only when the service runs without ClusterConfig (in-process tests):
+    // then the pruner refuses to arm, loudly, and the startup pull runs only when it is disabled.
+    private volatile PeerArchiveReaders peerArchiveReaders;
+
+    /** Wired before launch by ClusterConfig with the readers it built around this member's REPLICA credential. */
+    void peerArchiveReaders(final PeerArchiveReaders readers) {
+        this.peerArchiveReaders = java.util.Objects.requireNonNull(readers, "readers");
+    }
+
+    /** The readers ClusterConfig wired; null until it did. */
+    PeerArchiveReaders peerArchiveReaders() {
+        return peerArchiveReaders;
+    }
+
+    private PeerArchiveReaders requirePeerArchiveReaders() {
+        final PeerArchiveReaders r = peerArchiveReaders;
+        if (r == null) {
+            throw new IllegalStateException("no peer-archive readers: ClusterConfig.create wires them; a peer's"
+                    + " archive admits no session without this member's credential");
+        }
+        return r;
     }
 
     /** Wired before launch; the context owns the same-process consensus evidence. */
@@ -1255,21 +1294,18 @@ public final class CoreClusteredService implements ClusteredService {
 
             if (com.openexchange.cluster.SnapshotCadence.booleanFromEnv(
                     "SNAPSHOT_PRUNE_ENABLED", "snapshot.prune.enabled", true)) {
-                logPruner = new com.openexchange.cluster.SnapshotLogPruner(
-                        cluster.context().clusterDir(),
-                        cluster.context().archiveContext().clone(),
-                        cluster.aeron().countersReader(),
-                        clusterId,
-                        readiness::ready)
-                        // The retention floor (same as the matching engine): the purge never
-                        // passes a position another member may still need (RETENTION_FLOOR,
-                        // default apply; report only logs it).
-                        .reportWatermark(
-                                com.openexchange.cluster.ClusterMemberPositions.from(
-                                        cluster.aeron(), cluster.context()),
-                                () -> isLeader,
-                                // a follower reads the leader's log start presenting this member's REPLICA credential
-                                peerArchiveCredentials)
+                // The retention floor (same as the matching engine): the purge never passes a position another
+                // member may still need (RETENTION_FLOOR, default apply; report only logs it). A follower reads the
+                // leader's log start through the reader ClusterConfig built with this member's REPLICA credential.
+                logPruner = requirePeerArchiveReaders().retentionFloor(
+                        new com.openexchange.cluster.SnapshotLogPruner(
+                                cluster.context().clusterDir(),
+                                cluster.context().archiveContext().clone(),
+                                cluster.aeron().countersReader(),
+                                clusterId,
+                                readiness::ready),
+                        com.openexchange.cluster.ClusterMemberPositions.from(cluster.aeron(), cluster.context()),
+                        () -> isLeader)
                         // The off-box bound, in both snapshot modes: one more minimum on top of this member's own
                         // floor and the retention floor (RETENTION_OFFBOX, default off: no bound). It is a separate
                         // input of the pruner, so the ShadowFloor stays the pruner's watermark below.
@@ -1279,12 +1315,12 @@ public final class CoreClusteredService implements ClusteredService {
                     // newest group's payload kind: a FULL image answers P_cm (today's pruning, unchanged); a stub
                     // (shadow mode, the skip-window snapshot of an off node, or a mode switch) is purged only
                     // behind a restorable local shadow. The housekeeping runs on the pruner thread.
-                    shadowHousekeeping = new MemberShadowHousekeeping(cluster.context().clusterDir(),
+                    shadowHousekeeping = requirePeerArchiveReaders().shadowHousekeeping(cluster.context().clusterDir(),
                             cluster.context().archiveContext().clone(), clusterId, snapshotModeSettings, snapshotModeCounters,
                             shadowCounters, shadowVerdicts,
                             new com.openexchange.cluster.shadow.ShadowHousekeeping.Counters(),
                             () -> publishedGenesisId, cluster.context().errorHandler(), pullSettings(), pullHost(),
-                            peerArchiveCredentials, this::leaderNow, "shadow-puller-core-" + cluster.memberId())
+                            this::leaderNow, "shadow-puller-core-" + cluster.memberId())
                             .leaderArchiveEndpoint(shadowProducer::leaderArchiveEndpoint)
                             .tailReadBudget(tailReadBudget);
                     // the producer's slot is the cluster member id (cluster.memberId() is still -1 in onStart: the
@@ -2505,8 +2541,29 @@ public final class CoreClusteredService implements ClusteredService {
         } catch (final IllegalArgumentException ownEndpoint) {
             throw new ShadowRestore.Halt("FATAL shadow restore: " + ownEndpoint.getMessage(), ownEndpoint);
         }
-        return new ShadowRestore.StartupPull(ps, pullHost(), peerArchiveCredentials, this::leaderNow,
-                readiness::unavailable, p -> startupPuller = p);
+        return startupPull(peerArchiveReaders, ps, pullHost(), this::leaderNow, readiness::unavailable,
+                p -> startupPuller = p);
+    }
+
+    /**
+     * The startup pull {@code readers} build. Without readers (a service without ClusterConfig) a disabled pull runs
+     * without them, nothing being presented to a peer; an enabled one halts the restore with a named refusal.
+     */
+    static ShadowRestore.StartupPull startupPull(final PeerArchiveReaders readers,
+                                                 final com.openexchange.cluster.shadow.ShadowPullSettings ps,
+                                                 final String responseHost,
+                                                 final java.util.function.BooleanSupplier leaderNow,
+                                                 final java.util.function.Consumer<String> status,
+                                                 final java.util.function.Consumer<com.openexchange.cluster.shadow.ShadowPuller> created) {
+        if (readers == null) {
+            if (!ps.enabled()) {
+                return ShadowRestore.StartupPull.disabled();
+            }
+            throw new ShadowRestore.Halt("FATAL shadow restore: SHADOW_PULL_SOURCES enables the startup pull but this"
+                    + " service has no peer-archive readers (ClusterConfig.create wires them): a source archive admits"
+                    + " no session without this member's credential");
+        }
+        return readers.startupPull(ps, responseHost, leaderNow, status, created);
     }
 
     /** The snapshot image as offered: the v4 payload written at the envelope's payload offset, then sealed. */
