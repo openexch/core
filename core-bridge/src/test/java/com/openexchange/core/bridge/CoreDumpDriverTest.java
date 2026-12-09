@@ -89,4 +89,50 @@ public class CoreDumpDriverTest {
         assertEquals("no active driver is the host's state: exit 1", 1, exit);
         assertEquals("nothing on stdout", "", out.toString(StandardCharsets.UTF_8));
     }
+
+    /**
+     * The tool's credential is checked before anything else: unset, malformed, or set as the -Dcore.auth.credential
+     * property beside a valid environment value, the dump exits 78 and starts no driver (neither its embedded one nor
+     * a probe of an external one), prints nothing on stdout and never echoes the secret.
+     */
+    @Test
+    public void aRefusedCredentialExits78BeforeAnyDriver() {
+        final BridgeConfig config = new BridgeConfig(List.of("localhost"), 24600, "localhost:0", "localhost");
+        final String secret = "c2VjcmV0LW5vdC10by1lY2hv";
+        final java.util.Map<String, java.util.Map<String, String>> cases = new java.util.LinkedHashMap<>();
+        cases.put("unset", java.util.Map.of());
+        cases.put("malformed", java.util.Map.of("CORE_AUTH_CREDENTIAL", "2-TOOL-" + secret));
+        cases.put("property set", CoreDumpDriverModeTest.TOOL_ENV);
+        final PrintStream err = System.err;
+        try {
+            for (final var c : cases.entrySet()) {
+                if (c.getKey().equals("property set")) {
+                    System.setProperty("core.auth.credential", "2:TOOL:" + secret);
+                }
+                final ByteArrayOutputStream out = new ByteArrayOutputStream();
+                final ByteArrayOutputStream errText = new ByteArrayOutputStream();
+                System.setErr(new PrintStream(errText, true, StandardCharsets.UTF_8));
+                final java.util.concurrent.atomic.AtomicInteger launched = new java.util.concurrent.atomic.AtomicInteger();
+                final int exit;
+                try {
+                    exit = CoreDump.run(CoreDumpDriver.parse("embedded", null), config, c.getValue()::get, ctx -> {
+                        launched.incrementAndGet();
+                        throw new AssertionError("a driver was launched for a refused credential");
+                    }, new PrintStream(out, true, StandardCharsets.UTF_8));
+                } finally {
+                    System.setErr(err);
+                    System.clearProperty("core.auth.credential");
+                }
+                final String stderr = errText.toString(StandardCharsets.UTF_8);
+                assertEquals(c.getKey() + ": " + stderr, 78, exit);
+                assertEquals(c.getKey(), 0, launched.get());
+                assertEquals(c.getKey() + ": nothing on stdout", "", out.toString(StandardCharsets.UTF_8));
+                assertTrue(c.getKey() + ": " + stderr, stderr.startsWith("CoreDump: refusing to start: "));
+                assertFalse(c.getKey() + ": the secret is not echoed: " + stderr, stderr.contains(secret));
+            }
+        } finally {
+            System.setErr(err);
+            System.clearProperty("core.auth.credential");
+        }
+    }
 }
