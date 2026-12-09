@@ -71,11 +71,21 @@ public class MemberPeerCredentialTest {
         assertArrayEquals("the startup pull's peer credential", MEMBER, startupPullCredential(service));
     }
 
-    /** What the startup pull the service's readers build presents to a source archive. */
+    /**
+     * What the startup pull the service's readers build presents to a source archive. The handle has no accessor
+     * (the service cannot reach the credential), so the test reads its private field.
+     */
     private static byte[] startupPullCredential(final CoreClusteredService service) {
-        return service.peerArchiveReaders().startupPull(
+        final ShadowRestore.StartupPull pull = service.peerArchiveReaders().startupPull(
                 com.openexchange.cluster.shadow.ShadowPullSettings.disabled(), "localhost", () -> false, s -> { },
-                p -> { }).credentials().encodedCredentials();
+                p -> { });
+        try {
+            final java.lang.reflect.Field f = ShadowRestore.StartupPull.class.getDeclaredField("credentials");
+            f.setAccessible(true);
+            return ((io.aeron.security.CredentialsSupplier) f.get(pull)).encodedCredentials();
+        } catch (final ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 
     /**
@@ -250,7 +260,7 @@ public class MemberPeerCredentialTest {
             new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bnew ShadowPuller\\("), 7, "peerCredentials", 1),
             new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bshadow\\.RemoteFloor\\("), 8,
                     "peerCredentials", 1),
-            new Site("ShadowRestore.java", Pattern.compile("\\bnew ShadowPuller\\("), 7, "pull.credentials()", 1),
+            new Site("ShadowRestore.java", Pattern.compile("\\bnew ShadowPuller\\("), 7, "pull.credentials", 1),
             // the bundle capture: the staging archive presents CORE_AUTH_CREDENTIAL (class REPLICA, required)
             new Site("BundleCaptureMain.java", Pattern.compile("\\bBundleCapture\\.run\\("), 2,
                     "com.openexchange.core.auth.CoreAuth.POLICY", 1));

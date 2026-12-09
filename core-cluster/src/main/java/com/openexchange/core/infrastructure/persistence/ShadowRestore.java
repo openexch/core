@@ -249,20 +249,32 @@ final class ShadowRestore {
      * for the listing clients' response channel, what the puller presents to a source archive (this member's REPLICA
      * credential; required when the pull is enabled, null when it is disabled), the service's role, a readiness
      * detail sink and a hook that sees the puller (the host exports its counters).
+     *
+     * <p>An opaque handle: it has no accessor, so the service that receives it from ClusterConfig's readers cannot
+     * reach the credential; only this class reads its fields.</p>
      */
-    record StartupPull(ShadowPullSettings settings, String responseHost,
-                       io.aeron.security.CredentialsSupplier credentials, java.util.function.BooleanSupplier leaderNow,
-                       Consumer<String> status, Consumer<ShadowPuller> created) {
-        StartupPull {
-            Objects.requireNonNull(settings, "settings");
-            Objects.requireNonNull(responseHost, "responseHost");
+    static final class StartupPull {
+        private final ShadowPullSettings settings;
+        private final String responseHost;
+        private final io.aeron.security.CredentialsSupplier credentials;
+        private final java.util.function.BooleanSupplier leaderNow;
+        private final Consumer<String> status;
+        private final Consumer<ShadowPuller> created;
+
+        StartupPull(final ShadowPullSettings settings, final String responseHost,
+                    final io.aeron.security.CredentialsSupplier credentials,
+                    final java.util.function.BooleanSupplier leaderNow, final Consumer<String> status,
+                    final Consumer<ShadowPuller> created) {
+            this.settings = Objects.requireNonNull(settings, "settings");
+            this.responseHost = Objects.requireNonNull(responseHost, "responseHost");
             if (settings.enabled()) {
                 Objects.requireNonNull(credentials,
                         "credentials: a source archive admits no listing or replication session without one");
             }
-            Objects.requireNonNull(leaderNow, "leaderNow");
-            Objects.requireNonNull(status, "status");
-            Objects.requireNonNull(created, "created");
+            this.credentials = credentials;
+            this.leaderNow = Objects.requireNonNull(leaderNow, "leaderNow");
+            this.status = Objects.requireNonNull(status, "status");
+            this.created = Objects.requireNonNull(created, "created");
         }
 
         static StartupPull disabled() {
@@ -471,7 +483,7 @@ final class ShadowRestore {
             // 3b. PULL (only with sources configured): one bounded startup pull, then one repeat of rules 1-3
             String pulled = "disabled: " + ShadowPullSettings.SOURCES + " empty";
             Loaded journalBehindSkip = sel.journalBehindSkip();
-            if (sel.chosen() == null && pull.settings().enabled()) {
+            if (sel.chosen() == null && pull.settings.enabled()) {
                 final ShadowPuller.Report report = pull(aeron, pCm, logStart, stub.genesisId());
                 pulled = report.text();
                 if (report.kind() == ShadowPuller.Report.Kind.VERIFIED) {
@@ -642,11 +654,11 @@ final class ShadowRestore {
      * one bound: a replication still in flight at the deadline is stopped and purged.
      */
     private ShadowPuller.Report pull(final Aeron aeron, final long pCm, final long logStart, final long genesisId) {
-        final ShadowPullSettings ps = pull.settings();
+        final ShadowPullSettings ps = pull.settings;
         final long t0 = clock.nanoTime();
         final long deadlineNs = t0 + TimeUnit.MILLISECONDS.toNanos(ps.startupWaitMs());
         final String detail = "restore: pulling a shadow for P_cm=" + pCm + " from " + ps.sources();
-        pull.status().accept(detail);
+        pull.status.accept(detail);
         System.out.println("[shadow restore] 3b " + detail + " (deadline " + ps.startupWaitMs() + " ms, log start "
                 + logStart + ")");
         final ShadowPuller.Target target = alias -> alias.logPosition() == pCm ? 0
@@ -654,10 +666,10 @@ final class ShadowRestore {
                 : alias.logPosition() > pCm ? 2 : -1;
         final io.aeron.archive.client.AeronArchive.Context ctx = in.archiveContext().clone();
         final ShadowPuller puller = new ShadowPuller(aeron, ctx, CoreLogApplier.ENGINE_ID_CORE, in.clusterId(),
-                () -> genesisId, pull.leaderNow(), pull.responseHost(), pull.credentials(), ps, verdicts, shadowCounters,
+                () -> genesisId, pull.leaderNow, pull.responseHost, pull.credentials, ps, verdicts, shadowCounters,
                 clock,
                 TimeUnit.MILLISECONDS.toNanos(settings.loadTimeoutMs()), Thread.currentThread().getName());
-        pull.created().accept(puller);
+        pull.created.accept(puller);
         final org.agrona.concurrent.AgentInvoker invoker = aeron.conductorAgentInvoker();
         try {
             final ShadowPuller.Report report = puller.pullOnce(target, deadlineNs, () -> {
@@ -667,7 +679,7 @@ final class ShadowRestore {
             });
             final long ms = TimeUnit.NANOSECONDS.toMillis(clock.nanoTime() - t0);
             if (report.kind() == ShadowPuller.Report.Kind.VERIFIED) {
-                pull.status().accept("restore: pulled shadow " + report.pulled().alias().format() + " from "
+                pull.status.accept("restore: pulled shadow " + report.pulled().alias().format() + " from "
                         + report.pulledFrom());
                 System.out.println("[shadow restore] 3b pulled shadow " + report.pulled().alias().format() + " from "
                         + report.pulledFrom() + " in " + ms + " ms (" + report.text() + ")"

@@ -617,8 +617,12 @@ public final class CoreClusteredService implements ClusteredService {
     }
 
     private PeerArchiveReaders requirePeerArchiveReaders() {
-        return java.util.Objects.requireNonNull(peerArchiveReaders, "peerArchiveReaders: set by ClusterConfig.create;"
-                + " a peer's archive admits no session without this member's credential");
+        final PeerArchiveReaders r = peerArchiveReaders;
+        if (r == null) {
+            throw new IllegalStateException("no peer-archive readers: ClusterConfig.create wires them; a peer's"
+                    + " archive admits no session without this member's credential");
+        }
+        return r;
     }
 
     /** Wired before launch; the context owns the same-process consensus evidence. */
@@ -2537,12 +2541,29 @@ public final class CoreClusteredService implements ClusteredService {
         } catch (final IllegalArgumentException ownEndpoint) {
             throw new ShadowRestore.Halt("FATAL shadow restore: " + ownEndpoint.getMessage(), ownEndpoint);
         }
-        if (!ps.enabled() && peerArchiveReaders == null) {
-            // a service without ClusterConfig (in-process tests): no pull, so nothing is presented to a peer
-            return ShadowRestore.StartupPull.disabled();
-        }
-        return requirePeerArchiveReaders().startupPull(ps, pullHost(), this::leaderNow, readiness::unavailable,
+        return startupPull(peerArchiveReaders, ps, pullHost(), this::leaderNow, readiness::unavailable,
                 p -> startupPuller = p);
+    }
+
+    /**
+     * The startup pull {@code readers} build. Without readers (a service without ClusterConfig) a disabled pull runs
+     * without them, nothing being presented to a peer; an enabled one halts the restore with a named refusal.
+     */
+    static ShadowRestore.StartupPull startupPull(final PeerArchiveReaders readers,
+                                                 final com.openexchange.cluster.shadow.ShadowPullSettings ps,
+                                                 final String responseHost,
+                                                 final java.util.function.BooleanSupplier leaderNow,
+                                                 final java.util.function.Consumer<String> status,
+                                                 final java.util.function.Consumer<com.openexchange.cluster.shadow.ShadowPuller> created) {
+        if (readers == null) {
+            if (!ps.enabled()) {
+                return ShadowRestore.StartupPull.disabled();
+            }
+            throw new ShadowRestore.Halt("FATAL shadow restore: SHADOW_PULL_SOURCES enables the startup pull but this"
+                    + " service has no peer-archive readers (ClusterConfig.create wires them): a source archive admits"
+                    + " no session without this member's credential");
+        }
+        return readers.startupPull(ps, responseHost, leaderNow, status, created);
     }
 
     /** The snapshot image as offered: the v4 payload written at the envelope's payload offset, then sealed. */
