@@ -32,14 +32,13 @@ import static org.junit.Assert.assertTrue;
  * <ul>
  *   <li>MUST_DROP (truncation at every length, length beyond the buffer, short/oversized blockLength, wrong schemaId or
  *       version, unknown templateId, group count beyond the frame, short group block, invalid raw enum bytes, also in a
- *       wider-than-generated block) are judged in a sandbox restored from F's image: a drop counter must move, no
+ *       wider-than-generated block; a wider block or entries with the same values and trailing bytes, which are not the
+ *       layout of the header's version) are judged in a sandbox restored from F's image: a drop counter must move, no
  *       exception may escape, and the sandbox may change only by the refusal and feed-latch rules of {@link #intoF}; a
  *       mutant that changed nothing is dispatched into F as well.</li>
  *   <li>OBSERVED (bit flips in header or body, a templateId swapped to another known one) are judged in a sandbox
  *       restored from F's image first: no exception may escape; a dropped one is judged as MUST_DROP; an accepted one
  *       (a different but well-formed command) stays out of F.</li>
- *   <li>EQUIVALENT (wider blocks with the same values, trailing bytes) are applied in two sandboxes next to the original
- *       frame: when the gate admits the variant, its effect must equal the original's.</li>
  * </ul>
  * After the run F must equal R byte for byte (image) and event for event, with {@code applyErrorCount == 0}: malformed
  * input never partially mutates and never fences a healthy engine. Reject counters are printed per category.
@@ -50,10 +49,10 @@ public class AdversarialFrameFuzzTest {
     private static final int FRAMES = 300;
     private static final int MAX_FINDINGS_SHOWN = 20;
 
-    /** Per category: dispatched, schema, decode, unknownTemplate, unhandled, accepted, equivalent, faults, findings. */
+    /** Per category: dispatched, schema, decode, unknownTemplate, unhandled, accepted, keptOut (latched, partly applied or answered), faults, findings. */
     private static final Map<Category, long[]> TOTAL = new EnumMap<>(Category.class);
     private static final String[] COLUMNS = {"dispatched", "schemaRej", "decodeRej", "unknownTpl", "unhandledTpl", "accepted",
-        "equivalent", "faults", "findings"};
+        "keptOut", "faults", "findings"};
 
     /** Seeds 1..4 on the behaviour-4 story (the 66/67/68/76 serve path and the cursor). */
     @Parameters(name = "seed {0}")
@@ -131,7 +130,7 @@ public class AdversarialFrameFuzzTest {
      * The MUST_DROP judgement on a behaviour-4 replica, in a sandbox restored from F's image. A decode poison reaches the engine (5.4) and a 62 batch is judged entry by entry (3.5), so the rule is the reviewer's:
      * no exception; a single-frame template must move a drop counter (a 62 may not, when an earlier entry stopped the batch);
      * the only events allowed are the refusal and latch events (SettleRejected, AdmissionState, OrderFault FEED_HALT,
-     * FEEDLATCH); with the latch slot and GLOBAL's bitmask put back, the image must equal the pre-image, or, when the
+     * FEEDLATCH, and the gate's OrderReject INVALID answer to a refused frame); with the latch slot and GLOBAL's bitmask put back, the image must equal the pre-image, or, when the
      * cursor moved (a well-formed exactly-next entry of a partly poisoned 62 applied, 3.5), every restore invariant must hold
      * and every per-asset total must be the pre-image's. A mutant that changes nothing is also dispatched into F; any other
      * stays out of F (its latch would shut a gate the reference never shuts).
@@ -187,7 +186,11 @@ public class AdversarialFrameFuzzTest {
         for (final CoreEngineEvent e : sandbox.sink.events()) {
             final boolean allowed = e instanceof CoreEngineEvent.AdmissionState || e instanceof CoreEngineEvent.FeedLatch
                     || e instanceof CoreEngineEvent.SettleRejected
-                    || (e instanceof CoreEngineEvent.OrderFault of && of.kind() == com.openexchange.core.domain.OrderFaultKind.FEED_HALT);
+                    || (e instanceof CoreEngineEvent.OrderFault of && of.kind() == com.openexchange.core.domain.OrderFaultKind.FEED_HALT)
+                    // The gate's ORIGIN answer to a refused frame (no user, no order, nothing applied)
+                    || (e instanceof CoreEngineEvent.OrderReject or
+                            && or.reason() == com.openexchange.core.domain.CoreRejectReason.INVALID
+                            && or.userId() == 0L && or.orderId() == 0L);
             if (!allowed && q.lastAppliedJournalSeq() == p.lastAppliedJournalSeq()) {
                 return "a malformed frame emitted a non-refusal event without applying anything: " + e.render();
             }
@@ -254,46 +257,6 @@ public class AdversarialFrameFuzzTest {
         return intoF(f, m, timestamp, false); // a dropped flip of the next feed entry may latch by design (5.4)
     }
 
-    /** EQUIVALENT: the variant and its original in two sandboxes; when admitted, the effects must be identical. */
-    private void equivalent(final FrameReplica f, final Mutant m, final long timestamp) {
-        final long[] row = row(m);
-        row[0]++;
-        final byte[] pre = f.image();
-        final FrameReplica plain = FrameReplica.restore(pre);
-        final FrameReplica variant = FrameReplica.restore(pre);
-        try {
-            plain.dispatchRaw(new UnsafeBuffer(m.original()), 0, m.original().length, plain.engine.getLogPosition(), timestamp);
-            dispatch(variant, m, timestamp);
-        } catch (final Throwable t) {
-            row[7]++;
-            finding(m, "exception escaped dispatch (sandbox): " + describe(t));
-            return;
-        }
-        if (recordDrops(row, new long[4], counters(variant))) {
-            if (recordDrops(new long[COLUMNS.length], new long[4], counters(plain))) {
-                // the original is decode poison too (the story's poisoned 67); both must have the same effect (5.4)
-                if (!plain.rendered(0).equals(variant.rendered(0)) || !Arrays.equals(plain.image(), variant.image())) {
-                    finding(m, "a re-encoded poison applied DIFFERENTLY from the original");
-                }
-                return;
-            }
-            if (breach(pre, variant) == null) {
-                return; // a dropped re-encoding latched or was refused by design
-            }
-            if (variant.eventCount() != 0 || !Arrays.equals(pre, variant.image())) {
-                finding(m, "dropped, but state or events changed: " + variant.rendered(0));
-            }
-            return; // a conservative drop of a non-canonical encoding is allowed; it is counted
-        }
-        row[5]++;
-        if (!plain.rendered(0).equals(variant.rendered(0)) || !Arrays.equals(plain.image(), variant.image())) {
-            finding(m, "an admitted re-encoding applied DIFFERENTLY from the original: original " + plain.rendered(0)
-                    + " vs variant " + variant.rendered(0));
-            return;
-        }
-        row[6]++;
-    }
-
     @Test
     public void malformedFramesAreDroppedAndCountedAndNeverMutateTheReplica() {
         final long t0 = System.nanoTime();
@@ -345,7 +308,6 @@ public class AdversarialFrameFuzzTest {
                     switch (c.judgement) {
                         case MUST_DROP -> f = intoF(f, m, step.timestamp(), true);
                         case OBSERVED -> f = observed(f, m, step.timestamp());
-                        default -> equivalent(f, m, step.timestamp());
                     }
                 }
             }

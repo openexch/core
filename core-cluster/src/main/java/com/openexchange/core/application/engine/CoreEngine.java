@@ -1237,6 +1237,16 @@ public final class CoreEngine {
     }
 
     /**
+     * A frame the ingress gate refused before any decode (a foreign schema, a version outside the range or above the
+     * ceiling, an unknown template, a frame not exactly its version's layout): the ORIGIN {@code OrderReject{INVALID}}
+     * naming the template, {@code detail} the refused value. Egress only: no counter, no state, nothing applied.
+     */
+    public void rejectFrame(int refTemplateId, long correlationId, long detail) {
+        sink.onOrderReject(correlationId, 0L, 0L, 0L, 0L, 0, refTemplateId, CoreRejectReason.INVALID, 255, detail,
+                lastLogTime);
+    }
+
+    /**
      * RegisterSession (replicated): assert the class, require resumable, record the declaration; reply
      * AdminAck plus the global gate state so a gateway learns admission at connect.
      *

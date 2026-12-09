@@ -74,7 +74,7 @@ public class ReplicaClassTest {
         /** A minimal well-formed frame of a known template: zero root of its minimum block, empty groups. */
         int minimal(final int templateId) {
             buf.setMemory(0, buf.capacity(), (byte) 0);
-            final int block = CoreSbeDemuxer.minimumBlockLength(templateId);
+            final int block = CoreSbeDemuxer.blockLength(templateId);
             header.wrap(buf, 0).blockLength(block).templateId(templateId)
                     .schemaId(MessageHeaderEncoder.SCHEMA_ID).version(MessageHeaderEncoder.SCHEMA_VERSION);
             int at = HEADER + block;
@@ -167,7 +167,7 @@ public class ReplicaClassTest {
         r.dispatch(replica, r.register(1, 7));
         int probed = 0;
         for (int t = 0; t < 256; t++) {
-            if (CoreSbeDemuxer.minimumBlockLength(t) < 0 || t == RegisterSessionDecoder.TEMPLATE_ID) {
+            if (CoreSbeDemuxer.blockLength(t) < 0 || t == RegisterSessionDecoder.TEMPLATE_ID) {
                 continue;
             }
             r.markNow();

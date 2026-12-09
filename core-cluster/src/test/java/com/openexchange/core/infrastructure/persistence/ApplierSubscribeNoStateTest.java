@@ -78,8 +78,8 @@ public class ApplierSubscribeNoStateTest {
         }
         if (peekHeaderDecoder.version() < CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION
                 || peekHeaderDecoder.version() > MessageHeaderDecoder.SCHEMA_VERSION
-                || length < MessageHeaderDecoder.ENCODED_LENGTH + SubscribeDecoder.BLOCK_LENGTH
-                || peekHeaderDecoder.blockLength() < SubscribeDecoder.BLOCK_LENGTH) {
+                || length != MessageHeaderDecoder.ENCODED_LENGTH + SubscribeDecoder.BLOCK_LENGTH
+                || peekHeaderDecoder.blockLength() != SubscribeDecoder.BLOCK_LENGTH) {
             return false;
         }
         return true;
@@ -171,7 +171,8 @@ public class ApplierSubscribeNoStateTest {
             assertEquals(c[0] + ": above-ceiling drops", above + ("version above the jar top".equals(c[0]) ? 1 : 0),
                     arm.demuxer().aboveCeilingDropCount());
             assertArrayEquals(c[0] + ": image", before.image(), arm.image());
-            assertEquals(c[0] + ": no event", before.calls(), arm.sink.calls);
+            assertEquals(c[0] + ": only the refusal answer to the gateway", before.calls() + 1, arm.sink.calls);
+            assertRefusalAnswer((String) c[0], arm, t);
             assertEquals(c[0] + ": sessions", before.sessions(), arm.engine().sessions().sessionIds().toString());
         }
     }
@@ -204,7 +205,9 @@ public class ApplierSubscribeNoStateTest {
         final UnsafeBuffer ok = wellFormed();
         assertEquals(reference(ok, 0, HEADER + BLOCK - 1), applier.isTransportSubscribe(ok, 0, HEADER + BLOCK - 1));
         assertFalse(applier.isTransportSubscribe(ok, 0, HEADER + BLOCK - 1));
-        assertTrue(applier.isTransportSubscribe(ok, 0, HEADER + BLOCK + 8));
+        assertTrue(applier.isTransportSubscribe(ok, 0, HEADER + BLOCK));
+        assertFalse("trailing bytes: an engine frame, refused by the exact-shape gate",
+                applier.isTransportSubscribe(ok, 0, HEADER + BLOCK + 8));
     }
 
     /**
@@ -226,7 +229,17 @@ public class ApplierSubscribeNoStateTest {
         assertEquals("the position IS stamped", 99_999_968L, arm.engine().getLogPosition());
         assertEquals("a schema (range) drop", schema + 1, arm.demuxer().schemaRejectCount());
         assertArrayEquals("image", before.image(), arm.image());
-        assertEquals("no event", before.calls(), arm.sink.calls);
+        assertEquals("only the refusal answer to the gateway", before.calls() + 1, arm.sink.calls);
+        assertRefusalAnswer("previous version", arm, SubscribeDecoder.TEMPLATE_ID);
+    }
+
+    /** The last event is the gate's ORIGIN answer to a refused frame: OrderReject INVALID naming the template. */
+    private static void assertRefusalAnswer(final String what, final ApplierArm arm, final int templateId) {
+        final java.util.List<com.openexchange.core.determinism.CoreEngineEvent> events = arm.sink.events();
+        final com.openexchange.core.determinism.CoreEngineEvent last = events.get(events.size() - 1);
+        assertTrue(what + ": " + last, last instanceof com.openexchange.core.determinism.CoreEngineEvent.OrderReject r
+                && r.reason() == com.openexchange.core.domain.CoreRejectReason.INVALID && r.refTemplateId() == templateId
+                && r.userId() == 0L && r.orderId() == 0L);
     }
 
     /**

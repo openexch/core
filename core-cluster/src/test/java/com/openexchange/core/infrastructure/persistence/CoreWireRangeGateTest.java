@@ -353,9 +353,9 @@ public class CoreWireRangeGateTest {
             System.setErr(err);
         }
         final String log = captured.toString();
-        assertTrue(log, log.contains("INGRESS DROP (above ceiling): templateId=1 version=13 is above the recorded"
-                + " maxWireVersion=12; aboveCeilingDrops=1"));
+        assertTrue(log, log.contains("INGRESS REFUSED (above ceiling): templateId=1 version=13 is above the recorded"
+                + " maxWireVersion=12 session=-1; aboveCeilingDrops=1"));
         assertEquals(1_001L, m.demuxer.aboveCeilingDropCount());
-        assertEquals("first, then one in every thousand", 2, log.split("INGRESS DROP \\(above ceiling\\)", -1).length - 1);
+        assertEquals("first, then one in every thousand", 2, log.split("INGRESS REFUSED \\(above ceiling\\)", -1).length - 1);
     }
 }

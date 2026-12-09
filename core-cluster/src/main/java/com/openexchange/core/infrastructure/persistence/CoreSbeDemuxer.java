@@ -66,10 +66,23 @@ import java.nio.ByteOrder;
  * objects are reused. The domain never sees a byte buffer; it only ever receives commands.
  *
  * <p><b>The ingress fence (port of the ME's 23090c6).</b> Before any body decode the frame
- * passes: physical bounds, the schema id and wire version gate, a per-template minimum blockLength, group
- * bounds for grouped templates, and the known-template table. The minimum root and group-entry lengths are those of the
- * header's version ({@link MoneySchemaLayout}), never the jar's compiled ones, so a valid frame of any version in the
- * jar range is in bounds. Enum bytes are read RAW and range-checked
+ * passes: physical bounds, the schema id and wire version gate, the known-template table, a root block of exactly
+ * the template's length at the header's version, group entries of exactly their length at that version, and a frame
+ * that ends exactly where its last field or group entry ends (no trailing byte). The root and group-entry lengths are
+ * those of the header's version ({@link MoneySchemaLayout}), never the jar's compiled ones, so a valid frame of any
+ * version in the jar range is accepted and one that differs from its version's layout by a single byte is not.
+ * The gate runs on log apply, on every member and on every replay (Aeron appends ingress without reading it), so
+ * every member must judge a frame alike: a change to what it accepts is a member compatibility generation change
+ * ({@link CoreMemberCompat}, g3.0 for the exact layout), never a level within one, and a new generation starts from a
+ * clean genesis.
+ *
+ * <p><b>A refused frame never stops the cluster.</b> A foreign schema, a version outside the range or above the
+ * recorded ceiling, an unknown template and a frame of another shape are counted, logged (sampled) and answered to the
+ * session that sent them with the ORIGIN {@code OrderReject{INVALID}} naming the template (GATEWAY, ADMIN, TOOL and
+ * TREASURY sessions; a FORWARDER or BRIDGE feed takes no ORIGIN reply and resends from its cursor). Nothing is
+ * applied; the reply changes no replicated state.</p>
+ *
+ * <p>Enum bytes are read RAW and range-checked
  * so an out-of-range byte is a deterministic drop, never an {@code IllegalArgumentException} out of a
  * generated accessor. Decoders wrap a view limited to the frame, so stale bytes in the backing receive
  * buffer cannot become money. Everything dropped here is counted (node-local diagnostics, never
@@ -91,7 +104,7 @@ public final class CoreSbeDemuxer {
     static final int EXPECTED_SCHEMA_ID = MessageHeaderDecoder.SCHEMA_ID;
     static final int EXPECTED_SCHEMA_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
     /**
-     * The floor of the jar range: money schema 12, the only schema a genesis records (member compatibility g2.0). It is a
+     * The floor of the jar range: money schema 12, the only schema a genesis records (member compatibility g3.0). It is a
      * jar constant, so two jars with different floors would apply and drop the same frame: it changes only together with
      * a member compatibility generation change, which means a clean genesis. A literal on purpose, never derived from
      * the generated version.
@@ -130,6 +143,8 @@ public final class CoreSbeDemuxer {
     private long unknownTemplateCount; // templateId not in this schema at all
     private long unhandledTemplateCount; // in the schema, not served by this build
     private long unconfiguredRefusedCount; // money and order commands refused before the genesis CoreConfig
+    private long frameShapeRejectCount; // known template, version in range, but not exactly its version's layout
+    private long refusalRepliesCount;   // ORIGIN OrderReject{INVALID} answers to refused frames
     private long applyErrorCount;
     // Service-thread only. Once a command may have partially applied, this instance cannot establish
     // another applied prefix. Decode-only poison never enters this state.
@@ -214,18 +229,18 @@ public final class CoreSbeDemuxer {
     }
 
     /**
-     * The minimum root block length of an ingress frame of {@code templateId} under a {@code version} header: the root
-     * of that template at that version ({@link MoneySchemaLayout#blockLength}), so a valid frame of any version in the
-     * jar range is in bounds and one shorter than its own version's root is not. {@code -1} for a templateId that is
-     * not an ingress template of this schema, or one the header's version does not define yet.
+     * The root block length of an ingress frame of {@code templateId} under a {@code version} header: the root of that
+     * template at that version ({@link MoneySchemaLayout#blockLength}). A frame's declared block must equal it exactly:
+     * shorter or longer by one byte is refused. {@code -1} for a templateId that is not an ingress template of this
+     * schema, or one the header's version does not define yet.
      */
-    static int minimumBlockLength(final int templateId, final int version) {
+    static int blockLength(final int templateId, final int version) {
         return isIngressTemplate(templateId) ? MoneySchemaLayout.blockLength(templateId, version) : -1;
     }
 
-    /** {@link #minimumBlockLength(int, int)} at this jar's own version (test fixtures that build this jar's frames). */
-    static int minimumBlockLength(final int templateId) {
-        return minimumBlockLength(templateId, EXPECTED_SCHEMA_VERSION);
+    /** {@link #blockLength(int, int)} at this jar's own version (test fixtures that build this jar's frames). */
+    static int blockLength(final int templateId) {
+        return blockLength(templateId, EXPECTED_SCHEMA_VERSION);
     }
 
     /** The templates this schema defines for ingress: the ones the bounds rule knows. */
@@ -453,53 +468,51 @@ public final class CoreSbeDemuxer {
         if (verdict == WireCeiling.Verdict.DROP_ABOVE_CEILING) {
             final long n = ++aboveCeilingDropCount;
             if (shouldLogReject(n)) {
-                System.err.println("INGRESS DROP (above ceiling): templateId=" + headerDecoder.templateId()
+                System.err.println("INGRESS REFUSED (above ceiling): templateId=" + headerDecoder.templateId()
                         + " version=" + version + " is above the recorded maxWireVersion="
-                        + engine.coreConfig().recordedMaxWireVersion() + "; aboveCeilingDrops=" + n);
+                        + engine.coreConfig().recordedMaxWireVersion() + " session=" + authority.sessionId()
+                        + "; aboveCeilingDrops=" + n);
             }
+            replyRefused(authority, headerDecoder.templateId(), version);
             return;
         }
         if (verdict != WireCeiling.Verdict.ACCEPT) {
             final long n = ++schemaRejectCount;
             if (shouldLogReject(n)) {
-                System.err.println("INGRESS DROP (schema): schemaId=" + schemaId + " version=" + version
-                        + " templateId=" + headerDecoder.templateId() + "; this build speaks schemaId="
-                        + EXPECTED_SCHEMA_ID + " version " + MIN_SUPPORTED_SCHEMA_VERSION + ".."
-                        + maxSupportedVersion + "; schemaRejects=" + n);
+                System.err.println("INGRESS REFUSED (schema): schemaId=" + schemaId + " version=" + version
+                        + " templateId=" + headerDecoder.templateId() + " session=" + authority.sessionId()
+                        + "; this build speaks schemaId=" + EXPECTED_SCHEMA_ID + " version "
+                        + MIN_SUPPORTED_SCHEMA_VERSION + ".." + maxSupportedVersion + "; schemaRejects=" + n);
             }
+            replyRefused(authority, headerDecoder.templateId(), version);
             return;
         }
 
-        // 3. Known template, declared block within the frame and at least the root of the header's version.
+        // 3. Known template, and a declared block of exactly the root of the header's version, inside the frame.
         final int templateId = headerDecoder.templateId();
-        final int minimum = minimumBlockLength(templateId, version);
-        if (minimum < 0) {
+        final int root = blockLength(templateId, version);
+        if (root < 0) {
             final long n = ++unknownTemplateCount;
             if (shouldLogReject(n)) {
-                System.err.println("INGRESS DROP (unknown template): templateId=" + templateId
-                        + " length=" + length + "; unknownTemplates=" + n);
+                System.err.println("INGRESS REFUSED (unknown template): templateId=" + templateId + " version="
+                        + version + " length=" + length + " session=" + authority.sessionId()
+                        + "; unknownTemplates=" + n);
             }
+            replyRefused(authority, templateId, 0L);
             return;
         }
         final int block = headerDecoder.blockLength();
-        if (block < minimum || block > length - HEADER) {
-            rejectFrameBounds();
+        if (block != root || block > length - HEADER) {
+            refuseShape(authority, templateId, "block length " + block + " (version " + version + " root is " + root
+                    + ", frame length " + length + ")", block);
             return;
         }
-        // 4. Group bounds for every grouped template this build decodes, entries at the header's version.
-        if (templateId == MeJournalTradeBatchDecoder.TEMPLATE_ID
-                && !groupWithinFrame(HEADER + block, entryLengths.entryLength(templateId, TRADES_GROUP, version),
-                length)) {
-            rejectFrameBounds(); // The batch was missing from this list
-            return;
-        }
-        if (templateId == CoreConfigDecoder.TEMPLATE_ID && !coreConfigGroupsWithinFrame(HEADER + block, length, version)) {
-            rejectFrameBounds();
-            return;
-        }
-        if (templateId == MeCommandReleaseDecoder.TEMPLATE_ID
-                && !releaseGroupWithinFrame(HEADER + block, length, version)) {
-            rejectFrameBounds(); // v7: bounds as 62, plus the frozen cap of 48 entries
+        // 4. Groups (entries of exactly their length at the header's version), then the frame ends exactly where the
+        //    last field or entry ends: a trailing byte is refused like a short frame.
+        final int end = frameEnd(templateId, version, HEADER + block, length);
+        if (end != length) {
+            refuseShape(authority, templateId, end < 0 ? "group shape (frame length " + length + ")"
+                    : "frame length " + length + " (the message ends at " + end + ")", length);
             return;
         }
 
@@ -1369,29 +1382,33 @@ public final class CoreSbeDemuxer {
         return raw == BoolFlag.FALSE.value() || raw == BoolFlag.TRUE.value();
     }
 
-    /** CoreConfig's two consecutive groups (markets, then assets) both inside the frame. */
-    private boolean coreConfigGroupsWithinFrame(final int marketsOffset, final int length, final int version) {
-        if (!groupWithinFrame(marketsOffset,
-                entryLengths.entryLength(CoreConfigDecoder.TEMPLATE_ID, MARKETS_GROUP, version), length)) {
-            return false;
-        }
-        final int block = Short.toUnsignedInt(frame.getShort(marketsOffset, ByteOrder.LITTLE_ENDIAN));
-        final int count = Short.toUnsignedInt(frame.getShort(marketsOffset + 2, ByteOrder.LITTLE_ENDIAN));
-        final int assetsOffset = marketsOffset + GROUP_HEADER + block * count;
-        return groupWithinFrame(assetsOffset,
-                entryLengths.entryLength(CoreConfigDecoder.TEMPLATE_ID, ASSETS_GROUP, version), length);
-    }
-
     /** Frozen v7 cap of MeCommandRelease (67) entries per frame (keeps the journal frame unfragmented). */
     static final int RELEASE_GROUP_CAP = 48;
 
-    /** MeCommandRelease's group inside the frame (as 62) and at most {@link #RELEASE_GROUP_CAP} entries. */
-    private boolean releaseGroupWithinFrame(final int groupOffset, final int length, final int version) {
-        if (!groupWithinFrame(groupOffset,
-                entryLengths.entryLength(MeCommandReleaseDecoder.TEMPLATE_ID, RELEASES_GROUP, version), length)) {
-            return false;
+    /**
+     * Where a frame of {@code templateId} whose root ends at {@code rootEnd} ends: {@code rootEnd} for a template
+     * without groups; after its groups for a grouped one (MeJournalTradeBatch's trades, CoreConfig's markets then
+     * assets, MeCommandRelease's releases with at most {@link #RELEASE_GROUP_CAP} entries), each entry of exactly its
+     * length at the header's version. -1 when a group header is missing, an entry length differs, or the entries run
+     * past the frame. No ingress template carries variable-length data.
+     */
+    private int frameEnd(final int templateId, final int version, final int rootEnd, final int length) {
+        switch (templateId) {
+            case MeJournalTradeBatchDecoder.TEMPLATE_ID:
+                return groupEnd(rootEnd, entryLengths.entryLength(templateId, TRADES_GROUP, version), length,
+                        Integer.MAX_VALUE);
+            case CoreConfigDecoder.TEMPLATE_ID: {
+                final int marketsEnd = groupEnd(rootEnd, entryLengths.entryLength(templateId, MARKETS_GROUP, version),
+                        length, Integer.MAX_VALUE);
+                return marketsEnd < 0 ? -1 : groupEnd(marketsEnd,
+                        entryLengths.entryLength(templateId, ASSETS_GROUP, version), length, Integer.MAX_VALUE);
+            }
+            case MeCommandReleaseDecoder.TEMPLATE_ID:
+                return groupEnd(rootEnd, entryLengths.entryLength(templateId, RELEASES_GROUP, version), length,
+                        RELEASE_GROUP_CAP);
+            default:
+                return rootEnd;
         }
-        return Short.toUnsignedInt(frame.getShort(groupOffset + 2, ByteOrder.LITTLE_ENDIAN)) <= RELEASE_GROUP_CAP;
     }
 
     /** A fixed-length SBE char field as a String up to the first NUL; null when a byte is not printable ASCII. */
@@ -1411,17 +1428,57 @@ public final class CoreSbeDemuxer {
     }
 
     /**
-     * One repeating group starting at {@code groupOffset}: header present, entry block at least the entry of the
-     * header's version ({@code minimumEntryBlock}, from {@link MoneySchemaLayout#entryLength}), count fits.
+     * The end of one repeating group starting at {@code groupOffset}: its header present, the entry block exactly the
+     * entry of the header's version ({@code entryBlock}, from {@link MoneySchemaLayout#entryLength}), at most
+     * {@code maxCount} entries, all inside the frame. -1 otherwise.
      */
-    private boolean groupWithinFrame(final int groupOffset, final int minimumEntryBlock, final int length) {
-        if (length - groupOffset < GROUP_HEADER) {
-            return false;
+    private int groupEnd(final int groupOffset, final int entryBlock, final int length, final int maxCount) {
+        if (groupOffset < 0 || length - groupOffset < GROUP_HEADER || entryBlock <= 0) {
+            return -1;
         }
         final int groupBlock = Short.toUnsignedInt(frame.getShort(groupOffset, ByteOrder.LITTLE_ENDIAN));
         final int count = Short.toUnsignedInt(frame.getShort(groupOffset + 2, ByteOrder.LITTLE_ENDIAN));
-        return minimumEntryBlock > 0 && groupBlock >= minimumEntryBlock
-                && (long) groupBlock * count <= length - groupOffset - GROUP_HEADER;
+        if (groupBlock != entryBlock || count > maxCount
+                || (long) groupBlock * count > length - groupOffset - GROUP_HEADER) {
+            return -1;
+        }
+        return groupOffset + GROUP_HEADER + groupBlock * count;
+    }
+
+    /**
+     * A known template in range whose frame is not exactly its version's layout (root, group entries, total length):
+     * counted with the decode rejects and in its own counter, logged (sampled), answered like every refused frame.
+     */
+    private void refuseShape(final SessionAuthority authority, final int templateId, final String what,
+                             final long detail) {
+        ++decodeRejectCount;
+        final long n = ++frameShapeRejectCount;
+        if (shouldLogReject(n)) {
+            System.err.println("INGRESS REFUSED (frame shape): templateId=" + templateId + " " + what + " session="
+                    + authority.sessionId() + "; frameShapeRejects=" + n);
+        }
+        replyRefused(authority, templateId, detail);
+    }
+
+    /**
+     * The ORIGIN {@code OrderReject{INVALID}} for a frame refused before any decode, naming its template, with the
+     * frame's correlationId when its template starts with one and the frame holds it (else 0) and {@code detail} the
+     * refused value (the header version, the declared block, the frame length). Only to a session of class GATEWAY,
+     * ADMIN, TOOL or TREASURY; every other class (a FORWARDER or BRIDGE feed, a REPLICA) and a session without a
+     * principal get none. A frame shorter than the message header gets no reply at all: it never reaches this method,
+     * because it holds no template to name ({@link #rejectFrameBounds} only counts it). Egress only: no replicated
+     * state changes.
+     */
+    private void replyRefused(final SessionAuthority authority, final int templateId, final long detail) {
+        final SessionClass c = authority.sessionClass();
+        if (c != SessionClass.GATEWAY && c != SessionClass.ADMIN && c != SessionClass.TOOL
+                && c != SessionClass.TREASURY) {
+            return;
+        }
+        final long correlationId = templateId >= 0 && templateId < HAS_CORRELATION.length
+                && HAS_CORRELATION[templateId] && frame.capacity() >= HEADER + 8 ? frame.getLong(HEADER) : 0L;
+        refusalRepliesCount++;
+        engine.rejectFrame(templateId, correlationId, detail);
     }
 
     private static boolean shouldLogReject(final long tally) {
@@ -1467,6 +1524,12 @@ public final class CoreSbeDemuxer {
 
     /** Frames whose templateId this schema does not define. */
     public long unknownTemplateCount() { return unknownTemplateCount; }
+
+    /** Known templates in range refused for their shape: root, group entry or total length not exactly the layout. */
+    public long frameShapeRejectCount() { return frameShapeRejectCount; }
+
+    /** ORIGIN {@code OrderReject{INVALID}} replies sent for refused frames. */
+    public long refusalRepliesCount() { return refusalRepliesCount; }
 
     /** Frames whose templateId is in the schema but not served by this build (later slices). */
     public long unhandledTemplateCount() { return unhandledTemplateCount; }

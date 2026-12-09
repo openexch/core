@@ -16,6 +16,7 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -137,6 +138,15 @@ public class MembershipRefusalProcessTest {
     public void anEnvAndPropertyThatDisagreeExit78() throws Exception {
         assertRefused(run(with("CLUSTER_ADDRESSES", "localhost,localhost"), List.of("-Dnode.id=1")),
                 "[CLUSTER-MEMBERSHIP] REFUSED CLUSTER_NODE='0' and -Dnode.id='1' disagree; set one");
+    }
+
+    /** A CORE_ variable or core. property the jar does not read refuses the boot, named, its value not printed. */
+    @Test
+    public void anUnknownSettingUnderTheOwnPrefixesExits78() throws Exception {
+        final Run r = run(with("CORE_NODE_PROT", "v4lue"), List.of("-Dcore.rol=member"));
+        assertRefused(r, "FATAL: core-cluster.jar refused to start: the environment variable CORE_NODE_PROT and the"
+                + " system property core.rol are not a setting of this process");
+        assertFalse("the value is not printed", (r.out + r.err).contains("v4lue"));
     }
 
     @Test

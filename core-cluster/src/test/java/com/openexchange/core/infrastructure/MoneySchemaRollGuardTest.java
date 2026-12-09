@@ -32,7 +32,8 @@ public class MoneySchemaRollGuardTest {
     /** One row per member-compat generation. */
     static final Map<Integer, int[]> PINS = Map.of(
             1, new int[] {167, 167, 167, 208, 167, 151},
-            2, new int[] {192, 192, 192, 232, 192, 151});
+            2, new int[] {192, 192, 192, 232, 192, 151},
+            3, new int[] {192, 192, 192, 232, 192, 151});
 
     private static final String[] NAMES = {"OrderEvent", "the OrderEventBatch entry", "the OrderEventsPage entry",
             "the order journal record", "the replay ring record", "the order journal body copy"};
@@ -82,7 +83,7 @@ public class MoneySchemaRollGuardTest {
     /** Negative control: a generation with no row fails by name. */
     @Test
     public void negativeControlAGenerationWithoutARowFails() {
-        assertEquals(List.of("member-compat generation 3 has no row: a bump that changes OrderEvent or the order"
-                + " journal record is a genesis bump; add the generation's row"), failures(3, build()));
+        assertEquals(List.of("member-compat generation 4 has no row: a bump that changes OrderEvent or the order"
+                + " journal record is a genesis bump; add the generation's row"), failures(4, build()));
     }
 }

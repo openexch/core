@@ -511,6 +511,8 @@ final class CoreRestoreRig {
         long lastAckAtUs;
         String lastAckStatus;
         String firstReject;
+        /** Every OrderReject as {@code "ref=<template> reason=<reason> corr=<correlationId>"}, in arrival order. */
+        final List<String> rejectTexts = new CopyOnWriteArrayList<>();
         long lastDepositAckCorr = -1;
         /** The highest deposit ack correlation id (a replayed ack of an older deposit does not lower it). */
         long maxDepositAckCorr = -1;
@@ -562,8 +564,10 @@ final class CoreRestoreRig {
                 case OrderRejectDecoder.TEMPLATE_ID:
                     reject.wrapAndApplyHeader(buffer, offset, header);
                     rejects++;
+                    rejectTexts.add("ref=" + reject.refTemplateId() + " reason=" + reject.reason() + " corr="
+                            + reject.correlationId());
                     if (firstReject == null) {
-                        firstReject = "REJECT ref=" + reject.refTemplateId() + " reason=" + reject.reason() + " corr=" + reject.correlationId();
+                        firstReject = "REJECT " + rejectTexts.get(rejectTexts.size() - 1);
                     }
                     break;
                 case MeDispatchDecoder.TEMPLATE_ID:
