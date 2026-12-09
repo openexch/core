@@ -137,7 +137,8 @@ public class IngressFenceTest {
         r.dispatch(len);
         assertEquals(1, r.demuxer.decodeRejectCount());
         assertEquals(0, r.engine.accountCount());
-        assertTrue(r.events().isEmpty());
+        assertEquals("only the refusal answer", List.of(new CoreEngineEvent.OrderReject(1L, 0L, 0L, 0, 1,
+                com.openexchange.core.domain.CoreRejectReason.INVALID, 1L)), r.events());
     }
 
     @Test
@@ -352,7 +353,13 @@ public class IngressFenceTest {
                 assertEquals(where, removed.length, demuxer.unknownTemplateCount());
                 assertEquals(where, 0, demuxer.decodeRejectCount());
                 assertEquals(where, 0, demuxer.applyErrorCount());
-                assertEquals(where + ": no egress", events, sink.events().size());
+                // the refusal answer goes to the classes that take ORIGIN replies; a feed session gets none
+                final int answers = cls == SessionClass.BRIDGE ? 0 : removed.length;
+                assertEquals(where + ": only the refusal answers", events + answers, sink.events().size());
+                for (final CoreEngineEvent e : sink.events().subList(events, sink.events().size())) {
+                    assertTrue(where + ": " + e, e instanceof CoreEngineEvent.OrderReject o
+                            && o.reason() == com.openexchange.core.domain.CoreRejectReason.INVALID && o.userId() == 0L);
+                }
                 assertEquals(where + ": feed cursor", cursor, engine.feed().lastAppliedJournalSeq());
                 assertEquals(where + ": consume position", consumed, engine.getConsumePosition());
                 assertEquals(where + ": trade high-water", tradeId, engine.getLastAppliedTradeId());

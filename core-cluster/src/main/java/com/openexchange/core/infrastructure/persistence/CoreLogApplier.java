@@ -350,9 +350,9 @@ public final class CoreLogApplier implements ShadowEngine {
     /**
      * True iff the frame is a well-formed Subscribe: a full header, Subscribe's template and schema ids, a header
      * version the demuxer accepts ({@link CoreSbeDemuxer#headerVerdict}: in this jar's range and not above the recorded
-     * ceiling, the same verdict the demuxer gives every frame), and a frame and declared block of at least Subscribe's
-     * root at that version. Anything else is an engine frame (a malformed Subscribe, or one above the ceiling, reaches
-     * the demuxer, which drops and counts it).
+     * ceiling, the same verdict the demuxer gives every frame), and a declared block of exactly Subscribe's root at that
+     * version in a frame of exactly header plus root (no trailing byte). Anything else is an engine frame (a malformed
+     * Subscribe, or one above the ceiling, reaches the demuxer, which refuses and counts it).
      */
     public boolean isTransportSubscribe(final DirectBuffer buffer, final int offset, final int length) {
         if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
@@ -370,8 +370,8 @@ public final class CoreLogApplier implements ShadowEngine {
         }
         final int root = MoneySchemaLayout.blockLength(SubscribeDecoder.TEMPLATE_ID, version);
         return root > 0
-                && length >= MessageHeaderDecoder.ENCODED_LENGTH + root
-                && classifyHeader.blockLength() >= root;
+                && length == MessageHeaderDecoder.ENCODED_LENGTH + root
+                && classifyHeader.blockLength() == root;
     }
 
     public static int timerKind(final long correlationId) {

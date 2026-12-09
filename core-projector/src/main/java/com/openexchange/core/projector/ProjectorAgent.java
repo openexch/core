@@ -46,6 +46,8 @@ import java.util.Set;
  *  - of a journal version other than {@link #JOURNAL_VERSION}: PARKS the projector (a version 1 record
  *    has no log position; a later version is unknown to this build), or of a version 2 block length other
  *    than this build's (a deposit or withdrawal written before the journal carried its requestId);
+ *  - of another schema, of a template outside the four money journal records, or a fragment whose length is not
+ *    exactly header plus block: PARKS the projector with RECORD, naming the stream position (it never skips one);
  * A retention mark the login may not read PARKS it too (RETENTION_MARK), and so does a projection schema without a
  * column this build writes (SCHEMA: a migration not applied), checked at the start of every epoch.
  * A parked projector keeps serving /health and /metrics; a human decides, then restarts it.
@@ -87,7 +89,7 @@ public final class ProjectorAgent implements Runnable {
     private final String aeronDirectoryName;
     private final ProjectorState state;
     private final PostgresMoneyJournalStore store;
-    /** The archive clients' Aeron error handler (D1: the lifecycle's); null = Aeron's default. */
+    /** The archive clients' Aeron error handler (The lifecycle's); null = Aeron's default. */
     private final ErrorHandler aeronErrorHandler;
 
     private final MessageHeaderDecoder journalHeader = new MessageHeaderDecoder();
@@ -267,7 +269,8 @@ public final class ProjectorAgent implements Runnable {
             sleep(ERROR_BACKOFF_MS);
             return;
         }
-        final FragmentHandler handler = (buffer, offset, length, header) -> onJournalEntry(buffer, offset);
+        final FragmentHandler handler = (buffer, offset, length, header) ->
+                onJournalEntry(buffer, offset, length, header.position(), header.sessionId());
 
         for (final ArchiveJournalSource.Recording recording : chain) {
             System.out.println("[PROJECTOR] following recording " + recording.recordingId()
@@ -377,27 +380,57 @@ public final class ProjectorAgent implements Runnable {
     /**
      * Decode one journal fragment into a {@link MoneyJournalRecord} and act on the filter's answer. After a gap ended
      * the epoch or the projector parked, the rest of the poll batch is ignored.
+     *
+     * <p>Every fragment of the money journal stream is one of the four money journal records, whole: the core writes
+     * nothing else there (no other schema, no other template, no padding record of its own). So a fragment of another
+     * schema, of a template outside 1..4, shorter than its header or than its block, or with a byte past its block,
+     * PARKS the projector naming the stream position: skipping a record of the journal can skip money. There is no
+     * template the projector sees and legitimately ignores.</p>
+     *
+     * @param position the stream position right after the fragment (Aeron's {@code Header.position()})
+     * @param session  the replay image's session id (names the replay in the halt line)
      */
-    private void onJournalEntry(final DirectBuffer buffer, final int offset) {
+    private void onJournalEntry(final DirectBuffer buffer, final int offset, final int length, final long position,
+                                final long session) {
         if (epochOver || state.halted) {
+            return;
+        }
+        if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
+            refuseRecord("a fragment of " + length + " bytes, shorter than the message header", position, session);
             return;
         }
         journalHeader.wrap(buffer, offset);
         if (journalHeader.schemaId() != SCHEMA_ID) {
-            return; // foreign schema on the journal stream - ignore
+            refuseRecord("schema id " + journalHeader.schemaId() + " (template " + journalHeader.templateId()
+                    + ", version " + journalHeader.version() + "); the money journal is schema " + SCHEMA_ID,
+                    position, session);
+            return;
         }
         final int templateId = journalHeader.templateId();
         if (templateId < JournalOpeningBalanceDecoder.TEMPLATE_ID || templateId > JournalSettleDecoder.TEMPLATE_ID) {
-            return; // unknown template on schema 3 - ignore (its journalSeq shows as a gap on the next record)
+            refuseRecord("template " + templateId + " (version " + journalHeader.version() + "); the money journal "
+                    + "holds templates " + JournalOpeningBalanceDecoder.TEMPLATE_ID + ".."
+                    + JournalSettleDecoder.TEMPLATE_ID + " only", position, session);
+            return;
         }
+        if (length < JOURNAL_SEQ_OFFSET + Long.BYTES) {
+            refuseRecord("template " + templateId + " in a fragment of " + length + " bytes, shorter than its"
+                    + " journalSeq", position, session);
+            return;
+        }
+        final long seqAt = buffer.getLong(offset + JOURNAL_SEQ_OFFSET, ByteOrder.LITTLE_ENDIAN);
         if (journalHeader.version() != JOURNAL_VERSION) {
-            refuseVersion(journalHeader.version(), templateId,
-                    buffer.getLong(offset + JOURNAL_SEQ_OFFSET, ByteOrder.LITTLE_ENDIAN));
+            refuseVersion(journalHeader.version(), templateId, seqAt, position);
             return;
         }
         if (journalHeader.blockLength() != BLOCK_LENGTHS[templateId]) {
-            refuseBlockLength(journalHeader.blockLength(), templateId,
-                    buffer.getLong(offset + JOURNAL_SEQ_OFFSET, ByteOrder.LITTLE_ENDIAN));
+            refuseBlockLength(journalHeader.blockLength(), templateId, seqAt, position);
+            return;
+        }
+        if (length != MessageHeaderDecoder.ENCODED_LENGTH + BLOCK_LENGTHS[templateId]) {
+            refuseRecord("template " + templateId + " (journalSeq " + seqAt + ") in a fragment of " + length
+                    + " bytes; the record is exactly " + (MessageHeaderDecoder.ENCODED_LENGTH
+                    + BLOCK_LENGTHS[templateId]) + " (a trailing or a missing byte)", position, session);
             return;
         }
         final MoneyJournalRecord r;
@@ -546,26 +579,44 @@ public final class ProjectorAgent implements Runnable {
         return true;
     }
 
-    private void refuseVersion(final int version, final int templateId, final long seq) {
+    /**
+     * A fragment that is not one whole money journal record (another schema, an unknown template, another length)
+     * parks the projector with {@code RECORD}, naming the source and the stream position. Everything before it is
+     * committed; nothing past it is projected.
+     */
+    private void refuseRecord(final String what, final long position, final long session) {
+        flush();
+        if (state.halted) {
+            return;
+        }
+        state.versionRefusals++;
+        park("RECORD", "*** HALTED - MONEY JOURNAL RECORD REFUSED *** " + what + ", ending at stream position "
+                + position + " (replay session " + session + ") from source " + currentSource
+                + ". Nothing past it is projected.");
+    }
+
+    private void refuseVersion(final int version, final int templateId, final long seq, final long position) {
         flush();
         if (state.halted) {
             return;
         }
         state.versionRefusals++;
         park("VERSION", "*** HALTED - MONEY JOURNAL VERSION REFUSED *** record version " + version + " (template "
-                + templateId + ", journalSeq " + seq + ") from source " + currentSource + "; this projector reads "
+                + templateId + ", journalSeq " + seq + ", ending at stream position " + position
+                + ") from source " + currentSource + "; this projector reads "
                 + "version " + JOURNAL_VERSION + " only: a version 1 record carries no log position, a later version "
                 + "is unknown to this build. Nothing past it is projected.");
     }
 
-    private void refuseBlockLength(final int blockLength, final int templateId, final long seq) {
+    private void refuseBlockLength(final int blockLength, final int templateId, final long seq, final long position) {
         flush();
         if (state.halted) {
             return;
         }
         state.versionRefusals++;
         park("VERSION", "*** HALTED - MONEY JOURNAL LAYOUT REFUSED *** record block length " + blockLength
-                + " (template " + templateId + ", journalSeq " + seq + ") from source " + currentSource
+                + " (template " + templateId + ", journalSeq " + seq + ", ending at stream position " + position
+                + ") from source " + currentSource
                 + "; this projector reads version " + JOURNAL_VERSION + " with block length "
                 + BLOCK_LENGTHS[templateId] + " only: a deposit or withdrawal written before the journal carried the "
                 + "requestId is shorter. Nothing past it is projected.");

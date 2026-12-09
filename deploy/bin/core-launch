@@ -24,7 +24,8 @@
 #                 environment must equal it.
 #   CLUSTER_NODE  required for member: this member's id.
 #   CLUSTER_REPLICA_SLOT  required for replica: the replica's port slot.
-#   CORE_JAR      optional: default /opt/openexchange/core/core-cluster.jar.
+#   CORE_JAR      optional: default /opt/openexchange/core/core-cluster.jar. Unset before the JVM starts (the engine
+#                 refuses a CORE_* variable it does not read).
 #   JAVA          optional: default java on PATH.
 #
 # Exit: 78 a refused setting (the units set RestartPreventExitStatus=78: a restart cannot fix it); 1 when BASE_DIR
@@ -101,6 +102,8 @@ jar=${CORE_JAR:-/opt/openexchange/core/core-cluster.jar}
 [ -r "$jar" ] || refuse "the engine jar $jar is missing (set CORE_JAR)"
 java=${JAVA:-java}
 command -v "$java" >/dev/null 2>&1 || refuse "no java binary '$java' (set JAVA)"
+# CORE_JAR is this script's: the engine refuses a CORE_* variable it does not read.
+unset CORE_JAR
 
 set -- "$java" \
     -XX:+UseZGC -XX:+ZGenerational \

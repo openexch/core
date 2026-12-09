@@ -15,7 +15,9 @@ import java.util.Locale;
  *
  * <p>The role has no default. {@code CORE_ROLE} ({@code -Dcore.role}) is an alias for images that cannot pass
  * arguments; no role at all, {@code CORE_ROLE} and {@code -Dcore.role} that disagree, an argument and an alias that
- * disagree, an unknown role or a second argument are refused with exit 78 before anything starts.</p>
+ * disagree, an unknown role or a second argument are refused with exit 78 before anything starts. So is any
+ * {@code CORE_*} environment variable or {@code core.*} system property the jar does not read
+ * ({@link CoreSettingNames}).</p>
  */
 public final class Main {
 
@@ -34,6 +36,10 @@ public final class Main {
         com.openexchange.cluster.LogTimestamps.install();
         // Then: a deployment written for the retired names refuses before any setting is read.
         com.openexchange.core.config.RetiredSettings.refuseRetired("core-cluster.jar");
+        // Then: a CORE_* variable or core.* property this jar does not read (a misspelt name, another process's
+        // setting) refuses, naming it, before any setting is read.
+        com.openexchange.cluster.UnknownSettings.refuseUnknown("core-cluster.jar", CoreSettingNames.ENV_PREFIXES,
+                CoreSettingNames.PROPERTY_PREFIXES, CoreSettingNames.accepted());
         final Role role;
         try {
             // the members' check: CORE_ROLE and -Dcore.role both set and different is refused

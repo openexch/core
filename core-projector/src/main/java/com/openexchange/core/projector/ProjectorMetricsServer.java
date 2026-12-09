@@ -13,7 +13,8 @@ import java.nio.charset.StandardCharsets;
  * Minimal Prometheus {@code /metrics} + JSON {@code /health} endpoint for the money projector.
  * JDK-built-in HTTP server on its own daemon thread, mirroring the settlement bridge's metrics
  * server: zero dependencies, reads {@link ProjectorState}'s volatile single-writer fields.
- * {@code /health} flips to 503 the instant the projector halts on a detected gap.
+ * {@code /health} flips to 503 the instant the projector halts on a detected gap. Each route answers only {@code GET} of
+ * exactly its path with no query and no body: another method is 405, another path 404, a query or a body 400.
  */
 public final class ProjectorMetricsServer {
 
@@ -27,8 +28,9 @@ public final class ProjectorMetricsServer {
     /** Starts the server. Port 0 binds an OS-assigned ephemeral port; read it back via {@link #port()}. */
     public void start(final int port) throws IOException {
         server = HttpServer.create(new InetSocketAddress(port), 0);
-        server.createContext("/metrics", this::handleMetrics);
-        server.createContext("/health", this::handleHealth);
+        // Exactly the path, GET, no query, no body (the kit's ExactGet, the members' and the replica's gate too).
+        com.openexchange.cluster.ExactGet.route(server, "/metrics", this::handleMetrics);
+        com.openexchange.cluster.ExactGet.route(server, "/health", this::handleHealth);
         server.setExecutor(runnable -> {
             final Thread t = new Thread(runnable, "projector-metrics-http");
             t.setDaemon(true);
@@ -74,7 +76,7 @@ public final class ProjectorMetricsServer {
     String render() {
         final StringBuilder sb = new StringBuilder(1024);
         gauge(sb, "projector_halted",
-                "1 if the projector is parked (a gap on every source, a payload conflict, a refused version), else 0",
+                "1 if the projector is parked (a gap on every source, a payload conflict, a refused record), else 0",
                 state.halted ? 1 : 0);
         gauge(sb, "projector_pg_connected", "1 if the projector's last Postgres flush/connect succeeded, else 0",
                 state.connectedToPg ? 1 : 0);
@@ -95,7 +97,8 @@ public final class ProjectorMetricsServer {
                 "Gaps on one source answered by reading the next source before parking",
                 state.sourceSwitches);
         counter(sb, "projector_version_refusals_total",
-                "Records of a money journal version or layout this projector does not read - MUST stay 0",
+                "Records of a money journal schema, template, version or layout this projector does not read"
+                        + " - MUST stay 0",
                 state.versionRefusals);
         counter(sb, "projector_gaps_detected_total",
                 "Dense journalSeq gaps detected (a lost money movement) - MUST stay 0; alert on any increase",

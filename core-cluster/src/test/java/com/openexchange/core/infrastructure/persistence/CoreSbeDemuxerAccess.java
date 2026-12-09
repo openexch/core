@@ -8,13 +8,13 @@ public final class CoreSbeDemuxerAccess {
     }
 
     /** The minimum root block length of a known template, -1 for a template this build does not define. */
-    public static int minimumBlockLength(final int templateId) {
-        return CoreSbeDemuxer.minimumBlockLength(templateId);
+    public static int blockLength(final int templateId) {
+        return CoreSbeDemuxer.blockLength(templateId);
     }
 
     /** The minimum root block length of a known template under a {@code version} header, -1 when not an ingress one. */
-    public static int minimumBlockLength(final int templateId, final int version) {
-        return CoreSbeDemuxer.minimumBlockLength(templateId, version);
+    public static int blockLength(final int templateId, final int version) {
+        return CoreSbeDemuxer.blockLength(templateId, version);
     }
 
     /** The floor of the jar range. */

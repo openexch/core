@@ -84,7 +84,7 @@ public class MoneySchemaV12LayoutTest {
                 assertEquals(row[0] + " is generated from the v12 schema", 12, c.getField("SCHEMA_VERSION").get(null));
                 // the ingress templates are in the demuxer's table; the replies are egress and are not
                 assertEquals(row[0] + " in the ingress table", (Integer) row[1] < 100 ? row[2] : (Object) (-1),
-                        CoreSbeDemuxerAccess.minimumBlockLength((Integer) row[1]));
+                        CoreSbeDemuxerAccess.blockLength((Integer) row[1]));
             } catch (final ReflectiveOperationException e) {
                 throw new AssertionError(row[0] + ": " + e);
             }
@@ -263,7 +263,7 @@ public class MoneySchemaV12LayoutTest {
         assertEquals(2, CoreConfigDecoder.maxWireVersionEncodingLength());
         assertEquals(5, CoreConfigDecoder.maxWireVersionId());
         assertEquals(10, CoreConfigDecoder.maxWireVersionSinceVersion());
-        assertEquals(26, CoreSbeDemuxerAccess.minimumBlockLength(CoreConfigDecoder.TEMPLATE_ID));
+        assertEquals(26, CoreSbeDemuxerAccess.blockLength(CoreConfigDecoder.TEMPLATE_ID));
 
         assertEquals(192, OrderEventDecoder.BLOCK_LENGTH);
         assertEquals(166, OrderEventDecoder.meReasonEncodingOffset());
@@ -395,8 +395,8 @@ public class MoneySchemaV12LayoutTest {
         assertEquals(168, com.openexchange.core.infrastructure.generated.OrderSnapshotBatchDecoder.OrdersDecoder.sbeBlockLength());
         assertEquals(192, com.openexchange.core.infrastructure.generated.OrderEventsPageDecoder.EventsDecoder.sbeBlockLength());
         // the ingress table follows the header's version: v10 AmendOrder is 56, v11 is 72
-        assertEquals(56, CoreSbeDemuxerAccess.minimumBlockLength(52, 10));
-        assertEquals(72, CoreSbeDemuxerAccess.minimumBlockLength(52, 11));
+        assertEquals(56, CoreSbeDemuxerAccess.blockLength(52, 10));
+        assertEquals(72, CoreSbeDemuxerAccess.blockLength(52, 11));
         // Liquidity: the order journal's codes; one new OrderFaultKind value
         assertEquals(0, com.openexchange.core.infrastructure.generated.Liquidity.NONE.value());
         assertEquals(1, com.openexchange.core.infrastructure.generated.Liquidity.TAKER.value());
