@@ -71,6 +71,10 @@ import java.nio.ByteOrder;
  * that ends exactly where its last field or group entry ends (no trailing byte). The root and group-entry lengths are
  * those of the header's version ({@link MoneySchemaLayout}), never the jar's compiled ones, so a valid frame of any
  * version in the jar range is accepted and one that differs from its version's layout by a single byte is not.
+ * The gate runs on log apply, on every member and on every replay (Aeron appends ingress without reading it), so
+ * every member must judge a frame alike: a change to what it accepts is a member compatibility generation change
+ * ({@link CoreMemberCompat}, g3.0 for the exact layout), never a level within one, and a new generation starts from a
+ * clean genesis.
  *
  * <p><b>A refused frame never stops the cluster.</b> A foreign schema, a version outside the range or above the
  * recorded ceiling, an unknown template and a frame of another shape are counted, logged (sampled) and answered to the
@@ -100,7 +104,7 @@ public final class CoreSbeDemuxer {
     static final int EXPECTED_SCHEMA_ID = MessageHeaderDecoder.SCHEMA_ID;
     static final int EXPECTED_SCHEMA_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
     /**
-     * The floor of the jar range: money schema 12, the only schema a genesis records (member compatibility g2.0). It is a
+     * The floor of the jar range: money schema 12, the only schema a genesis records (member compatibility g3.0). It is a
      * jar constant, so two jars with different floors would apply and drop the same frame: it changes only together with
      * a member compatibility generation change, which means a clean genesis. A literal on purpose, never derived from
      * the generated version.
