@@ -254,8 +254,9 @@ public final class ClusterConfig {
             engineService.readinessConsensus(consensusModuleContext);
             engineService.sessionAuthorisation(authorisation);
             engineService.clusterTimeUnit(timeUnit);
-            // the retention floor's read of the leader's log start, the shadow puller and the leader's remote floor
-            engineService.peerArchiveCredentials(peerCredentials.supplier());
+            // the retention floor's read of the leader's log start, the shadow puller (startup and running) and the
+            // leader's remote floor: built here around this member's REPLICA credential; the service gets the readers
+            engineService.peerArchiveReaders(peerArchiveReaders(peerCredentials.supplier()));
         }
 
         final List<ClusteredServiceContainer.Context> serviceContexts = new ArrayList<>();
@@ -325,6 +326,46 @@ public final class ClusterConfig {
             // /ready reports the version the validator uses (compat=), never what a launcher asked for
             engineService.memberCompat(memberCompat);
         }
+    }
+
+    /** The readers of a peer's archive, each presenting {@code credentials} (this member's REPLICA credential). */
+    static CoreClusteredService.PeerArchiveReaders peerArchiveReaders(
+            final io.aeron.security.CredentialsSupplier credentials) {
+        java.util.Objects.requireNonNull(credentials, "credentials");
+        return new CoreClusteredService.PeerArchiveReaders() {
+            @Override
+            public com.openexchange.cluster.SnapshotLogPruner retentionFloor(
+                    final com.openexchange.cluster.SnapshotLogPruner pruner,
+                    final com.openexchange.cluster.ClusterMemberPositions positions,
+                    final java.util.function.BooleanSupplier isLeader) {
+                return pruner.reportWatermark(positions, isLeader, credentials);
+            }
+
+            @Override
+            public MemberShadowHousekeeping shadowHousekeeping(
+                    final File clusterDir, final io.aeron.archive.client.AeronArchive.Context archiveContext,
+                    final int clusterId, final SnapshotModeSettings settings,
+                    final SnapshotModeCounters snapshotModeCounters,
+                    final com.openexchange.cluster.shadow.ShadowCounters shadowCounters,
+                    final com.openexchange.cluster.shadow.ShadowVerdicts verdicts,
+                    final com.openexchange.cluster.shadow.ShadowHousekeeping.Counters counters,
+                    final java.util.function.LongSupplier genesisId, final org.agrona.ErrorHandler fatalErrors,
+                    final com.openexchange.cluster.shadow.ShadowPullSettings pullSettings, final String responseHost,
+                    final java.util.function.BooleanSupplier leaderNow, final String pullerThreadName) {
+                return new MemberShadowHousekeeping(clusterDir, archiveContext, clusterId, settings,
+                        snapshotModeCounters, shadowCounters, verdicts, counters, genesisId, fatalErrors, pullSettings,
+                        responseHost, credentials, leaderNow, pullerThreadName);
+            }
+
+            @Override
+            public ShadowRestore.StartupPull startupPull(
+                    final com.openexchange.cluster.shadow.ShadowPullSettings settings, final String responseHost,
+                    final java.util.function.BooleanSupplier leaderNow,
+                    final java.util.function.Consumer<String> status,
+                    final java.util.function.Consumer<com.openexchange.cluster.shadow.ShadowPuller> created) {
+                return new ShadowRestore.StartupPull(settings, responseHost, credentials, leaderNow, status, created);
+            }
+        };
     }
 
     /**

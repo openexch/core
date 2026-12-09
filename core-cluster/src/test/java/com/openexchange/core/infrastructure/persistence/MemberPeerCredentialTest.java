@@ -65,9 +65,17 @@ public class MemberPeerCredentialTest {
         // the client the member archive opens to a peer's archive for every replication (log catch-up, snapshots)
         assertArrayEquals("the archive's replication client", MEMBER,
                 cfg.archiveContext().archiveClientContext().credentialsSupplier().encodedCredentials());
-        // the retention floor, the shadow puller (startup and running) and the remote floor read it from the service
-        assertNotNull(service.peerArchiveCredentials());
-        assertArrayEquals("the service's peer credential", MEMBER, service.peerArchiveCredentials().encodedCredentials());
+        // the retention floor, the shadow puller (startup and running) and the remote floor: readers ClusterConfig
+        // built around it; the service holds the readers, never the credential
+        assertNotNull(service.peerArchiveReaders());
+        assertArrayEquals("the startup pull's peer credential", MEMBER, startupPullCredential(service));
+    }
+
+    /** What the startup pull the service's readers build presents to a source archive. */
+    private static byte[] startupPullCredential(final CoreClusteredService service) {
+        return service.peerArchiveReaders().startupPull(
+                com.openexchange.cluster.shadow.ShadowPullSettings.disabled(), "localhost", () -> false, s -> { },
+                p -> { }).credentials().encodedCredentials();
     }
 
     /**
@@ -82,7 +90,7 @@ public class MemberPeerCredentialTest {
         final byte[][] presented = {
                 cfg.peerCredentials().encode(),
                 cfg.archiveContext().archiveClientContext().credentialsSupplier().encodedCredentials(),
-                service.peerArchiveCredentials().encodedCredentials(),
+                startupPullCredential(service),
                 ClusterCredentials.fromSpec(com.openexchange.core.KitTestSettings.MEMBER.get("CORE_AUTH_CREDENTIAL"))
                         .encode(),
         };
@@ -230,15 +238,15 @@ public class MemberPeerCredentialTest {
             // the peers' log-start read before launch (external driver mode)
             new Site("CoreArchiveBoot.java", Pattern.compile("\\bLogExtent\\.remoteContext\\("), 5,
                     "cfg.peerCredentials().supplier()", 1),
-            // the retention floor's read of the leader's log start
-            new Site("CoreClusteredService.java", Pattern.compile("\\.reportWatermark\\("), 2,
-                    "peerArchiveCredentials", 1),
-            // the member's shadow housekeeping: the running puller and the leader's remote floor
-            new Site("CoreClusteredService.java", Pattern.compile("\\bnew MemberShadowHousekeeping\\("), 12,
-                    "peerArchiveCredentials", 1),
-            // the startup pull (3b) of the shadow restore
-            new Site("CoreClusteredService.java", Pattern.compile("\\bnew ShadowRestore\\.StartupPull\\("), 2,
-                    "peerArchiveCredentials", 1),
+            // the readers ClusterConfig builds for the service, which never holds the credential: the retention
+            // floor's read of the leader's log start, the member's shadow housekeeping (the running puller and the
+            // leader's remote floor) and the startup pull (3b) of the shadow restore
+            new Site("ClusterConfig.java", Pattern.compile("\\.reportWatermark\\("), 2, "credentials", 1),
+            new Site("ClusterConfig.java", Pattern.compile("\\bnew MemberShadowHousekeeping\\("), 12, "credentials", 1),
+            new Site("ClusterConfig.java", Pattern.compile("\\bnew ShadowRestore\\.StartupPull\\("), 2, "credentials",
+                    1),
+            new Site("ClusterConfig.java", Pattern.compile("\\.peerArchiveReaders\\("), 0,
+                    "peerArchiveReaders(peerCredentials.supplier())", 1),
             new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bnew ShadowPuller\\("), 7, "peerCredentials", 1),
             new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bshadow\\.RemoteFloor\\("), 8,
                     "peerCredentials", 1),
@@ -289,8 +297,10 @@ public class MemberPeerCredentialTest {
     public void noProductionCallOfACredentialTakingKitApiIsOutsideTheTable() throws IOException {
         final Map<String, Long> expected = new java.util.TreeMap<>();
         for (final Site s : SITES) {
-            // the core's own seams (the housekeeping, the startup pull) are rows of the table, not kit calls
-            if (!s.call().pattern().contains("MemberShadowHousekeeping") && !s.call().pattern().contains("StartupPull")) {
+            // the core's own seams (the housekeeping, the startup pull, the readers' wiring) are rows of the table,
+            // not kit calls
+            if (!s.call().pattern().contains("MemberShadowHousekeeping") && !s.call().pattern().contains("StartupPull")
+                    && !s.call().pattern().contains("peerArchiveReaders")) {
                 expected.merge(s.file(), (long)s.count(), Long::sum);
             }
         }

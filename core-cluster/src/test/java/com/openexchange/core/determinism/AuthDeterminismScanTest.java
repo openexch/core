@@ -82,10 +82,6 @@ public class AuthDeterminismScanTest {
         CLUSTER_ALLOWLIST.put("com/openexchange/core/replica/ReplicaSettings.java",
                 new Allowed(EnumSet.allOf(AuthRule.class),
                         "replica process settings: the credential it presents as a cluster client"));
-        CLUSTER_ALLOWLIST.put("com/openexchange/core/infrastructure/persistence/CoreClusteredService.java",
-                new Allowed(EnumSet.of(AuthRule.CREDENTIALS_SUPPLIER),
-                        "holds the opaque peer-archive supplier ClusterConfig wires and hands it to the pruner and"
-                                + " shadow puller; never reads it"));
         CLUSTER_ALLOWLIST.put("com/openexchange/core/infrastructure/persistence/MemberShadowHousekeeping.java",
                 new Allowed(EnumSet.of(AuthRule.CREDENTIALS_SUPPLIER),
                         "pruner-thread shadow puller presents the supplier to a peer archive"));
