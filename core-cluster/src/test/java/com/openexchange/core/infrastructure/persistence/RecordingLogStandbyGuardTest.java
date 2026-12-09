@@ -65,7 +65,7 @@ public class RecordingLogStandbyGuardTest {
     }
 
     private ClusterConfig config(final Path base) throws Exception {
-        final ClusterConfig cc = ClusterConfig.create(0, List.of("localhost"), freePort(), base.toFile(),
+        final ClusterConfig cc = ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 0, List.of("localhost"), freePort(), base.toFile(),
                 new CoreClusteredService());
         return cc;
     }

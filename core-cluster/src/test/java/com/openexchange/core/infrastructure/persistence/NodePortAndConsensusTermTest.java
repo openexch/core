@@ -45,7 +45,7 @@ public class NodePortAndConsensusTermTest {
         assertEquals(9306, ClusterConfig.nodeEndpointPort(0, 9300));
         assertEquals(ClusterConfig.nodeEndpointPort(0, 9300), ClusterConfig.nodeEndpointPort(2, 9300));
         final CoreClusteredService two = new CoreClusteredService();
-        ClusterConfig.create(2, HOSTS, 9300, CONFIG_ONLY_DIR, two);
+        ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 2, HOSTS, 9300, CONFIG_ONLY_DIR, two);
         assertEquals("the port create hands the service", 9306, two.nodeEndpointPort());
     }
 
@@ -53,7 +53,7 @@ public class NodePortAndConsensusTermTest {
     @Test
     public void createHandsTheServiceItsMemberId() {
         final CoreClusteredService s = new CoreClusteredService();
-        ClusterConfig.create(2, HOSTS, 9300, CONFIG_ONLY_DIR, s);
+        ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 2, HOSTS, 9300, CONFIG_ONLY_DIR, s);
         assertEquals("core_member_id is the id create was given", 2, s.memberId());
     }
 
@@ -64,7 +64,7 @@ public class NodePortAndConsensusTermTest {
         ClusterPorts.resetStrideForTest();
         for (int id = 0; id < 3; id++) {
             final CoreClusteredService s = new CoreClusteredService();
-            ClusterConfig.create(id, HOSTS, 9300, CONFIG_ONLY_DIR, s);
+            ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), id, HOSTS, 9300, CONFIG_ONLY_DIR, s);
             assertEquals(9306 + id * 100, s.nodeEndpointPort());
         }
     }
@@ -76,12 +76,12 @@ public class NodePortAndConsensusTermTest {
         ClusterPorts.resetStrideForTest();
         System.setProperty("core.node.port", "9406");
         final CoreClusteredService ok = new CoreClusteredService();
-        ClusterConfig.create(1, HOSTS, 9300, CONFIG_ONLY_DIR, ok);
+        ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 1, HOSTS, 9300, CONFIG_ONLY_DIR, ok);
         assertEquals(9406, ok.nodeEndpointPort());
 
         System.setProperty("core.node.port", "9701");
         try {
-            ClusterConfig.create(1, HOSTS, 9300, CONFIG_ONLY_DIR, new CoreClusteredService());
+            ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 1, HOSTS, 9300, CONFIG_ONLY_DIR, new CoreClusteredService());
             fail("a disagreeing CORE_NODE_PORT must refuse the boot");
         } catch (final IllegalArgumentException expected) {
             assertEquals("CORE_NODE_PORT=9701 disagrees with the node endpoint port 9406 (port base 9300 + node 1 x stride"
@@ -92,14 +92,14 @@ public class NodePortAndConsensusTermTest {
     /** The consensus channel names its term: 1m by default, the setting when set, a bad value refused. */
     @Test
     public void theConsensusChannelTakesTheConfiguredTerm() {
-        assertEquals("aeron:udp?term-length=1m", ClusterConfig.create(0, HOSTS, 9300, CONFIG_ONLY_DIR, new CoreClusteredService())
+        assertEquals("aeron:udp?term-length=1m", ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 0, HOSTS, 9300, CONFIG_ONLY_DIR, new CoreClusteredService())
                 .consensusModuleContext().consensusChannel());
         System.setProperty("transport.consensus.term.length", "4m");
-        assertEquals("aeron:udp?term-length=4m", ClusterConfig.create(0, HOSTS, 9300, CONFIG_ONLY_DIR, new CoreClusteredService())
+        assertEquals("aeron:udp?term-length=4m", ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 0, HOSTS, 9300, CONFIG_ONLY_DIR, new CoreClusteredService())
                 .consensusModuleContext().consensusChannel());
         System.setProperty("transport.consensus.term.length", "16mb");
         try {
-            ClusterConfig.create(0, HOSTS, 9300, CONFIG_ONLY_DIR, new CoreClusteredService());
+            ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 0, HOSTS, 9300, CONFIG_ONLY_DIR, new CoreClusteredService());
             fail("an unparsable term must refuse the boot");
         } catch (final IllegalArgumentException expected) {
             assertTrue(expected.getMessage(), expected.getMessage().startsWith("TRANSPORT_CONSENSUS_TERM_LENGTH '16mb'"));

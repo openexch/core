@@ -371,7 +371,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
         final Member m = new Member(id);
         TestAuth.install();
         m.service = new CoreClusteredService();
-        m.cfg = ClusterConfig.create(id, hosts, hosts, PORT_BASE, new File(tmp, "node" + id), m.service);
+        m.cfg = ClusterConfig.create(TestAuth.memberEnv(), id, hosts, hosts, PORT_BASE, new File(tmp, "node" + id), m.service);
         m.cfg.memberCompat(m.cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         m.driverDir = new File(tmp, "driver" + id).getAbsolutePath();
         m.cfg.aeronDirectoryName(m.driverDir);

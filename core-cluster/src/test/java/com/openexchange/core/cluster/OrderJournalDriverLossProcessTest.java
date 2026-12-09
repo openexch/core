@@ -201,7 +201,7 @@ public class OrderJournalDriverLossProcessTest {
             // ClusterConfig.create requires the member's key table and REPLICA credential (the child gets them as
             // environment, KitTestSettings.MEMBER)
             TestAuth.install();
-            this.layout = ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), portBase, base.resolve("state").toFile(),
+            this.layout = ClusterConfig.create(TestAuth.memberEnv(), 0, List.of("localhost"), List.of("localhost"), portBase, base.resolve("state").toFile(),
                     new TimerPerOrderControlService());
             layout.aeronDirectoryName(clientDir());
         }

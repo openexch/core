@@ -454,7 +454,7 @@ final class ShadowClusterRig implements AutoCloseable {
         if (m.beforeLaunch != null) {
             m.beforeLaunch.accept(m.service);
         }
-        m.cfg = ClusterConfig.create(m.id, hosts, hosts, portBase, m.baseDir, m.service);
+        m.cfg = ClusterConfig.create(TestAuth.memberEnv(), m.id, hosts, hosts, portBase, m.baseDir, m.service);
         m.cfg.memberCompat(m.cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         m.cfg.aeronDirectoryName(m.driverDir);
         m.cfg.idleStrategySupplier(BackoffIdleStrategy::new);

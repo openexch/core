@@ -40,7 +40,7 @@ public class ClusterConfigAuthorisationTest {
             new java.io.File(System.getProperty("java.io.tmpdir"), "core-config-test");
 
     private static ClusterConfig config(final CoreClusteredService service) {
-        return ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), 29_300, CONFIG_ONLY_DIR, service);
+        return ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 0, List.of("localhost"), List.of("localhost"), 29_300, CONFIG_ONLY_DIR, service);
     }
 
     static String metrics(final CoreClusteredService service) throws Exception {

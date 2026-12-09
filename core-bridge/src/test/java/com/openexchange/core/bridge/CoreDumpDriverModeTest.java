@@ -95,10 +95,12 @@ public class CoreDumpDriverModeTest {
     private static final UnaryOperator<CoreDumpDriver> REAL_BUILD = d -> d;
     private static final UnaryOperator<CoreDumpDriver> SWITCH_IGNORED = d -> CoreDumpDriver.parse("embedded", null);
 
-    static {
-        // CoreDump reads its key like any tool: here from the system property, a TOOL key.
-        System.setProperty(com.openexchange.core.auth.CoreCredentials.PROPERTY, "2:TOOL:" + TOOL_SECRET);
-    }
+    /** The tool's environment: a TOOL key in CORE_AUTH_CREDENTIAL, like any tool. */
+    static final java.util.Map<String, String> TOOL_ENV =
+            java.util.Map.of("CORE_AUTH_CREDENTIAL", "2:TOOL:" + TOOL_SECRET);
+    /** The in-JVM member's environment: its own REPLICA key. */
+    private static final java.util.Map<String, String> MEMBER_ENV =
+            java.util.Map.of("CORE_AUTH_CREDENTIAL", "5:REPLICA:" + MEMBER_SECRET);
 
     private static File tmp;
     private static String clusterDriverDir;
@@ -114,16 +116,8 @@ public class CoreDumpDriverModeTest {
                         + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*;5:REPLICA:" + MEMBER_SECRET
                         + "::users=*");
 
-        // The in-JVM member reads its own REPLICA credential from the same property the tool reads its TOOL key
-        // from: the member's while ClusterConfig parses it, then the tool's again.
-        System.setProperty(com.openexchange.core.auth.CoreCredentials.PROPERTY, "5:REPLICA:" + MEMBER_SECRET);
-        final ClusterConfig cfg;
-        try {
-            cfg = ClusterConfig.create(0, List.of("localhost"), CORE_PORT_BASE, new File(tmp, "node0"),
-                    new CoreClusteredService());
-        } finally {
-            System.setProperty(com.openexchange.core.auth.CoreCredentials.PROPERTY, "2:TOOL:" + TOOL_SECRET);
-        }
+        final ClusterConfig cfg = ClusterConfig.create(MEMBER_ENV::get, 0, List.of("localhost"), CORE_PORT_BASE,
+                new File(tmp, "node0"), new CoreClusteredService());
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         clusterDriverDir = new File(tmp, "core-driver").getAbsolutePath();
         cfg.aeronDirectoryName(clusterDriverDir);
@@ -183,7 +177,7 @@ public class CoreDumpDriverModeTest {
 
     private static String dump(final CoreDumpDriver driver, final Function<MediaDriver.Context, MediaDriver> launcher) {
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
-        final int exit = CoreDump.run(driver, dumpConfig(), launcher, new PrintStream(out, true, StandardCharsets.UTF_8));
+        final int exit = CoreDump.run(driver, dumpConfig(), TOOL_ENV::get, launcher, new PrintStream(out, true, StandardCharsets.UTF_8));
         assertEquals("CoreDump exit code", 0, exit);
         return out.toString(StandardCharsets.UTF_8).trim();
     }

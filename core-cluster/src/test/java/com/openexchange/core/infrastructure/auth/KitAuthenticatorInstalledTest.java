@@ -25,7 +25,7 @@ public class KitAuthenticatorInstalledTest {
     @Test
     public void theConsensusModuleAuthenticatorIsTheKitCopyWithTheCorePolicy() {
         TestAuth.install();
-        final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), 29_100, CONFIG_ONLY_DIR, new CoreClusteredService());
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, List.of("localhost"), 29_100, CONFIG_ONLY_DIR, new CoreClusteredService());
         final Authenticator a = cfg.consensusModuleContext().authenticatorSupplier().get();
         assertTrue("installed: " + a.getClass().getName(), a instanceof ClusterAuthenticator);
         final ClusterAuthenticator kit = (ClusterAuthenticator) a;

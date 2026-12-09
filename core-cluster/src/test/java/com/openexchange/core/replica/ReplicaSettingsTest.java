@@ -489,6 +489,26 @@ public class ReplicaSettingsTest {
         assertFalse("the secret never reaches a log line: " + shown, shown.contains(SECRET));
     }
 
+    /**
+     * The credential is the environment's: the source's value is used, and a set {@code -Dcore.auth.credential} is
+     * refused even beside a valid one (a property puts the secret on the command line), naming the property only.
+     */
+    @Test
+    public void credentialComesFromTheEnvironmentAndASetPropertyIsRefused() {
+        assertEquals(9, with().credentials().keyId());
+        for (final String value : new String[] {REPLICA_CREDENTIAL, ""}) {
+            System.setProperty("core.auth.credential", value);
+            try {
+                final String refused = refusal();
+                assertTrue(refused, refused.startsWith("-Dcore.auth.credential is set; the client credential is read"
+                        + " only from the environment variable CORE_AUTH_CREDENTIAL"));
+                assertFalse(refused, refused.contains(SECRET));
+            } finally {
+                System.clearProperty("core.auth.credential");
+            }
+        }
+    }
+
     @Test
     public void clusterAddressesAreRequiredAndNonEmpty() {
         assertEquals("CLUSTER_ADDRESSES is required (one host per member)", refusal("CLUSTER_ADDRESSES", null));

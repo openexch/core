@@ -200,7 +200,7 @@ public class FeedStateRestoreClusterTest {
     private static Node boot(final List<String> hosts, final File baseDir, final String aeronDir) {
         TestAuth.install();
         final CoreClusteredService service = new CoreClusteredService();
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, baseDir, service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, baseDir, service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);

@@ -141,9 +141,9 @@ public final class AeronCluster {
 
         // the layout from the settings: CORE_NODE_PORT, TRANSPORT_CONSENSUS_TERM_LENGTH, TRANSPORT_SNAPSHOT_TERM_LENGTH,
         // ARCHIVE_SEGMENT_LENGTH, CLUSTER_TIME_UNIT, the CORE_AUTH_KEYS table and the member's CORE_AUTH_CREDENTIAL
-        // (class REPLICA, a key of that table) are parsed here
+        // (class REPLICA, a key of that table, from the process environment only) are parsed here
         final File resolvedBaseDir = membership.baseDir();
-        final ClusterConfig clusterConfig = SettingRefused.read(() -> ClusterConfig.create(nodeId, hostAddresses,
+        final ClusterConfig clusterConfig = SettingRefused.read(() -> ClusterConfig.create(System::getenv, nodeId, hostAddresses,
                 hostAddresses, portBase, resolvedBaseDir, coreService));
         clusterConfig.aeronDirectoryName(aeronDir);
         // The journal retention settings (JOURNAL_RETENTION_MONEY, _ORDER, the required readers, the poll, the pass

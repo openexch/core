@@ -49,7 +49,13 @@ public class MemberPeerCredentialTest {
     }
 
     private static ClusterConfig config(final CoreClusteredService service) {
-        return ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), 29_500, CONFIG_ONLY_DIR, service);
+        return config(TestAuth.memberEnv(), service);
+    }
+
+    private static ClusterConfig config(final java.util.function.Function<String, String> env,
+                                        final CoreClusteredService service) {
+        return ClusterConfig.create(env, 0, List.of("localhost"), List.of("localhost"), 29_500, CONFIG_ONLY_DIR,
+                service);
     }
 
     @Test
@@ -97,41 +103,82 @@ public class MemberPeerCredentialTest {
         final AuthKeyTable keys = AuthKeyTable.fromSpec(TestAuth.KEYS, CoreAuth.POLICY);
         final String secret = "ab".repeat(32);
         final String[][] rows = {
-                {null, "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is not set"},
+                {null, "CORE_AUTH_CREDENTIAL is not set"},
+                {"  ", "CORE_AUTH_CREDENTIAL is not set"},
                 {"2:TOOL:" + "22".repeat(32), "CORE_AUTH_CREDENTIAL claims class TOOL (keyId 2)"},
                 {"99:REPLICA:" + secret, "CORE_AUTH_CREDENTIAL (keyId 99) does not authenticate"},
                 {"9:REPLICA:" + secret, "CORE_AUTH_CREDENTIAL (keyId 9) does not authenticate"},
+                {"9:REPLICA:" + secret.substring(2), "CORE_AUTH_CREDENTIAL is malformed"},
         };
         for (final String[] row : rows) {
-            if (row[0] == null) {
-                System.clearProperty(CoreAuth.POLICY.credentialProperty());
-            } else {
-                System.setProperty(CoreAuth.POLICY.credentialProperty(), row[0]);
+            final Map<String, String> env = new java.util.HashMap<>();
+            if (row[0] != null) {
+                env.put("CORE_AUTH_CREDENTIAL", row[0]);
             }
             try {
-                CoreAuth.requireMemberCredential(keys);
+                CoreAuth.requireMemberCredential(env::get, keys);
                 fail("accepted " + row[1]);
             } catch (final IllegalArgumentException refused) {
                 assertTrue(refused.getMessage(), refused.getMessage().startsWith(row[1]));
-                assertFalse("never the secret: " + refused.getMessage(), refused.getMessage().contains(secret));
+                assertFalse("never the secret: " + refused.getMessage(),
+                        refused.getMessage().contains(secret.substring(2, 26)));
                 assertEquals("no cause that could carry the value", null, refused.getCause());
             }
         }
-        System.setProperty(CoreAuth.POLICY.credentialProperty(), TestAuth.MEMBER_CREDENTIAL);
-        final ClusterCredentials ok = CoreAuth.requireMemberCredential(keys);
-        assertArrayEquals(MEMBER, ok.encode());
+    }
+
+    /** The value comes from the lookup the caller passes, and only from it. */
+    @Test
+    public void theMemberRuleUsesTheEnvironmentValue() {
+        final AuthKeyTable keys = AuthKeyTable.fromSpec(TestAuth.KEYS, CoreAuth.POLICY);
+        assertArrayEquals(MEMBER, CoreAuth.requireMemberCredential(TestAuth.memberEnv(), keys).encode());
+        final java.util.List<String> asked = new ArrayList<>();
+        CoreAuth.requireMemberCredential(name -> {
+            asked.add(name);
+            return TestAuth.MEMBER_ENV.get(name);
+        }, keys);
+        assertEquals("the lookup is asked for the environment variable only", List.of("CORE_AUTH_CREDENTIAL"), asked);
+    }
+
+    /**
+     * A set {@code -Dcore.auth.credential} is refused, whatever its value and even beside a valid environment value:
+     * a property puts the secret in the process arguments. The refusal names the property, never the value.
+     */
+    @Test
+    public void aSetCredentialPropertyIsRefusedEvenWithAValidEnvironment() {
+        TestAuth.install();
+        final AuthKeyTable keys = AuthKeyTable.fromSpec(TestAuth.KEYS, CoreAuth.POLICY);
+        for (final String value : new String[] {TestAuth.MEMBER_CREDENTIAL, "", "x"}) {
+            System.setProperty(CoreAuth.POLICY.credentialProperty(), value);
+            try {
+                CoreAuth.requireMemberCredential(TestAuth.memberEnv(), keys);
+                fail("accepted a set property '" + value + "'");
+            } catch (final IllegalArgumentException refused) {
+                assertTrue(refused.getMessage(), refused.getMessage().startsWith("-Dcore.auth.credential is set"));
+                assertFalse("never the value", refused.getMessage().contains("99".repeat(8)));
+                assertEquals(null, refused.getCause());
+            }
+            try {
+                config(new CoreClusteredService());
+                fail("ClusterConfig.create accepted a set property");
+            } catch (final IllegalArgumentException refused) {
+                // the node's settings phase turns this into exit 78 (SettingRefused)
+                assertTrue(refused.getMessage(), refused.getMessage().startsWith("-Dcore.auth.credential is set"));
+            } finally {
+                System.clearProperty(CoreAuth.POLICY.credentialProperty());
+            }
+        }
     }
 
     @Test
     public void createRefusesAMemberWithoutItsCredential() {
         TestAuth.install();
-        System.clearProperty(CoreAuth.POLICY.credentialProperty());
         try {
-            config(new CoreClusteredService());
+            config(name -> null, new CoreClusteredService());
             fail("a member without CORE_AUTH_CREDENTIAL was configured");
         } catch (final IllegalArgumentException refused) {
             // the node's settings phase turns this into exit 78 (SettingRefused)
-            assertTrue(refused.getMessage(), refused.getMessage().startsWith("CORE_AUTH_CREDENTIAL"));
+            assertTrue(refused.getMessage(), refused.getMessage().startsWith("CORE_AUTH_CREDENTIAL is not set"));
         }
     }
 

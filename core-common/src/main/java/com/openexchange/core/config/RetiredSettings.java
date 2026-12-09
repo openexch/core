@@ -64,7 +64,7 @@ public final class RetiredSettings {
             property("assets.role", "core.role"),
             property("assets.node.port", "core.node.port"),
             property("assets.auth.keys", "core.auth.keys"),
-            property("assets.auth.credential", "core.auth.credential"),
+            property("assets.auth.credential", "the environment variable CORE_AUTH_CREDENTIAL"),
             property("assets.apply.sample.shift", "core.apply.sample.shift"),
             property("assets.egress.max.capacity.bytes", "core.egress.max.capacity.bytes"),
             property("rcs.mode", "snapshot.mode"),

@@ -84,7 +84,7 @@ public class EmbeddedDriverDirProcessTest {
         try {
             final long cncInode = inode(driverDir);
             for (int attempt = 1; attempt <= 20; attempt++) {
-                final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), List.of("localhost"),
+                final ClusterConfig cfg = ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 0, List.of("localhost"), List.of("localhost"),
                         freePort(), base.resolve("state-" + attempt).toFile(),
                         new CoreClusteredService(SnapshotModeSettings.defaults()));
                 cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
