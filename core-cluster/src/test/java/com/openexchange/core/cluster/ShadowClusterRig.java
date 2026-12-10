@@ -1073,6 +1073,19 @@ final class ShadowClusterRig implements AutoCloseable {
         return TestShadowProducer.captureLog(a.aeron(), a.archive(), recording, 0, to);
     }
 
+    /**
+     * The committed frames of {@code m}'s log in ({@code from}, {@code to}]: {@code from} must be a frame end, and
+     * {@code to} is capped at the member's commit and recorded positions.
+     */
+    RecordedLog captureCommitted(final Member m, final long from, final long to) {
+        final TestShadowProducer.MemberArchive a = memberArchive(m);
+        final long recording = logRecordingId(m);
+        final long commit = m.cfg.consensusModuleContext().commitPositionCounter().get();
+        final long recorded = a.archive().getRecordingPosition(recording);
+        final long end = Math.min(to, recorded < 0 ? commit : Math.min(commit, recorded));
+        return TestShadowProducer.captureLog(a.aeron(), a.archive(), recording, from, end);
+    }
+
     TestShadowProducer producer(final Member m) {
         final TestShadowProducer.MemberArchive a = memberArchive(m);
         return new TestShadowProducer(a.aeron(), a.archive(), m.cfg.consensusModuleContext().clusterId(), m.archiveDir());
