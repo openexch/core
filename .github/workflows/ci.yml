@@ -343,10 +343,12 @@ jobs:
           python3 .github/scripts/shards.py verify --profile "${PROFILE}" --shards "${SHARDS}" --dir test-summaries \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Nightly harness: flagged tests that are too slow for the PR gate. Only on the schedule.
-  # Every nightly step empties the surefire reports before its run and then runs .github/scripts/nightly-gate.py on
-  # them: a skipped test (an assumption that did not hold), a listed class with no report or a Class#method that
-  # matched nothing fails the step, so a row that did not run is never reported green.
+  # Nightly harness: flagged tests that are too slow for the PR gate. On the schedule, or started by hand.
+  # Every nightly step runs .github/scripts/nightly-step.sh: it empties the surefire reports, runs its -Dtest list and
+  # then .github/scripts/nightly-gate.py on the reports whether or not Maven failed: a skipped test (an assumption that
+  # did not hold), a flaky one, a listed class with no report or a Class#method that matched nothing fails the step,
+  # so a row that did not run is never reported green. Every nightly step runs even when an earlier one failed
+  # (!cancelled()), so one red row does not hide the rest; the job still fails when any step failed.
   nightly-harness:
     # compile: the key of the Maven repository this job restores.
     needs: [compile]
@@ -379,41 +381,34 @@ jobs:
           sysctl net.core.rmem_max net.core.wmem_max
 
       - name: Nightly harness (100k restore, 1M sizing, large splice, long replica process tests, shadow equivalence, forged member snapshot)
+        if: ${{ !cancelled() }}
         run: |
           TESTS='CoreChunkedRestore100kClusterTest,CoreSnapshotSizingTest,ProductionShapeEquivalenceTest,SweepSurvivesRestoreClusterTest,SweepSurvivesLeaderChangeClusterTest,ReplicaAlignmentTrustTest,ReplicaReGenesisMatrixTest,ReplicaReGenesisStandbyWindowTest,ReplicaBootstrapTest,ReplicaPartialCopyTest,ReplicaHousekeepingTest,ReplicaBackupWindowTest,ReplicaReadyDoesNotFlapTest,ReplicaSelfCheckTest,ShadowEquivalenceClusterTest,OracleMismatchTest'
-          rm -rf core-cluster/target/surefire-reports
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics \
-            -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false \
+          bash .github/scripts/nightly-step.sh harness "${TESTS}" \
             -Dcore.restore.100k=true -Dcore.sizing.million=true -Dcore.scenario.large=true
-          python3 .github/scripts/nightly-gate.py --dir core-cluster/target/surefire-reports --tests "${TESTS}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # The shadow equivalence story again with 100k open orders before the first toggle
       # (the default five-toggle story ran in the step above).
       - name: Nightly harness (shadow equivalence, 100k open orders)
+        if: ${{ !cancelled() }}
         run: |
           TESTS='ShadowEquivalenceClusterTest'
-          rm -rf core-cluster/target/surefire-reports
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics \
-            -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false \
+          bash .github/scripts/nightly-step.sh harness-equivalence-100k "${TESTS}" \
             -Dcore.equivalence.100k=true
-          python3 .github/scripts/nightly-gate.py --dir core-cluster/target/surefire-reports --tests "${TESTS}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # On a failure only the failing classes' JVM logs (the ci-diagnostics profile), surefire reports and outputs
-      # are kept; the script says what it copies.
-      - name: Collect the failing test classes' JVM logs
-        if: failure()
-        run: bash .github/scripts/collect-jvm-diagnostics.sh
-
+      # A failing step collected its failing classes' JVM logs (the ci-diagnostics profile), surefire reports and
+      # outputs into nightly-diagnostics/<step>/ itself (.github/scripts/nightly-step.sh): the next step empties the
+      # reports.
       - name: Upload the failing test classes' JVM logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: jvm-diagnostics-${{ github.job }}-${{ github.run_attempt }}
-          path: jvm-diagnostics/
+          path: nightly-diagnostics/
           if-no-files-found: ignore
           retention-days: 14
 
@@ -454,13 +449,11 @@ jobs:
           sysctl net.core.rmem_max net.core.wmem_max
 
       - name: Nightly shadow (puller, leader gate, re-bootstrap, interop, external pull and producer rows, follower producer)
+        if: ${{ !cancelled() }}
         run: |
           TESTS='ShadowPullerClusterTest,LeaderDoesNotPullTest,ReplicaReBootstrapTest,MemberPullInteropTest,ShadowRestoreExternalDriverProcessTest#aStartupPullAndARunningPullerOnAnExternalDriverWithFixedEndpoints,ReplicaExternalDriverProcessTest#anExternalDriverReplicaPullsAtBootstrapAndExitsThreeToReBootstrap,ShadowRestoreExternalDriverProcessTest#theDesignatedFollowerOnAnExternalDriverWritesAnAlignedAndADriverKillMidWriteExitsOne,ShadowProducerNeverOnLeaderTest,ShadowProducerCrashSweepTest,ShadowProducerGuardTest,FollowerShadowWindowClusterTest,DualProducerLiveTest,DesignatedFollowerLateLeaderDetectionTest,EmbeddedDriverDirProcessTest,ShadowClusterRigDepositIdentityTest'
-          rm -rf core-cluster/target/surefire-reports
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics \
-            -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false \
+          bash .github/scripts/nightly-step.sh shadow "${TESTS}" \
             -Dcore.pull.external=true -Dcore.producer.external=true -Dcore.producer.guard.nightly=true
-          python3 .github/scripts/nightly-gate.py --dir core-cluster/target/surefire-reports --tests "${TESTS}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -468,37 +461,31 @@ jobs:
       # supplier loss, leader loss with the two named states, the replica killed and restarted, its disk lost, the
       # re-bootstrap; the external-driver load row; the load generator smoke and its election row.
       - name: Nightly shadow (replica under load and peer loss, load generator smoke)
+        if: ${{ !cancelled() }}
         run: |
           TESTS='ReplicaLagUnderLoadTest,SupplierLossUnderLoadTest,LeaderLossSupplierPromotionTest,ReplicaKillRestartUnderLoadTest,ReplicaWipePullBootstrapUnderLoadTest,ReBootstrapUnderLoadTest,ReplicaExternalDriverProcessTest#aReplicaOnAnExternalDriverStaysInsideTheTermUnderLoadAndExitsOneOnDriverLoss,CoreOrderLoadGeneratorSmokeTest'
-          rm -rf core-cluster/target/surefire-reports
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics \
-            -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false \
+          bash .github/scripts/nightly-step.sh shadow-load "${TESTS}" \
             -Dcore.lag.external=true -Dcore.loadgen.smoke=true
-          python3 .github/scripts/nightly-gate.py --dir core-cluster/target/surefire-reports --tests "${TESTS}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Nightly shadow (follower producer, three members)
+        if: ${{ !cancelled() }}
         run: |
           TESTS='ShadowProducerRoleTest'
-          rm -rf core-cluster/target/surefire-reports
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics \
-            -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false \
+          bash .github/scripts/nightly-step.sh shadow-producer-three-members "${TESTS}" \
             -Dcore.producer.members=3
-          python3 .github/scripts/nightly-gate.py --dir core-cluster/target/surefire-reports --tests "${TESTS}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # The member puller story with 100 000 accounts before the snapshot (a shadow of several MB); the default
       # three-member story and the three-member leader gate ran in the first step.
       - name: Nightly shadow (shadow puller, 100k accounts)
+        if: ${{ !cancelled() }}
         run: |
           TESTS='ShadowPullerClusterTest'
-          rm -rf core-cluster/target/surefire-reports
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics \
-            -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false \
+          bash .github/scripts/nightly-step.sh shadow-puller-100k "${TESTS}" \
             -Dcore.pull.100k=true
-          python3 .github/scripts/nightly-gate.py --dir core-cluster/target/surefire-reports --tests "${TESTS}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -506,28 +493,23 @@ jobs:
       # ready budget, and the CM snapshot size gate with 1M resting GTD orders. In this job, not the harness job, for
       # the timeout: the harness job runs close to its 120 minutes.
       - name: Nightly shadow (snapshot legs, 100k restore and 1M CM snapshot size)
+        if: ${{ !cancelled() }}
         run: |
           TESTS='ShadowRestore100kClusterTest,CmSnapshotSizeClusterTest'
-          rm -rf core-cluster/target/surefire-reports
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics \
-            -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false \
+          bash .github/scripts/nightly-step.sh shadow-snapshot-legs "${TESTS}" \
             -Dsnapshot.nightly=true
-          python3 .github/scripts/nightly-gate.py --dir core-cluster/target/surefire-reports --tests "${TESTS}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # On a failure only the failing classes' JVM logs (the ci-diagnostics profile), surefire reports and outputs
-      # are kept; the script says what it copies.
-      - name: Collect the failing test classes' JVM logs
-        if: failure()
-        run: bash .github/scripts/collect-jvm-diagnostics.sh
-
+      # A failing step collected its failing classes' JVM logs (the ci-diagnostics profile), surefire reports and
+      # outputs into nightly-diagnostics/<step>/ itself (.github/scripts/nightly-step.sh): the next step empties the
+      # reports.
       - name: Upload the failing test classes' JVM logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: jvm-diagnostics-${{ github.job }}-${{ github.run_attempt }}
-          path: jvm-diagnostics/
+          path: nightly-diagnostics/
           if-no-files-found: ignore
           retention-days: 14
 

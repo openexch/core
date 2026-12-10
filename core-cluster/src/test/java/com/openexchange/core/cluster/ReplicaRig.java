@@ -554,17 +554,16 @@ final class ReplicaRig implements AutoCloseable {
     }
 
     /**
-     * How long the log must stand still to count as idle. A running core is never idle for long: the leader's egress
-     * drain belt is a cluster timer re-armed at every firing, about every 10 ms, and each firing is a 64 B frame of the
-     * log.
+     * How long the log must stand still to count as idle. With no traffic the leader appends only its liveness tick,
+     * one 64 B timer frame every 500 ms.
      */
     static final long IDLE_MS = 50;
 
     /**
      * The commit position right after a frame was committed: every live member's commit counter reads one value that
      * differs from the first value they all read here (or the log stood still for {@link #IDLE_MS}). The members'
-     * logs then end at that position, and the next drain-belt frame is most of its period away, so the caller acts
-     * right after this returns (a leader stopped then leaves every follower with the same log).
+     * logs then end at that position, and with no traffic the next frame is a liveness tick (every 500 ms), so the
+     * caller acts right after this returns (a leader stopped then leaves every follower with the same log).
      */
     long quietCommit() {
         final long[] seen = {Long.MIN_VALUE, -1, 0}; // {the first agreed value, the result, when it was first read}
@@ -615,6 +614,24 @@ final class ReplicaRig implements AutoCloseable {
                     .append(m.cfg.consensusModuleContext().commitPositionCounter().get());
         }
         return sb.toString();
+    }
+
+    /**
+     * Deposits in batches until every live member's commit position is past {@code position}; returns that commit
+     * position. A row that needs a log of some length makes it with traffic: an idle leader appends only its liveness
+     * tick (64 B every 500 ms), so waiting does not grow the log.
+     */
+    long depositUntilCommitPast(final long position) {
+        final long deadline = System.currentTimeMillis() + 120_000;
+        long commit;
+        while ((commit = commit()) <= position) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("the commit position never passed " + position + " with deposits: "
+                        + commitPositions());
+            }
+            tool.deposits(100);
+        }
+        return commit;
     }
 
     long commit() {

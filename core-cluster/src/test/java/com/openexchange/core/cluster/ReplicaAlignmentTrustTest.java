@@ -42,6 +42,12 @@ public class ReplicaAlignmentTrustTest {
      */
     private static final long LAGGING_VERIFY_WAIT_MS = 2 * 12_000 + ReplicaConfig.DEFAULT_BACKUP_COOLDOWN_MS;
     private static final long LAGGING_SLEEP_PER_FRAME_MS = 20;
+    /**
+     * Lagging row: the frames committed while the replica is down. The slowed catch-up sleeps before every frame, so
+     * these frames alone take {@code LAGGING_MIN_FRAMES x LAGGING_SLEEP_PER_FRAME_MS} = 1.5 x the {@code 2 x
+     * LAGGING_VERIFY_WAIT_MS} the row must outlast (5 400 frames, 108 s against 72 s).
+     */
+    private static final long LAGGING_MIN_FRAMES = 3 * LAGGING_VERIFY_WAIT_MS / LAGGING_SLEEP_PER_FRAME_MS;
     /** The alignment fence family: a compare that differs, a position passed without an action, the bounded wait. */
     static final String ALIGNMENT_FENCE = "history mismatch or";
 
@@ -185,7 +191,10 @@ public class ReplicaAlignmentTrustTest {
             final long stoppedAt = r.replica.follower().appliedPosition();
             r.stopReplica();
 
-            // the members advance and snapshot while the replica is down (the liveness tick moves the log meanwhile)
+            // The members advance and snapshot while the replica is down. The catch-up below sleeps before every frame,
+            // so its length is the number of frames committed meanwhile; an idle leader appends only its liveness tick
+            // (one frame every 500 ms), so deposits make the frames, counted on a member's log, until there are
+            // LAGGING_MIN_FRAMES before the newest member snapshot.
             for (int i = 0; i < 4; i++) {
                 r.traffic(30, 6);
                 r.rig.pumpMs(5_000);
@@ -195,10 +204,26 @@ public class ReplicaAlignmentTrustTest {
                 r.traffic(30, 6);
                 r.rig.pumpMs(5_000);
             }
+            final long fillUntil = System.currentTimeMillis() + 180_000;
+            for (long f = framesCommitted(r, stoppedAt, Long.MAX_VALUE); f < LAGGING_MIN_FRAMES;
+                 f = framesCommitted(r, stoppedAt, Long.MAX_VALUE)) {
+                if (System.currentTimeMillis() > fillUntil) {
+                    throw new AssertionError("only " + f + " frames committed since " + stoppedAt + " (need "
+                            + LAGGING_MIN_FRAMES + "), commit " + r.commit());
+                }
+                r.tool.deposits((int)Math.min(500, LAGGING_MIN_FRAMES - f));
+            }
             final long newest = r.rig.snapshotAll();
+            final long framesDown = framesCommitted(r, stoppedAt, newest);
             r.windowGap();
             System.out.println("[alignment] lagging: stopped at " + stoppedAt + ", member snapshots " + older + " and "
-                    + newest + " while down, commit " + r.commit());
+                    + newest + " while down, commit " + r.commit() + "; " + framesDown + " frames ("
+                    + (newest - stoppedAt) + " B) committed from the stop to the newest snapshot, at least "
+                    + framesDown * LAGGING_SLEEP_PER_FRAME_MS + " ms of slowed catch-up against the bound "
+                    + 2 * LAGGING_VERIFY_WAIT_MS + " ms");
+            assertTrue("the frames from the stop to the newest member snapshot must make the slowed catch-up outlast"
+                    + " the bound: " + framesDown + " frames < " + LAGGING_MIN_FRAMES,
+                    framesDown >= LAGGING_MIN_FRAMES);
 
             r.faults.sleepPerFrameMs = LAGGING_SLEEP_PER_FRAME_MS;
             r.startReplica(r.builder(ReplicaRig.SLOT, "replica").verifyWaitMs(LAGGING_VERIFY_WAIT_MS).build());
@@ -215,7 +240,8 @@ public class ReplicaAlignmentTrustTest {
                         + r.fatals);
             }
             r.faults.sleepPerFrameMs = 0;
-            assertTrue("the catch-up must outlast the bound for this row to mean anything: " + catchUpMs + " ms",
+            assertTrue("the catch-up must outlast the bound for this row to mean anything: " + catchUpMs + " ms over "
+                            + framesDown + " frames, bound 2 x " + LAGGING_VERIFY_WAIT_MS + " ms",
                     catchUpMs > 2 * LAGGING_VERIFY_WAIT_MS);
             final long[] readyAt = {-1};
             r.rig.await(() -> {
@@ -232,10 +258,16 @@ public class ReplicaAlignmentTrustTest {
             assertTrue("verified at the newest member snapshot " + newest + ": " + verifiedAt, verifiedAt >= newest);
             r.rig.pumpMs(2 * LAGGING_VERIFY_WAIT_MS);
             assertTrue("no fatal while following: " + r.fatals, r.fatals.isEmpty());
-            System.out.println("GREEN lagging restart: catch-up " + catchUpMs + " ms > REPLICA_VERIFY_WAIT_MS="
-                    + LAGGING_VERIFY_WAIT_MS + ", ready " + (readyAt[0] - t0) + " ms after bootstrap, verified at "
-                    + verifiedAt + ", UNVERIFIABLE skipped " + r.replica.follower().trust().unverifiableTotal());
+            System.out.println("GREEN lagging restart: " + framesDown + " frames while down, catch-up " + catchUpMs
+                    + " ms > 2 x REPLICA_VERIFY_WAIT_MS=" + 2 * LAGGING_VERIFY_WAIT_MS + ", ready "
+                    + (readyAt[0] - t0) + " ms after bootstrap, verified at " + verifiedAt + ", UNVERIFIABLE skipped "
+                    + r.replica.follower().trust().unverifiableTotal());
         }
+    }
+
+    /** Committed frames of a live member's log in ({@code from}, {@code to}]; {@code from} is a frame end. */
+    private static long framesCommitted(final ReplicaRig r, final long from, final long to) {
+        return r.rig.captureCommitted(r.rig.live().get(0), from, to).size();
     }
 
     // ------------------------------------------------------------------------------------------ re-genesis

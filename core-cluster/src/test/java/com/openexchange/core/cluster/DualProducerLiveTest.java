@@ -75,9 +75,14 @@ public class DualProducerLiveTest {
             r.awaitCaughtUp(60_000);
             ShadowProducerRoleTest.awaitArmed(r.rig);
 
-            // P_cm1: R from the replica, F from the designated, one digest
+            // P_cm1: R from the replica, F from the designated, one digest. P_cm1 is the floor of P_cm2 (margin =
+            // previous verified) and the log start moves in whole SEGMENTs, so P_cm1 must lie past the first segment
+            // end; deposits carry the log there (an idle leader appends only a 64 B liveness tick every 500 ms)
             r.tool.deposits(400);
+            r.depositUntilCommitPast(SEGMENT + SEGMENT / 4);
             final long p1 = r.rig.snapshotAll();
+            assertTrue("P_cm1=" + p1 + ", the floor at P_cm2, must lie past the first segment end " + SEGMENT
+                    + " or no log start can move", p1 > SEGMENT);
             final LogicalShadow rCopy = r.awaitVerified(p1, ShadowKind.ALIGNED, 120_000);
             r.rig.await(() -> ShadowProducerRoleTest.written(r.rig, d, p1) != null, 60_000,
                     "shadow_write_total{kind=ALIGNED} == 1 on member " + d.id + " at " + p1);
@@ -100,7 +105,8 @@ public class DualProducerLiveTest {
                         ServiceProbe.pull(m.service, "shadow_pull_source_skipped_leader_total") >= 1);
             }
             assertEquals("the leader pulls nothing", 0, ServiceProbe.pull(leader.service, "shadow_pull_total"));
-            System.out.println("GREEN dual: P_cm1=" + p1 + " R and F one digest; P_cm2=" + p2 + " two witnesses on"
+            System.out.println("GREEN dual: P_cm1=" + p1 + " (the floor; SEGMENT " + SEGMENT + ") R and F one digest;"
+                    + " P_cm2=" + p2 + " two witnesses on"
                     + " members " + d.id + " and " + o.id + ", log starts " + r.rig.logStart(d) + "/"
                     + r.rig.logStart(o));
 
