@@ -401,10 +401,26 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # A failing step collected its failing classes' JVM logs (the ci-diagnostics profile), surefire reports and
-      # outputs into nightly-diagnostics/<step>/ itself (.github/scripts/nightly-step.sh): the next step empties the
-      # reports.
+      # outputs, the rigs' image diffs and member error logs into nightly-diagnostics/<step>/ itself
+      # (.github/scripts/nightly-step.sh): the next step empties the reports. A step that the job's timeout (or a
+      # cancel) cut off never reached that collection: its marker names it and the step below collects for it. Both
+      # steps run on always(), which also holds when the job is cancelled or timed out (GitHub runs always() steps
+      # after a cancellation; failure() steps it skips).
+      - name: Collect the diagnostics of a nightly step that was cut off
+        if: always()
+        run: |
+          marker=core-cluster/target/nightly-step-running
+          if [ -f "${marker}" ]; then
+            label=$(cat "${marker}")
+            echo "::error::nightly step ${label} did not finish: the job timed out or was cancelled"
+            rm -rf jvm-diagnostics
+            bash .github/scripts/collect-jvm-diagnostics.sh || true
+            mkdir -p nightly-diagnostics
+            mv jvm-diagnostics "nightly-diagnostics/${label}-cut-off" || true
+          fi
+
       - name: Upload the failing test classes' JVM logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: jvm-diagnostics-${{ github.job }}-${{ github.run_attempt }}
@@ -502,10 +518,26 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # A failing step collected its failing classes' JVM logs (the ci-diagnostics profile), surefire reports and
-      # outputs into nightly-diagnostics/<step>/ itself (.github/scripts/nightly-step.sh): the next step empties the
-      # reports.
+      # outputs, the rigs' image diffs and member error logs into nightly-diagnostics/<step>/ itself
+      # (.github/scripts/nightly-step.sh): the next step empties the reports. A step that the job's timeout (or a
+      # cancel) cut off never reached that collection: its marker names it and the step below collects for it. Both
+      # steps run on always(), which also holds when the job is cancelled or timed out (GitHub runs always() steps
+      # after a cancellation; failure() steps it skips).
+      - name: Collect the diagnostics of a nightly step that was cut off
+        if: always()
+        run: |
+          marker=core-cluster/target/nightly-step-running
+          if [ -f "${marker}" ]; then
+            label=$(cat "${marker}")
+            echo "::error::nightly step ${label} did not finish: the job timed out or was cancelled"
+            rm -rf jvm-diagnostics
+            bash .github/scripts/collect-jvm-diagnostics.sh || true
+            mkdir -p nightly-diagnostics
+            mv jvm-diagnostics "nightly-diagnostics/${label}-cut-off" || true
+          fi
+
       - name: Upload the failing test classes' JVM logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: jvm-diagnostics-${{ github.job }}-${{ github.run_attempt }}
