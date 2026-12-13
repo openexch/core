@@ -267,11 +267,11 @@ final class ReplicaLoadRig implements AutoCloseable {
 
     /**
      * Holds the generator's offers until nothing is in flight and every live member's commit position reads one value
-     * right after a commit ({@link ReplicaRig#quietCommit}): the members' logs then end at the same position, with the
-     * next drain-belt timer frame most of its period away, so a member appointed to win the next election never asks a voter whose log is ahead of
-     * its own (a voter refuses that vote, and with the other voters unable to nominate no member would win). The
-     * caller stops the leader right after this returns. {@link #releaseLoad} lets the generator offer again; the slots
-     * due meanwhile are offered then.
+     * right after a commit ({@link ReplicaRig#quietCommit}): the members' logs then end at the same position, and with
+     * the load held the next frame is a liveness tick (every 500 ms), so a member appointed to win the next election
+     * never asks a voter whose log is ahead of its own (a voter refuses that vote, and with the other voters unable to
+     * nominate no member would win). The caller stops the leader right after this returns. {@link #releaseLoad} lets
+     * the generator offer again; the slots due meanwhile are offered then.
      */
     void holdLoadUntilQuiet() {
         loadHeld = true;

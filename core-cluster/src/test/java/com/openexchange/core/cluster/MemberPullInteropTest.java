@@ -59,7 +59,12 @@ public class MemberPullInteropTest {
 
             // P_cm1: the replica's ALIGNED, pulled by both followers: one producer, no witness
             r.tool.deposits(600);
+            // P_cm1 is the floor (margin) at P_cm2 and the log start moves in whole SEGMENTs: deposits carry the log
+            // past the first segment end (an idle leader appends only a 64 B liveness tick every 500 ms)
+            r.depositUntilCommitPast(SEGMENT + SEGMENT / 4);
             final long p1 = r.rig.snapshotAll();
+            assertTrue("P_cm1=" + p1 + ", the floor at P_cm2, must lie past the first segment end " + SEGMENT
+                    + " or no log start can move", p1 > SEGMENT);
             r.awaitVerified(p1, ShadowKind.ALIGNED, 120_000);
             for (final Member m : List.of(f1, f2)) {
                 r.rig.await(() -> ServiceProbe.pull(m.service, "shadow_pull_total") >= 1, 2 * PERIOD_MS + 30_000,
