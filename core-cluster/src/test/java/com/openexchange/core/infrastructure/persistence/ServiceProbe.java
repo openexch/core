@@ -52,6 +52,31 @@ public final class ServiceProbe {
     }
 
     /**
+     * A running member's log position and image, read together on its service thread between callbacks: the image is
+     * the state at exactly that position (the frame end of the last log frame the service saw). A position read on
+     * another thread says nothing about the bytes of an image encoded before or after it.
+     */
+    public static ServiceThreadProbes.At positionAndImage(final CoreClusteredService service, final long timeoutMs) {
+        return ServiceThreadProbes.positionAndImage(service, timeoutMs);
+    }
+
+    /** A running member's log position, read on its service thread. */
+    public static long logPositionOnServiceThread(final CoreClusteredService service, final long timeoutMs) {
+        return ServiceThreadProbes.logPosition(service, timeoutMs);
+    }
+
+    /** {@link ServiceThreadProbes#arm}: the image at the first log frame callback at or after {@code atLeast}. */
+    public static ServiceThreadProbes.Armed armCapture(final CoreClusteredService service, final long atLeast,
+                                                       final long timeoutMs) {
+        return ServiceThreadProbes.arm(service, atLeast, timeoutMs);
+    }
+
+    /** Drops the member's armed capture, if any. */
+    public static void disarmCapture(final CoreClusteredService service) {
+        ServiceThreadProbes.disarm(service);
+    }
+
+    /**
      * Runs {@code read} on a running member's service thread between callbacks (as {@link #imageOnServiceThread}), so a
      * read of the engine's state never races an apply.
      */

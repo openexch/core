@@ -25,6 +25,10 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>Tasks run from {@link #doBackgroundWork} only while no callback is in progress (Aeron re-enters it from the idle
  * strategy inside a callback): an image is never encoded between a frame's first and last mutation.</p>
+ *
+ * <p>An armed capture ({@link #arm}) encodes the image right after the first log frame callback at or after a chosen
+ * log position: on a log that never rests (the leader's sweep timer every 100 ms) it is how two members are read at
+ * the same position.</p>
  */
 public final class ServiceThreadProbes implements ClusteredService {
 
@@ -32,7 +36,21 @@ public final class ServiceThreadProbes implements ClusteredService {
 
     private final CoreClusteredService delegate;
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.atomic.AtomicReference<Capture> armed =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private Cluster cluster;
     private int depth;
+
+    /** A member's log position and its snapshot image, both read in one service-thread step. */
+    public record At(long position, byte[] image) {
+    }
+
+    /** An armed capture: the image at the first log frame callback whose frame end is at or after {@code from}. */
+    public record Armed(long from, java.util.concurrent.CompletableFuture<At> result) {
+    }
+
+    private record Capture(long from, java.util.concurrent.CompletableFuture<At> result) {
+    }
 
     private ServiceThreadProbes(final CoreClusteredService delegate) {
         this.delegate = Objects.requireNonNull(delegate, "delegate");
@@ -78,6 +96,84 @@ public final class ServiceThreadProbes implements ClusteredService {
         }
     }
 
+    /** The member's log position (the frame end of the last log frame its service saw), read on its service thread. */
+    static long logPosition(final CoreClusteredService service, final long timeoutMs) {
+        final ServiceThreadProbes probes = probes(service);
+        return run(service, probes::position, timeoutMs);
+    }
+
+    /** The member's log position and image, read together on its service thread between callbacks. */
+    static At positionAndImage(final CoreClusteredService service, final long timeoutMs) {
+        final ServiceThreadProbes probes = probes(service);
+        return run(service, () -> new At(probes.position(), ServiceProbe.image(service)), timeoutMs);
+    }
+
+    /**
+     * Arms a capture on the member's service thread: the image is encoded right after the first log frame callback
+     * (session open, close or message, timer event) whose frame end is at or after
+     * {@code from = max(atLeast, position + 1)}, {@code position} being the member's log position when the arm runs.
+     * Every member applies the same log, so two members armed at the same {@code from} capture at the same frame.
+     * Replaces any capture still armed on this member.
+     */
+    static Armed arm(final CoreClusteredService service, final long atLeast, final long timeoutMs) {
+        final ServiceThreadProbes probes = probes(service);
+        return run(service, () -> {
+            final long from = Math.max(atLeast, probes.position() + 1);
+            final Capture c = new Capture(from, new java.util.concurrent.CompletableFuture<>());
+            final Capture before = probes.armed.getAndSet(c);
+            if (before != null) {
+                before.result.cancel(false);
+            }
+            return new Armed(from, c.result);
+        }, timeoutMs);
+    }
+
+    /** Drops the member's armed capture, if any. */
+    static void disarm(final CoreClusteredService service) {
+        final ServiceThreadProbes probes = BY_SERVICE.get(service);
+        if (probes != null) {
+            final Capture c = probes.armed.getAndSet(null);
+            if (c != null) {
+                c.result.cancel(false);
+            }
+        }
+    }
+
+    private static ServiceThreadProbes probes(final CoreClusteredService service) {
+        final ServiceThreadProbes probes = BY_SERVICE.get(service);
+        if (probes == null) {
+            throw new IllegalStateException("the service was not launched through ServiceThreadProbes.wrap: no service"
+                    + " thread to run on");
+        }
+        return probes;
+    }
+
+    private long position() {
+        if (cluster == null) {
+            throw new IllegalStateException("the service has not started: no log position");
+        }
+        return cluster.logPosition();
+    }
+
+    /** After a log frame callback returned at depth 0: completes the armed capture once its frame is reached. */
+    private void afterLogFrame() {
+        if (depth != 0) {
+            return;
+        }
+        final Capture c = armed.get();
+        if (c == null) {
+            return;
+        }
+        final long position = cluster.logPosition();
+        if (position >= c.from && armed.compareAndSet(c, null)) {
+            try {
+                c.result.complete(new At(position, ServiceProbe.image(delegate)));
+            } catch (final RuntimeException failed) {
+                c.result.completeExceptionally(failed);
+            }
+        }
+    }
+
     @Override
     public int doBackgroundWork(final long nowNs) {
         int work = 0;
@@ -92,6 +188,7 @@ public final class ServiceThreadProbes implements ClusteredService {
 
     @Override
     public void onStart(final Cluster cluster, final Image snapshotImage) {
+        this.cluster = cluster;
         depth++;
         try {
             delegate.onStart(cluster, snapshotImage);
@@ -108,6 +205,7 @@ public final class ServiceThreadProbes implements ClusteredService {
         } finally {
             depth--;
         }
+        afterLogFrame();
     }
 
     @Override
@@ -118,6 +216,7 @@ public final class ServiceThreadProbes implements ClusteredService {
         } finally {
             depth--;
         }
+        afterLogFrame();
     }
 
     @Override
@@ -129,6 +228,7 @@ public final class ServiceThreadProbes implements ClusteredService {
         } finally {
             depth--;
         }
+        afterLogFrame();
     }
 
     @Override
@@ -139,6 +239,7 @@ public final class ServiceThreadProbes implements ClusteredService {
         } finally {
             depth--;
         }
+        afterLogFrame();
     }
 
     @Override

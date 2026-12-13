@@ -154,31 +154,34 @@ public class ShadowRestore100kClusterTest {
     }
 
     /**
-     * The restored node's image equals the oracle {@code S(p)} at the engine's own log position {@code p} (read twice
-     * around two equal image reads: the leader's sweep timer keeps the image moving every 100 ms while request ids live,
-     * so equality is asserted at a position, not at rest).
+     * The restored node's image equals the oracle {@code S(p)} at its own log position {@code p}: the image and
+     * {@code p} are read together in one step on the member's service thread ({@link ServiceProbe#positionAndImage}),
+     * so the image is the state at {@code p} however often the leader's sweep timer moves the log. {@code p} is a frame
+     * end of the committed log once the capture reaches it (the service applies committed frames only); the capture is
+     * retried until it does, bounded.
      */
     private static void assertImageAtItsPosition(final ShadowClusterRig rig, final Member m, final String path) {
+        final long started = System.currentTimeMillis();
+        final com.openexchange.core.infrastructure.persistence.ServiceThreadProbes.At at =
+                ServiceProbe.positionAndImage(m.service, ShadowClusterRig.IMAGE_PROBE_MS);
+        final long p = at.position();
+        assertTrue(path + ": a log position after the restart: " + p, p > 0);
         final long deadline = System.currentTimeMillis() + 120_000;
-        while (true) {
-            final long p1 = m.service.engine().getLogPosition();
-            final byte[] a = ServiceProbe.imageOnServiceThread(m.service, ShadowClusterRig.IMAGE_PROBE_MS);
-            final byte[] b = ServiceProbe.imageOnServiceThread(m.service, ShadowClusterRig.IMAGE_PROBE_MS);
-            final long p2 = m.service.engine().getLogPosition();
-            if (p1 == p2 && p1 > 0 && Arrays.equals(a, b)) {
-                final RecordedLog now = rig.captureCommitted(m);
-                if (Arrays.binarySearch(now.positions(), p1) >= 0) {
-                    final byte[] oracle = TestShadowProducer.imageAt(now, p1);
-                    if (!Arrays.equals(oracle, a)) {
-                        throw new AssertionError(path + ": final image differs from baseline at " + p1 + " (sizes "
-                                + a.length + " vs " + oracle.length + ")");
-                    }
-                    System.out.println("[11.2-100k] " + path + ": image == S(" + p1 + ") (" + a.length + " B)");
-                    return;
-                }
-            }
-            assertTrue(path + ": no stable image read within 120 s", System.currentTimeMillis() < deadline);
+        RecordedLog now = rig.captureCommitted(m);
+        while (Arrays.binarySearch(now.positions(), p) < 0) {
+            final long[] pos = now.positions();
+            assertTrue(path + ": position " + p + " is not a frame end of the committed log within 120 s (last frame end "
+                    + (pos.length == 0 ? -1 : pos[pos.length - 1]) + ")", System.currentTimeMillis() < deadline);
+            rig.pumpMs(100);
+            now = rig.captureCommitted(m);
         }
+        final byte[] oracle = TestShadowProducer.imageAt(now, p);
+        if (!Arrays.equals(oracle, at.image())) {
+            throw new AssertionError(path + ": final image differs from S(" + p + ") at its own log position (sizes "
+                    + at.image().length + " vs " + oracle.length + "): " + ShadowClusterRig.imageDiff(at.image(), oracle));
+        }
+        System.out.println("[11.2-100k] " + path + ": image == S(" + p + ") (" + at.image().length + " B) in "
+                + (System.currentTimeMillis() - started) + " ms");
     }
 
     private static long restart(final ShadowClusterRig rig, final Member m, final String path, final long budgetMs) {

@@ -3,7 +3,9 @@
 #
 # The ci-diagnostics profile writes each forked test JVM's GC and safepoint log (target/jvm-<pid>.log, at most 5 MB
 # plus one rotated file) and core-cluster's pid-to-class map (target/jvm-pids.tsv). Only the failing classes' logs,
-# their surefire reports and their outputs are copied, into jvm-diagnostics/<module>/<class>/.
+# their surefire reports and their outputs are copied, into jvm-diagnostics/<module>/<class>/. The cluster rigs' image
+# diffs (/tmp/image-diff-*: both images of a failed equality) and member error logs (/tmp/rig-errors/<rig>/member-<id>.log)
+# are copied into jvm-diagnostics/tmp/.
 set -u
 mkdir -p jvm-diagnostics
 for rep in $(grep -lE '<(failure|error)[ >]' */target/surefire-reports/TEST-*.xml 2>/dev/null); do
@@ -34,5 +36,10 @@ for map in */target/jvm-pids.tsv; do
     cp "$mod"/target/jvm-"$pid".log* "$dest/" 2>/dev/null || true
     cp "$mod/target/fork-timeout-$pid.txt" "$dest/" 2>/dev/null || true
   done < "$map"
+done
+for d in /tmp/image-diff-* /tmp/rig-errors; do
+  [ -d "$d" ] || continue
+  mkdir -p jvm-diagnostics/tmp
+  cp -r "$d" jvm-diagnostics/tmp/ 2>/dev/null || true
 done
 du -sh jvm-diagnostics || true

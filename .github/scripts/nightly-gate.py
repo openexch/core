@@ -13,6 +13,9 @@ skipped itself. This script reads the step's surefire reports and fails on any o
     message),
   - any flaky test case (a failure or error that passed on a rerun: flakyFailure, flakyError).
 
+Every failing test case (a failure or error element) is also printed as one ::error:: line with its message, so the
+run page names each failing case without opening the log; Maven has already failed the step for these.
+
 Reports are keyed by fully qualified class name; a list entry without a package matches the class of that simple
 name in any package, and an entry with a package matches only that class.
 
@@ -24,6 +27,14 @@ import glob
 import os
 import sys
 import xml.etree.ElementTree as ET
+
+
+def annotation(text: str, limit: int = 600) -> str:
+    """One workflow-command value: at most limit characters, with %, CR and LF escaped as GitHub requires."""
+    text = text.strip()
+    if len(text) > limit:
+        text = text[:limit] + " ..."
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def main() -> int:
@@ -60,6 +71,14 @@ def main() -> int:
         elif method and not any(method_matches(c.get("name"), method) for c in cases):
             problems.append(f"{entry}: no test case named {method}")
 
+    failing = []
+    for fqcn, suite in sorted(suites.items()):
+        for c in suite.iter("testcase"):
+            for kind in ("failure", "error"):
+                for f in c.findall(kind):
+                    message = f.get("message") or (f.text or "").strip().split("\n", 1)[0] or f.get("type") or ""
+                    failing.append(f"{fqcn}#{c.get('name')} {kind.upper()} ({f.get('type') or '?'}): {message}")
+
     skipped = 0
     flaky = 0
     for fqcn, suite in sorted(suites.items()):
@@ -81,10 +100,13 @@ def main() -> int:
         skipped += max(suite_skipped, case_skipped)
 
     total = sum(len(list(s.iter("testcase"))) for s in suites.values())
-    print(f"nightly gate: {len(suites)} classes, {total} test cases, {skipped} skipped, {flaky} flaky")
+    print(f"nightly gate: {len(suites)} classes, {total} test cases, {len(failing)} failing, {skipped} skipped,"
+          f" {flaky} flaky")
+    for f in failing:
+        print(f"::error::{annotation(f)}")
     for p in problems:
-        print(f"::error::{p}")
-    return 1 if problems else 0
+        print(f"::error::{annotation(p)}")
+    return 1 if problems or failing else 0
 
 
 if __name__ == "__main__":
