@@ -48,7 +48,10 @@ import java.util.function.Function;
  *
  * <p>Exit codes: {@code 0} printed; {@code 3} the 30 s deadline passed before the last page (e.g. no core leader);
  * {@code 4} the core refused the request (an {@code OrderReject} for it: a key that is not ADMIN), or answered a row
- * this tool cannot name (an enum value outside the schema); {@code 78} a refused setting (the driver mode, the bridge
+ * this tool cannot name (an enum value outside the schema), or a page whose rows are not exactly the ones its
+ * {@code OrderSnapshotEnd} accounts for (their number is not its {@code entryCount}, they are not strictly ascending
+ * after the cursor, or the last one is not its {@code nextOrderId}: the core's egress can drop a queued batch and still
+ * deliver the End); {@code 78} a refused setting (the driver mode, the bridge
  * settings, the credential); {@code 1} no active external media driver at {@code AERON_DIR}. Diagnostics go to stderr
  * only; nothing is printed on stdout unless the whole snapshot was read.</p>
  *
@@ -190,6 +193,9 @@ public final class CoreOrderDump {
         private boolean open;
         private boolean finished;
         private long fromOrderId;
+        /** The open page's row count and its last order id (fromOrderId before its first row). */
+        private int pageRows;
+        private long pageLast;
         private int pages;
         private long asOfLogPosition;
         private String refusal;
@@ -201,6 +207,8 @@ public final class CoreOrderDump {
             }
             corr = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
             open = true;
+            pageRows = 0;
+            pageLast = fromOrderId;
             return corr;
         }
 
@@ -238,6 +246,15 @@ public final class CoreOrderDump {
                         return;
                     }
                     for (final OrderSnapshotBatchDecoder.OrdersDecoder o : batchDec.orders()) {
+                        // a page's rows are the orders after the cursor, strictly ascending: a row at or below the
+                        // last one is a batch delivered twice or out of its window, never an order to count again
+                        if (o.orderId() <= pageLast) {
+                            refusePage("order " + o.orderId() + " follows order " + pageLast + " on the page after "
+                                    + fromOrderId + " (rows not strictly ascending after the cursor)");
+                            return;
+                        }
+                        pageLast = o.orderId();
+                        pageRows++;
                         final String row = row(o);
                         if (row == null) {
                             return; // refusal set
@@ -255,6 +272,18 @@ public final class CoreOrderDump {
                     pages++;
                     asOfLogPosition = endDec.asOfLogPosition();
                     final long next = endDec.nextOrderId();
+                    // the core may drop a queued batch and still deliver the End (its egress frees space by
+                    // dropping): the End's count and cursor are checked against the rows that arrived
+                    if (endDec.entryCount() != pageRows) {
+                        refusePage("the core counted " + endDec.entryCount() + " orders on the page after " + fromOrderId
+                                + ", " + pageRows + " arrived");
+                        return;
+                    }
+                    if (next != 0 && next != pageLast) {
+                        refusePage("the page after " + fromOrderId + " ends at order " + pageLast
+                                + ", the core's cursor names " + next);
+                        return;
+                    }
                     if (next == 0) {
                         finished = true;
                     } else if (next <= fromOrderId || pages >= MAX_PAGES) {
@@ -308,6 +337,11 @@ public final class CoreOrderDump {
                     + ",\"hold_amount\":" + o.holdAmount() + ",\"me_order_id\":" + o.meOrderId()
                     + ",\"hidden_qty\":" + o.hiddenQty() + ",\"slice_seq\":" + o.sliceSeq()
                     + ",\"budget\":" + o.budget() + "}";
+        }
+
+        private void refusePage(final String what) {
+            open = false;
+            refusal = what + ": refusing a dump that may miss or repeat orders";
         }
 
         private String refuseRow(final long orderId, final String what) {

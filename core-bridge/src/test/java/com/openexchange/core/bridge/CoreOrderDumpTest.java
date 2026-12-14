@@ -47,9 +47,9 @@ public class CoreOrderDumpTest {
         c.onMessage(0, 0, buf, 0, length, null);
     }
 
-    private void end(final CoreOrderDump.OrderCollector c, final long corr, final long next, final long pos) {
+    private void end(final CoreOrderDump.OrderCollector c, final long corr, final int count, final long next, final long pos) {
         final OrderSnapshotEndEncoder e = new OrderSnapshotEndEncoder();
-        e.wrapAndApplyHeader(buf, 0, header).correlationId(corr).entryCount(0).nextOrderId(next).asOfLogPosition(pos);
+        e.wrapAndApplyHeader(buf, 0, header).correlationId(corr).entryCount(count).nextOrderId(next).asOfLogPosition(pos);
         feed(c, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
     }
 
@@ -67,13 +67,13 @@ public class CoreOrderDumpTest {
         assertEquals(0L, c.fromOrderId());
         feed(c, batch(p1, 11L, 12L));
         assertTrue(c.pageOpen());
-        end(c, p1, 12L, 500L);
+        end(c, p1, 2, 12L, 500L);
         assertFalse("one page of two is not the dump", c.done());
         assertEquals("the next page starts after the cursor the core named", 12L, c.fromOrderId());
 
         final long p2 = c.nextPage();
         feed(c, batch(p2, 13L));
-        end(c, p2, 0L, 640L);
+        end(c, p2, 1, 0L, 640L);
         assertTrue(c.done());
         assertNull(c.refusal());
         assertEquals("{\"pages\":2,\"count\":3,\"asOfLogPosition\":640,\"orders\":[" + row(11) + "," + row(12) + ","
@@ -85,10 +85,10 @@ public class CoreOrderDumpTest {
         final CoreOrderDump.OrderCollector c = new CoreOrderDump.OrderCollector();
         final long p1 = c.nextPage();
         feed(c, batch(p1 + 1, 99L));       // another client's snapshot
-        end(c, p1 + 1, 0L, 1L);            // and its terminator
+        end(c, p1 + 1, 1, 0L, 1L);            // and its terminator
         assertTrue("a foreign terminator closes nothing", c.pageOpen());
         feed(c, batch(p1, 11L));
-        end(c, p1, 0L, 7L);
+        end(c, p1, 1, 0L, 7L);
         assertTrue(c.done());
         assertEquals("{\"pages\":1,\"count\":1,\"asOfLogPosition\":7,\"orders\":[" + row(11) + "]}", c.toJson());
     }
@@ -98,11 +98,11 @@ public class CoreOrderDumpTest {
         final CoreOrderDump.OrderCollector c = new CoreOrderDump.OrderCollector();
         final long p1 = c.nextPage();
         feed(c, batch(p1, 11L));
-        end(c, p1, 11L, 5L);
+        end(c, p1, 1, 11L, 5L);
         final long p2 = c.nextPage();
         feed(c, batch(p1, 11L));           // page 1's rows arriving again, late
         feed(c, batch(p2, 12L));
-        end(c, p2, 0L, 6L);
+        end(c, p2, 1, 0L, 6L);
         assertEquals("{\"pages\":2,\"count\":2,\"asOfLogPosition\":6,\"orders\":[" + row(11) + "," + row(12) + "]}",
                 c.toJson());
     }
@@ -110,7 +110,7 @@ public class CoreOrderDumpTest {
     @Test
     public void anEmptyCoreIsOnePageOfNothing() {
         final CoreOrderDump.OrderCollector c = new CoreOrderDump.OrderCollector();
-        end(c, c.nextPage(), 0L, 3L);
+        end(c, c.nextPage(), 0, 0L, 3L);
         assertEquals("{\"pages\":1,\"count\":0,\"asOfLogPosition\":3,\"orders\":[]}", c.toJson());
     }
 
@@ -154,11 +154,74 @@ public class CoreOrderDumpTest {
     public void aCursorThatDoesNotAdvanceIsRefused() {
         final CoreOrderDump.OrderCollector c = new CoreOrderDump.OrderCollector();
         final long p1 = c.nextPage();
-        end(c, p1, 12L, 1L);
+        feed(c, batch(p1, 11L, 12L));
+        end(c, p1, 2, 12L, 1L);
         final long p2 = c.nextPage();
-        end(c, p2, 12L, 1L);
+        end(c, p2, 0, 12L, 1L);            // an empty page whose cursor stays at 12
         assertTrue(c.done());
         assertTrue(c.refusal(), c.refusal().contains("paging cursor did not advance"));
+    }
+
+    // The core's egress can drop a queued batch and still deliver the page's End: a page is printed only when its
+    // rows are exactly the End's count, strictly ascending after the cursor, and end at the cursor the End names.
+
+    private static void assertRefusedWith(final CoreOrderDump.OrderCollector c, final String what) {
+        assertTrue(c.done());
+        assertFalse(c.pageOpen());
+        assertTrue(String.valueOf(c.refusal()), c.refusal() != null && c.refusal().contains(what));
+        try {
+            c.toJson();
+            fail("a refused dump has no JSON");
+        } catch (final IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("not finished"));
+        }
+    }
+
+    @Test
+    public void aPageShortOfItsCountIsRefused() {
+        final CoreOrderDump.OrderCollector c = new CoreOrderDump.OrderCollector();
+        final long p = c.nextPage();
+        feed(c, batch(p, 11L));            // the core sent two rows; one batch was dropped
+        end(c, p, 2, 0L, 1L);
+        assertRefusedWith(c, "the core counted 2 orders on the page after 0, 1 arrived");
+    }
+
+    @Test
+    public void aBatchDeliveredTwiceIsRefused() {
+        final CoreOrderDump.OrderCollector c = new CoreOrderDump.OrderCollector();
+        final long p = c.nextPage();
+        final int length = batch(p, 11L, 12L);
+        feed(c, length);
+        feed(c, length);
+        assertRefusedWith(c, "order 11 follows order 12");
+    }
+
+    @Test
+    public void rowsAtOrBelowTheCursorAreRefused() {
+        final CoreOrderDump.OrderCollector c = new CoreOrderDump.OrderCollector();
+        final long p1 = c.nextPage();
+        feed(c, batch(p1, 11L, 12L));
+        end(c, p1, 2, 12L, 1L);
+        final long p2 = c.nextPage();
+        feed(c, batch(p2, 5L, 13L));
+        assertRefusedWith(c, "order 5 follows order 12 on the page after 12");
+    }
+
+    @Test
+    public void rowsOutOfOrderAreRefused() {
+        final CoreOrderDump.OrderCollector c = new CoreOrderDump.OrderCollector();
+        final long p = c.nextPage();
+        feed(c, batch(p, 13L, 11L));
+        assertRefusedWith(c, "order 11 follows order 13");
+    }
+
+    @Test
+    public void aCursorOtherThanThePagesLastRowIsRefused() {
+        final CoreOrderDump.OrderCollector c = new CoreOrderDump.OrderCollector();
+        final long p = c.nextPage();
+        feed(c, batch(p, 11L, 12L));
+        end(c, p, 2, 20L, 1L);             // the core says the page ended at 20: rows 13..20 were dropped
+        assertRefusedWith(c, "the page after 0 ends at order 12, the core's cursor names 20");
     }
 
     @Test
