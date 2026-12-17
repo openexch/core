@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.feed;
 
-import com.openexchange.core.domain.Asset;
+import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import org.agrona.collections.Long2ObjectHashMap;
 import org.agrona.concurrent.OneToOneConcurrentArrayQueue;
 
@@ -24,7 +24,7 @@ import java.lang.invoke.VarHandle;
  *       {@link #onRoleChange} and the only mutator of the key map. Zero allocation steady-state:
  *       allocation happens only when a (userId, assetId) is first seen, the same discipline as the
  *       engine's account map ({@code Long2ObjectHashMap} of per-user dense per-asset arrays,
- *       mirroring {@code Account}'s {@code long[2 * Asset.count()]}).</li>
+ *       growing on demand to cover newly seen asset ids).</li>
  *   <li><b>Reader</b> — the feed agent thread, the only caller of {@link #pollDirty},
  *       {@link #consumeSweepRequest} and {@link BalanceSlot#readInto}. It never touches the key map
  *       (the map resizes under the writer); full-store iteration goes through the flat
@@ -59,7 +59,6 @@ public final class BalanceConflationStore {
     static final int DIRTY_QUEUE_CAPACITY = 64 * 1024;
 
     private static final int INITIAL_FLAT_CAPACITY = 1024;
-    private static final int ASSETS = Asset.count();
 
     /**
      * One (userId, assetId) line: the latest (available, locked) pair under a seqlock, plus the
@@ -195,9 +194,13 @@ public final class BalanceConflationStore {
      * a first-seen key; a repeat write to a still-scheduled key conflates in place (no queue entry).
      */
     public void onBalanceUpdate(final long userId, final int assetId, final long available, final long locked) {
+        if (assetId < 0 || assetId >= CoreConfigStateMachine.MAX_ASSETS) {
+            throw new IllegalArgumentException("balance assetId " + assetId + " outside storage capacity");
+        }
         BalanceSlot[] userSlots = slotsByUser.get(userId);
-        if (userSlots == null) {
-            userSlots = new BalanceSlot[ASSETS];
+        if (userSlots == null || assetId >= userSlots.length) {
+            final int width = Math.min(CoreConfigStateMachine.MAX_ASSETS, Integer.highestOneBit(assetId + 1) * 2);
+            userSlots = userSlots == null ? new BalanceSlot[width] : java.util.Arrays.copyOf(userSlots, width);
             slotsByUser.put(userId, userSlots);
         }
         BalanceSlot slot = userSlots[assetId];

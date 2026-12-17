@@ -16,6 +16,7 @@ import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 public final class CoreMemberCompat {
 
     /**
+     * g3.1 adds behaviour 5 with a recorded catalog and snapshot layout 10. Behaviour 4 still writes layout 9.
      * g3.0: the ingress gate takes exactly one layout per version (root block, group entries and frame end exact; a
      * longer block or a trailing byte is refused). The gate runs where every member applies the log, so a g2 build,
      * which accepts a longer block and applies the command, and a g3 build, which refuses it, would apply the same log
@@ -23,7 +24,7 @@ public final class CoreMemberCompat {
      * log term or snapshot). Money schema 12 (the wire floor and top), order journal 2 and snapshot layout v9 as g2.0.
      * g2.0 was money schema 12 at a clean genesis; g1.1 the first build after the member-compat genesis.
      */
-    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(3, 0);
+    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(3, 1);
 
     private CoreMemberCompat() {
     }

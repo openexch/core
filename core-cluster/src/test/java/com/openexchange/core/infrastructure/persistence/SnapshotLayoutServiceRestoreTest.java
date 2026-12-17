@@ -81,8 +81,7 @@ public class SnapshotLayoutServiceRestoreTest {
         final int length = sealed(NEXT_BUILD.writtenBy(5L).codec(), source, image);
         final int[] stops = new int[1];
         final CoreClusteredService service = nextBuildService(stops);
-        // the peek ahead of the applier knows this build's layouts only, so the v10 image goes in through the applier
-        service.applier().restore(image, length);
+        service.restoreFromImage(image, length);
         assertEquals(0, stops[0]);
         assertEquals(5L, service.engine().coreConfig().behaviorVersion());
         assertEquals(source.accountCount(), service.engine().accountCount());

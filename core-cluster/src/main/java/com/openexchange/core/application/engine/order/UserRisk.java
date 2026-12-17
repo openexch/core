@@ -5,24 +5,33 @@ import com.openexchange.cluster.time.ClusterTime;
 import com.openexchange.core.domain.Market;
 
 /**
- * Per-user replicated risk state (risk spec B2; layout section 3, 80 B): fixed-window rate counters keyed
+ * Per-user replicated risk state (risk spec B2; layout section 3, 32 B plus 8 B per slot): fixed-window rate counters keyed
  * on log time and the net filled position per market. Open-order and clientOrderId indexes are derived
  * (see {@link OrderStore}).
  */
 public final class UserRisk {
 
-    public static final int MARKET_SLOTS = Market.MAX_ID + 1; // marketId 1..Market.MAX_ID, slot 0 unused
-    public static final int SNAPSHOT_BYTES = 8 + 8 + 4 + 8 + 4 + MARKET_SLOTS * 8;
+    public static final int MARKET_SLOTS = Market.MAX_ID + 1; // behaviour 4, slot 0 unused
+    public static final int SNAPSHOT_BYTES = snapshotBytes(MARKET_SLOTS);
 
     public final long userId;
     public long secBucket;
     public int secCount;
     public long minBucket;
     public int minCount;
-    public final long[] position = new long[MARKET_SLOTS];
+    public final long[] position;
 
     public UserRisk(final long userId) {
+        this(userId, MARKET_SLOTS);
+    }
+
+    UserRisk(final long userId, final int marketSlots) {
         this.userId = userId;
+        this.position = new long[marketSlots];
+    }
+
+    public static int snapshotBytes(final int marketSlots) {
+        return 32 + marketSlots * Long.BYTES;
     }
 
     /**

@@ -171,9 +171,9 @@ public class SnapshotLayoutV9Test {
         final byte[] image = image(story());
         new UnsafeBuffer(image).putLong(0, BalanceSnapshotCodec.LAYOUT_V8_TAG);
         assertRefused(image, "balance snapshot layout v8 (tag -8) refused: older than the previous layout;"
-                + " this build reads only v9");
+                + " this build reads only v10 and v9");
         new UnsafeBuffer(image).putLong(0, BalanceSnapshotCodec.LAYOUT_V7_TAG);
-        assertRefused(image, "reads only v9");
+        assertRefused(image, "reads only v10 and v9");
     }
 
     /** Section 1: one account, every asset's pair, then one 20-byte record per hold (the seven orders' own). */

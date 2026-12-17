@@ -236,9 +236,9 @@ public final class CoreConfigStateMachineTest {
         assertEquals(4L, sm.behaviorVersion());
     }
 
-    @Test public void row2_firstRecordWithBehaviorVersionTwoIsRejected() {
+    @Test public void row2_firstRecordWithUnsupportedBehaviorIsRejected() {
         mark();
-        final CoreConfigCommand c = base(1, 2);
+        final CoreConfigCommand c = base(1, 3);
         engine.applyCoreConfig(c, now);
         assertOnlyAck(c.correlationId, AdminResult.REJECTED, INVALID);
         assertNull(sm.recorded());
@@ -248,7 +248,7 @@ public final class CoreConfigStateMachineTest {
     }
 
     @Test public void row2_rejectedFirstRecordThenValidOneIsAdopted() {
-        engine.applyCoreConfig(base(1, 2), now);
+        engine.applyCoreConfig(base(1, 3), now);
         mark();
         final CoreConfigCommand c = base(1, 1);
         engine.applyCoreConfig(c, now);
@@ -537,7 +537,7 @@ public final class CoreConfigStateMachineTest {
 
     @Test public void row6_rejectWithNothingRecordedAcksVersionZero() {
         mark();
-        final CoreConfigCommand c = base(4, 2);
+        final CoreConfigCommand c = base(4, 3);
         engine.applyCoreConfig(c, now);
         assertEquals(new CoreEngineEvent.AdminAck(c.correlationId, T_CORE, AdminResult.REJECTED, INVALID, 0L), firstEvent());
     }
@@ -571,7 +571,7 @@ public final class CoreConfigStateMachineTest {
 
     @Test public void counters_eachPathCountsOnce() {
         engine.applyCoreConfig(base(0, 1), now);                // reject (structural)
-        engine.applyCoreConfig(base(1, 2), now);                // reject (first record not v1)
+        engine.applyCoreConfig(base(1, 3), now);                // reject (unsupported behaviour)
         engine.applyCoreConfig(base(1, 1), now);                // adopt
         engine.applyCoreConfig(base(1, 1), now);                // duplicate
         engine.applyCoreConfig(base(1, 2), now);                // stale

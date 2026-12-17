@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import org.agrona.collections.LongArrayList;
 
 import java.util.Map;
@@ -16,7 +17,7 @@ import java.util.TreeMap;
  */
 final class TriggerBook {
 
-    private static final int MARKETS = UserRisk.MARKET_SLOTS;
+    private static final int MARKETS = CoreConfigStateMachine.MAX_MARKETS + 1;
 
     private final TreeMap<Long, LongArrayList>[] sellStops;
     private final TreeMap<Long, LongArrayList>[] buyStops;

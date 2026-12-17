@@ -45,11 +45,11 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
         return out;
     }
 
-    /** The {@code market} label values of the per-market quote gauges: marketId 1..{@code Market.MAX_ID}. */
+    /** The {@code market} label values of the per-market quote gauges: marketId 1..catalog capacity. */
     static final String[] MARKET_LABELS = marketLabels();
 
     private static String[] marketLabels() {
-        final String[] out = new String[com.openexchange.core.application.engine.order.OrderEngine.MARKETS];
+        final String[] out = new String[com.openexchange.core.application.engine.config.CoreConfigStateMachine.MAX_MARKETS];
         for (int i = 0; i < out.length; i++) {
             out[i] = Integer.toString(i + 1);
         }
@@ -167,14 +167,14 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .counter("core_ticks_unbound_total", "MarketTicks dropped before the core bound an ME epoch (expected at genesis)",
                  v::ticksUnbound)
          .labelledGauge("core_market_book_version", "bookVersion of the last applied tick, by market", "market", MARKET_LABELS,
-                 marketSuppliers(v::marketBookVersion))
+                 marketSuppliers(v::marketBookVersion), v::marketCount)
          .labelledGauge("core_market_best_bid", "Best bid (8 dp) of the last applied tick, by market", "market", MARKET_LABELS,
-                 marketSuppliers(v::marketBestBid))
+                 marketSuppliers(v::marketBestBid), v::marketCount)
          .labelledGauge("core_market_best_ask", "Best ask (8 dp) of the last applied tick, by market", "market", MARKET_LABELS,
-                 marketSuppliers(v::marketBestAsk))
+                 marketSuppliers(v::marketBestAsk), v::marketCount)
          .labelledGauge("core_market_last_trade_id", "Last trade id the core holds, by market", "market", MARKET_LABELS,
-                 marketSuppliers(v::marketLastTradeId))
+                 marketSuppliers(v::marketLastTradeId), v::marketCount)
          .labelledGauge("core_market_tick_cluster_ms", "Cluster time (ms) of the last applied tick, by market (0 = none)", "market",
-                 MARKET_LABELS, marketSuppliers(v::marketTickClusterMs));
+                 MARKET_LABELS, marketSuppliers(v::marketTickClusterMs), v::marketCount);
     }
 }

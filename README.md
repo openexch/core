@@ -35,6 +35,16 @@ The money arithmetic `FixedPoint` exists twice: `com.openexchange.core.domain.Fi
 
 `grafana/` holds Prometheus scrape config and alert rules.
 
+## Recorded asset and market catalogs
+
+For a fresh catalog, every member must run the same build and advertise behaviour 5, layout 10 and money schema 12. Send one `CoreConfig` with a positive genesis ID. Its market IDs, symbols, ticks and bands must match the matching engine's `EngineConfig`. The core binds one matching journal per genesis and keeps the global order gate suspended until the feed binds and an administrator opens it.
+
+- Use 2 to 64 assets with consecutive IDs starting at 0, unique codes of 1 to 8 uppercase ASCII letters or digits, and scale 8.
+- Use 1 to 64 markets with consecutive IDs starting at 1. Each unique symbol must be `BASE-QUOTE` with two distinct declared assets and at most 16 characters.
+- Tick size, lot size and minimum price must be positive. Both price endpoints must fall on the tick, with maximum above minimum. The inclusive number of price levels must fit a signed 32-bit integer. Check matching engine memory requirements separately.
+
+The core sorts both tables by ID and records them in the log and snapshot. Tables are immutable for the lifetime of the ledger. Snapshot layout 10 restores the catalog before the balances, positions, risk rules and gates that depend on it. Behaviour 4 retains the original identities and layout 9.
+
 ## Ingress refusals
 
 Every ingress frame is judged from its header before any field is read: the money schema id, a version in the jar's range and at or below the recorded ceiling, a known template, and exactly the layout of the header's version (the root block, each group entry, and the frame ending where the last field or entry ends). A frame that fails any of these is refused and never applied; the cluster keeps serving. The refusal is counted (`schemaRejectCount`, `aboveCeilingDropCount`, `unknownTemplateCount`, `decodeRejectCount` with `frameShapeRejectCount`), logged (`INGRESS REFUSED (...)` with the session, the first of each kind and then one in a thousand), and answered to a GATEWAY, ADMIN, TOOL or TREASURY session with an `OrderReject` of reason `INVALID` naming the template (`refTemplateId`), the frame's correlationId when its template carries one, and in `detail` the offending version, block length or frame length. A feed (FORWARDER, BRIDGE), a REPLICA and an unknown session get no answer.

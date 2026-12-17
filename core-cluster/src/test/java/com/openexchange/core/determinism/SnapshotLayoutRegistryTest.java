@@ -105,8 +105,8 @@ public class SnapshotLayoutRegistryTest {
     }
 
     @Test
-    public void theCommittedImageRestoresUnderThisBuild() throws IOException {
-        assertRestoresLikeAReplay(BalanceSnapshotCodec.LAYOUTS, THIS_BEHAVIORS);
+    public void theCommittedImageRestoresUnderTheOriginalBuild() throws IOException {
+        assertRestoresLikeAReplay(SnapshotLayoutTestBuilds.OLD_BUILD, new int[]{4});
     }
 
     // ------------------------------------------------------------------- a build that knows the next layout
@@ -152,7 +152,7 @@ public class SnapshotLayoutRegistryTest {
 
     @Test
     public void twoBuildsOnOneClusterWriteEqualBytes() {
-        final CoreScenarioRunner older = replay(BalanceSnapshotCodec.LAYOUTS, THIS_BEHAVIORS, LOG);
+        final CoreScenarioRunner older = replay(SnapshotLayoutTestBuilds.OLD_BUILD, new int[]{4}, LOG);
         final CoreScenarioRunner newer = replay(NEXT_BUILD, NEXT_BEHAVIORS, LOG);
         assertMixedBuildsWriteEqualBytes(older.snapshotBytes(), newer.snapshotBytes());
         older.execAll(TAIL);
@@ -169,7 +169,7 @@ public class SnapshotLayoutRegistryTest {
     /** The control: a build that writes its newest layout whatever the log says breaks the mixed cluster. */
     @Test
     public void aBuildThatPicksTheLayoutByItsOwnVersionFailsTheEqualBytesCheck() {
-        final CoreScenarioRunner older = replay(BalanceSnapshotCodec.LAYOUTS, THIS_BEHAVIORS, LOG);
+        final CoreScenarioRunner older = replay(SnapshotLayoutTestBuilds.OLD_BUILD, new int[]{4}, LOG);
         final CoreScenarioRunner newer = replay(NEXT_BUILD, NEXT_BEHAVIORS, LOG);
         final byte[] byJarVersion = sealed(NEXT_BUILD.current().codec(), newer.engine());
         final AssertionError broken = assertThrows(AssertionError.class,
@@ -195,7 +195,7 @@ public class SnapshotLayoutRegistryTest {
                 BalanceSnapshotCodec.LAYOUT_V4_TAG}) {
             final String text = refusal(BalanceSnapshotCodec.LAYOUTS, retagged(golden, old));
             assertTrue(text, text.contains("layout v" + -old + " (tag " + old + ") refused: older than the previous layout;"
-                    + " this build reads only v9"));
+                    + " this build reads only v10 and v9"));
             assertTrue(peekRefusal(retagged(golden, old)).contains("older than the previous layout"));
             final String shadow = assertThrows(IllegalStateException.class,
                     () -> SnapshotLayoutTestBuilds.shadowPeekRequireFullImage(old)).getMessage();
@@ -211,12 +211,14 @@ public class SnapshotLayoutRegistryTest {
         final CoreScenarioRunner next = replay(NEXT_BUILD, NEXT_BEHAVIORS, LOG);
         next.execAll(SWITCH);
         final byte[] v10 = next.snapshotBytes();
-        final String newer = refusal(BalanceSnapshotCodec.LAYOUTS, v10);
-        assertTrue(newer, newer.contains("balance snapshot layout tag -10 refused: unknown to this build, which reads only v9"));
-        assertTrue(peekRefusal(v10).contains("layout tag -10 refused: unknown to this build"));
+        assertTrue(refusal(SnapshotLayoutTestBuilds.OLD_BUILD, v10).contains("layout tag -10 refused"));
+        final byte[] future = retagged(v10, -11L);
+        final String newer = refusal(BalanceSnapshotCodec.LAYOUTS, future);
+        assertTrue(newer, newer.contains("balance snapshot layout tag -11 refused: unknown to this build, which reads only v10 and v9"));
+        assertTrue(peekRefusal(future).contains("layout tag -11 refused: unknown to this build"));
         final String shadow = assertThrows(IllegalStateException.class,
-                () -> SnapshotLayoutTestBuilds.shadowPeekRequireFullImage(LAYOUT_V10_TAG)).getMessage();
-        assertTrue(shadow, shadow.contains("layout tag -10 refused: unknown to this build"));
+                () -> SnapshotLayoutTestBuilds.shadowPeekRequireFullImage(-11L)).getMessage();
+        assertTrue(shadow, shadow.contains("layout tag -11 refused: unknown to this build"));
         for (final long tag : new long[] {0L, 6L, -3L, 0x4145534EL, Long.MIN_VALUE}) {
             final String text = refusal(BalanceSnapshotCodec.LAYOUTS, retagged(golden(), tag));
             assertTrue(text, text.contains("layout tag " + tag + " refused: unknown to this build"));
@@ -248,7 +250,8 @@ public class SnapshotLayoutRegistryTest {
     public void everyBehaviourThisBuildRunsHasALayoutThisBuildWrites() {
         for (final int behavior : CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS) {
             assertTrue("behaviour " + behavior, BalanceSnapshotCodec.LAYOUTS.writes(behavior));
-            assertEquals(BalanceSnapshotCodec.LAYOUT_V9_TAG, BalanceSnapshotCodec.LAYOUTS.writtenBy(behavior).tag());
+            assertEquals(behavior == 4 ? BalanceSnapshotCodec.LAYOUT_V9_TAG : BalanceSnapshotCodec.LAYOUT_V10_TAG,
+                    BalanceSnapshotCodec.LAYOUTS.writtenBy(behavior).tag());
         }
         // an engine with no recorded config runs no behaviour; its image is written in the genesis behaviour's layout
         final CoreEngine none = new CoreEngine(com.openexchange.core.TestClusterTime.US);

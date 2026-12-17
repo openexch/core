@@ -21,6 +21,7 @@ import com.openexchange.core.domain.ReleaseScope;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.commands.SettleCommand;
 import com.openexchange.core.domain.Market;
+import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.domain.OrderStatus;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.commands.AmendOrderCommand;
@@ -60,7 +61,7 @@ public final class OrderEngine {
     public static final int TIF_IOC = 1;
     public static final int TIF_FOK = 2;
     public static final int TIF_GTD = 3;
-    public static final int MARKETS = Market.MAX_ID;
+    public static final int MARKETS = Market.MAX_ID; // behaviour 4
     private static final long ONE_FP = 100_000_000L;
     private static final int T_CREATE = 50;
     private static final int T_CANCEL = 51;
@@ -123,7 +124,7 @@ public final class OrderEngine {
     private final MeCause meCause = new MeCause();
     private final OrderEventRing eventRing = new OrderEventRing(
             com.openexchange.core.application.engine.config.CoreLimits.DEFAULT_ORDER_EVENT_RING_CAPACITY);
-    private final MarketRisk[] markets = new MarketRisk[UserRisk.MARKET_SLOTS];
+    private final MarketRisk[] markets = new MarketRisk[CoreConfigStateMachine.MAX_MARKETS + 1];
     private final Long2ObjectHashMap<UserRisk> users = new Long2ObjectHashMap<>();
     private long[] userScratch = new long[256];
 
@@ -274,7 +275,8 @@ public final class OrderEngine {
         }
 
         // 0. structure + gate: input errors and operations create no user state and consume no budget
-        if (c.marketId < 1 || c.marketId > MARKETS) {
+        final var market = ledger.coreConfig().market(c.marketId);
+        if (market == null) {
             reject(sink, c, CoreRejectReason.UNKNOWN_MARKET, c.marketId, now, false);
             return;
         }
@@ -465,8 +467,7 @@ public final class OrderEngine {
         }
 
         // 8. the hold: BUY locks quote notional/budget, SELL locks base quantity
-        final Market market = Market.ALL[c.marketId - 1];
-        final int holdAsset = c.side == SIDE_BUY ? market.quoteAsset().id() : market.baseAsset().id();
+        final int holdAsset = c.side == SIDE_BUY ? market.quoteAssetId() : market.baseAssetId();
         final long holdAmount = c.side == SIDE_BUY ? notional : c.quantity;
         final Account account = ledger.account(c.userId);
         if (account == null) {
@@ -602,7 +603,7 @@ public final class OrderEngine {
     private CoreRejectReason behaviourShape(final int marketId, final long price, final long stopPrice, final long quantity) {
         final com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef d = ledger.coreConfig().market(marketId);
         if (d == null) {
-            return null;
+            return CoreRejectReason.UNKNOWN_MARKET;
         }
         if (price > 0) {
             if (price < d.minPrice() || price > d.maxPrice()) {
@@ -1071,7 +1072,7 @@ public final class OrderEngine {
         }
         ledger.observeLogTime(timestamp);
         final CoreEventSink sink = ledger.eventSink();
-        if (c.marketId < 1 || c.marketId > MARKETS) {
+        if (ledger.coreConfig().market(c.marketId) == null) {
             sink.onAdminAck(c.correlationId, T_RISK, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_MARKET.code(), c.configVersion);
             return;
         }
@@ -1104,7 +1105,7 @@ public final class OrderEngine {
         }
         ledger.observeLogTime(timestamp);
         final CoreEventSink sink = ledger.eventSink();
-        if (marketId < 1 || marketId > MARKETS) {
+        if (ledger.coreConfig().market(marketId) == null) {
             sink.onAdminAck(correlationId, T_BREAKER, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_MARKET.code(), 0L);
             return;
         }
@@ -1139,7 +1140,7 @@ public final class OrderEngine {
             ledger.feed().countTickEpochDrop();
             return;
         }
-        if (marketId < 1 || marketId > MARKETS) {
+        if (ledger.coreConfig().market(marketId) == null) {
             invalidTickCount++; // An unknown market is part of the validation, counted like the rest
             return;
         }
@@ -1222,7 +1223,7 @@ public final class OrderEngine {
     /** Read-only: the effective version for a market (the record itself has no reply template yet). */
     public void applyRequestRiskConfig(final long correlationId, final int marketId) {
         final CoreEventSink sink = ledger.eventSink();
-        if (marketId < 1 || marketId > MARKETS) {
+        if (ledger.coreConfig().market(marketId) == null) {
             sink.onAdminAck(correlationId, T_REQUEST_RISK, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_MARKET.code(), 0L);
             return;
         }
@@ -1325,7 +1326,7 @@ public final class OrderEngine {
         if (!ledger.settle(sc, timestamp)) {
             return false; // refused before any mutation (SettleRejected emitted); the order accounting stays untouched too
         }
-        if (marketId >= 1 && marketId <= MARKETS && tradeId > markets[marketId].lastTradeId) {
+        if (ledger.coreConfig().market(marketId) != null && tradeId > markets[marketId].lastTradeId) {
             markets[marketId].lastTradeId = tradeId; // The collar reference follows settled trades
             markets[marketId].lastTradePrice = price;
         }
@@ -2126,7 +2127,7 @@ public final class OrderEngine {
             // U5b: no backlog entry (abandoned or confirmed); cannot come from a correct ME
             lateApplyOnDeadOrderCount++;
             fault(OrderFaultKind.ME_LEG_LIVE, h, v.userId, v.marketId, 0L, legId);
-            if (v.marketId >= 1 && v.marketId <= MARKETS) {
+            if (ledger.coreConfig().market(v.marketId) != null) {
                 gateMarket(v.marketId);
             } else {
                 ledger.suspendGateInternally(OrderEntryGate.GLOBAL, GateReason.ME_BEHAVIOR);
@@ -2345,7 +2346,7 @@ public final class OrderEngine {
             if (breach[0] != null) {
                 return;
             }
-            if ((o.userId < 1 || o.marketId < 1 || o.marketId > MARKETS || o.side < 0 || o.side > 1 || o.orderType < 0
+            if ((o.userId < 1 || ledger.coreConfig().market(o.marketId) == null || o.side < 0 || o.side > 1 || o.orderType < 0
                     || o.orderType > 6 || o.timeInForce < 0 || o.timeInForce > 3 || o.attempt < 0 || o.currentLegId < 0
                     || o.oldLegId < 0 || o.orderId < 1)) {
                 // review Q4: the identity M11 copies into an ORDER entry, range-checked as admission (applyCreate) checks it,
@@ -2353,6 +2354,10 @@ public final class OrderEngine {
                 breach[0] = "order " + o.orderId + " has an identity outside the admission ranges (user " + o.userId + ", market "
                         + o.marketId + ", side " + o.side + ", type " + o.orderType + ", tif " + o.timeInForce + ", attempt "
                         + o.attempt + ", legs " + o.currentLegId + "/" + o.oldLegId + ")";
+            } else if (ledger.coreConfig().behaviorVersion() >= CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION
+                    && o.holdAssetId != (o.side == SIDE_BUY ? ledger.coreConfig().market(o.marketId).quoteAssetId()
+                    : ledger.coreConfig().market(o.marketId).baseAssetId())) {
+                breach[0] = "order " + o.orderId + " hold asset differs from its market";
             } else if ((o.stateFlags & ~CoreOrder.KNOWN_STATE_FLAGS) != 0) {
                 breach[0] = "order " + o.orderId + " carries state flag bits 0x" + Integer.toHexString(o.stateFlags);
             } else if (o.has(CoreOrder.F_ME_CAPACITY_WAIT) && !o.has(CoreOrder.F_DISPATCH_PENDING)) {
@@ -2412,7 +2417,7 @@ public final class OrderEngine {
                     return;
                 }
             } else {
-                final boolean identity = b.userId >= 1 && b.marketId >= 1 && b.marketId <= MARKETS && b.side >= 0 && b.side <= 1
+                final boolean identity = b.userId >= 1 && ledger.coreConfig().market(b.marketId) != null && b.side >= 0 && b.side <= 1
                         && b.meOrderType >= 0 && b.meOrderType <= 2 && b.legId >= 0 && b.attempt >= 0 && b.floor >= 3;
                 final long first = (((long) b.attempt) << 2) | 3;
                 final long second = ((((long) b.attempt) - 1) << 2) | 3;
@@ -2962,7 +2967,7 @@ public final class OrderEngine {
     public UserRisk userOrCreate(final long userId) {
         UserRisk u = users.get(userId);
         if (u == null) {
-            u = new UserRisk(userId);
+            u = new UserRisk(userId, ledger.coreConfig().marketSlots());
             users.put(userId, u);
         }
         return u;

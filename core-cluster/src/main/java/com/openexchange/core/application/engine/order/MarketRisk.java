@@ -5,7 +5,7 @@ package com.openexchange.core.application.engine.order;
  * Per-market replicated state (risk spec B3; layout section 4): the full RiskConfigSet record with its
  * version, the manual circuit breaker, the collar reference (last applied trade) and the top of book from
  * the last applied MarketTick (market-buy budget; triggers). Genesis = today's boot defaults for
- * marketId 1..Market.MAX_ID with the collar and slippage in basis points.
+ * each recorded market with the collar and slippage in basis points.
  */
 public final class MarketRisk {
 

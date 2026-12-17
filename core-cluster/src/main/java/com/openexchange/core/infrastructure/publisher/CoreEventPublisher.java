@@ -16,7 +16,6 @@ import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.Account;
-import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.CoreConfigReportView;
 import com.openexchange.core.domain.OrderEventRecords;
 import com.openexchange.core.infrastructure.generated.AdminAckEncoder;
@@ -590,7 +589,7 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .asOfLogPosition(asOfLogPosition);
         int lines = 0;
         if (account != null) {
-            for (int assetId = 0; assetId < Asset.count(); assetId++) {
+            for (int assetId = 0; assetId < account.assetCount(); assetId++) {
                 if (account.available(assetId) != 0L || account.locked(assetId) != 0L) {
                     lines++;
                 }
@@ -598,7 +597,7 @@ public final class CoreEventPublisher implements CoreEventSink {
         }
         final UserBalancesEncoder.BalancesEncoder g = userBalancesEncoder.balancesCount(lines);
         if (account != null) {
-            for (int assetId = 0; assetId < Asset.count(); assetId++) {
+            for (int assetId = 0; assetId < account.assetCount(); assetId++) {
                 final long available = account.available(assetId);
                 final long locked = account.locked(assetId);
                 if (available != 0L || locked != 0L) {
