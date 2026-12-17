@@ -31,6 +31,7 @@ public class MoneySchemaRollGuardTest {
 
     /** One row per member-compat generation. */
     static final Map<Integer, int[]> PINS = Map.of(
+            5, new int[] {192, 192, 192, 232, 192, 151},
             1, new int[] {167, 167, 167, 208, 167, 151},
             2, new int[] {192, 192, 192, 232, 192, 151},
             3, new int[] {192, 192, 192, 232, 192, 151});

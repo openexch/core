@@ -1332,7 +1332,7 @@ public final class OrderEngine {
         sc.setPrice(price);
         sc.setQuantity(quantity);
         sc.setTakerIsBuy(takerIsBuy);
-        if (!ledger.settle(sc, timestamp)) {
+        if (!ledger.settle(sc, timestamp, tradeId)) {
             return false; // refused before any mutation (SettleRejected emitted); the order accounting stays untouched too
         }
         if (ledger.coreConfig().market(marketId) != null && tradeId > markets[marketId].lastTradeId) {
@@ -1743,8 +1743,13 @@ public final class OrderEngine {
     /** Validate the entire release group before link accounting or dropping even the first backlog entry. */
     public boolean ownsReleases(FeedState source, MeReleaseView releases) {
         for (int i = 0; i < releases.count; i++) {
-            ReleaseBacklog.Entry b = backlog.get(releases.commandIdHigh[i]);
-            if (b != null && ledger.feeds().market(releaseMarket(b)) != source) {
+            final long id = releases.commandIdHigh[i];
+            final ReleaseBacklog.Entry b = backlog.get(id);
+            final CoreOrder live = b == null ? orders.get(id) : null;
+            if (b == null && live == null) {
+                continue; // Only a fully forgotten order can be treated as stale without an ownership check.
+            }
+            if (ledger.feeds().market(b == null ? live.marketId : releaseMarket(b)) != source) {
                 return false;
             }
         }

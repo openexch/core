@@ -11,7 +11,7 @@ import com.openexchange.core.infrastructure.generated.HoldSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
-import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
+import com.openexchange.core.infrastructure.generated.OrderRejectDecoder;
 import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder;
 import io.aeron.CommonContext;
@@ -48,6 +48,7 @@ import java.util.function.Function;
  * {"balances":[{"userId":..,"assetId":..,"available":..,"locked":..}, ...],
  *  "holds":[{"orderId":..,"userId":..,"assetId":..,"remaining":..}, ...],
  *  "consumePosition":.., "lastAppliedTradeId":..}
+ * Routed dumps replace the two scalar cursors with "sources", one entry per requested epoch.
  * </pre>
  *
  * <p>Exit codes: {@code 0} = snapshot printed; {@code 3} = the 30 s overall snapshot deadline
@@ -85,15 +86,17 @@ public final class CoreDump {
      */
     public static int run(final String[] args) {
         final CoreDumpDriver driverChoice;
+        final long[] epochs;
         final BridgeConfig config;
         try {
+            epochs = FeedPositions.parse(args, 0);
             driverChoice = CoreDumpDriver.fromEnv();
             config = BridgeConfig.fromEnv();
         } catch (final IllegalArgumentException e) {
             System.err.println("CoreDump: refusing to start: " + e.getMessage());
             return EXIT_SETTING_REFUSED;
         }
-        return run(driverChoice, config, System::getenv, MediaDriver::launch, System.out);
+        return run(driverChoice, config, System::getenv, MediaDriver::launch, System.out, epochs);
     }
 
     /**
@@ -104,7 +107,14 @@ public final class CoreDump {
     static int run(final CoreDumpDriver driverChoice, final BridgeConfig config,
                    final Function<String, String> env,
                    final Function<MediaDriver.Context, MediaDriver> launcher, final PrintStream out) {
-        final SnapshotCollector collector = new SnapshotCollector();
+        return run(driverChoice, config, env, launcher, out, new long[] {0});
+    }
+
+    private static int run(final CoreDumpDriver driverChoice, final BridgeConfig config,
+                           final Function<String, String> env,
+                           final Function<MediaDriver.Context, MediaDriver> launcher, final PrintStream out,
+                           final long[] epochs) {
+        final SnapshotCollector collector = new SnapshotCollector(epochs);
         // the credential first: unset, malformed or a set -Dcore.auth.credential is a refused setting, before any driver
         final com.openexchange.cluster.auth.ClusterCredentials credentials;
         try {
@@ -199,9 +209,9 @@ public final class CoreDump {
         hold.wrapAndApplyHeader(buf, 0, header).correlationId(collector.holdCorr);
         offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + hold.encodedLength(), giveUpWallMs);
 
-        final QueryFeedPositionEncoder pos = new QueryFeedPositionEncoder();
-        pos.wrapAndApplyHeader(buf, 0, header).correlationId(collector.posCorr);
-        offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + pos.encodedLength(), giveUpWallMs);
+        for (int i = 0; i < collector.positions.count(); i++) {
+            offerBlocking(cluster, buf, collector.positions.encode(buf, i), giveUpWallMs);
+        }
     }
 
     private static void offerBlocking(final AeronCluster cluster, final DirectBuffer buffer,
@@ -225,7 +235,17 @@ public final class CoreDump {
 
         final long balanceCorr = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
         final long holdCorr = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
-        final long posCorr = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
+        final FeedPositions positions;
+        final long posCorr;
+
+        SnapshotCollector() {
+            this(new long[] {0});
+        }
+
+        SnapshotCollector(long[] epochs) {
+            positions = new FeedPositions(epochs);
+            posCorr = positions.correlation(0);
+        }
 
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
         private final BalanceUpdateDecoder balanceDec = new BalanceUpdateDecoder();
@@ -234,22 +254,15 @@ public final class CoreDump {
         private final HoldSnapshotEntryDecoder holdDec = new HoldSnapshotEntryDecoder();
         private final HoldSnapshotBatchDecoder holdBatchDec = new HoldSnapshotBatchDecoder();
         private final HoldSnapshotEndDecoder holdEndDec = new HoldSnapshotEndDecoder();
-        private final FeedPositionReportDecoder posDec = new FeedPositionReportDecoder();
 
         // BalanceUpdate carries no correlationId, so a live settle's update is indistinguishable
         // from a snapshot entry; dedup last-write-wins per (user,asset), insertion-ordered.
-        private final Map<Long, long[]> balances = new LinkedHashMap<>(); // key -> {userId, assetId, available, locked}
+        private final Map<BalanceKey, long[]> balances = new LinkedHashMap<>(); // key -> {userId, assetId, available, locked}
         private final Map<Long, long[]> holds = new LinkedHashMap<>();     // key -> {orderId, userId, assetId, remaining}
 
         private boolean balancesEnd;
         private boolean holdsEnd;
-        private boolean positionSeen;
-        private long consumePosition;
-        private long lastAppliedTradeId;
-
-        private static long balanceKey(final long userId, final int assetId) {
-            return (userId << 20) ^ (assetId & 0xFFFFFFFFL); // deterministic dedup key
-        }
+        private record BalanceKey(long userId, int assetId) { }
 
         @Override
         public void onMessage(final long clusterSessionId, final long timestamp, final DirectBuffer buffer,
@@ -266,7 +279,7 @@ public final class CoreDump {
                     balanceDec.wrapAndApplyHeader(buffer, offset, header);
                     final long uid = balanceDec.userId();
                     final int asset = balanceDec.assetId();
-                    balances.put(balanceKey(uid, asset),
+                    balances.put(new BalanceKey(uid, asset),
                             new long[]{uid, asset, balanceDec.available(), balanceDec.locked()});
                     break;
                 }
@@ -279,7 +292,7 @@ public final class CoreDump {
                     for (final BalanceUpdateBatchDecoder.UpdatesDecoder u : balanceBatchDec.updates()) {
                         final long uid = u.userId();
                         final int asset = u.assetId();
-                        balances.put(balanceKey(uid, asset),
+                        balances.put(new BalanceKey(uid, asset),
                                 new long[]{uid, asset, u.available(), u.locked()});
                     }
                     break;
@@ -319,28 +332,23 @@ public final class CoreDump {
                     }
                     break;
                 }
-                case FeedPositionReportDecoder.TEMPLATE_ID: {
-                    posDec.wrapAndApplyHeader(buffer, offset, header);
-                    if (posDec.correlationId() == posCorr) {
-                        consumePosition = posDec.consumePosition();
-                        lastAppliedTradeId = posDec.lastAppliedTradeId();
-                        positionSeen = true;
-                    }
+                case OrderRejectDecoder.TEMPLATE_ID:
+                case FeedPositionReportDecoder.TEMPLATE_ID:
+                    positions.accept(buffer, offset, length);
                     break;
-                }
                 default:
                     break;
             }
         }
 
         boolean complete() {
-            return balancesEnd && holdsEnd && positionSeen;
+            return positions.complete() && balancesEnd && holdsEnd;
         }
 
         String progress() {
             return "(balances=" + balances.size() + (balancesEnd ? "/end" : "")
                     + " holds=" + holds.size() + (holdsEnd ? "/end" : "")
-                    + " position=" + positionSeen + ")";
+                    + " position=" + positions.complete() + ")";
         }
 
         String toJson() {
@@ -369,9 +377,7 @@ public final class CoreDump {
                         .append(",\"assetId\":").append(h[2])
                         .append(",\"remaining\":").append(h[3]).append('}');
             }
-            sb.append("],\"consumePosition\":").append(consumePosition)
-                    .append(",\"lastAppliedTradeId\":").append(lastAppliedTradeId)
-                    .append('}');
+            sb.append("],").append(positions.jsonFields()).append('}');
             return sb.toString();
         }
     }

@@ -103,7 +103,7 @@ public final class CoreSbeDemuxer {
     static final int EXPECTED_SCHEMA_ID = MessageHeaderDecoder.SCHEMA_ID;
     static final int EXPECTED_SCHEMA_VERSION = com.openexchange.core.infrastructure.routed.MessageHeaderDecoder.SCHEMA_VERSION;
     /**
-     * The floor of the jar range: money schema 12, the only schema a genesis records (member compatibility g3.0). It is a
+     * The floor of the jar range: money schema 12. Routed genesis needs schema 13 (member compatibility g5.0). It is a
      * jar constant, so two jars with different floors would apply and drop the same frame: it changes only together with
      * a member compatibility generation change, which means a clean genesis. A literal on purpose, never derived from
      * the generated version.

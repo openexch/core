@@ -6,6 +6,26 @@ Status: nightly prerelease. Not for production use.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Routed feed compatibility
+
+Source routing requires member generation **g5.0**, a fresh genesis ID, cluster directory and archive.
+Schema 13 changes admission before a genesis has been recorded. A log from a prior generation can
+therefore have a different journal history. Do not roll this release into a catalog-only generation.
+Behaviour 6 records schema 13. Behaviour 4 and 5 clients continue to use schema 12.
+
+For behaviour 6, supply the distinct source epochs from the recorded catalog to the client tools.
+
+```sh
+java -jar core-bridge.jar dump --me-epochs 7200,3200
+java -jar core-bridge.jar set-money-journal on --me-epochs 7200,3200
+```
+
+The dump reports balances and holds plus a `sources` array containing each requested epoch, its bound
+epoch (zero before binding), consume position, trade ID and journal sequence. Only the supplied sources
+are queried. Include every epoch when checking the whole exchange. A TOOL credential can read positions
+but cannot enumerate the catalog. Changing the journal requires ADMIN and queries each supplied epoch
+before and after the write. Omit the option for a single legacy feed.
+
 ## Where it fits in v1
 
 v1 is six repositories:

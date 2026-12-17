@@ -398,26 +398,31 @@ public final class CoreEngine {
      * always new here. Refused with no reply before the genesis CoreConfig.
      */
     public boolean settle(SettleCommand c, long timestamp) {
+        return settle(c, timestamp, c.getTradeId());
+    }
+
+    /** The originating bridge knows the source trade id, even when the ledger allocates another global id. */
+    public boolean settle(SettleCommand c, long timestamp, long sourceTradeId) {
         if (refuseUnconfigured()) {
             return false;
         }
         observeLogTime(timestamp);
         final MarketDef m = coreConfig.market(c.getMarketId());
         if (m == null) {
-            return refuseSettle(c, SettleRejectReason.UNKNOWN_MARKET, c.getMarketId());
+            return refuseSettle(c, sourceTradeId, SettleRejectReason.UNKNOWN_MARKET, c.getMarketId());
         }
         if (c.getPrice() <= 0) {
-            return refuseSettle(c, SettleRejectReason.INVALID_PRICE, c.getPrice());
+            return refuseSettle(c, sourceTradeId, SettleRejectReason.INVALID_PRICE, c.getPrice());
         }
         if (c.getQuantity() <= 0) {
-            return refuseSettle(c, SettleRejectReason.INVALID_QUANTITY, c.getQuantity());
+            return refuseSettle(c, sourceTradeId, SettleRejectReason.INVALID_QUANTITY, c.getQuantity());
         }
         if (c.getTakerUserId() <= 0 || c.getMakerUserId() <= 0) {
-            return refuseSettle(c, SettleRejectReason.INVALID_PARTY,
+            return refuseSettle(c, sourceTradeId, SettleRejectReason.INVALID_PARTY,
                     c.getTakerUserId() <= 0 ? c.getTakerUserId() : c.getMakerUserId());
         }
         if (!FixedPoint.multiplyFits(c.getPrice(), c.getQuantity())) {
-            return refuseSettle(c, SettleRejectReason.NOTIONAL_OVERFLOW, c.getPrice());
+            return refuseSettle(c, sourceTradeId, SettleRejectReason.NOTIONAL_OVERFLOW, c.getPrice());
         }
         captureOpeningEpochIfArmed();
         int base = m.baseAssetId();
@@ -495,9 +500,9 @@ public final class CoreEngine {
         return true;
     }
 
-    private boolean refuseSettle(SettleCommand c, SettleRejectReason reason, long detail) {
+    private boolean refuseSettle(SettleCommand c, long sourceTradeId, SettleRejectReason reason, long detail) {
         settleRejectCount++;
-        sink.onSettleRejected(c.getTradeId(), c.getMarketId(), c.getJournalPosition(), reason, detail);
+        sink.onSettleRejected(sourceTradeId, c.getMarketId(), c.getJournalPosition(), reason, detail);
         return false;
     }
 
@@ -1586,7 +1591,7 @@ public final class CoreEngine {
         }
         final boolean values = configVersion >= 1 && behaviorVersion >= 2 && ledgerCapacity >= 1
                 && ledgerCapacity <= MAX_LEDGER_CAPACITY && maxWireVersion >= MIN_WIRE && maxWireVersion <= MAX_WIRE
-                && (!feeds.routed() || behaviorVersion == 2 && maxWireVersion == 13);
+                && (!feeds.routed() || egressSeq >= 0 && behaviorVersion == 2 && maxWireVersion == 13);
         final long digest = configDigest(egressSeq, journalSeq, meEpoch, configVersion, behaviorVersion, ledgerCapacity,
                 maxWireVersion, decision);
         // D2 row 1 with the 3.8 belt: the epoch must be the recorded genesisId (meEpoch := genesisId), so a core

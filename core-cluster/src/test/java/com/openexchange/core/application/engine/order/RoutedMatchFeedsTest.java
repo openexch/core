@@ -85,6 +85,37 @@ public class RoutedMatchFeedsTest {
     }
 
     @Test
+    public void schemaThirteenCannotReplayCatalogOnlyLogTerms() {
+        var own = com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT;
+        assertTrue(own.generation() >= 5);
+        assertFalse(own.compatibleWith(com.openexchange.cluster.MemberCompat.of(4, 0)));
+    }
+
+    @Test
+    public void aNegativeFreshPositionDoesNotBindOrPoisonTheNextSnapshot() {
+        OrderRig r = new OrderRig(routed(4));
+        var demux = new CoreSbeDemuxer(r.engine);
+        var buf = new ExpandableArrayBuffer();
+        r.engine.sessions().open(42, ClusterPrincipal.anyUser(ClusterSessionClass.BRIDGE, 1).encode());
+        var register = new RegisterSessionEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
+                .sessionClass(SessionClass.BRIDGE).readerKind((short) 0)
+                .resumable(BoolFlag.TRUE).identity(42).sourceEpoch(A);
+        register.channels().clear().acks(true);
+        demux.dispatch(42, buf, 0, 8 + register.encodedLength(), NOW);
+        assertTrue(r.engine.sessions().get(42).isRegistered());
+        var fresh = new MeEngineConfigEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
+                .egressSeq(-1).journalSeq(1).meEpoch(A).configVersion(1).behaviorVersion(2)
+                .ledgerCapacity(10).maxWireVersion(13).decision(ConfigDecision.FRESH);
+        demux.dispatch(42, buf, 0, 8 + fresh.encodedLength(), NOW);
+        var source = r.engine.feeds().source(A);
+        assertEquals(0, source.boundMeEpoch());
+        assertEquals(0, source.position());
+        assertEquals(0, source.lastAppliedJournalSeq());
+        assertTrue(source.latched());
+        assertArrayEquals(image(r.engine), image(restore(image(r.engine))));
+    }
+
+    @Test
     public void immutableRoutesRequireIndependentEpochsAndFreshBindings() {
         CoreConfigStateMachine state = new CoreConfigStateMachine();
         CoreConfigCommand c = routed(2);
@@ -169,6 +200,42 @@ public class RoutedMatchFeedsTest {
         assertEquals(2, restored.feeds().source(A).lastAppliedJournalSeq());
         assertEquals(FeedHaltReason.SOURCE_SCHEMA, restored.feeds().source(A).haltReason());
         assertFalse(restored.feeds().source(B).latched());
+    }
+
+    @Test
+    public void aLiveForeignCreateWithNoReleaseBacklogRejectsTheWholeGroup() {
+        OrderRig r = ready();
+        orders(r, 1, 11);
+        orders(r, 2, 13);
+        assertTrue(trade(r.engine, A, 1, 1, 11));
+        for (CoreEngine e : new CoreEngine[] {r.engine, restore(image(r.engine))}) {
+            assertEquals(2, e.orders().backlog().size());
+            assertNull(e.orders().backlog().get(3));
+            assertEquals(2, e.feeds().source(B).pending());
+            long size = e.feeds().source(A).ledgerSize();
+            assertFalse(e.onMeRelease(release(A, 3, 7).add(1, 3, 1, 0, 1).add(3, 3, 1, 0, 1), NOW));
+            assertEquals(2, e.orders().backlog().size());
+            assertEquals(size, e.feeds().source(A).ledgerSize());
+            assertEquals(2, e.feeds().source(A).lastAppliedJournalSeq());
+            assertEquals(FeedHaltReason.SOURCE_SCHEMA, e.feeds().source(A).haltReason());
+            assertFalse(e.feeds().source(B).latched());
+        }
+    }
+
+    @Test
+    public void aRefusalEchoesTheSourceTradeIdInsteadOfTheNextGlobalSettlementId() {
+        OrderRig r = ready();
+        orders(r, 1, 11);
+        orders(r, 2, 13);
+        assertTrue(trade(r.engine, A, 1, 1, 11));
+        r.markNow();
+        assertFalse(r.engine.onMeTrade(2, 2, 1, 2, 101, 13, 102, 14, Long.MAX_VALUE, 2 * ONE,
+                true, NOW, 3, 4, B, NOW));
+        var refusal = r.first(CoreEngineEvent.SettleRejected.class);
+        assertEquals(com.openexchange.core.domain.SettleRejectReason.NOTIONAL_OVERFLOW, refusal.reason());
+        assertEquals(1, refusal.tradeId());
+        assertEquals(1, r.engine.getLastAppliedTradeId());
+        assertEquals(0, r.engine.feeds().source(B).sourceTradeId());
     }
 
     @Test

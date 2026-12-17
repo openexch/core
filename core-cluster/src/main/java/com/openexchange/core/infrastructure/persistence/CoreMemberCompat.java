@@ -16,7 +16,8 @@ import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 public final class CoreMemberCompat {
 
     /**
-     * g3.2 adds behaviour 6 and routed money-schema 13. Older behaviours retain the v12 egress.
+     * g5.0 starts from a clean genesis. Routed behaviour 6 adds schema 13 and changes which frames can
+     * affect the engine before configuration. Earlier logs cannot be replayed with that ingress rule.
      * g3.1 adds behaviour 5 with a recorded catalog and snapshot layout 10. Behaviour 4 still writes layout 9.
      * g3.0: the ingress gate takes exactly one layout per version (root block, group entries and frame end exact; a
      * longer block or a trailing byte is refused). The gate runs where every member applies the log, so a g2 build,
@@ -25,7 +26,7 @@ public final class CoreMemberCompat {
      * log term or snapshot). Money schema 12 (the wire floor and top), order journal 2 and snapshot layout v9 as g2.0.
      * g2.0 was money schema 12 at a clean genesis; g1.1 the first build after the member-compat genesis.
      */
-    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(3, 2);
+    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(5, 0);
 
     private CoreMemberCompat() {
     }
