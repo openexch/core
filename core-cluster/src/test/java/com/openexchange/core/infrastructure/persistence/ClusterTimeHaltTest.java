@@ -207,14 +207,15 @@ public class ClusterTimeHaltTest {
                 .clusterTimeUnit(n.rig.service::bindClusterTime);
         final long[] term = {1};
         final com.openexchange.cluster.log.ClusterLogListener tail = restore.tailListener(term, new long[]{0});
-        tail.onNewLeadershipTermEvent(2, n.rig.position, n.rig.now, 0, 0, 7, TimeUnit.MICROSECONDS, 0);
+        final int appVersion = CoreMemberCompat.own().appVersion();
+        tail.onNewLeadershipTermEvent(2, n.rig.position, n.rig.now, 0, 0, 7, TimeUnit.MICROSECONDS, appVersion);
         assertEquals("the configured unit passes", 2, term[0]);
         assertEquals(0, n.failFast.get());
 
         final IllegalStateException e = n.halt(() -> {
             final RuntimeException thrown;
             try {
-                tail.onNewLeadershipTermEvent(3, n.rig.position, n.rig.now, 0, 0, 7, TimeUnit.MILLISECONDS, 0);
+                tail.onNewLeadershipTermEvent(3, n.rig.position, n.rig.now, 0, 0, 7, TimeUnit.MILLISECONDS, appVersion);
                 throw new AssertionError("the term event of another unit passed");
             } catch (final RuntimeException failure) {
                 thrown = failure;
