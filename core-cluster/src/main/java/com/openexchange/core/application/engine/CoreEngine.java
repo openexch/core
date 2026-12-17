@@ -1073,6 +1073,10 @@ public final class CoreEngine {
             default:
                 break;
         }
+        if (limits.version() != 0 && catalogGenesisHeld()) {
+            sink.onAdminAck(correlationId, 77, AdminResult.REJECTED, CoreRejectReason.GATE_CLOSED.code(), limits.version());
+            return;
+        }
         limits.set(configVersion, requestTtlMs, requestPerUserCap, orderEventRingCapacity);
         orders.eventRing().resize(orderEventRingCapacity);
         sink.onAdminAck(correlationId, 77, AdminResult.ACCEPTED, 0, limits.version());
@@ -2024,6 +2028,16 @@ public final class CoreEngine {
         x = (x ^ (x >>> 27)) * 0x94D049BB133111EBL;
         x ^= x >>> 31;
         return x == 0 ? 1 : x;
+    }
+
+    /**
+     * Pin each initial risk and limits row until the first OPEN is applied to the replicated log.
+     * A later ADMIN write cannot replace a checked row between verification and that OPEN.
+     * A subsequent operational suspension does not set GENESIS again.
+     */
+    public boolean catalogGenesisHeld() {
+        return coreConfig.behaviorVersion() >= com.openexchange.core.application.engine.config.CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION
+                && (gate.reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.GENESIS.code())) != 0;
     }
 
     /** OrderEntryGate (ADMIN, replicated): set one gate; DUPLICATE when unchanged; broadcast the new state. */

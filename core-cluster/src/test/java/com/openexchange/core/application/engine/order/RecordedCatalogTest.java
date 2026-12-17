@@ -194,6 +194,28 @@ public class RecordedCatalogTest {
     }
 
     @Test
+    public void catalogKeepsCheckedRiskAndLimitsUntilTheFirstOpen() {
+        final OrderRig r = new OrderRig(catalog(8));
+        assertTrue(r.engine.catalogGenesisHeld());
+        r.setRisk(r.riskConfig(8, 1));
+        r.engine.applyCoreLimitsSet(1L, 1L, 60_000L, 64, 1024, r.now);
+        final var replacement = r.riskConfig(8, 2);
+        replacement.maxOpenOrders++;
+        r.setRisk(replacement);
+        r.engine.applyCoreLimitsSet(2L, 2L, 60_000L, 65, 1024, r.now);
+        assertEquals(1, r.engine.orders().market(8).configVersion);
+        assertEquals(1, r.engine.limits().version());
+        assertTrue(restore(image(r.engine)).catalogGenesisHeld());
+        r.engine.applyOrderEntryGate(3, 0, GateState.OPEN, GateReason.ADMIN, r.now);
+        assertFalse(r.engine.catalogGenesisHeld());
+        r.engine.applyOrderEntryGate(4, 0, GateState.SUSPENDED, GateReason.ADMIN, r.now);
+        r.setRisk(replacement);
+        r.engine.applyCoreLimitsSet(5L, 2L, 60_000L, 65, 1024, r.now);
+        assertEquals(2, r.engine.orders().market(8).configVersion);
+        assertEquals(2, r.engine.limits().version());
+    }
+
+    @Test
     public void riskAndGatesNeverReachUndeclaredMarkets() {
         final OrderRig r = OrderRig.open(catalog(8));
         r.deposit(1, 7, 100 * ONE);
