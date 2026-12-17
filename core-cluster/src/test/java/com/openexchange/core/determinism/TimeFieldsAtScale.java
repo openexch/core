@@ -21,6 +21,7 @@ import uk.co.real_logic.sbe.otf.OtfHeaderDecoder;
 import uk.co.real_logic.sbe.otf.OtfMessageDecoder;
 import uk.co.real_logic.sbe.xml.IrGenerator;
 import uk.co.real_logic.sbe.xml.ParserOptions;
+import uk.co.real_logic.sbe.xml.SchemaTransformerFactory;
 import uk.co.real_logic.sbe.xml.XmlSchemaParser;
 
 import java.io.InputStream;
@@ -67,6 +68,9 @@ final class TimeFieldsAtScale {
             "orderEventRing", List.of("createdAtUs", "updatedAtUs"));
 
     static final Ir MONEY = ir("/sbe/money-schema.xml");
+    // The OTF listener visits appended fields even on a shorter, earlier frame.
+    // Select the complete layout for the recorded version, including nested groups.
+    private static final Ir MONEY_V12 = ir("/sbe/money-schema.xml", "2:12");
     static final Ir MONEY_JOURNAL = ir("/sbe/money-journal-schema.xml");
     static final Ir ORDER_JOURNAL = ir("/sbe/order-journal-schema.xml");
 
@@ -74,11 +78,16 @@ final class TimeFieldsAtScale {
     }
 
     private static Ir ir(final String resource) {
+        return ir(resource, "");
+    }
+
+    private static Ir ir(final String resource, final String transform) {
         try (InputStream in = TimeFieldsAtScale.class.getResourceAsStream(resource)) {
             if (in == null) {
                 throw new IllegalStateException(resource + " is not on the classpath");
             }
-            return new IrGenerator().generate(XmlSchemaParser.parse(in, ParserOptions.DEFAULT));
+            return new IrGenerator().generate(new SchemaTransformerFactory(transform)
+                    .transform(XmlSchemaParser.parse(in, ParserOptions.DEFAULT)));
         } catch (final Exception e) {
             throw new IllegalStateException("cannot read " + resource, e);
         }
@@ -145,14 +154,16 @@ final class TimeFieldsAtScale {
         final UnsafeBuffer buffer = new UnsafeBuffer(frame);
         final OtfHeaderDecoder header = new OtfHeaderDecoder(ir.headerStructure());
         final int templateId = header.getTemplateId(buffer, 0);
-        final List<Token> tokens = ir.getMessage(templateId);
+        final int version = header.getSchemaVersion(buffer, 0);
+        final Ir layout = ir == MONEY && version == 12 ? MONEY_V12 : ir;
+        final List<Token> tokens = layout.getMessage(templateId);
         if (tokens == null) {
             throw new AssertionError("template " + templateId + " is not in the schema");
         }
         final List<Field> out = new ArrayList<>();
         final boolean reject = templateId == OrderRejectDecoder.TEMPLATE_ID;
         final long[] reason = {-1};
-        OtfMessageDecoder.decode(buffer, header.encodedLength(), header.getSchemaVersion(buffer, 0),
+        OtfMessageDecoder.decode(buffer, header.encodedLength(), version,
                 header.getBlockLength(buffer, 0), tokens, new AbstractTokenListener() {
                     @Override
                     public void onEncoding(final Token fieldToken, final DirectBuffer b, final int index,

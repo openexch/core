@@ -17,6 +17,7 @@ import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.Account;
 import com.openexchange.core.domain.CoreConfigReportView;
+import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.domain.OrderEventRecords;
 import com.openexchange.core.infrastructure.generated.AdminAckEncoder;
 import com.openexchange.core.infrastructure.generated.CoreConfigReportEncoder;
@@ -198,7 +199,7 @@ public final class CoreEventPublisher implements CoreEventSink {
         this(egress, queryReplyContext, LiveBalanceTap.NONE);
     }
 
-    private final com.openexchange.core.application.engine.config.CoreConfigStateMachine config;
+    private final CoreConfigReportView config;
     private final com.openexchange.core.infrastructure.routed.MessageHeaderEncoder routedHeader =
             new com.openexchange.core.infrastructure.routed.MessageHeaderEncoder();
     private final com.openexchange.core.infrastructure.routed.CoreConfigReportEncoder routedReport =
@@ -211,7 +212,7 @@ public final class CoreEventPublisher implements CoreEventSink {
     }
 
     public CoreEventPublisher(Egress egress, BooleanSupplier queryReplyContext, LiveBalanceTap liveBalanceTap,
-                              com.openexchange.core.application.engine.config.CoreConfigStateMachine config) {
+                              CoreConfigReportView config) {
         this.config = config;
         this.egress = egress;
         this.queryReplyContext = queryReplyContext;
@@ -473,7 +474,12 @@ public final class CoreEventPublisher implements CoreEventSink {
                                 long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                 long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
                                 long expectedOldRemaining) {
-        if (config != null && config.routed()) {
+        if (config != null && config.behaviorVersion() == CoreConfigStateMachine.ROUTED_BEHAVIOR_VERSION) {
+            // The read-only catalog is sorted by dense market id. Refuse to emit an unaddressed command.
+            final int index = marketId - 1;
+            if (index < 0 || index >= config.marketCount() || config.marketId(index) != marketId || config.meEpoch(index) <= 0) {
+                throw new IllegalStateException("missing dispatch target for market " + marketId);
+            }
             routedDispatch.wrapAndApplyHeader(buffer, 0, routedHeader)
                     .dispatchSeq(dispatchSeq).commandIdHigh(commandIdHigh).commandIdLow(commandIdLow)
                     .kind(com.openexchange.core.infrastructure.routed.DispatchKind.get((short) kind.code()))
@@ -483,7 +489,7 @@ public final class CoreEventPublisher implements CoreEventSink {
                     .releaseScope(kind == DispatchKind.RELEASE_ID && releaseScope == ReleaseScope.ORDER
                             ? com.openexchange.core.infrastructure.routed.ReleaseScope.ORDER
                             : com.openexchange.core.infrastructure.routed.ReleaseScope.UP_TO)
-                    .expectedOldRemaining(expectedOldRemaining).meEpoch(config.market(marketId).meEpoch());
+                    .expectedOldRemaining(expectedOldRemaining).meEpoch(config.meEpoch(index));
             return routedDispatch.encodedLength();
         }
         meDispatchEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
@@ -638,7 +644,7 @@ public final class CoreEventPublisher implements CoreEventSink {
 
     @Override
     public void onCoreConfigReport(long correlationId, CoreConfigReportView r, long asOfLogPosition) {
-        if (r.behaviorVersion() == com.openexchange.core.application.engine.config.CoreConfigStateMachine.ROUTED_BEHAVIOR_VERSION) {
+        if (r.behaviorVersion() == CoreConfigStateMachine.ROUTED_BEHAVIOR_VERSION) {
             routedReport(correlationId, r, asOfLogPosition);
             return;
         }

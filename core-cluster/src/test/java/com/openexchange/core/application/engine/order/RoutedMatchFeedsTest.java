@@ -333,8 +333,20 @@ public class RoutedMatchFeedsTest {
                 buf.getBytes(offset, frame);
                 frames.add(frame);
             }
-        }, () -> false, CoreEventPublisher.LiveBalanceTap.NONE, engine.coreConfig()));
+        }, () -> false, CoreEventPublisher.LiveBalanceTap.NONE, engine.configReport()));
         return frames;
+    }
+
+    @Test
+    public void publisherRefusesMissingDispatchTargetsWithoutEmittingAnything() {
+        CoreEngine engine = ready().engine;
+        List<byte[]> frames = dispatchFrames(engine);
+        for (int invalid : new int[] {0, 5}) {
+            assertThrows(IllegalStateException.class, () -> engine.eventSink().onMeDispatch(
+                    1L, 10L, 3L, com.openexchange.core.domain.DispatchKind.RELEASE_ID, 0L, 0L,
+                    0L, invalid, 0, 0, 0L, 0L, 0L, 0));
+        }
+        assertTrue(frames.isEmpty());
     }
 
     @Test
