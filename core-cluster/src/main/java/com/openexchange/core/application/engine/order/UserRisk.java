@@ -20,7 +20,8 @@ public final class UserRisk {
     public int minCount;
     public final long[] position;
     // Unsigned quantities. Reversing a full short to a full long can require up to twice Long.MAX_VALUE.
-    private final long[] reserved;
+    // A rate-limit row can exist after a rejected order. Allocate side quantities on first admission.
+    private long[] reserved;
 
     public UserRisk(final long userId) {
         this(userId, MARKET_SLOTS);
@@ -29,7 +30,6 @@ public final class UserRisk {
     UserRisk(final long userId, final int marketSlots) {
         this.userId = userId;
         this.position = new long[marketSlots];
-        this.reserved = new long[marketSlots * 2];
     }
 
     /**
@@ -40,7 +40,7 @@ public final class UserRisk {
     long projected(final int market, final int side, final long increase) {
         final long pos = position[market];
         final long room = side == OrderEngine.SIDE_BUY ? Long.MAX_VALUE - pos : Long.MAX_VALUE + pos;
-        final long open = reserved[2 * market + side];
+        final long open = reserved == null ? 0 : reserved[2 * market + side];
         if (pos == Long.MIN_VALUE || Long.compareUnsigned(open, room) > 0
                 || Long.compareUnsigned(increase, room - open) > 0) {
             return Long.MIN_VALUE;
@@ -56,19 +56,24 @@ public final class UserRisk {
 
     /** Called only after a successful projection. */
     void reserve(final int market, final int side, final long quantity) {
+        if (reserved == null) {
+            reserved = new long[position.length * 2];
+        }
         reserved[2 * market + side] += quantity;
     }
 
     void release(final int market, final int side, final long quantity) {
         final int slot = 2 * market + side;
-        if (quantity < 0 || Long.compareUnsigned(reserved[slot], quantity) < 0) {
+        if (reserved == null || quantity < 0 || Long.compareUnsigned(reserved[slot], quantity) < 0) {
             throw new IllegalStateException("position reservation underflow for user " + userId + " market " + market);
         }
         reserved[slot] -= quantity;
     }
 
     void clearReservations() {
-        java.util.Arrays.fill(reserved, 0L);
+        if (reserved != null) {
+            java.util.Arrays.fill(reserved, 0L);
+        }
     }
 
     public static int snapshotBytes(final int marketSlots) {

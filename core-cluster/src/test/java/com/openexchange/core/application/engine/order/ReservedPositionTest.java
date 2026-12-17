@@ -245,6 +245,31 @@ public class ReservedPositionTest {
     }
 
     @Test
+    public void duplicateRiskRowsCannotOverwriteThePositionBeforeReservationsAreRebuilt() {
+        final OrderRig r = OrderRig.open();
+        final long first = 0x123456789abcdef0L;
+        r.orders.userOrCreate(first).position[1] = 10;
+        r.orders.userOrCreate(first + 1);
+        final byte[] bytes = image(r.engine);
+        assertEquals(10L, restore(bytes).orders().userOrCreate(first).position[1]);
+        final var buffer = new org.agrona.concurrent.UnsafeBuffer(bytes);
+        final int stride = UserRisk.snapshotBytes(r.engine.coreConfig().marketSlots());
+        int second = -1;
+        for (int pos = stride; pos <= bytes.length - Long.BYTES; pos++) {
+            if (buffer.getLong(pos) == first + 1 && buffer.getLong(pos - stride) == first) {
+                second = pos;
+                break;
+            }
+        }
+        assertTrue("the two risk rows", second >= 0);
+        for (long invalid : new long[]{first, first - 1, 0}) {
+            buffer.putLong(second, invalid);
+            final var failure = assertThrows(IllegalStateException.class, () -> restore(bytes));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("USER_RISK"));
+        }
+    }
+
+    @Test
     public void fullReversalsCanReserveMoreThanSignedLongWithoutWrapping() {
         for (final int side : new int[] {SIDE_BUY, SIDE_SELL}) {
             final UserRisk u = new UserRisk(1);
