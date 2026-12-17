@@ -7,6 +7,8 @@ package com.openexchange.core.projector;
  * (mirrors the settlement bridge's BridgeState).
  */
 public final class ProjectorState {
+    /** Zero for a legacy projector with no explicit binding. */
+    public volatile long genesisId;
 
     public volatile boolean halted;
     /**

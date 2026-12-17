@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 
 ARTIFACT_TYPE = "application/vnd.openexchange.component.v1+json"
 MANIFEST_MEDIA_TYPE = "application/vnd.openexchange.manifest.v1+json"
@@ -100,6 +101,21 @@ def cmd_stage(a):
     print(f"staged {len(entries)} files for {a.goos}/{a.goarch}")
 
 
+def catalog_support(directory, names):
+    # A dispatch can package an older build with this revision's scripts.
+    # Read the capability from the artifacts that were actually staged.
+    support = []
+    for name in ("core-cluster.jar-linux-all", "core-projector.jar-linux-all"):
+        if name not in names:
+            return False
+        with zipfile.ZipFile(os.path.join(directory, name)) as artifact:
+            marker = "market-catalog-v1"
+            support.append(marker in artifact.namelist() and artifact.read(marker) == b"1\n")
+    if any(support) and not all(support):
+        refuse("catalog capabilities differ across staged artifacts")
+    return all(support)
+
+
 def cmd_manifest(a):
     check_sha(a.sha, "--sha")
     if a.channel not in CHANNELS:
@@ -153,8 +169,7 @@ def cmd_manifest(a):
             refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
         m["moneySchemaVersion"] = a.money_version
         m["moneySchemaSha256"] = a.money_sha256
-    # This package implements the versioned fixed-point market catalog.
-    if a.repo == "core" and not a.no_money_schema:
+    if a.repo == "core" and not a.no_money_schema and catalog_support(files_dir, names):
         m["features"] = sorted(set(m.get("features", [])) | {"market-catalog-v1"})
     m["artifacts"] = artifacts
 

@@ -120,6 +120,7 @@ public final class ProjectorMetricsServer {
                 "Bytes recorded in the followed journal recording not yet delivered to the projector; "
                         + "sustained >0 while rows_projected is flat = the projector is behind",
                 state.sourceBacklogBytes);
+        gauge(sb, "projector_journal_genesis_id", "Core genesis bound to this cursor", state.genesisId);
         gauge(sb, "projector_last_journal_seq",
                 "journalSeq of the last record durably committed to Postgres", state.lastJournalSeq);
         gauge(sb, "projector_epoch_high_water",

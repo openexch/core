@@ -334,6 +334,13 @@ public final class OrderEngine {
             return;
         }
 
+        // The displayed quantity is sent as a child order. Both it and the remaining hidden quantity
+        // must be whole lots, or a valid parent can generate off-lot fills with a rounded-down notional.
+        if (c.orderType == TYPE_ICEBERG && market.lotSize() > 0 && c.displayQty % market.lotSize() != 0) {
+            reject(sink, c, CoreRejectReason.QTY_OFF_LOT, c.displayQty, now, false);
+            return;
+        }
+
         // 0b. the per-user request cap (the requestId lookup ran first)
         if (requests.countFor(c.userId) >= ledger.limits().requestPerUserCap()) {
             reject(sink, c, CoreRejectReason.TOO_MANY_PENDING_REQUESTS, requests.countFor(c.userId), now, false);
@@ -564,7 +571,7 @@ public final class OrderEngine {
         if (seen == null) {
             return false;
         }
-        if (seen.fingerprint != c.fingerprint()) {
+        if (!seen.matches(RequestTable.KIND_CREATE, c.fingerprint())) {
             reject(sink, c, CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, seen.requestSeq, now, false);
             return true;
         }
@@ -994,7 +1001,7 @@ public final class OrderEngine {
         if (hasRequest) {
             final RequestTable.Entry seen = requests.get(c.userId, c.requestIdHigh, c.requestIdLow);
             if (seen != null) {
-                if (seen.fingerprint != c.fingerprint()) {
+                if (!seen.matches(RequestTable.KIND_CANCEL, c.fingerprint())) {
                     rejectCancel(sink, c, c.orderId, CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, now);
                     return;
                 }
@@ -2515,7 +2522,7 @@ public final class OrderEngine {
         }
         final RequestTable.Entry seen = requests.get(c.userId, c.requestIdHigh, c.requestIdLow);
         if (seen != null) {
-            if (seen.fingerprint != c.fingerprint()) {
+            if (!seen.matches(RequestTable.KIND_AMEND, c.fingerprint())) {
                 rejectAmend(sink, c, CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, seen.requestSeq, now, false);
                 return;
             }

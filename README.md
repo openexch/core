@@ -6,6 +6,15 @@ Status: nightly prerelease. Not for production use.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Recorded catalog compatibility
+
+The first build that adopts a recorded catalog requires member generation **g4.0** and a fresh genesis ID,
+cluster directory and archive. A behaviour-5 proposal inside an old log could have been rejected on every
+original member. Replaying it with catalog support could change the ledger. The startup, member, snapshot
+and log validators refuse earlier generations, including during a shadow tail replay. Preserve existing data
+with a compatible build. Never bypass a refusal by removing the member version file or reusing an archive.
+Behaviour 4 and layout 9 remain available within the new generation.
+
 ## Where it fits in v1
 
 v1 is six repositories:
@@ -467,3 +476,15 @@ Release notes are in [GitHub Releases](https://github.com/openexch/core/releases
 ## License
 
 Apache License 2.0.
+
+### Recorded market history
+
+For a recorded catalog, set PROJECTOR_CORE_GENESIS_ID to the positive journal genesis and
+PROJECTOR_MARKET_ASSETS to the ordered base and quote asset IDs, starting with market 1.
+For example, 1:0,2:1 maps market 2 to base 2 and quote 1. Generate both values from the
+same immutable plan used for the core. Fixed-market installations omit the mapping.
+
+V007 binds the asset map before the projector consumes its first movement. A different
+genesis, a changed mapping, or a nonempty history without a binding refuses startup.
+Use a separate empty history database for a new catalog. The money check reader can read the
+identity and asset count in money_catalog. It cannot change the mapping.

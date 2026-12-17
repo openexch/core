@@ -6,6 +6,7 @@ import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.application.engine.order.CoreMetricsView;
 import com.openexchange.core.application.engine.order.MeOutcomeView;
 import com.openexchange.core.application.engine.order.MeReleaseView;
+import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.application.engine.order.OrderEngine;
 import com.openexchange.core.application.engine.session.SessionAuthority;
 import com.openexchange.core.application.engine.session.SessionRegistry;
@@ -293,7 +294,7 @@ public final class CoreEngine {
         if (c.hasRequestId()) {
             final var seen = orders.requests().get(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
             if (seen != null) {
-                if (seen.fingerprint != fingerprint) {
+                if (!seen.matches(RequestTable.KIND_DEPOSIT, fingerprint)) {
                     sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
                             c.getAssetId(), c.getAmount(), RejectReason.REQUEST_ID_MISMATCH);
                     return;
@@ -331,7 +332,7 @@ public final class CoreEngine {
             }
             if (c.hasRequestId()) {
                 orders.rememberMoney(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow(), fingerprint,
-                        com.openexchange.core.application.engine.order.RequestTable.KIND_DEPOSIT, c.getAmount(), lastLogTime);
+                        RequestTable.KIND_DEPOSIT, c.getAmount(), lastLogTime);
             }
         } else {
             sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
@@ -348,7 +349,7 @@ public final class CoreEngine {
             final var seen = orders.requests().get(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
             if (seen != null) {
                 // money commands are remembered only when ACCEPTED (a refused one may be retried as-is)
-                if (seen.fingerprint != fingerprint) {
+                if (!seen.matches(RequestTable.KIND_WITHDRAW, fingerprint)) {
                     sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(), RejectReason.REQUEST_ID_MISMATCH);
                 } else {
                     final Account existing = accounts.get(c.getUserId());
@@ -380,7 +381,7 @@ public final class CoreEngine {
             }
             if (c.hasRequestId()) {
                 orders.rememberMoney(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow(), fingerprint,
-                        com.openexchange.core.application.engine.order.RequestTable.KIND_WITHDRAW, c.getAmount(), lastLogTime);
+                        RequestTable.KIND_WITHDRAW, c.getAmount(), lastLogTime);
             }
         } else {
             sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(), r);
@@ -851,6 +852,11 @@ public final class CoreEngine {
             }
             java.util.Arrays.fill(sumHold, 0L);
             acc.forEachHold((orderId, assetId, remaining) -> {
+                final var order = orders.orders().get(orderId);
+                if (order != null && (order.userId != acc.userId() || order.holdAssetId != assetId)) {
+                    breach[0] = "hold does not match order " + orderId + " user=" + acc.userId() + " asset=" + assetId;
+                    return;
+                }
                 if (assetId < 0 || assetId >= assets || remaining <= 0 || remaining > Long.MAX_VALUE - sumHold[assetId]) {
                     breach[0] = "invalid hold user=" + acc.userId() + " asset=" + assetId + " order=" + orderId;
                 } else {
