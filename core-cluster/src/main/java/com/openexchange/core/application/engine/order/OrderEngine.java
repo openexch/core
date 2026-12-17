@@ -1100,6 +1100,10 @@ public final class OrderEngine {
             sink.onAdminAck(c.correlationId, T_RISK, AdminResult.STALE, 0, m.configVersion);
             return;
         }
+        if (m.configVersion != 0 && ledger.catalogGenesisHeld()) {
+            sink.onAdminAck(c.correlationId, T_RISK, AdminResult.REJECTED, CoreRejectReason.GATE_CLOSED.code(), m.configVersion);
+            return;
+        }
         m.applyConfig(c.configVersion, c.minQuantity, c.maxQuantity, c.minNotional, c.maxNotional, c.priceCollarBps,
                 c.maxOrdersPerSec, c.maxOrdersPerMin, c.maxOpenOrders, c.maxPositionPerMarket, c.marketBuySlippageBps);
         sink.onAdminAck(c.correlationId, T_RISK, AdminResult.ACCEPTED, 0, m.configVersion);
