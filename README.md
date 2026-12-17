@@ -6,6 +6,20 @@ Status: nightly prerelease. Not for production use.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Reserved position limit compatibility
+
+This build requires member generation **g6.0** and a fresh genesis ID, cluster directory and archive
+for every behaviour. Replaying earlier logs can change admission, holds and dispatches. Keep earlier
+data with a compatible build. The wire schemas and snapshot layouts are unchanged. The package
+manifest reports `reserved-position-limit-v1` when the staged Core cluster jar carries that marker.
+
+For each user and market the position plus all remaining buys must stay at or below the limit.
+The position minus all remaining sells must stay at or above the negative limit. This includes
+armed stops, hidden iceberg quantity and orders awaiting dispatch or cancellation. An amendment
+reserves the larger remainder until the matching engine resolves it. A fill transfers quantity
+from the reservation to the signed position. Recovery rebuilds reservations from live orders.
+A lower risk limit is refused when any existing position or possible fill would breach it.
+
 ## Recorded catalog compatibility
 
 The first build that adopts a recorded catalog requires member generation **g4.0** and a fresh genesis ID,
