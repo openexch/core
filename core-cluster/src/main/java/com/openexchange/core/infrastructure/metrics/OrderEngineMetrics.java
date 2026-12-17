@@ -84,7 +84,7 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
                  v::feedDuplicateUnverified)
          .counter("core_feed_duplicate_mismatch_total", "Feed duplicates whose bytes differ from the applied entry",
                  v::feedDuplicateMismatch)
-         .gauge("core_feed_cursor", "lastAppliedJournalSeq of the v3 feed", v::feedCursor)
+         .gauge("core_feed_cursor", "Single-feed cursor (zero for routed catalogs, see core_market_feed_cursor)", v::feedCursor)
          .gauge("core_feed_latch_reason", "0 when the feed is not latched, else the FeedHaltReason code", v::feedLatchReason)
          .gauge("core_order_entry_gate_reasons", "GLOBAL order-entry gate reason bitmask (0 = open)", v::gateReasonsGlobal)
          .gauge("core_feed_lanes_behind", "Registered BRIDGE lanes whose highest delivered journalSeq is below the cursor",
@@ -166,6 +166,14 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .counter("core_ticks_epoch_drop_total", "MarketTicks dropped for a foreign meEpoch (a forwarder defect)", v::ticksEpochDrop)
          .counter("core_ticks_unbound_total", "MarketTicks dropped before the core bound an ME epoch (expected at genesis)",
                  v::ticksUnbound)
+         .labelledGauge("core_market_feed_cursor", "Source journal cursor by routed market", "market", MARKET_LABELS,
+                 marketSuppliers(v::marketFeedCursor), v::routedMarketCount)
+         .labelledGauge("core_market_feed_halt_reason", "Source halt reason by routed market", "market", MARKET_LABELS,
+                 marketSuppliers(v::marketFeedHalt), v::routedMarketCount)
+         .labelledGauge("core_market_feed_bound", "Source bound by routed market", "market", MARKET_LABELS,
+                 marketSuppliers(v::marketFeedBound), v::routedMarketCount)
+         .labelledGauge("core_market_capacity_high", "Source capacity gate by routed market", "market", MARKET_LABELS,
+                 marketSuppliers(v::marketCapacityHigh), v::routedMarketCount)
          .labelledGauge("core_market_book_version", "bookVersion of the last applied tick, by market", "market", MARKET_LABELS,
                  marketSuppliers(v::marketBookVersion), v::marketCount)
          .labelledGauge("core_market_best_bid", "Best bid (8 dp) of the last applied tick, by market", "market", MARKET_LABELS,

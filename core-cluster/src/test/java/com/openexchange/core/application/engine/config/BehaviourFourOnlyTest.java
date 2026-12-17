@@ -64,8 +64,8 @@ public class BehaviourFourOnlyTest {
     // ---------------------------------------------------------------- the production jar
 
     @Test
-    public void theProductionJarSupportsBothGenesisBehaviours() {
-        assertArrayEquals(new int[] {4, 5}, CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS);
+    public void theProductionJarSupportsAllGenesisBehaviours() {
+        assertArrayEquals(new int[] {4, 5, 6}, CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS);
         assertEquals(4L, CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION);
         final CoreEngine e = engine(new RecordingCoreSink());
         assertFalse("nothing recorded at boot", e.configured());
@@ -75,8 +75,8 @@ public class BehaviourFourOnlyTest {
     // ---------------------------------------------------------------- the genesis CoreConfig
 
     @Test
-    public void aGenesisAtBehaviourOneTwoThreeOrSixIsInvalid() {
-        for (final long behaviour : new long[] {1L, 2L, 3L, 6L}) {
+    public void aGenesisAtBehaviourOneTwoThreeOrSevenIsInvalid() {
+        for (final long behaviour : new long[] {1L, 2L, 3L, 7L}) {
             final RecordingCoreSink sink = new RecordingCoreSink();
             final CoreEngine e = engine(sink);
             e.applyCoreConfig(V3Genesis.config(1L, behaviour), NOW);
@@ -410,7 +410,7 @@ public class BehaviourFourOnlyTest {
         // control: the image as written restores
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, length, engine(new RecordingCoreSink()));
 
-        for (final long behaviour : new long[] {1L, 2L, 3L, 6L}) {
+        for (final long behaviour : new long[] {1L, 2L, 3L, 7L}) {
             final byte[] patched = image.clone();
             new UnsafeBuffer(patched).putLong(behaviourAt, behaviour);
             final CoreEngine b = engine(new RecordingCoreSink());

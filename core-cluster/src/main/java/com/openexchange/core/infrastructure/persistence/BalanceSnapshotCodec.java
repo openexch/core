@@ -357,9 +357,9 @@ public final class BalanceSnapshotCodec {
         }
         pos[0] = writeSessionsSection(engine, dst, pos[0]);
         if (withFeed) {
-            pos[0] = writeFeedStateSection(engine, dst, pos[0]);
+            pos[0] = writeSources(engine, dst, pos[0], SECTION_FEED_STATE);
             pos[0] = writeMeLinkSection(engine, dst, pos[0]);
-            pos[0] = writeFeedHaltsSection(engine, dst, pos[0]);
+            pos[0] = writeSources(engine, dst, pos[0], SECTION_FEED_HALTS);
         }
         pos[0] = writeLimitsSection(engine, dst, pos[0]);
         pos[0] = writeOrderEventRingSection(engine, dst, pos[0]);
@@ -775,8 +775,7 @@ public final class BalanceSnapshotCodec {
      * {@code freshDigest i64 @92}, {@code digestCount u32 @100} ({@code = min(cursor, DIGEST_WINDOW)}) and the digests of
      * journalSeq {@code (cursor - digestCount, cursor]} in order, 8 bytes each.
      */
-    private static int writeFeedStateSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
-        final FeedState f = engine.feed();
+    private static int writeFeedStateSection(FeedState f, MutableDirectBuffer dst, int start) {
         final int count = f.digestCount();
         int p = start;
         dst.putShort(p, SECTION_FEED_STATE); p += 2;
@@ -810,7 +809,7 @@ public final class BalanceSnapshotCodec {
         return q;
     }
 
-    private static void readFeedStateSection(DirectBuffer src, int start, int length, CoreEngine engine) {
+    private static void readFeedStateSection(DirectBuffer src, int start, int length, FeedState f) {
         if (length < FeedState.DIGEST_HEAD_BYTES) {
             throw new IllegalStateException("balance snapshot FEED_STATE section is " + length + " bytes, below its "
                     + FeedState.DIGEST_HEAD_BYTES + "-byte head");
@@ -828,7 +827,7 @@ public final class BalanceSnapshotCodec {
             throw new IllegalStateException("balance snapshot FEED_STATE section: latchReason " + reasonCode
                     + " or a reserved byte this build does not know");
         }
-        engine.feed().restore(src.getLong(start), src.getLong(start + 8), reason, src.getLong(start + 20), src.getLong(start + 28),
+        f.restore(src.getLong(start), src.getLong(start + 8), reason, src.getLong(start + 20), src.getLong(start + 28),
                 src.getLong(start + 36), src.getLong(start + 44), src.getLong(start + 52), src.getLong(start + 60),
                 src.getLong(start + 68), src.getInt(start + 76) & 0xFFFFFFFFL, src.getInt(start + 80) & 0xFFFFFFFFL,
                 src.getInt(start + 84) & 0xFFFFFFFFL, src.getShort(start + 88) & 0xFFFF);
@@ -836,16 +835,92 @@ public final class BalanceSnapshotCodec {
         for (int i = 0; i < count; i++) {
             window[i] = src.getLong(start + FeedState.DIGEST_HEAD_BYTES + 8 * i);
         }
-        engine.feed().restoreDigests(src.getLong(start + 92), window);
+        f.restoreDigests(src.getLong(start + 92), window);
     }
 
     /** Section 12 FEED_HALTS: the payload is the feed package's versioned layout. */
-    private static int writeFeedHaltsSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
-        final FeedState f = engine.feed();
+    private static int writeFeedHaltsSection(FeedState f, MutableDirectBuffer dst, int start) {
         int p = start;
         dst.putShort(p, SECTION_FEED_HALTS); p += 2;
         dst.putInt(p, f.haltSectionLength()); p += 4;
         return f.writeHaltSection(dst, p);
+    }
+
+    /**
+     * Behaviour 6, layout 10: the catalog in section 0 selects the routed encodings of sections 10 and 12.
+     * Each is a sorted list, one row per distinct target, including unbound targets. A row embeds an ordinary
+     * section with its exact length. Section 11 holds the shared release backlog and no singleton capacity.
+     */
+    private static int writeSources(CoreEngine engine, MutableDirectBuffer dst, int start, short section) {
+        boolean state = section == SECTION_FEED_STATE;
+        if (!engine.feeds().routed()) {
+            return state ? writeFeedStateSection(engine.feed(), dst, start) : writeFeedHaltsSection(engine.feed(), dst, start);
+        }
+        dst.putShort(start, section);
+        int p = start + SECTION_HEADER;
+        dst.putInt(p, engine.feeds().count()); p += 4;
+        for (int i = 0; i < engine.feeds().count(); i++) {
+            FeedState f = engine.feeds().at(i);
+            dst.putLong(p, f.expectedEpoch()); p += 8;
+            if (state) {
+                dst.putLong(p, f.position()); p += 8;
+                dst.putLong(p, f.sourceTradeId()); p += 8;
+                dst.putLong(p, f.ledgerSize()); p += 8;
+                dst.putByte(p++, (byte) (f.capacityHigh() ? 1 : 0));
+                p = writeFeedStateSection(f, dst, p);
+            } else {
+                p = writeFeedHaltsSection(f, dst, p);
+            }
+        }
+        dst.putInt(start + 2, p - start - SECTION_HEADER);
+        return p;
+    }
+
+    private static void readSources(CoreEngine engine, DirectBuffer src, int p, int end, short section) {
+        boolean state = section == SECTION_FEED_STATE;
+        if (!engine.feeds().routed()) {
+            if (state) {
+                readFeedStateSection(src, p, end - p, engine.feed());
+            } else {
+                engine.feed().readHaltSection(src, p, end - p, section);
+            }
+            return;
+        }
+        if (end - p < 4 || src.getInt(p) != engine.feeds().count()) {
+            throw new IllegalStateException("routed snapshot source count disagrees with catalog");
+        }
+        p += 4;
+        for (int i = 0; i < engine.feeds().count(); i++) {
+            FeedState f = engine.feeds().at(i);
+            if (end - p < (state ? 33 : 8) + SECTION_HEADER || src.getLong(p) != f.expectedEpoch()) {
+                throw new IllegalStateException("routed snapshot missing or misplaced source " + f.expectedEpoch());
+            }
+            p += 8;
+            if (state) {
+                f.position(src.getLong(p)); p += 8;
+                f.sourceTradeId(src.getLong(p)); p += 8;
+                f.ledgerSize(src.getLong(p)); p += 8;
+                byte high = src.getByte(p++);
+                if (high != 0 && high != 1) {
+                    throw new IllegalStateException("routed snapshot invalid capacity flag");
+                }
+                f.capacityHigh(high == 1);
+            }
+            final int length = src.getInt(p + 2);
+            if (src.getShort(p) != section || length < 0 || length > end - p - SECTION_HEADER) {
+                throw new IllegalStateException("routed snapshot invalid source section " + section);
+            }
+            p += SECTION_HEADER;
+            if (state) {
+                readFeedStateSection(src, p, length, f);
+            } else {
+                f.readHaltSection(src, p, length, section);
+            }
+            p += length;
+        }
+        if (p != end) {
+            throw new IllegalStateException("routed snapshot trailing source data");
+        }
     }
 
     /** Section 11 ME_LINK, native byte order; reserved bytes 0. */
@@ -855,9 +930,9 @@ public final class BalanceSnapshotCodec {
         int p = start;
         dst.putShort(p, SECTION_ME_LINK); p += 2;
         dst.putInt(p, ME_LINK_HEAD_BYTES + ME_LINK_ENTRY_BYTES * count); p += 4;
-        dst.putLong(p, oe.meLedgerSize());
+        dst.putLong(p, engine.feed().ledgerSize());
         dst.putInt(p + 8, count);
-        dst.putByte(p + 12, (byte) (oe.capacityHigh() ? 1 : 0));
+        dst.putByte(p + 12, (byte) (engine.feed().capacityHigh() ? 1 : 0));
         dst.putByte(p + 13, (byte) 0);
         dst.putShort(p + 14, (short) 0);
         final int[] q = {p + ME_LINK_HEAD_BYTES};
@@ -963,6 +1038,9 @@ public final class BalanceSnapshotCodec {
             dst.putLong(p, m.minPrice()); p += 8;
             dst.putLong(p, m.maxPrice()); p += 8;
             dst.putLong(p, m.lotSize()); p += 8;
+            if (engine.coreConfig().routed()) {
+                dst.putLong(p, m.meEpoch()); p += 8;
+            }
         }
         dst.putInt(p, c.assets.length); p += 4;
         for (final com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef a : c.assets) {
@@ -1017,8 +1095,9 @@ public final class BalanceSnapshotCodec {
         if (wire != null) {
             throw new IllegalStateException("balance snapshot CORE_CONFIG: " + wire);
         }
+        final boolean routed = behavior == CoreConfigStateMachine.ROUTED_BEHAVIOR_VERSION;
         final int nm = src.getInt(pos); pos += 4;
-        if (nm < 0 || nm > CoreConfigStateMachine.MAX_MARKETS || (long) nm * CORE_MARKET_BYTES > limit - pos - 4) {
+        if (nm < 0 || nm > CoreConfigStateMachine.MAX_MARKETS || (long) nm * (CORE_MARKET_BYTES + (routed ? 8 : 0)) > limit - pos - 4) {
             throw new IllegalStateException("balance snapshot CORE_CONFIG declares " + nm + " markets");
         }
         c.markets = new com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef[nm];
@@ -1031,7 +1110,12 @@ public final class BalanceSnapshotCodec {
             final long min = src.getLong(pos); pos += 8;
             final long max = src.getLong(pos); pos += 8;
             final long lot = src.getLong(pos); pos += 8;
-            c.markets[i] = new com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef(id, symbol, base, quote, tick, min, max, lot);
+            final long epoch = routed ? src.getLong(pos) : 0;
+            if (routed) {
+                pos += 8;
+            }
+            c.markets[i] = new com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef(
+                    id, symbol, base, quote, tick, min, max, lot, epoch);
         }
         final int na = src.getInt(pos); pos += 4;
         if (na < 0 || na > CoreConfigStateMachine.MAX_ASSETS || (long) na * CORE_ASSET_BYTES != limit - pos) {
@@ -1277,7 +1361,7 @@ public final class BalanceSnapshotCodec {
                     break;
                 }
                 case SECTION_FEED_STATE:
-                    readFeedStateSection(src, pos, sectionLength, engine);
+                    readSources(engine, src, pos, sectionEnd, SECTION_FEED_STATE);
                     feedSection = true;
                     break;
                 case SECTION_ME_LINK:
@@ -1297,7 +1381,7 @@ public final class BalanceSnapshotCodec {
                     ringSection = true;
                     break;
                 case SECTION_FEED_HALTS:
-                    engine.feed().readHaltSection(src, pos, sectionLength, SECTION_FEED_HALTS);
+                    readSources(engine, src, pos, sectionEnd, SECTION_FEED_HALTS);
                     haltsSection = true;
                     break;
                 default:

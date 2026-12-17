@@ -198,7 +198,21 @@ public final class CoreEventPublisher implements CoreEventSink {
         this(egress, queryReplyContext, LiveBalanceTap.NONE);
     }
 
+    private final com.openexchange.core.application.engine.config.CoreConfigStateMachine config;
+    private final com.openexchange.core.infrastructure.routed.MessageHeaderEncoder routedHeader =
+            new com.openexchange.core.infrastructure.routed.MessageHeaderEncoder();
+    private final com.openexchange.core.infrastructure.routed.CoreConfigReportEncoder routedReport =
+            new com.openexchange.core.infrastructure.routed.CoreConfigReportEncoder();
+    private final com.openexchange.core.infrastructure.routed.MeDispatchEncoder routedDispatch =
+            new com.openexchange.core.infrastructure.routed.MeDispatchEncoder();
+
     public CoreEventPublisher(Egress egress, BooleanSupplier queryReplyContext, LiveBalanceTap liveBalanceTap) {
+        this(egress, queryReplyContext, liveBalanceTap, null);
+    }
+
+    public CoreEventPublisher(Egress egress, BooleanSupplier queryReplyContext, LiveBalanceTap liveBalanceTap,
+                              com.openexchange.core.application.engine.config.CoreConfigStateMachine config) {
+        this.config = config;
         this.egress = egress;
         this.queryReplyContext = queryReplyContext;
         this.liveBalanceTap = liveBalanceTap;
@@ -449,16 +463,29 @@ public final class CoreEventPublisher implements CoreEventSink {
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
                              long expectedOldRemaining) {
-        encodeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
+        final int length = encodeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
                 sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining);
-        flush(meDispatchEncoder.encodedLength(), CH_DISPATCH, Routing.BROADCAST);
+        flush(length, CH_DISPATCH, Routing.BROADCAST);
     }
 
     /** One 104 frame; v7 fields 15 and 16: {@code releaseScope} 0 unless RELEASE_ID. */
-    private void encodeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
+    private int encodeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                                 long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                 long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
                                 long expectedOldRemaining) {
+        if (config != null && config.routed()) {
+            routedDispatch.wrapAndApplyHeader(buffer, 0, routedHeader)
+                    .dispatchSeq(dispatchSeq).commandIdHigh(commandIdHigh).commandIdLow(commandIdLow)
+                    .kind(com.openexchange.core.infrastructure.routed.DispatchKind.get((short) kind.code()))
+                    .userId(userId).omsOrderId(omsOrderId).oldOrderId(oldOrderId).marketId(marketId)
+                    .orderType((short) orderTypeCode).side((short) sideCode).price(price).quantity(quantity).budget(budget)
+                    .timeInForce((short) timeInForceCode)
+                    .releaseScope(kind == DispatchKind.RELEASE_ID && releaseScope == ReleaseScope.ORDER
+                            ? com.openexchange.core.infrastructure.routed.ReleaseScope.ORDER
+                            : com.openexchange.core.infrastructure.routed.ReleaseScope.UP_TO)
+                    .expectedOldRemaining(expectedOldRemaining).meEpoch(config.market(marketId).meEpoch());
+            return routedDispatch.encodedLength();
+        }
         meDispatchEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .dispatchSeq(dispatchSeq).commandIdHigh(commandIdHigh).commandIdLow(commandIdLow)
                 .kind(com.openexchange.core.infrastructure.generated.DispatchKind.get((short) kind.code()))
@@ -469,6 +496,7 @@ public final class CoreEventPublisher implements CoreEventSink {
                         ? com.openexchange.core.infrastructure.generated.ReleaseScope.ORDER
                         : com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO)
                 .expectedOldRemaining(expectedOldRemaining);
+        return meDispatchEncoder.encodedLength();
     }
 
     @Override
@@ -551,9 +579,9 @@ public final class CoreEventPublisher implements CoreEventSink {
                                   long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                   long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
                                   long expectedOldRemaining) {
-        encodeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
+        final int length = encodeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
                 sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining);
-        flush(meDispatchEncoder.encodedLength(), CH_DISPATCH, Routing.ORIGIN);
+        flush(length, CH_DISPATCH, Routing.ORIGIN);
     }
 
     // ---- gateway query replies (all ORIGIN) ----
@@ -610,6 +638,10 @@ public final class CoreEventPublisher implements CoreEventSink {
 
     @Override
     public void onCoreConfigReport(long correlationId, CoreConfigReportView r, long asOfLogPosition) {
+        if (r.behaviorVersion() == com.openexchange.core.application.engine.config.CoreConfigStateMachine.ROUTED_BEHAVIOR_VERSION) {
+            routedReport(correlationId, r, asOfLogPosition);
+            return;
+        }
         coreConfigReportEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .correlationId(correlationId).configVersion(r.configVersion()).behaviorVersion(r.behaviorVersion())
                 .limitsVersion(r.limitsVersion()).requestTtlMs(r.requestTtlMs()).requestPerUserCap(r.requestPerUserCap())
@@ -639,6 +671,38 @@ public final class CoreEventPublisher implements CoreEventSink {
             a.next().assetId(r.assetId(i)).code(r.assetCode(i)).scale((short) r.assetScale(i));
         }
         flush(coreConfigReportEncoder.encodedLength(), CH_SNAPSHOTS, Routing.ORIGIN);
+    }
+
+    private void routedReport(long correlationId, CoreConfigReportView r, long asOfLogPosition) {
+        routedReport.wrapAndApplyHeader(buffer, 0, routedHeader)
+                .correlationId(correlationId).configVersion(r.configVersion()).behaviorVersion(r.behaviorVersion())
+                .limitsVersion(r.limitsVersion()).requestTtlMs(r.requestTtlMs()).requestPerUserCap(r.requestPerUserCap())
+                .orderEventRingCapacity(r.orderEventRingCapacity())
+                .gateState(com.openexchange.core.infrastructure.routed.GateState.get((short) r.gateStateCode()))
+                .asOfLogPosition(asOfLogPosition).genesisId(r.genesisId())
+                .maxWireVersion((int) r.maxWireVersion());
+        // the reason sets are written as their raw bitmask: one bit per GateReason value, exactly the engine's set
+        buffer.putInt(MessageHeaderEncoder.ENCODED_LENGTH + com.openexchange.core.infrastructure.routed.CoreConfigReportEncoder.gateReasonsEncodingOffset(), r.gateReasons(),
+                java.nio.ByteOrder.LITTLE_ENDIAN);
+        final int markets = r.marketCount();
+        final com.openexchange.core.infrastructure.routed.CoreConfigReportEncoder.MarketsEncoder m = routedReport.marketsCount(markets);
+        for (int i = 0; i < markets; i++) {
+            final int at = routedReport.limit(); // where next() places this entry
+            m.next().marketId(r.marketId(i)).symbol(r.symbol(i)).baseAssetId(r.baseAssetId(i)).quoteAssetId(r.quoteAssetId(i))
+                    .tickSize(r.tickSize(i)).minPrice(r.minPrice(i)).maxPrice(r.maxPrice(i)).lotSize(r.lotSize(i))
+                    .minQuantity(r.minQuantity(i)).maxQuantity(r.maxQuantity(i)).minNotional(r.minNotional(i))
+                    .maxNotional(r.maxNotional(i)).riskConfigVersion(r.riskConfigVersion(i))
+                    .gateState(com.openexchange.core.infrastructure.routed.GateState.get((short) r.marketGateStateCode(i)))
+                    .circuitBreaker(r.circuitBreaker(i) ? com.openexchange.core.infrastructure.routed.BoolFlag.TRUE : com.openexchange.core.infrastructure.routed.BoolFlag.FALSE).meEpoch(r.meEpoch(i));
+            buffer.putInt(at + com.openexchange.core.infrastructure.routed.CoreConfigReportEncoder.MarketsEncoder.gateReasonsEncodingOffset(), r.marketGateReasons(i),
+                    java.nio.ByteOrder.LITTLE_ENDIAN);
+        }
+        final int assets = r.assetCount();
+        final com.openexchange.core.infrastructure.routed.CoreConfigReportEncoder.AssetsEncoder a = routedReport.assetsCount(assets);
+        for (int i = 0; i < assets; i++) {
+            a.next().assetId(r.assetId(i)).code(r.assetCode(i)).scale((short) r.assetScale(i));
+        }
+        flush(routedReport.encodedLength(), CH_SNAPSHOTS, Routing.ORIGIN);
     }
 
     private void flush(int bodyLength, int channel, Routing routing) {

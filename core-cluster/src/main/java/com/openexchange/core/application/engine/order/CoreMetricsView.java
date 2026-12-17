@@ -2,6 +2,7 @@
 package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.feed.FeedState;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
 
 /**
@@ -35,25 +36,25 @@ public final class CoreMetricsView {
     public long quarantinedLive() { return o().quarantinedLive(); }
 
     // Feed
-    public long feedDuplicateUnverified() { return engine.feed().duplicateUnverifiedCount(); }
-    public long feedDuplicateMismatch() { return engine.feed().duplicateMismatchCount(); }
+    public long feedDuplicateUnverified() { return engine.feeds().sum(FeedState::duplicateUnverifiedCount); }
+    public long feedDuplicateMismatch() { return engine.feeds().sum(FeedState::duplicateMismatchCount); }
     public long feedCursor() { return engine.feed().lastAppliedJournalSeq(); }
     public long feedBoundEpoch() { return engine.feed().boundMeEpoch(); }
-    public long feedLatchReason() { return engine.feed().haltReason().code(); }
+    public long feedLatchReason() { return engine.feeds().firstLatchReason(); }
     public long gateReasonsGlobal() { return engine.gate().reasons(OrderEntryGate.GLOBAL); }
     public long feedLanesBehind() { return engine.feed().lanesBehind(); }
     public long feedLaneOverflow() { return engine.feed().feedLaneOverflowCount(); }
 
     // (the counters)
-    public long feedDuplicateTotal() { return engine.feed().duplicateTotal(); }
-    public long feedHaltApplied() { return engine.feed().haltAppliedCount(); }
-    public long feedHaltStale() { return engine.feed().haltStaleCount(); }
-    public long feedHaltDuplicate() { return engine.feed().haltDuplicateCount(); }
-    public long feedLatchAutoClear() { return engine.feed().latchAutoClearCount(); }
-    public long feedGapRejects() { return engine.feed().gapCount(); }
-    public long gateAutoReopen() { return engine.feed().gateAutoReopenCount(); }
-    public long feedLaneHalts() { return engine.feed().laneHaltCount(); }
-    public long feedHaltTableOverflow() { return engine.feed().haltOverflow() ? 1L : 0L; }
+    public long feedDuplicateTotal() { return engine.feeds().sum(FeedState::duplicateTotal); }
+    public long feedHaltApplied() { return engine.feeds().sum(FeedState::haltAppliedCount); }
+    public long feedHaltStale() { return engine.feeds().sum(FeedState::haltStaleCount); }
+    public long feedHaltDuplicate() { return engine.feeds().sum(FeedState::haltDuplicateCount); }
+    public long feedLatchAutoClear() { return engine.feeds().sum(FeedState::latchAutoClearCount); }
+    public long feedGapRejects() { return engine.feeds().sum(FeedState::gapCount); }
+    public long gateAutoReopen() { return engine.feeds().sum(FeedState::gateAutoReopenCount); }
+    public long feedLaneHalts() { return engine.feeds().sum(FeedState::laneHaltCount); }
+    public long feedHaltTableOverflow() { return engine.feeds().sum(f -> f.haltOverflow() ? 1L : 0L); }
     /** Registered live sessions of {@code cls} in the replicated session table. */
     public long sessionsRegistered(final com.openexchange.core.infrastructure.generated.SessionClass cls) {
         return engine.sessions().registeredCount(cls);
@@ -86,7 +87,7 @@ public final class CoreMetricsView {
 
     // Gauges
     public long meLedgerSize() { return o().meLedgerSize(); }
-    public long meLedgerCapacity() { return engine.feed().meLedgerCapacity(); }
+    public long meLedgerCapacity() { return engine.feeds().sum(FeedState::meLedgerCapacity); }
     public long pendingCommands() { return o().pendingCommands(); }
     public long capacityEstimate() { return o().meLedgerSize() + o().pendingCommands(); }
     public long backlog() { return o().backlogRelease() + o().backlogOrphan() + o().backlogParked(); }
@@ -101,8 +102,13 @@ public final class CoreMetricsView {
     public long ticksApplied() { return o().tickAppliedCount(); }
     public long ticksStale() { return o().staleTicks(); }
     public long ticksInvalid() { return o().invalidTickCount(); }
-    public long ticksEpochDrop() { return engine.feed().tickEpochDropCount(); }
-    public long ticksUnbound() { return engine.feed().tickUnboundCount(); }
+    public long ticksEpochDrop() { return engine.feeds().sum(FeedState::tickEpochDropCount); }
+    public long ticksUnbound() { return engine.feeds().sum(FeedState::tickUnboundCount); }
+    public int routedMarketCount() { return engine.feeds().routed() ? marketCount() : 0; }
+    public long marketFeedCursor(int market) { return engine.feeds().market(market).lastAppliedJournalSeq(); }
+    public long marketFeedHalt(int market) { return engine.feeds().market(market).haltReason().code(); }
+    public long marketFeedBound(int market) { return engine.feeds().market(market).boundMeEpoch() == 0 ? 0 : 1; }
+    public long marketCapacityHigh(int market) { return engine.feeds().market(market).capacityHigh() ? 1 : 0; }
     public int marketCount() { return engine.configured() ? engine.coreConfig().marketSlots() - 1 : 0; }
     public long marketBookVersion(final int marketId) { return o().market(marketId).bookVersion; }
     public long marketBestBid(final int marketId) { return o().market(marketId).bestBid; }

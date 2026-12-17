@@ -49,6 +49,10 @@ final class OrderRig {
         engine.setEventSink(sink);
         orders = engine.orders();
         engine.applyCoreConfig(genesis, now);
+        if (engine.feeds().routed()) {
+            mark = sink.events().size(); // routed fixtures exercise each FRESH themselves
+            return;
+        }
         if (!engine.onMeEngineConfig(1L, 1L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID,
                 com.openexchange.core.determinism.V3Genesis.ME_CONFIG_VERSION, com.openexchange.core.determinism.V3Genesis.ME_BEHAVIOR,
                 meCapacity, com.openexchange.core.determinism.V3Genesis.ME_MAX_WIRE,

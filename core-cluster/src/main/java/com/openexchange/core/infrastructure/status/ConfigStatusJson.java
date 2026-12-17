@@ -56,6 +56,9 @@ public final class ConfigStatusJson {
             num(b, "tickSize", m.tickSize()).append(',');
             num(b, "minPrice", m.minPrice()).append(',');
             num(b, "maxPrice", m.maxPrice()).append(',');
+            if (m.meEpoch() > 0) {
+                num(b, "meEpoch", m.meEpoch()).append(',');
+            }
             num(b, "lotSize", m.lotSize()).append('}');
         }
         b.append("],");
@@ -82,6 +85,20 @@ public final class ConfigStatusJson {
         num(b, "requestTtlMs", s.requestTtlMs()).append(',');
         num(b, "requestPerUserCap", s.requestPerUserCap()).append(',');
         num(b, "orderEventRingCapacity", s.orderEventRingCapacity()).append("},");
+        if (!s.sources().isEmpty()) {
+            key(b, "meBindings").append('[');
+            for (int i = 0; i < s.sources().size(); i++) {
+                final var source = s.sources().get(i);
+                b.append(i == 0 ? "{" : ",{");
+                num(b, "meEpoch", source.meEpoch()).append(',');
+                num(b, "boundMeEpoch", source.boundMeEpoch()).append(',');
+                num(b, "meConfigVersion", source.meConfigVersion()).append(',');
+                num(b, "meBehaviorVersion", source.meBehaviorVersion()).append(',');
+                num(b, "meLedgerCapacity", source.meLedgerCapacity()).append(',');
+                num(b, "meMaxWireVersion", source.meMaxWireVersion()).append('}');
+            }
+            b.append("],");
+        }
         final ConfigStatus.MeBinding me = s.meBinding();
         if (me == null) {
             key(b, "meBinding").append("null");

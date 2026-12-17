@@ -842,7 +842,7 @@ public final class CoreClusteredService implements ClusteredService {
         nodeMetrics.setRole(cluster.role().code());
         livePublisher = new CoreEventPublisher(this::enqueueEgress, () -> originIsQuery,
                 balanceFeed != null ? balanceFeed::onBalanceUpdate
-                        : CoreEventPublisher.LiveBalanceTap.NONE);
+                        : CoreEventPublisher.LiveBalanceTap.NONE, engine.coreConfig());
         applier.setEventSink(livePublisher);
         startConfigStatusWriter(cluster);
         if (snapshotImage != null) {

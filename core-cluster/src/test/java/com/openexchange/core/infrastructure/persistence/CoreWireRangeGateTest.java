@@ -157,7 +157,7 @@ public class CoreWireRangeGateTest {
     @Test
     public void theFloorIsPinned() {
         assertEquals("the jar floor moves only with a clean genesis", 12, CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION);
-        assertEquals(12, CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION);
+        assertEquals(13, CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION);
     }
 
     // ---------------------------------------------------------------- the minimum block follows the header's version
@@ -171,8 +171,8 @@ public class CoreWireRangeGateTest {
     /** A resting BUY of user 1 (acked by the ME at leg 101) in a rig whose recorded ceiling is this jar's top. */
     private static com.openexchange.core.application.engine.feed.V3Rig restingBuy() {
         final com.openexchange.core.application.engine.feed.V3Rig r = com.openexchange.core.application.engine.feed.V3Rig.open();
-        assertEquals("fixture: the genesis records the jar top as the ceiling",
-                (long) CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION, r.engine.coreConfig().recordedMaxWireVersion());
+        assertEquals("fixture: the legacy genesis records v12 as the ceiling",
+                12L, r.engine.coreConfig().recordedMaxWireVersion());
         r.deposit(1, com.openexchange.core.application.engine.feed.V3Rig.USD, 1_000_000 * ONE);
         final long id = r.create(r.limit(1, 0, 100 * ONE, ONE));
         r.ack(id, 0, 101);

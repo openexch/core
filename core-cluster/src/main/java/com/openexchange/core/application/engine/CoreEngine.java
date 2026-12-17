@@ -2,6 +2,7 @@
 package com.openexchange.core.application.engine;
 
 import com.openexchange.core.application.engine.feed.FeedState;
+import com.openexchange.core.application.engine.feed.MatchFeeds;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.application.engine.order.CoreMetricsView;
 import com.openexchange.core.application.engine.order.MeOutcomeView;
@@ -567,8 +568,17 @@ public final class CoreEngine {
      * through the sink. Read-only; deterministic on every replica (egress is leader-gated downstream).
      */
     public void reportFeedPosition(long correlationId) {
-        // The v7 tail is the FeedState (all zero before the bind: the initial 0, 0, FALSE, NONE)
-        sink.onFeedPositionReport(correlationId, consumePosition, lastAppliedTradeId, journalEnabled, feed.boundMeEpoch(),
+        reportFeedPosition(correlationId, 0L);
+    }
+
+    public void reportFeedPosition(long correlationId, long meEpoch) {
+        final FeedState feed = feeds.source(meEpoch);
+        if (feed == null) {
+            rejectFrame(7, correlationId, meEpoch);
+            return;
+        }
+        sink.onFeedPositionReport(correlationId, feeds.routed() ? feed.position() : consumePosition,
+                sourceTradeId(feed), journalEnabled, feed.boundMeEpoch(),
                 feed.lastAppliedJournalSeq(), feed.latched(), feed.haltReason()); // the lane-halt table's reported latch
     }
 
@@ -893,7 +903,7 @@ public final class CoreEngine {
                 throw new IllegalStateException("restored image records no CoreConfig but is not virgin: " + dirty);
             }
         }
-        if (feed.boundMeEpoch() == 0 && gate.state(OrderEntryGate.GLOBAL) != GateState.SUSPENDED) {
+        if (!feeds.active() && gate.state(OrderEntryGate.GLOBAL) != GateState.SUSPENDED) {
             throw new IllegalStateException("restored core is unbound with GLOBAL " + gate.state(OrderEntryGate.GLOBAL));
         }
         // Every latch adds BRIDGE_HALT on GLOBAL; ADMIN OPEN is refused while latched
@@ -905,7 +915,20 @@ public final class CoreEngine {
         if (!configured() && !feed.haltTableEmpty()) {
             throw new IllegalStateException("restored lane-halt table is not empty before any CoreConfig");
         }
-        final String h = feed.haltBreach(bridgeHaltBit);
+        feeds.checkRestored(lastAppliedTradeId, gate.state(OrderEntryGate.GLOBAL) == GateState.SUSPENDED,
+                bridgeHaltBit, (gate.reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.ME_CAPACITY.code())) != 0);
+        if (feeds.routed()) {
+            if (consumePosition != 0 || feed.ledgerSize() != 0 || feed.capacityHigh()) {
+                throw new IllegalStateException("routed snapshot carries a legacy feed");
+            }
+            sessions.forEachBySessionId(a -> {
+                if (a.isRegistered() && (a.sessionClass() == SessionClass.BRIDGE || a.sessionClass() == SessionClass.FORWARDER)
+                        && feeds.source(a.sourceEpoch()) == null) {
+                    throw new IllegalStateException("restored session names an unconfigured source");
+                }
+            });
+        }
+        final String h = feed.haltBreach(!feeds.routed() && bridgeHaltBit);
         if (h != null) {
             throw new IllegalStateException("restored lane-halt table fails its invariants: " + h);
         }
@@ -991,6 +1014,10 @@ public final class CoreEngine {
 
     /** CoreConfig (70), ADMIN class: contract section 3, then the node-local cross-check (section 4). */
     public void applyCoreConfig(com.openexchange.core.domain.commands.CoreConfigCommand c, long timestamp) {
+        applyCoreConfig(c, timestamp, id -> { });
+    }
+
+    public void applyCoreConfig(com.openexchange.core.domain.commands.CoreConfigCommand c, long timestamp, LongConsumer revokedSession) {
         observeLogTime(timestamp);
         var decision = coreConfig.decide(c);
         if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT) {
@@ -1030,6 +1057,9 @@ public final class CoreEngine {
                 || decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.SWITCH) {
             sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.CORE, 0, version, logPosition);
             crossCheckConfigOrFail(decision.name());
+            if (feeds.routed() && decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT) {
+                sessions.revokeSources(a -> true, revokedSession);
+            }
             configApplied(timestamp);
         }
     }
@@ -1123,12 +1153,19 @@ public final class CoreEngine {
         @Override public long tickSize(final int index) { return market(index).tickSize(); }
         @Override public long minPrice(final int index) { return market(index).minPrice(); }
         @Override public long maxPrice(final int index) { return market(index).maxPrice(); }
+        @Override public long meEpoch(final int index) { return market(index).meEpoch(); }
         @Override public long lotSize(final int index) { return market(index).lotSize(); }
         @Override public long minQuantity(final int index) { return orders.market(market(index).marketId()).minQuantity; }
         @Override public long maxQuantity(final int index) { return orders.market(market(index).marketId()).maxQuantity; }
         @Override public long minNotional(final int index) { return orders.market(market(index).marketId()).minNotional; }
         @Override public long maxNotional(final int index) { return orders.market(market(index).marketId()).maxNotional; }
         @Override public boolean moneyJournalEnabled() { return journalEnabled; }
+        @Override public int sourceCount() { return feeds.routed() ? feeds.count() : 0; }
+        @Override public Source source(final int index) {
+            final FeedState f = feeds.at(index);
+            return new Source(f.expectedEpoch(), f.boundMeEpoch(), f.meConfigVersion(), f.meBehaviorVersion(),
+                    f.meLedgerCapacity(), f.meMaxWireVersion());
+        }
         @Override public long boundMeEpoch() { return feed.boundMeEpoch(); }
         @Override public long meConfigVersion() { return feed.meConfigVersion(); }
         @Override public long meBehaviorVersion() { return feed.meBehaviorVersion(); }
@@ -1160,6 +1197,8 @@ public final class CoreEngine {
             final Runnable stop = coreConfig.crossCheckIncompatible() != null && configIncompatibleFailFast != null
                     ? configIncompatibleFailFast : configFailFast;
             stop.run();
+        } else {
+            feeds.install(coreConfig);
         }
     }
 
@@ -1240,10 +1279,13 @@ public final class CoreEngine {
                                                               int channelMask, boolean resumable, int readerKind,
                                                               long identity, long sourceEpoch, long timestamp) {
         observeLogTime(timestamp);
-        if (feed.boundMeEpoch() != 0 && sourceEpoch != 0 && sourceEpoch != feed.boundMeEpoch()) {
-            // A FORWARDER/BRIDGE declaring another ME epoch after the bind; the registry is not called
-            final SessionAuthority a = sessions.get(sessionId);
-            if (a != null && (a.sessionClass() == SessionClass.FORWARDER || a.sessionClass() == SessionClass.BRIDGE)) {
+        final SessionAuthority a = sessions.get(sessionId);
+        if (a != null && (a.sessionClass() == SessionClass.FORWARDER || a.sessionClass() == SessionClass.BRIDGE)) {
+            final boolean invalid = feeds.routed()
+                    ? feeds.source(sourceEpoch) == null || a.isRegistered() && a.sourceEpoch() != sourceEpoch
+                        || a.sessionClass() == SessionClass.BRIDGE && identity <= 0
+                    : feed.boundMeEpoch() != 0 && sourceEpoch != 0 && sourceEpoch != feed.boundMeEpoch();
+            if (invalid) {
                 final SessionRegistry.Registration refused =
                         new SessionRegistry.Registration(AdminResult.REJECTED, CoreRejectReason.INVALID, false);
                 sink.onAdminAck(correlationId, 80, refused.result(), refused.reason().code(), 0L);
@@ -1262,7 +1304,14 @@ public final class CoreEngine {
 
     // ---- the ME feed ----
 
-    private final FeedState feed = new FeedState();
+    private final MatchFeeds feeds = new MatchFeeds();
+    private final FeedState feed = feeds.singleton();
+
+    public MatchFeeds feeds() { return feeds; }
+
+    private long sourceTradeId(FeedState source) {
+        return feeds.routed() ? source.sourceTradeId() : lastAppliedTradeId;
+    }
 
     private static final int V_APPLY = 0;
     private static final int V_DUPLICATE = 1;
@@ -1287,7 +1336,7 @@ public final class CoreEngine {
     }
 
     /**
-     * A CoreConfig is recorded (behaviour 4, the only one this build runs). Before it no behaviour runs: the demuxer
+     * A CoreConfig is recorded. Before it no behaviour runs: the demuxer
      * refuses every money and order command, and the engine's own entry points refuse them too (nothing moves).
      */
     public boolean configured() {
@@ -1343,22 +1392,34 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
+        final FeedState feed = feeds.source(meEpoch);
+        if (feed == null) {
+            return false;
+        }
         final long digest = tradeDigest(egressSeq, journalSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId,
                 price, quantity, takerIsBuy, meTimestamp, takerOmsOrderId, makerOmsOrderId, meEpoch);
-        final int verdict = admit(templateId, journalSeq, meEpoch, egressSeq, tradeId, marketId, digest, false);
+        final int verdict = admit(feed, templateId, journalSeq, meEpoch, egressSeq, tradeId, marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
         // 3.4: the second invariant (dense tradeId) and the apply; a refusal latches SETTLE_REFUSED, skip s,
         // latchTradeId = L + 1 (never the frame's tradeId, review 2 BLOCKER-A)
-        final long nextTradeId = lastAppliedTradeId + 1;
+        final long nextTradeId = sourceTradeId(feed) + 1;
+        if (feeds.routed() && (feeds.market(marketId) != feed || !orders.ownsTrade(takerOmsOrderId, marketId, takerUserId, takerIsBuy)
+                || !orders.ownsTrade(makerOmsOrderId, marketId, makerUserId, !takerIsBuy))) {
+            latch(feed, FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, nextTradeId, 0L, 0L, tradeId);
+            return false;
+        }
         if (!orders.applyTradeV3(journalSeq, egressSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId,
                 price, quantity, takerIsBuy, meTimestamp, takerOmsOrderId, makerOmsOrderId, meEpoch, timestamp)) {
             feed.countSettleRefused();
-            latch(FeedHaltReason.SETTLE_REFUSED, journalSeq, journalSeq, journalSeq, nextTradeId, 0L, 0L, tradeId);
+            latch(feed, FeedHaltReason.SETTLE_REFUSED, journalSeq, journalSeq, journalSeq, nextTradeId, 0L, 0L, tradeId);
             return false;
         }
-        commit(journalSeq, egressSeq, digest);
+        if (feeds.routed()) {
+            feed.sourceTradeId(tradeId);
+        }
+        commit(feed, journalSeq, egressSeq, digest);
         return true;
     }
 
@@ -1380,15 +1441,23 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
+        final FeedState feed = feeds.source(meEpoch);
+        if (feed == null) {
+            return false;
+        }
         final long digest = terminalDigest(egressSeq, journalSeq, legId, userId, marketId, statusCode, meRejectReason, meTimestamp,
                 omsOrderId, meEpoch);
-        final int verdict = admit(63, journalSeq, meEpoch, egressSeq, 0L, marketId, digest, false);
+        final int verdict = admit(feed, 63, journalSeq, meEpoch, egressSeq, 0L, marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
+        if (feeds.routed() && (feeds.market(marketId) != feed || !orders.belongsTo(omsOrderId, marketId))) {
+            latch(feed, FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, 0L, 0L, 0L, 0L);
+            return false;
+        }
         orders.applyTerminal(egressSeq, legId, userId, marketId, statusCode, meTimestamp, omsOrderId, meEpoch, timestamp,
                 meRejectReason);
-        commit(journalSeq, egressSeq, digest);
+        commit(feed, journalSeq, egressSeq, digest);
         return true;
     }
 
@@ -1438,13 +1507,22 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
+        final FeedState feed = feeds.source(v.meEpoch);
+        if (feed == null) {
+            return false;
+        }
         final long digest = outcomeDigest(v);
-        final int verdict = admit(64, v.journalSeq, v.meEpoch, v.egressSeq, 0L, v.marketId, digest, false);
+        final int verdict = admit(feed, 64, v.journalSeq, v.meEpoch, v.egressSeq, 0L, v.marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
+        if (feeds.routed() && (feeds.market(v.marketId) != feed || !orders.belongsTo(v.commandIdHigh, v.marketId)
+                || !orders.belongsTo(v.omsOrderId, v.marketId))) {
+            latch(feed, FeedHaltReason.SOURCE_SCHEMA, v.journalSeq, v.journalSeq, v.journalSeq, 0L, 0L, 0L, 0L);
+            return false;
+        }
         orders.applyOutcomeV3(v, timestamp);
-        commit(v.journalSeq, v.egressSeq, digest);
+        commit(feed, v.journalSeq, v.egressSeq, digest);
         return true;
     }
 
@@ -1457,7 +1535,11 @@ public final class CoreEngine {
         v.egressSeq = egressSeq;
         v.journalSeq = journalSeq;
         v.meEpoch = meEpoch;
-        v.ledgerSize = orders.meLedgerSize();
+        final FeedState feed = feeds.source(meEpoch);
+        if (feed == null) {
+            return false;
+        }
+        v.ledgerSize = feed.ledgerSize();
         v.ledgerCapacity = feed.meLedgerCapacity();
         return onMeRelease(v, timestamp);
     }
@@ -1468,13 +1550,21 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
+        final FeedState feed = feeds.source(v.meEpoch);
+        if (feed == null) {
+            return false;
+        }
         final long digest = releaseDigest(v);
-        final int verdict = admit(67, v.journalSeq, v.meEpoch, v.egressSeq, 0L, 0, digest, false);
+        final int verdict = admit(feed, 67, v.journalSeq, v.meEpoch, v.egressSeq, 0L, 0, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
+        if (feeds.routed() && !orders.ownsReleases(feed, v)) {
+            latch(feed, FeedHaltReason.SOURCE_SCHEMA, v.journalSeq, v.journalSeq, v.journalSeq, 0L, 0L, 0L, 0L);
+            return false;
+        }
         orders.applyReleaseV3(v, timestamp);
-        commit(v.journalSeq, v.egressSeq, digest);
+        commit(feed, v.journalSeq, v.egressSeq, digest);
         return true;
     }
 
@@ -1490,22 +1580,29 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
+        final FeedState feed = feeds.source(meEpoch);
+        if (feed == null) {
+            return false;
+        }
         final boolean values = configVersion >= 1 && behaviorVersion >= 2 && ledgerCapacity >= 1
-                && ledgerCapacity <= MAX_LEDGER_CAPACITY && maxWireVersion >= MIN_WIRE && maxWireVersion <= MAX_WIRE;
+                && ledgerCapacity <= MAX_LEDGER_CAPACITY && maxWireVersion >= MIN_WIRE && maxWireVersion <= MAX_WIRE
+                && (!feeds.routed() || behaviorVersion == 2 && maxWireVersion == 13);
         final long digest = configDigest(egressSeq, journalSeq, meEpoch, configVersion, behaviorVersion, ledgerCapacity,
                 maxWireVersion, decision);
         // D2 row 1 with the 3.8 belt: the epoch must be the recorded genesisId (meEpoch := genesisId), so a core
         // re-genesised without its ME never binds the old ME's retained FRESH (4.4, review 2 NOTE-I)
         if (feed.boundMeEpoch() == 0 && journalSeq == 1 && meEpoch > 0 && decision == ConfigDecision.FRESH && values
-                && meEpoch == coreConfig.recorded().genesisId) {
+                && meEpoch == (feeds.routed() ? feed.expectedEpoch() : coreConfig.recorded().genesisId)) {
             feed.bind(meEpoch);
             feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
-            commit(journalSeq, egressSeq, digest);
-            feed.countEpochRevoked(sessions.revokeForeignEpoch(meEpoch, revokedSession));
+            commit(feed, journalSeq, egressSeq, digest);
+            if (!feeds.routed()) {
+                feed.countEpochRevoked(sessions.revokeForeignEpoch(meEpoch, revokedSession));
+            }
             configApplied(timestamp); // the ME binding is replicated config
             return true;
         }
-        final int verdict = admit(68, journalSeq, meEpoch, egressSeq, 0L, 0, digest, decision == ConfigDecision.FRESH);
+        final int verdict = admit(feed, 68, journalSeq, meEpoch, egressSeq, 0L, 0, digest, decision == ConfigDecision.FRESH);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
@@ -1513,11 +1610,11 @@ public final class CoreEngine {
         if (!values || decision != ConfigDecision.BUMP || configVersion <= feed.meConfigVersion()
                 || behaviorVersion != feed.meBehaviorVersion() || ledgerCapacity != feed.meLedgerCapacity()
                 || maxWireVersion < feed.meMaxWireVersion()) {
-            latch(FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, 0L, 0L, 0L, 0L);
+            latch(feed, FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, 0L, 0L, 0L, 0L);
             return false;
         }
         feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
-        commit(journalSeq, egressSeq, digest);
+        commit(feed, journalSeq, egressSeq, digest);
         configApplied(timestamp);
         return true;
     }
@@ -1530,15 +1627,19 @@ public final class CoreEngine {
         if (refuseUnconfigured()) {
             return false;
         }
+        final FeedState feed = feeds.source(meEpoch);
+        if (feed == null) {
+            return false;
+        }
         // no observeLogTime: a frame that failed its value ranges is decode poison, it leaves no trace but the latch (5.4)
         final long bound = feed.boundMeEpoch();
         if (bound == 0 && journalSeq == 1) {
-            latch(FeedHaltReason.SOURCE_SCHEMA, 1L, 1L, 0L, 0L, 0L, 0L, rawTradeId);
+            latch(feed, FeedHaltReason.SOURCE_SCHEMA, 1L, 1L, 0L, 0L, 0L, 0L, rawTradeId);
             return true;
         }
         if (bound != 0 && meEpoch == bound && journalSeq == feed.lastAppliedJournalSeq() + 1) {
-            final long tradeId = templateId == 61 || templateId == 62 ? lastAppliedTradeId + 1 : 0L;
-            latch(FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, tradeId, 0L, 0L, rawTradeId);
+            final long tradeId = templateId == 61 || templateId == 62 ? sourceTradeId(feed) + 1 : 0L;
+            latch(feed, FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, tradeId, 0L, 0L, rawTradeId);
             return true;
         }
         feed.countSourceSchema(); // a corrupt duplicate or gap entry does not stall the cursor
@@ -1555,6 +1656,13 @@ public final class CoreEngine {
             return;
         }
         observeLogTime(timestamp);
+        final SessionAuthority lane = sessions.get(sessionId);
+        final FeedState feed = feeds.source(lane == null ? 0 : lane.sourceEpoch());
+        if (feed == null || feeds.routed() && (lane == null || !lane.isRegistered()
+                || lane.sessionClass() != SessionClass.BRIDGE || lane.identity() != bridgeIdentity)) {
+            sink.onAdminAck(correlationId, 66, AdminResult.REJECTED, CoreRejectReason.INVALID.code(), 0L);
+            return;
+        }
         final long c = feed.lastAppliedJournalSeq();
         final long bound = feed.boundMeEpoch();
         final boolean invalid;
@@ -1593,11 +1701,11 @@ public final class CoreEngine {
             }
             feed.countHaltApplied();
             sink.onAdminAck(correlationId, 66, AdminResult.ACCEPTED, 0, 0L);
-            gapEffects(at, 0L);
+            gapEffects(feed, at, 0L);
             return;
         }
-        if (feed.latchReason() == reason || latchDecision(reason, 0L) != L_WRITE) {
-            if (feed.latchReason() != reason && latchDecision(reason, 0L) == L_SUPPRESS) {
+        if (feed.latchReason() == reason || latchDecision(feed, reason, 0L) != L_WRITE) {
+            if (feed.latchReason() != reason && latchDecision(feed, reason, 0L) == L_SUPPRESS) {
                 feed.countLatchSuppressed();
             }
             feed.countHaltDuplicate();
@@ -1608,7 +1716,7 @@ public final class CoreEngine {
         sink.onAdminAck(correlationId, 66, AdminResult.ACCEPTED, 0, 0L);
         final long expected = reason == FeedHaltReason.EPOCH_MISMATCH && expectedJournalSeq < 1 ? Math.max(1L, c + 1)
                 : expectedJournalSeq;
-        writeLatch(reason, expected, seenJournalSeq, 0L, 0L,
+        writeLatch(feed, reason, expected, seenJournalSeq, 0L, 0L,
                 reason == FeedHaltReason.EPOCH_MISMATCH ? meEpochSeen : 0L, bridgeIdentity, 0L);
     }
 
@@ -1617,6 +1725,15 @@ public final class CoreEngine {
      * record and leaves the BRIDGE_HALT bit to the operator's OPEN.
      */
     public void applyFeedLatchClear(long correlationId, FeedHaltReason reason, long journalSeq, long timestamp) {
+        applyFeedLatchClear(correlationId, reason, journalSeq, 0L, timestamp);
+    }
+
+    public void applyFeedLatchClear(long correlationId, FeedHaltReason reason, long journalSeq, long meEpoch, long timestamp) {
+        final FeedState feed = feeds.source(meEpoch);
+        if (feed == null) {
+            sink.onAdminAck(correlationId, 76, AdminResult.REJECTED, CoreRejectReason.INVALID.code(), 0L);
+            return;
+        }
         if (refuseUnconfigured()) {
             return;
         }
@@ -1658,7 +1775,12 @@ public final class CoreEngine {
             feed.advanceCursorTo(journalSeq);
             feed.recordDigest(journalSeq, 0L); // content unknown: a later copy of it cannot be byte-checked
             if (tradeId != 0) {
-                lastAppliedTradeId = tradeId;
+                if (feeds.routed()) {
+                    feed.sourceTradeId(tradeId);
+                    lastAppliedTradeId = Math.incrementExact(lastAppliedTradeId);
+                } else {
+                    lastAppliedTradeId = tradeId;
+                }
             }
             feed.setLastSkippedJournalSeq(journalSeq);
         }
@@ -1671,7 +1793,7 @@ public final class CoreEngine {
             // the skip moved the cursor: a GAP record it reached goes. NONGAP_AWAITING_OPEN is always held here (writeLatch
             // added it, only clearAll removes it, and OPEN is refused while the slot is set), so this never opens the gate;
             // it only keeps "no record at its reach" true.
-            reopen(feed.reopenAction(clearReachedRecords(journalSeq)), journalSeq);
+            reopen(feed, feed.reopenAction(clearReachedRecords(feed, journalSeq)), journalSeq);
         }
     }
 
@@ -1685,28 +1807,28 @@ public final class CoreEngine {
     // ---- D1, the commit, the latch slot ----
 
     /** D1 (and D2 rows 2-3 for a non-binding entry while unbound). Every refusal latches through {@link #latch}. */
-    private int admit(final int templateId, final long s, final long m, final long g, final long tradeId, final int marketId,
+    private int admit(final FeedState feed, final int templateId, final long s, final long m, final long g, final long tradeId, final int marketId,
                       final long digest, final boolean freshRecord) {
         final long bound = feed.boundMeEpoch();
         final long c = feed.lastAppliedJournalSeq();
         if (s < 1 || m <= 0) {
-            latch(FeedHaltReason.SOURCE_SCHEMA, Math.max(1L, c + 1), s, 0L, 0L, 0L, 0L, tradeId); // D1 row 1, decode-grade
+            latch(feed, FeedHaltReason.SOURCE_SCHEMA, Math.max(1L, c + 1), s, 0L, 0L, 0L, 0L, tradeId); // D1 row 1, decode-grade
             return V_REFUSED;
         }
         if (bound == 0) {
             feed.countUnbound();
             refuseFeed(tradeId, marketId, s, SettleRejectReason.FEED_UNBOUND, 1L);
             if (s == 1) {
-                latch(FeedHaltReason.SOURCE_UNBOUND, 1L, 1L, 0L, 0L, 0L, 0L, tradeId); // D2 row 2: ME content, genesis only
+                latch(feed, FeedHaltReason.SOURCE_UNBOUND, 1L, 1L, 0L, 0L, 0L, 0L, tradeId); // D2 row 2: ME content, genesis only
             } else {
-                latch(FeedHaltReason.GAP, 1L, s, 0L, 0L, 0L, 0L, tradeId); // D2 row 3: a hole at 1
+                latch(feed, FeedHaltReason.GAP, 1L, s, 0L, 0L, 0L, 0L, tradeId); // D2 row 3: a hole at 1
             }
             return V_REFUSED;
         }
         if (m != bound) {
             feed.countEpochMismatch();
             refuseFeed(tradeId, marketId, s, SettleRejectReason.ME_EPOCH_MISMATCH, bound);
-            latch(FeedHaltReason.EPOCH_MISMATCH, Math.max(1L, c + 1), s, 0L, 0L, m, 0L, tradeId);
+            latch(feed, FeedHaltReason.EPOCH_MISMATCH, Math.max(1L, c + 1), s, 0L, 0L, m, 0L, tradeId);
             return V_REFUSED;
         }
         if (s <= c) {
@@ -1719,11 +1841,11 @@ public final class CoreEngine {
                 if (s == 1 && freshRecord) {
                     // another FRESH under the bound epoch: the ME was re-genesised (or restored) reusing the epoch, genesis only
                     // (belt: only a 68 FRESH; any other template labelled seq 1 is the SOURCE_SCHEMA row below)
-                    latch(FeedHaltReason.EPOCH_MISMATCH, Math.max(1L, c + 1), s, 0L, 0L, m, 0L, tradeId);
+                    latch(feed, FeedHaltReason.EPOCH_MISMATCH, Math.max(1L, c + 1), s, 0L, 0L, m, 0L, tradeId);
                 } else {
                     // the source served other content at an applied seq (an in-epoch ME rewind, or a corrupt copy): loud,
                     // skip 0 (nothing to skip: the cursor is past it), reach-cleared by the next exactly-next entry
-                    latch(FeedHaltReason.SOURCE_SCHEMA, c + 1, s, 0L, 0L, 0L, 0L, tradeId);
+                    latch(feed, FeedHaltReason.SOURCE_SCHEMA, c + 1, s, 0L, 0L, 0L, 0L, tradeId);
                 }
                 return V_REFUSED;
             }
@@ -1739,12 +1861,12 @@ public final class CoreEngine {
         if (s > c + 1) {
             feed.countGap();
             refuseFeed(tradeId, marketId, s, SettleRejectReason.FEED_GAP, c + 1);
-            latch(FeedHaltReason.GAP, c + 1, s, 0L, 0L, 0L, 0L, tradeId);
+            latch(feed, FeedHaltReason.GAP, c + 1, s, 0L, 0L, 0L, 0L, tradeId);
             return V_REFUSED;
         }
-        if (g < consumePosition) {
+        if (g < (feeds.routed() ? feed.position() : consumePosition)) {
             feed.countEgressRegression(); // D1 row 6: the ME rewound inside its epoch (4.4); skip 0, never consumable
-            latch(FeedHaltReason.SOURCE_SCHEMA, c + 1, s, 0L, 0L, 0L, 0L, tradeId);
+            latch(feed, FeedHaltReason.SOURCE_SCHEMA, c + 1, s, 0L, 0L, 0L, 0L, tradeId);
             return V_REFUSED;
         }
         return V_APPLY;
@@ -1757,13 +1879,15 @@ public final class CoreEngine {
     }
 
     /** 3.3: {@code c := s}, {@code P := max(P, g)}, the entry's digest (3.8), then the reach-clear. */
-    private void commit(final long s, final long g, final long digest) {
+    private void commit(final FeedState feed, final long s, final long g, final long digest) {
         feed.advanceCursorTo(s);
         feed.recordDigest(s, digest);
-        if (g > consumePosition) {
+        if (feeds.routed()) {
+            feed.position(g);
+        } else if (g > consumePosition) {
             consumePosition = g;
         }
-        reachClear();
+        reachClear(feed);
     }
 
     /**
@@ -1771,7 +1895,7 @@ public final class CoreEngine {
      * SETTLE_REFUSED) clears and KEEPS its NONGAP_AWAITING_OPEN holder; every lane-halt record whose {@code c >= seen - 1}
      * goes; when that empties the table and the holder set is empty, the BRIDGE_HALT bit (only it) is cleared (4R.1 rule 1).
      */
-    private void reachClear() {
+    private void reachClear(final FeedState feed) {
         if (!feed.latched()) {
             return;
         }
@@ -1790,11 +1914,11 @@ public final class CoreEngine {
             sink.onFeedLatchCleared(reason, 0L, true);
             feed.releaseNonGapOnReach(); // keeps the holder (the operator's OPEN); only the ANY_REASON seam drops it
         }
-        reopen(feed.reopenAction(clearReachedRecords(c)), c);
+        reopen(feed, feed.reopenAction(clearReachedRecords(feed, c)), c);
     }
 
     /** 4R.1 rule 2: remove the lane-halt records reached at {@code c}; true when that removed the GAP holder. */
-    private boolean clearReachedRecords(final long c) {
+    private boolean clearReachedRecords(final FeedState feed, final long c) {
         final boolean held = feed.holds(FeedState.HOLDER_GAP);
         final int n = feed.reachClearRecords(c);
         for (int i = 0; i < n; i++) {
@@ -1810,8 +1934,8 @@ public final class CoreEngine {
      * Idempotent: {@code clearReason} is false when the bit is not set, and then nothing is broadcast or counted.
      * {@code core_gate_auto_reopen_total} counts opens, not bit clears.
      */
-    private void reopen(final int action, final long c) {
-        if (action == FeedState.REOPEN_NONE) {
+    private void reopen(final FeedState feed, final int action, final long c) {
+        if (action == FeedState.REOPEN_NONE || feeds.routed() && feeds.holders() != 0) {
             return;
         }
         final boolean cleared = action == FeedState.REOPEN_ALL ? gate.clearAll(OrderEntryGate.GLOBAL)
@@ -1840,7 +1964,7 @@ public final class CoreEngine {
     }
 
     /** 5.1 precedence of a new (non-GAP) latch against the one slot. */
-    private int latchDecision(final FeedHaltReason reason, final long skip) {
+    private int latchDecision(final FeedState feed, final FeedHaltReason reason, final long skip) {
         if (!feed.slotLatched()) {
             return L_WRITE;
         }
@@ -1863,20 +1987,20 @@ public final class CoreEngine {
      * table as the record of {@link FeedState#CORE_DETECTED_IDENTITY}; a later one merges into it ({@code seen = max}); an
      * unchanged merge counts as suppressed.
      */
-    private void latch(final FeedHaltReason reason, final long expected, final long seen, final long skip, final long tradeId,
+    private void latch(final FeedState feed, final FeedHaltReason reason, final long expected, final long seen, final long skip, final long tradeId,
                        final long meEpochSeen, final long bridgeIdentity, final long rawTradeId) {
         if (reason == FeedHaltReason.GAP) {
             final int at = feed.recordCoreGap(expected, seen, logPosition);
             if (at == FeedState.HALT_DUPLICATE) {
                 feed.countLatchSuppressed();
             } else {
-                gapEffects(at, rawTradeId);
+                gapEffects(feed, at, rawTradeId);
             }
             return;
         }
-        switch (latchDecision(reason, skip)) {
+        switch (latchDecision(feed, reason, skip)) {
             case L_WRITE:
-                writeLatch(reason, expected, seen, skip, tradeId, meEpochSeen, bridgeIdentity, rawTradeId);
+                writeLatch(feed, reason, expected, seen, skip, tradeId, meEpochSeen, bridgeIdentity, rawTradeId);
                 break;
             case L_MERGE:
                 break;
@@ -1890,7 +2014,7 @@ public final class CoreEngine {
      * 5.2 latching effects of a slot (non-GAP) latch: the fields, the NONGAP_AWAITING_OPEN holder, the
      * BRIDGE_HALT bit, the FeedHaltApplied OrderFault, the node-local sink call.
      */
-    private void writeLatch(final FeedHaltReason reason, final long expected, final long seen, final long skip, final long tradeId,
+    private void writeLatch(final FeedState feed, final FeedHaltReason reason, final long expected, final long seen, final long skip, final long tradeId,
                             final long meEpochSeen, final long bridgeIdentity, final long rawTradeId) {
         feed.writeLatch(reason, expected, seen, skip, tradeId, meEpochSeen, bridgeIdentity, logPosition);
         feed.holdAwaitingOpen();
@@ -1904,7 +2028,7 @@ public final class CoreEngine {
      * the BRIDGE_HALT bit (the holder was added by the table), the FeedHaltApplied OrderFault with the record's values, the
      * node-local sink call.
      */
-    private void gapEffects(final int at, final long rawTradeId) {
+    private void gapEffects(final FeedState feed, final int at, final long rawTradeId) {
         final boolean overflow = at == FeedState.HALT_OVERFLOW;
         final long expected = overflow ? feed.overflowExpected() : feed.laneHaltExpected(at);
         final long seen = overflow ? feed.overflowSeen() : feed.laneHaltSeen(at);
@@ -2040,16 +2164,20 @@ public final class CoreEngine {
             changed = gate.addReason(marketId, reason);
         } else {
             final int bits = gate.reasons(marketId);
-            if ((bits & (1 << GateReason.BRIDGE_HALT.code())) != 0 && feed.latched()) {
+            if ((bits & (1 << GateReason.BRIDGE_HALT.code())) != 0 && feeds.latched()) {
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.FEED_HALTED.code(), 0L);
                 return;
             }
-            if (marketId == OrderEntryGate.GLOBAL && (feed.boundMeEpoch() == 0 || feed.meBehaviorVersion() < 2)) {
+            if (marketId == OrderEntryGate.GLOBAL && !feeds.active()) {
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.ME_LANE_INACTIVE.code(), 0L);
                 return; // X13: GLOBAL stays closed until the ME epoch is bound
             }
+            if (marketId == OrderEntryGate.GLOBAL && feeds.routed() && feeds.capacityHigh()) {
+                sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.ME_CAPACITY.code(), 0L);
+                return;
+            }
             if (marketId == OrderEntryGate.GLOBAL && reason != GateReason.BRIDGE_HALT
-                    && (feed.holders() & FeedState.HOLDER_NONGAP_AWAITING_OPEN) != 0) {
+                    && (feeds.holders() & FeedState.HOLDER_NONGAP_AWAITING_OPEN) != 0) {
                 // A halt holder (a non-GAP reach-clear, 76 {GAP, 0}, 76 {SOURCE_SCHEMA|SETTLE_REFUSED})
                 // is released only by an OPEN that names what it clears. Holder bits ride the snapshot and the OPEN's
                 // reason is a log entry, so the outcome is replicated and replay-safe.
@@ -2058,7 +2186,7 @@ public final class CoreEngine {
             }
             changed = gate.clearAll(marketId);
             if (marketId == OrderEntryGate.GLOBAL) {
-                feed.clearHolders(); // ADMIN OPEN empties the holder set
+                feeds.clearHolders(); // ADMIN OPEN empties the holder set
             }
         }
         sink.onAdminAck(correlationId, 73, changed ? AdminResult.ACCEPTED : AdminResult.DUPLICATE, 0, 0L);

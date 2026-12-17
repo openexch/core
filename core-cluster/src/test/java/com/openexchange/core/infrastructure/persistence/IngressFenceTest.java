@@ -195,15 +195,13 @@ public class IngressFenceTest {
     }
 
     /**
-     * The jar floor is this jar's version (money schema 12, the only genesis schema): a well-formed frame of the previous
+     * The jar floor stays at money schema 12. A well-formed frame of the previous
      * version (v11, the same deposit block) is below the floor, a schema drop that changes nothing.
      */
     @Test
     public void aFrameOfThePreviousVersionIsBelowTheFloor() {
         final Rig r = new Rig();
-        final int previous = CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION - 1;
-        assertEquals("fixture: the floor is this jar's version", CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION,
-                CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION);
+        final int previous = CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION - 1;
         final int len = r.deposit(1, 0, 100);
         r.buf.putShort(6, (short) previous, ByteOrder.LITTLE_ENDIAN);
         r.dispatch(len);

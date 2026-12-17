@@ -21,7 +21,7 @@ public final class MoneySchemaLayout {
 
     private static final int[] ROOT_1 = {0, 28, 6, 44}; // Deposit
     private static final int[] ROOT_2 = {0, 28, 6, 44}; // Withdraw
-    private static final int[] ROOT_7 = {0, 8}; // QueryFeedPosition
+    private static final int[] ROOT_7 = {0, 8, 13, 16}; // QueryFeedPosition
     private static final int[] ROOT_8 = {0, 8}; // RequestBalanceSnapshot
     private static final int[] ROOT_9 = {0, 8}; // RequestHoldSnapshot
     private static final int[] ROOT_12 = {0, 28}; // BalanceUpdate
@@ -61,14 +61,14 @@ public final class MoneySchemaLayout {
     private static final int[] ENTRY_67_20 = {7, 22}; // MeCommandRelease.releases
     private static final int[] ROOT_68 = {7, 39}; // MeEngineConfig
     private static final int[] ROOT_70 = {6, 16, 7, 24, 10, 26}; // CoreConfig
-    private static final int[] ENTRY_70_10 = {6, 60}; // CoreConfig.markets
+    private static final int[] ENTRY_70_10 = {6, 60, 13, 68}; // CoreConfig.markets
     private static final int[] ENTRY_70_11 = {6, 13}; // CoreConfig.assets
     private static final int[] ROOT_71 = {6, 76}; // RiskConfigSet
     private static final int[] ROOT_72 = {6, 14}; // CircuitBreaker
     private static final int[] ROOT_73 = {6, 14}; // OrderEntryGate
     private static final int[] ROOT_74 = {6, 16}; // QuarantineOrder
     private static final int[] ROOT_75 = {6, 12}; // RequestRiskConfig
-    private static final int[] ROOT_76 = {7, 17}; // FeedLatchClear
+    private static final int[] ROOT_76 = {7, 17, 13, 25}; // FeedLatchClear
     private static final int[] ROOT_77 = {8, 28}; // CoreLimitsSet
     private static final int[] ROOT_80 = {6, 31}; // RegisterSession
     private static final int[] ROOT_100 = {6, 74, 11, 98}; // OrderAck
@@ -76,9 +76,9 @@ public final class MoneySchemaLayout {
     private static final int[] ROOT_102 = {6, 166, 7, 167, 11, 192}; // OrderEvent
     private static final int[] ROOT_103 = {6, 0}; // OrderEventBatch
     private static final int[] ENTRY_103_20 = {6, 166, 7, 167, 11, 192}; // OrderEventBatch.events
-    private static final int[] ROOT_104 = {6, 80, 7, 89}; // MeDispatch
+    private static final int[] ROOT_104 = {6, 80, 7, 89, 13, 97}; // MeDispatch
     private static final int[] ROOT_105 = {6, 0}; // MeDispatchBatch
-    private static final int[] ENTRY_105_20 = {6, 80, 7, 89}; // MeDispatchBatch.dispatches
+    private static final int[] ENTRY_105_20 = {6, 80, 7, 89, 13, 97}; // MeDispatchBatch.dispatches
     private static final int[] ROOT_106 = {6, 0, 11, 8}; // OrderSnapshotBatch
     private static final int[] ENTRY_106_20 = {6, 160, 11, 168}; // OrderSnapshotBatch.orders
     private static final int[] ROOT_107 = {6, 28}; // OrderSnapshotEnd
@@ -95,7 +95,7 @@ public final class MoneySchemaLayout {
     private static final int[] ROOT_117 = {8, 25}; // UserBalances
     private static final int[] ENTRY_117_20 = {8, 20}; // UserBalances.balances
     private static final int[] ROOT_118 = {8, 49, 9, 57, 10, 59}; // CoreConfigReport
-    private static final int[] ENTRY_118_20 = {8, 102}; // CoreConfigReport.markets
+    private static final int[] ENTRY_118_20 = {8, 102, 13, 110}; // CoreConfigReport.markets
     private static final int[] ENTRY_118_21 = {8, 13}; // CoreConfigReport.assets
 
     private MoneySchemaLayout() {

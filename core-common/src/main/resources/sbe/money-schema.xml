@@ -2,9 +2,9 @@
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
                    package="com.openexchange.core.infrastructure.generated"
                    id="2"
-                   version="12"
-                   semanticVersion="0.12"
-                   description="OMS + ledger core schema (money-schema v12): balances, holds, settlement, order lifecycle, ME feed, admin, session, gateway queries, the genesis id on the query replies, the replicated wire ceiling, fill economics on the order event, a new clientOrderId on amend; v12 removes the manual hold and release commands and the legacy settle templates. All amounts are 8dp fixed-point int64. Every instant is epoch microseconds of cluster time (a name ending in Us); a duration is named in its unit (requestTtlMs). One schema, one demuxer, one version range gate under the recorded ceiling."
+                   version="13"
+                   semanticVersion="0.13"
+                   description="OMS + ledger core schema (money-schema v13): balances, holds, settlement, order lifecycle, ME feed, admin, session, gateway queries, the genesis id on the query replies, the replicated wire ceiling, fill economics on the order event, a new clientOrderId on amend; v12 removes the manual hold and release commands and the legacy settle templates. v13 records an ME epoch per market, scopes feed queries and operator clears, and identifies every dispatch target. All amounts are 8dp fixed-point int64. Every instant is epoch microseconds of cluster time (a name ending in Us); a duration is named in its unit (requestTtlMs). One schema, one demuxer, one version range gate under the recorded ceiling."
 >
     <types>
         <composite name="messageHeader" description="Message identifiers and length of message root">
@@ -299,8 +299,9 @@
         <field name="requestIdLow"  id="6" type="int64" sinceVersion="6"/>
     </sbe:message>
 
-    <sbe:message name="QueryFeedPosition" id="7" description="read-only: answered with FeedPositionReport; deterministic no-op on state">
+    <sbe:message name="QueryFeedPosition" id="7" description="Read-only. Select a recorded source by meEpoch in routed mode. FeedPositionReport returns its local cursors and epoch zero until it binds.">
         <field name="correlationId" id="1" type="int64"/>
+        <field name="meEpoch" id="2" type="int64" sinceVersion="13"/>
     </sbe:message>
 
     <sbe:message name="RequestBalanceSnapshot" id="8" description="read-only: leader streams BalanceUpdate per (user,asset) then BalanceSnapshotEnd">
@@ -548,6 +549,7 @@
             <field name="minPrice"     id="6" type="int64"/>
             <field name="maxPrice"     id="7" type="int64"/>
             <field name="lotSize"      id="8" type="int64"/>
+            <field name="meEpoch" id="9" type="int64" sinceVersion="13"/>
         </group>
         <group name="assets" id="11" dimensionType="groupSizeEncoding">
             <field name="assetId" id="1" type="int32"/>
@@ -600,6 +602,7 @@
         <field name="correlationId" id="1" type="int64"/>
         <field name="haltReason"    id="2" type="FeedHaltReason"/>
         <field name="journalSeq"    id="3" type="int64"/>
+        <field name="meEpoch" id="4" type="int64" sinceVersion="13"/>
     </sbe:message>
 
     <sbe:message name="CoreLimitsSet" id="77" sinceVersion="8" description="ADMIN: the core limits record, replicated and snapshotted, monotonic configVersion (equal version and equal values = DUPLICATE, a version at or below the recorded one = STALE). requestTtlMs: how long a requestId decision is remembered; applies to entries recorded after this record. requestPerUserCap: remembered requests per user above which CreateOrder and AmendOrder are TOO_MANY_PENDING_REQUESTS; applies at once and evicts nothing. orderEventRingCapacity: events kept for RequestOrderEvents; a smaller ring keeps the newest events at the apply, 0 switches replay off. requestTtlMs below 1, requestPerUserCap below 1, a negative orderEventRingCapacity, or one above 11184810 (the most one snapshot section's 32-bit length field can describe; this bounds that field only and does not mean an image holding that many events can be written) is REJECTED reason INVALID. Genesis record: version 0, 900000 ms, 256, 65536. Reply ORIGIN AdminAck{refTemplateId 77} and BROADCAST ConfigApplied{LIMITS, marketId 0}.">
@@ -850,7 +853,7 @@
         </group>
     </sbe:message>
 
-    <sbe:message name="MeDispatch" id="104" sinceVersion="6" description="BROADCAST dispatch (forwarder sessions) / ORIGIN when answering RequestPendingDispatch. The forwarder encodes the ME DurableOrderCommand from this one-to-one and keeps no state. kind RELEASE_ID carries only the command id.">
+    <sbe:message name="MeDispatch" id="104" sinceVersion="6" description="BROADCAST dispatch (forwarder sessions) / ORIGIN when answering RequestPendingDispatch. The forwarder encodes the ME DurableOrderCommand from this one-to-one and keeps no state. In v13 every dispatch carries the target meEpoch and marketId, including RELEASE_ID. Every forwarder observes the global dispatch sequence before selecting its own rows.">
         <field name="dispatchSeq"   id="1"  type="int64"/>
         <field name="commandIdHigh" id="2"  type="int64"/>
         <field name="commandIdLow"  id="3"  type="int64"/>
@@ -868,6 +871,7 @@
         <!-- v7 (RC2 S1): 0, 0 in S1. releaseScope is read only when kind == RELEASE_ID (written 0 otherwise); expectedOldRemaining is the old leg's remainingQty at mint on AMEND (S8). -->
         <field name="releaseScope"         id="15" type="ReleaseScope" sinceVersion="7"/>
         <field name="expectedOldRemaining" id="16" type="int64"        sinceVersion="7"/>
+        <field name="meEpoch" id="17" type="int64" sinceVersion="13"/>
     </sbe:message>
 
     <sbe:message name="MeDispatchBatch" id="105" sinceVersion="6" description="A run of MeDispatch entries (cap 64).">
@@ -888,6 +892,7 @@
             <field name="timeInForce"   id="14" type="uint8"/>
             <field name="releaseScope"         id="15" type="ReleaseScope" sinceVersion="7"/>
             <field name="expectedOldRemaining" id="16" type="int64"        sinceVersion="7"/>
+            <field name="meEpoch" id="17" type="int64" sinceVersion="13"/>
         </group>
     </sbe:message>
 
@@ -1081,6 +1086,7 @@
             <field name="gateState"         id="14" type="GateState"/>
             <field name="gateReasons"       id="15" type="GateReasons"/>
             <field name="circuitBreaker"    id="16" type="BoolFlag"/>
+            <field name="meEpoch" id="17" type="int64" sinceVersion="13"/>
         </group>
         <group name="assets" id="21" dimensionType="groupSizeEncoding">
             <field name="assetId" id="1" type="int32"/>

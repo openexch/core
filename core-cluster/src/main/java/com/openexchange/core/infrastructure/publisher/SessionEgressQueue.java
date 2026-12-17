@@ -99,8 +99,15 @@ public final class SessionEgressQueue {
     // 8 160 B Aeron fragment at the default MTU (EgressFrameCapTest).
     static final int ORDER_EVENT_BATCH_CAP = 42;
     static final int ME_DISPATCH_BATCH_CAP = 64;
+    // Internal staging tag keeps 97-byte entries separate from queued 89-byte entries during a schema change.
+    private static final int ROUTED_DISPATCH = -104;
+    private static final int ROUTED_BYTES = com.openexchange.core.infrastructure.routed.MeDispatchDecoder.BLOCK_LENGTH;
+    private final com.openexchange.core.infrastructure.routed.MessageHeaderEncoder routedHeader =
+            new com.openexchange.core.infrastructure.routed.MessageHeaderEncoder();
+    private final com.openexchange.core.infrastructure.routed.MeDispatchBatchEncoder routedBatch =
+            new com.openexchange.core.infrastructure.routed.MeDispatchBatchEncoder();
     private static final int RAW_STAGE_CAPACITY = Math.max(ORDER_EVENT_BATCH_CAP * OrderEventDecoder.BLOCK_LENGTH,
-            ME_DISPATCH_BATCH_CAP * MeDispatchDecoder.BLOCK_LENGTH);
+            ME_DISPATCH_BATCH_CAP * ROUTED_BYTES);
     private final UnsafeBuffer rawStage = new UnsafeBuffer(new byte[RAW_STAGE_CAPACITY]);
     private final OrderEventBatchEncoder orderEventBatchEncoder = new OrderEventBatchEncoder();
     private final MeDispatchBatchEncoder meDispatchBatchEncoder = new MeDispatchBatchEncoder();
@@ -338,6 +345,10 @@ public final class SessionEgressQueue {
             case OrderEventDecoder.TEMPLATE_ID:
                 return length == MessageHeaderDecoder.ENCODED_LENGTH + OrderEventDecoder.BLOCK_LENGTH ? templateId : 0;
             case MeDispatchDecoder.TEMPLATE_ID:
+                if (frameHeaderDecoder.version() == 13 && frameHeaderDecoder.blockLength() == ROUTED_BYTES
+                        && length == MessageHeaderDecoder.ENCODED_LENGTH + ROUTED_BYTES) {
+                    return ROUTED_DISPATCH;
+                }
                 return length == MessageHeaderDecoder.ENCODED_LENGTH + MeDispatchDecoder.BLOCK_LENGTH ? templateId : 0;
             default:
                 return 0;
@@ -347,6 +358,7 @@ public final class SessionEgressQueue {
     private static int capFor(final int templateId) {
         switch (templateId) {
             case OrderEventDecoder.TEMPLATE_ID: return ORDER_EVENT_BATCH_CAP;
+            case ROUTED_DISPATCH:
             case MeDispatchDecoder.TEMPLATE_ID: return ME_DISPATCH_BATCH_CAP;
             default: return BATCH_CAP;
         }
@@ -379,6 +391,8 @@ public final class SessionEgressQueue {
             }
             case OrderEventDecoder.TEMPLATE_ID -> rawStage.putBytes(i * OrderEventDecoder.BLOCK_LENGTH, buffer,
                     offset + MessageHeaderDecoder.ENCODED_LENGTH, OrderEventDecoder.BLOCK_LENGTH);
+            case ROUTED_DISPATCH -> rawStage.putBytes(i * ROUTED_BYTES, buffer,
+                    offset + MessageHeaderDecoder.ENCODED_LENGTH, ROUTED_BYTES);
             case MeDispatchDecoder.TEMPLATE_ID -> rawStage.putBytes(i * MeDispatchDecoder.BLOCK_LENGTH, buffer,
                     offset + MessageHeaderDecoder.ENCODED_LENGTH, MeDispatchDecoder.BLOCK_LENGTH);
             default -> throw new IllegalStateException("not a batchable templateId: " + templateId);
@@ -452,6 +466,12 @@ public final class SessionEgressQueue {
                 final int body = MessageHeaderEncoder.ENCODED_LENGTH + 4;
                 batchScratch.putBytes(body, rawStage, 0, count * OrderEventDecoder.BLOCK_LENGTH);
                 return body + count * OrderEventDecoder.BLOCK_LENGTH;
+            }
+            case ROUTED_DISPATCH -> {
+                routedBatch.wrapAndApplyHeader(batchScratch, 0, routedHeader).dispatchesCount(count);
+                final int body = MessageHeaderEncoder.ENCODED_LENGTH + 4;
+                batchScratch.putBytes(body, rawStage, 0, count * ROUTED_BYTES);
+                return body + count * ROUTED_BYTES;
             }
             case MeDispatchDecoder.TEMPLATE_ID -> {
                 meDispatchBatchEncoder.wrapAndApplyHeader(batchScratch, 0, batchHeaderEncoder).dispatchesCount(count);

@@ -41,7 +41,7 @@ public class RecordedCatalogTest {
     private static final long LOT = ONE / 10;
 
     /** The last market quotes an asset outside the behaviour-4 ledger and its base is asset zero. */
-    private static CoreConfigCommand catalog(final int size) {
+    static CoreConfigCommand catalog(final int size) {
         final CoreConfigCommand c = V3Genesis.config(1, 5);
         c.assets = new AssetDef[size];
         c.markets = new MarketDef[size];
@@ -53,13 +53,13 @@ public class RecordedCatalogTest {
         return c;
     }
 
-    private static byte[] image(final CoreEngine engine) {
+    static byte[] image(final CoreEngine engine) {
         final ExpandableArrayBuffer b = new ExpandableArrayBuffer();
         final int length = BalanceSnapshotCodec.serialize(engine, b);
         return Arrays.copyOf(b.byteArray(), length);
     }
 
-    private static CoreEngine restore(final byte[] bytes) {
+    static CoreEngine restore(final byte[] bytes) {
         final CoreEngine e = new CoreEngine(TestClusterTime.US);
         e.setEventSink(new RecordingCoreSink());
         e.setConfigFailFast(() -> { throw new AssertionError(e.coreConfig().crossCheck()); });

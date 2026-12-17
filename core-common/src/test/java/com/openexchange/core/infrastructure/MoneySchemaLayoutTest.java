@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure;
 
-import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
+import com.openexchange.core.infrastructure.routed.MessageHeaderDecoder;
 import org.junit.Test;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -27,7 +27,7 @@ import static org.junit.Assert.assertTrue;
 public class MoneySchemaLayoutTest {
 
     private static final Path SCHEMA = Path.of("src", "main", "resources", "sbe", "money-schema.xml");
-    private static final String GENERATED = "com.openexchange.core.infrastructure.generated.";
+    private static final String GENERATED = "com.openexchange.core.infrastructure.routed.";
     private static final Map<String, Integer> PRIMITIVE = Map.of("char", 1, "int8", 1, "uint8", 1, "int16", 2,
             "uint16", 2, "int32", 4, "uint32", 4, "int64", 8, "uint64", 8, "double", 8);
 
@@ -50,10 +50,14 @@ public class MoneySchemaLayoutTest {
     // ---------------------------------------------------------------------------------------------- the schema
 
     private static Element schema() throws Exception {
+        return schema(SCHEMA);
+    }
+
+    private static Element schema(Path path) throws Exception {
         final DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
         f.setNamespaceAware(true);
         f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-        return f.newDocumentBuilder().parse(SCHEMA.toFile()).getDocumentElement();
+        return f.newDocumentBuilder().parse(path.toFile()).getDocumentElement();
     }
 
     private static List<Element> children(final Element parent, final String localName) {
@@ -154,12 +158,15 @@ public class MoneySchemaLayoutTest {
 
     /** The violations of {@code lookup} against the generated codecs' static field constants. */
     static List<String> codecViolations(final Lookup lookup) throws Exception {
+        return codecViolations(lookup, schema(), GENERATED, MessageHeaderDecoder.SCHEMA_VERSION);
+    }
+
+    private static List<String> codecViolations(Lookup lookup, Element schema, String prefix, int top) throws Exception {
         final List<String> out = new ArrayList<>();
-        final int top = MessageHeaderDecoder.SCHEMA_VERSION;
-        for (final Block b : blocks(schema())) {
-            Class<?> c = Class.forName(GENERATED + b.message() + "Decoder");
+        for (final Block b : blocks(schema)) {
+            Class<?> c = Class.forName(prefix + b.message() + "Decoder");
             if (b.group() != null) {
-                c = Class.forName(GENERATED + b.message() + "Decoder$" + capitalised(b.group()) + "Decoder");
+                c = Class.forName(prefix + b.message() + "Decoder$" + capitalised(b.group()) + "Decoder");
             }
             final int compiled = b.group() == null ? c.getField("BLOCK_LENGTH").getInt(null) : call(c, "sbeBlockLength");
             if (lookup.length(b, top) != compiled) {
@@ -197,7 +204,21 @@ public class MoneySchemaLayoutTest {
     }
 
     @Test
+    public void theFrozenV12CodecsStillMatchEveryReleasedBlock() throws Exception {
+        var v = codecViolations(TABLE, schema(MoneySchemaAppendOnlyTest.V12),
+                "com.openexchange.core.infrastructure.generated.",
+                com.openexchange.core.infrastructure.generated.MessageHeaderDecoder.SCHEMA_VERSION);
+        assertEquals(String.join("\n", v), List.of(), v);
+    }
+
+    @Test
     public void theTemplatesThisVersionGrowsAreNamed() {
+        assertEquals(16, MoneySchemaLayout.blockLength(7, 13));
+        assertEquals(68, MoneySchemaLayout.entryLength(70, 10, 13));
+        assertEquals(25, MoneySchemaLayout.blockLength(76, 13));
+        assertEquals(97, MoneySchemaLayout.blockLength(104, 13));
+        assertEquals(97, MoneySchemaLayout.entryLength(105, 20, 13));
+        assertEquals(110, MoneySchemaLayout.entryLength(118, 20, 13));
         // the roots and entries that differ between versions 10 and 11
         assertEquals(56, MoneySchemaLayout.blockLength(52, 10));
         assertEquals(72, MoneySchemaLayout.blockLength(52, 11));
@@ -240,7 +261,6 @@ public class MoneySchemaLayoutTest {
         final List<String> xml = xmlViolations(off);
         assertEquals(List.of("AmendOrder (52) root at v12: table 73, schema 72"), xml);
         final List<String> codec = codecViolations(off);
-        assertEquals(List.of("AmendOrder (52) root at v12: table 73, compiled 72",
-                "AmendOrder (52) root at v12: table 73, generated 72"), codec);
+        assertEquals(List.of("AmendOrder (52) root at v12: table 73, generated 72"), codec);
     }
 }

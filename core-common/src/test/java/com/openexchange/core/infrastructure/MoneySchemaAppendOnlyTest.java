@@ -41,6 +41,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class MoneySchemaAppendOnlyTest {
 
+    static final Path V12 = Path.of("src", "test", "resources", "sbe", "money-schema-v12.xml.baseline");
     private static final Path CURRENT = Path.of("src", "main", "resources", "sbe", "money-schema.xml");
     private static final Path BASELINE = Path.of("src", "test", "resources", "sbe", "money-schema-v11.xml.baseline");
 
@@ -280,13 +281,14 @@ public class MoneySchemaAppendOnlyTest {
 
     @Test
     public void theCurrentSchemaIsAnAppendOnlyEvolutionOfTheBaseline() throws Exception {
-        assertEquals(List.of(), violations(read(BASELINE), read(CURRENT), V12_REMOVALS));
+        assertEquals(List.of(), violations(read(BASELINE), read(V12), V12_REMOVALS));
+        assertEquals(List.of(), violations(read(V12), read(CURRENT)));
     }
 
     /** Without the removal list every listed removal is a violation, each named; nothing else is. */
     @Test
     public void theListedRemovalsAreViolationsWithoutTheirExceptions() throws Exception {
-        final List<String> v = violations(read(BASELINE), read(CURRENT));
+        final List<String> v = violations(read(BASELINE), read(V12));
         assertEquals(v.toString(), V12_REMOVALS.size(), v.size());
         for (final Map.Entry<String, String> e : V12_REMOVALS.entrySet()) {
             assertTrue(v.toString(), v.contains("message id " + e.getKey() + " (" + e.getValue() + ") removed"));
@@ -296,7 +298,7 @@ public class MoneySchemaAppendOnlyTest {
     /** A removal not on the list still fails next to the listed ones. */
     @Test
     public void aRemovalNotOnTheListIsNamed() throws Exception {
-        final String current = read(CURRENT);
+        final String current = read(V12);
         final int start = current.indexOf("<sbe:message name=\"Deposit\"");
         final int end = current.indexOf("</sbe:message>", start) + "</sbe:message>".length();
         final List<String> v = violations(read(BASELINE), current.substring(0, start) + current.substring(end),
@@ -327,7 +329,8 @@ public class MoneySchemaAppendOnlyTest {
     @Test
     public void theBaselineIsTheReleasedVersionBeforeTheCurrentOne() throws Exception {
         assertEquals("11", parse(read(BASELINE)).getAttribute("version"));
-        assertEquals("12", parse(read(CURRENT)).getAttribute("version"));
+        assertEquals("12", parse(read(V12)).getAttribute("version"));
+        assertEquals("13", parse(read(CURRENT)).getAttribute("version"));
     }
 
     /** {@code base} with the Deposit message block passed through {@code edit}. */
