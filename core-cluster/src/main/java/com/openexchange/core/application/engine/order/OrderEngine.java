@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.core.application.engine.feed.FeedState;
+
 import com.openexchange.cluster.time.ClusterTime;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
@@ -159,10 +161,6 @@ public final class OrderEngine {
     private final ReleaseBacklog backlog = new ReleaseBacklog();
     /** The pending-dispatch index (derived; rebuilt by {@link #rebuildDerived}). Behaviour-independent. */
     private final PendingDispatchIndex index = new PendingDispatchIndex();
-    /** The last applied {@code ledgerSize}, clamped to {@code [0, meLedgerCapacity]} at apply (section 11). */
-    private long meLedgerSize;
-    /** The Schmitt-trigger state of the capacity gate (section 11). */
-    private boolean capacityHigh;
     /** UP_TO releases recorded in this apply, flushed by {@link #endApply}. Transient. */
     private final long[] deferredOrder = new long[DEFERRED_CAPACITY];
     private final long[] deferredFloor = new long[DEFERRED_CAPACITY];
@@ -678,13 +676,15 @@ public final class OrderEngine {
     private void dispatch(final CoreEventSink sink, final CoreOrder o, final DispatchKind kind, final long oldLegId,
                           final long price, final long quantity, final long budget) {
         if (o.pendingDispatchSeq != 0) {
-            index.remove(o.pendingDispatchSeq); // defensive: one pending command per order (never reached by the live paths)
+            index.remove(o.pendingDispatchSeq);
+            pending(o.marketId, -1); // defensive: one pending command per order (never reached by the live paths)
         }
         final long dispatchSeq = ledger.getDispatchSeq() + 1;
         ledger.setDispatchSeq(dispatchSeq);
         o.pendingDispatchSeq = dispatchSeq;
         o.set(CoreOrder.F_DISPATCH_PENDING);
         index.add(dispatchSeq, o.orderId, PendingDispatchIndex.TAG_TRADING);
+        pending(o.marketId, 1);
         final long idLow = ((long) o.attempt << 2) | kind.code();
         sink.onMeDispatch(dispatchSeq, o.orderId, idLow, kind, o.userId, o.orderId, oldLegId, o.marketId,
                 meOrderType(o), o.side, price, quantity, budget, wireTif(o, kind), ReleaseScope.UP_TO,
@@ -714,6 +714,7 @@ public final class OrderEngine {
     private void clearPending(final CoreOrder o) {
         if (o.pendingDispatchSeq != 0) {
             index.remove(o.pendingDispatchSeq);
+            pending(o.marketId, -1);
         }
         if (o.has(CoreOrder.F_ME_CAPACITY_WAIT)) {
             o.unset(CoreOrder.F_ME_CAPACITY_WAIT);
@@ -1158,13 +1159,18 @@ public final class OrderEngine {
                           final long lastTradePrice, final long lastTradeId, final long meEpoch, final long timestamp) {
         ledger.observeLogTime(timestamp);
         // A tick counts only from the bound ME epoch; nothing is live before the bind
-        final long bound = ledger.feed().boundMeEpoch();
+        final FeedState feed = ledger.feeds().market(marketId);
+        if (feed == null) {
+            invalidTickCount++;
+            return;
+        }
+        final long bound = feed.boundMeEpoch();
         if (bound == 0) {
-            ledger.feed().countTickUnbound();
+            feed.countTickUnbound();
             return;
         }
         if (meEpoch != bound) {
-            ledger.feed().countTickEpochDrop();
+            feed.countTickEpochDrop();
             return;
         }
         if (ledger.coreConfig().market(marketId) == null) {
@@ -1317,7 +1323,8 @@ public final class OrderEngine {
                                 final long price, final long quantity, final boolean takerIsBuy, final long meTimestamp,
                                 final long takerOmsOrderId, final long makerOmsOrderId, final long meEpoch, final long timestamp) {
         ledger.observeLogTime(timestamp);
-        final long last = ledger.getLastAppliedTradeId();
+        final long last = ledger.feeds().routed()
+                ? ledger.feeds().source(meEpoch).sourceTradeId() : ledger.getLastAppliedTradeId();
         if (tradeId != last + 1) {
             tradeGapCount++;
             ledger.eventSink().onSettleRejected(tradeId, marketId, journalSeq, SettleRejectReason.TRADE_GAP, last + 1);
@@ -1341,7 +1348,9 @@ public final class OrderEngine {
         final SettleCommand sc = settleCommand;
         sc.reset();
         sc.setJournalPosition(journalPosition);
-        sc.setTradeId(tradeId);
+        // The ledger and both order events use one dense core trade sequence. Tick comparisons stay local to the ME.
+        final long settlementId = ledger.feeds().routed() ? Math.incrementExact(ledger.getLastAppliedTradeId()) : tradeId;
+        sc.setTradeId(settlementId);
         sc.setMarketId(marketId);
         sc.setTakerOrderId(takerOmsOrderId);
         sc.setTakerUserId(takerUserId);
@@ -1350,7 +1359,7 @@ public final class OrderEngine {
         sc.setPrice(price);
         sc.setQuantity(quantity);
         sc.setTakerIsBuy(takerIsBuy);
-        if (!ledger.settle(sc, timestamp)) {
+        if (!ledger.settle(sc, timestamp, tradeId)) {
             return false; // refused before any mutation (SettleRejected emitted); the order accounting stays untouched too
         }
         if (ledger.coreConfig().market(marketId) != null && tradeId > markets[marketId].lastTradeId) {
@@ -1358,8 +1367,8 @@ public final class OrderEngine {
             markets[marketId].lastTradePrice = price;
         }
         // 2. the two core orders; a side naming no live core order is a counted fault (applyFill)
-        applyFill(takerOmsOrderId, takerLegId, takerUserId, price, quantity, tradeId, now);
-        applyFill(makerOmsOrderId, makerLegId, makerUserId, price, quantity, tradeId, now);
+        applyFill(takerOmsOrderId, takerLegId, takerUserId, price, quantity, settlementId, now);
+        applyFill(makerOmsOrderId, makerLegId, makerUserId, price, quantity, settlementId, now);
         return true;
     }
 
@@ -1735,11 +1744,57 @@ public final class OrderEngine {
         oldestReleaseSeq = index.headSeq(PendingDispatchIndex.TAG_RELEASE);
     }
 
-    /**
-     * One release mint. It advances the replicated dispatchSeq, indexes the seq (tag RELEASE), writes the backlog
-     * entry (supersede: the old seq leaves the index; ORDER replaces UP_TO, an UP_TO never replaces ORDER) and emits the
-     * frozen RELEASE_ID mapping. It touches no CoreOrder ({@code dying} is only read, for the M11 identity).
-     */
+    /** An UP_TO belongs to a live order. ORDER retains the dead order's market in the backlog. */
+    private int releaseMarket(final ReleaseBacklog.Entry b) {
+        if (!ledger.feeds().routed()) {
+            return 0;
+        }
+        return b.scope == ReleaseBacklog.SCOPE_ORDER ? b.marketId : orders.get(b.orderId).marketId;
+    }
+
+    /** Require both live trade legs to identify their real market, account and direction before moving money. */
+    public boolean ownsTrade(long orderId, int marketId, long userId, boolean buy) {
+        CoreOrder o = orders.get(orderId);
+        return o != null && o.marketId == marketId && o.userId == userId && (o.side == SIDE_BUY) == buy;
+    }
+
+    /** Already-removed ids cannot change order state. A retained dead order still has a backlog owner. */
+    public boolean belongsTo(long id, int marketId) {
+        CoreOrder o = orders.get(id);
+        if (o != null) {
+            return o.marketId == marketId;
+        }
+        ReleaseBacklog.Entry b = backlog.get(id);
+        return b == null || b.marketId == marketId;
+    }
+
+    /** Validate the entire release group before link accounting or dropping even the first backlog entry. */
+    public boolean ownsReleases(FeedState source, MeReleaseView releases) {
+        for (int i = 0; i < releases.count; i++) {
+            final long id = releases.commandIdHigh[i];
+            final ReleaseBacklog.Entry b = backlog.get(id);
+            final CoreOrder live = b == null ? orders.get(id) : null;
+            if (b == null && live == null) {
+                continue; // Only a fully forgotten order can be treated as stale without an ownership check.
+            }
+            if (ledger.feeds().market(b == null ? live.marketId : releaseMarket(b)) != source) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void pending(int marketId, int change) {
+        if (ledger.feeds().routed()) {
+            FeedState source = ledger.feeds().market(marketId);
+            if (source == null || source.boundMeEpoch() == 0L) {
+                throw new IllegalStateException("pending command for unbound market " + marketId);
+            }
+            source.changePending(change);
+        }
+    }
+
+    /** Mint one release and replace a superseded release or orphan cancel in the global dispatch index. */
     private long mintRelease(final long h, final long floor, final int scope, final CoreOrder dying) {
         ReleaseBacklog.Entry b = backlog.get(h);
         if (b != null) {
@@ -1748,7 +1803,7 @@ public final class OrderEngine {
                 return 0L;
             }
             if (b.stage != ReleaseBacklog.STAGE_PARKED) {
-                index.remove(b.dispatchSeq);
+                removeBacklogDispatch(b);
             }
             if (b.stage != ReleaseBacklog.STAGE_RELEASE) {
                 backlog.setStage(b, ReleaseBacklog.STAGE_RELEASE);
@@ -1778,16 +1833,17 @@ public final class OrderEngine {
         } else {
             releaseMintedUpToCount++;
         }
-        ledger.eventSink().onMeDispatch(seq, h, floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, 0, 0, 0, 0L, 0L, 0L, 0, scopeOf(scope), 0L);
+        ledger.eventSink().onMeDispatch(seq, h, floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, releaseMarket(b), 0, 0, 0L, 0L, 0L, 0, scopeOf(scope), 0L);
         return seq;
     }
 
     /** The orphan cancel of {@code b.legId} for {@code b.attempt}; its seq replaces the release in the index. */
     private long mintOrphanCancel(final ReleaseBacklog.Entry b) {
-        index.remove(b.dispatchSeq);
+        index.remove(b.dispatchSeq); // the displaced entry was a release, not a pending command
         final long seq = ledger.getDispatchSeq() + 1;
         ledger.setDispatchSeq(seq);
         index.add(seq, b.orderId, PendingDispatchIndex.TAG_ORPHAN);
+        pending(b.marketId, 1);
         b.dispatchSeq = seq;
         orphanCancelCount++;
         ledger.eventSink().onMeDispatch(seq, b.orderId, ((long) b.attempt << 2) | DispatchKind.CANCEL.code(), DispatchKind.CANCEL,
@@ -1801,13 +1857,20 @@ public final class OrderEngine {
         final ReleaseBacklog.Entry b = backlog.get(o.orderId);
         if (b != null) {
             if (b.stage != ReleaseBacklog.STAGE_PARKED) {
-                index.remove(b.dispatchSeq);
+                removeBacklogDispatch(b);
             }
             final long floor = b.floor;
             final int scope = b.scope;
             backlog.remove(o.orderId);
             releaseAbandonedCount++;
             ledger.eventSink().onReleaseEffect(o.orderId, floor, scopeOf(scope), null, ROW_ABANDON);
+        }
+    }
+
+    private void removeBacklogDispatch(ReleaseBacklog.Entry b) {
+        index.remove(b.dispatchSeq);
+        if (b.stage == ReleaseBacklog.STAGE_ORPHAN_CANCEL) {
+            pending(b.marketId, -1);
         }
     }
 
@@ -1821,13 +1884,13 @@ public final class OrderEngine {
     private void dropEntry(final ReleaseBacklog.Entry b) {
         clearOrphanWait(b.orderId);
         if (b.stage != ReleaseBacklog.STAGE_PARKED) {
-            index.remove(b.dispatchSeq);
+            removeBacklogDispatch(b);
         }
         backlog.remove(b.orderId);
     }
 
     private void park(final ReleaseBacklog.Entry b) {
-        index.remove(b.dispatchSeq);
+        removeBacklogDispatch(b);
         backlog.setStage(b, ReleaseBacklog.STAGE_PARKED);
         parkedCount++;
     }
@@ -1843,40 +1906,52 @@ public final class OrderEngine {
 
     /** Schmitt trigger, integer only; unbound or {@code C == 0} never gates (W6). */
     private void capacityRule() {
-        final long c = ledger.feed().meLedgerCapacity();
-        if (ledger.feed().boundMeEpoch() == 0 || c < 1) {
-            return;
+        boolean wasHigh = false;
+        boolean high = false;
+        for (int i = 0; i < ledger.feeds().count(); i++) {
+            final FeedState f = ledger.feeds().at(i);
+            final long c = f.meLedgerCapacity();
+            if (f.boundMeEpoch() == 0 || c < 1) {
+                continue;
+            }
+            final long e = f.ledgerSize() + (ledger.feeds().routed() ? f.pending() : pendingCommands());
+            wasHigh |= f.capacityHigh();
+            if (!f.capacityHigh() && 5 * e >= 4 * c) {
+                f.capacityHigh(true);
+            } else if (f.capacityHigh() && 5 * e <= 3 * c) {
+                f.capacityHigh(false);
+            }
+            high |= f.capacityHigh();
         }
-        final long e = meLedgerSize + pendingCommands();
-        if (!capacityHigh && 5 * e >= 4 * c) {
-            capacityHigh = true;
+        if (high && !wasHigh) {
             ledger.suspendGateInternally(OrderEntryGate.GLOBAL, GateReason.ME_CAPACITY);
-        } else if (capacityHigh && 5 * e <= 3 * c) {
-            capacityHigh = false;
+        } else if (!high && wasHigh) {
             ledger.clearGateInternally(OrderEntryGate.GLOBAL, GateReason.ME_CAPACITY);
         }
     }
 
     /** CAPACITY outcome rule (Tables A-C row 3, E4); {@code L = C} was already set by step 0. */
     private void capacityOutcome(final long orderId, final long userId, final int marketId) {
+        final FeedState feed = ledger.feeds().market(marketId);
         capacityOutcomeCount++;
         if (!globalHas(GateReason.ME_CAPACITY)) {
             capacityWhileOpenCount++;
-            fault(OrderFaultKind.ME_CAPACITY_WHILE_OPEN, orderId, userId, marketId, 0L, meLedgerSize + pendingCommands());
+            fault(OrderFaultKind.ME_CAPACITY_WHILE_OPEN, orderId, userId, marketId, 0L,
+                    feed.ledgerSize() + (ledger.feeds().routed() ? feed.pending() : pendingCommands()));
         }
         ledger.suspendGateInternally(OrderEntryGate.GLOBAL, GateReason.ME_CAPACITY);
-        capacityHigh = true;
+        feed.capacityHigh(true);
     }
 
     /** Step 0 of 3.3 and the root of 3.2: decided at apply, never left to the restore. */
-    private void linkCheck(final long ledgerSize, final long ledgerCapacity, final boolean behaviourMismatch,
+    private void linkCheck(final FeedState feed, final long ledgerSize, final long ledgerCapacity, final boolean behaviourMismatch,
                            final boolean capacityResult) {
-        final long c = ledger.feed().meLedgerCapacity();
+        final long c = feed.meLedgerCapacity();
         final boolean clamped = ledgerSize > c;
         // ledgerSize < 0 cannot pass the 3.9 decode; an engine-API caller that sends one is clamped to 0 and named (P1)
         final boolean mismatch = ledgerCapacity != c || behaviourMismatch || clamped || ledgerSize < 0
                 || (capacityResult && ledgerSize != ledgerCapacity);
-        meLedgerSize = capacityResult ? c : Math.max(0L, Math.min(ledgerSize, c));
+        feed.ledgerSize(capacityResult ? c : Math.max(0L, Math.min(ledgerSize, c)));
         if (mismatch) {
             meLinkMismatchCount++;
             if (clamped) {
@@ -1928,7 +2003,8 @@ public final class OrderEngine {
     }
 
     private void outcomeV3(final MeOutcomeView v, final long now) {
-        linkCheck(v.ledgerSize, v.ledgerCapacity, v.behaviorVersion != ledger.feed().meBehaviorVersion(),
+        final FeedState source = ledger.feeds().source(v.meEpoch);
+        linkCheck(source, v.ledgerSize, v.ledgerCapacity, v.behaviorVersion != source.meBehaviorVersion(),
                 v.result == RESULT_CAPACITY);
         final long h = v.commandIdHigh;
         final CoreOrder o = orders.get(h);
@@ -2209,7 +2285,7 @@ public final class OrderEngine {
      */
     public void applyReleaseV3(final MeReleaseView v, final long timestamp) {
         ledger.observeLogTime(timestamp);
-        linkCheck(v.ledgerSize, v.ledgerCapacity, false, false);
+        linkCheck(ledger.feeds().source(v.meEpoch), v.ledgerSize, v.ledgerCapacity, false, false);
         for (int i = 0; i < v.count; i++) {
             releaseEntry(v.commandIdHigh[i], v.idLowFloor[i], v.scope[i], v.result[i]);
         }
@@ -2304,9 +2380,12 @@ public final class OrderEngine {
                 v.expectedOldRemaining = kind == DispatchKind.AMEND ? o.pendingExpectedOldRemaining : 0L;
             }
         }
-        v.ledgerCapacity = ledger.feed().meLedgerCapacity();
-        v.ledgerSize = result == RESULT_CAPACITY ? v.ledgerCapacity : meLedgerSize;
-        v.behaviorVersion = ledger.feed().meBehaviorVersion();
+        FeedState source = ledger.feeds().source(v.meEpoch);
+        if (source != null) {
+            v.ledgerCapacity = source.meLedgerCapacity();
+            v.ledgerSize = result == RESULT_CAPACITY ? v.ledgerCapacity : source.ledgerSize();
+            v.behaviorVersion = source.meBehaviorVersion();
+        }
         return v;
     }
 
@@ -2319,8 +2398,8 @@ public final class OrderEngine {
 
     /** Section 11 restore: the ME link head. */
     public void restoreMeLink(final long ledgerSize, final boolean high) {
-        this.meLedgerSize = ledgerSize;
-        this.capacityHigh = high;
+        ledger.feed().ledgerSize(ledgerSize);
+        ledger.feed().capacityHigh(high);
     }
 
     /**
@@ -2328,6 +2407,9 @@ public final class OrderEngine {
      * and the backlog's RELEASE and ORPHAN_CANCEL entries, sorted by seq), and the maintained gauges.
      */
     public void rebuildDerived() {
+        for (int i = 0; i < ledger.feeds().count(); i++) {
+            ledger.feeds().at(i).resetPending();
+        }
         for (final UserRisk u : users.values()) {
             u.clearReservations();
             for (int market = 1; market < u.position.length; market++) {
@@ -2348,6 +2430,7 @@ public final class OrderEngine {
             if (o.has(CoreOrder.F_DISPATCH_PENDING)) {
                 seqs[k[0]] = o.pendingDispatchSeq;
                 refs[k[0]] = o.orderId;
+                pending(o.marketId, 1);
                 tags[k[0]] = PendingDispatchIndex.TAG_TRADING;
                 k[0]++;
             }
@@ -2362,6 +2445,9 @@ public final class OrderEngine {
             if (b.stage != ReleaseBacklog.STAGE_PARKED) {
                 seqs[k[0]] = b.dispatchSeq;
                 refs[k[0]] = b.orderId;
+                if (b.stage == ReleaseBacklog.STAGE_ORPHAN_CANCEL) {
+                    pending(b.marketId, 1);
+                }
                 tags[k[0]] = b.stage == ReleaseBacklog.STAGE_RELEASE ? PendingDispatchIndex.TAG_RELEASE : PendingDispatchIndex.TAG_ORPHAN;
                 k[0]++;
             }
@@ -2434,6 +2520,7 @@ public final class OrderEngine {
     /** Rules 1-7 against the restored sections 2, 8, 10 and 11; null when they hold, else the first breach. */
     public String meLinkRestoreBreach() {
         final long cap = ledger.feed().meLedgerCapacity();
+        final long meLedgerSize = ledger.feed().ledgerSize();
         if (meLedgerSize < 0 || meLedgerSize > cap) {
             return "meLedgerSize " + meLedgerSize + " outside [0, " + cap + "]";
         }
@@ -2502,7 +2589,7 @@ public final class OrderEngine {
 
     /** Diagnostic D1 (counted, never a refusal): ME_CAPACITY on GLOBAL without capacityHigh. */
     public void countRestoreDiagnostics() {
-        if (globalHas(GateReason.ME_CAPACITY) && !capacityHigh) {
+        if (globalHas(GateReason.ME_CAPACITY) && !capacityHigh()) {
             restoreCapacityBitWithoutHighCount++;
         }
     }
@@ -2511,8 +2598,14 @@ public final class OrderEngine {
 
     public ReleaseBacklog backlog() { return backlog; }
     public PendingDispatchIndex dispatchIndex() { return index; }
-    public long meLedgerSize() { return meLedgerSize; }
-    public boolean capacityHigh() { return capacityHigh; }
+    public long meLedgerSize() {
+        long total = 0;
+        for (int i = 0; i < ledger.feeds().count(); i++) {
+            total += ledger.feeds().at(i).ledgerSize();
+        }
+        return total;
+    }
+    public boolean capacityHigh() { return ledger.feeds().capacityHigh(); }
     public long releaseMintedUpToCount() { return releaseMintedUpToCount; }
     public long releaseMintedOrderCount() { return releaseMintedOrderCount; }
     public long releaseSupersededCount() { return releaseSupersededCount; }
@@ -2886,7 +2979,7 @@ public final class OrderEngine {
                 }
                 case PendingDispatchIndex.TAG_RELEASE: {
                     final ReleaseBacklog.Entry b = backlog.get(h);
-                    sink.onMeDispatchReply(seq, h, b.floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, 0, 0, 0, 0L, 0L, 0L, 0,
+                    sink.onMeDispatchReply(seq, h, b.floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, releaseMarket(b), 0, 0, 0L, 0L, 0L, 0,
                             scopeOf(b.scope), 0L);
                     break;
                 }
@@ -3020,8 +3113,8 @@ public final class OrderEngine {
         if (eventRing.count() != 0) {
             return eventRing.count() + " order event(s) in the replay ring";
         }
-        if (backlog.size() != 0 || meLedgerSize != 0L || capacityHigh) {
-            return "ME link (backlog " + backlog.size() + ", ledgerSize " + meLedgerSize + ", capacityHigh " + capacityHigh + ")";
+        if (backlog.size() != 0 || meLedgerSize() != 0L || capacityHigh()) {
+            return "ME link (backlog " + backlog.size() + ", ledgerSize " + meLedgerSize() + ", capacityHigh " + capacityHigh() + ")";
         }
         return null;
     }

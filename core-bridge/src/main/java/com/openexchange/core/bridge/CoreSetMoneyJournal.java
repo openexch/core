@@ -2,10 +2,7 @@
 package com.openexchange.core.bridge;
 
 import com.openexchange.core.infrastructure.generated.BoolFlag;
-import com.openexchange.core.infrastructure.generated.FeedPositionReportDecoder;
-import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
-import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder;
 import io.aeron.cluster.client.AeronCluster;
 import io.aeron.cluster.client.EgressListener;
@@ -23,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Arm or disarm the core's money journal: {@code java -jar core-bridge.jar
- * set-money-journal on|off}.
+ * set-money-journal on|off [--me-epochs list]}.
  *
  * <p>Whether the journal is armed is <b>replicated state</b>, not node configuration — it gates
  * {@code journalSeq}, which is snapshotted. It therefore travels through the log like any other
@@ -56,8 +53,19 @@ public final class CoreSetMoneyJournal {
     }
 
     public static int run(final String[] args) {
-        if (args.length != 1 || !("on".equals(args[0]) || "off".equals(args[0]))) {
-            System.err.println("usage: set-money-journal on|off");
+        final long[] epochs;
+        try {
+            if (args.length == 0 || !("on".equals(args[0]) || "off".equals(args[0]))) {
+                throw new IllegalArgumentException();
+            }
+            epochs = FeedPositions.parse(args, 1);
+        } catch (IllegalArgumentException badArgs) {
+            System.err.println("usage: set-money-journal on|off [--me-epochs list]");
+            return EXIT_USAGE;
+        }
+        final var credentials = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
+        if (credentials == null || credentials.sessionClass() != com.openexchange.core.infrastructure.generated.SessionClass.ADMIN) {
+            System.err.println("set-money-journal requires an ADMIN credential");
             return EXIT_USAGE;
         }
         final boolean enable = "on".equals(args[0]);
@@ -74,10 +82,11 @@ public final class CoreSetMoneyJournal {
                 .dirDeleteOnShutdown(true)
                 .errorHandler(t -> t.printStackTrace(System.err)));
 
+        boolean offered = false;
         AeronCluster cluster = null;
         try {
             cluster = AeronCluster.connect(new AeronCluster.Context()
-                    .credentialsSupplier(toolCredentials().supplier())
+                    .credentialsSupplier(credentials.supplier())
                     .messageTimeoutNs(TimeUnit.SECONDS.toNanos(8))
                     .aeronDirectoryName(driver.aeronDirectoryName())
                     .ingressChannel("aeron:udp?term-length=4m")
@@ -90,40 +99,28 @@ public final class CoreSetMoneyJournal {
             final UnsafeBuffer buf = new UnsafeBuffer(new byte[64]);
             final MessageHeaderEncoder header = new MessageHeaderEncoder();
 
+            // Check every requested source before the write. A missing or invalid routed scope fails here.
+            confirmation.read(cluster, epochs, giveUpWallMs);
             final SetMoneyJournalEncoder set = new SetMoneyJournalEncoder();
             set.wrapAndApplyHeader(buf, 0, header)
                     .correlationId(confirmation.setCorr)
                     .enabled(enable ? BoolFlag.TRUE : BoolFlag.FALSE);
             offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + set.encodedLength(), giveUpWallMs);
 
+            offered = true;
             // Read back through the same session: the query is ordered behind the command in the log,
             // so a report that arrives can only reflect a state at or after it.
-            final QueryFeedPositionEncoder query = new QueryFeedPositionEncoder();
-            query.wrapAndApplyHeader(buf, 0, header).correlationId(confirmation.queryCorr);
-            offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + query.encodedLength(), giveUpWallMs);
-
-            final IdleStrategy idle = new BackoffIdleStrategy();
-            while (!confirmation.answered) {
-                if (System.currentTimeMillis() > giveUpWallMs) {
-                    System.err.println("set-money-journal: no FeedPositionReport within "
-                            + OVERALL_TIMEOUT_MS + "ms — the setting is UNKNOWN, not unchanged");
-                    return EXIT_TIMEOUT;
-                }
-                idle.idle(cluster.pollEgress());
-            }
-
-            if (confirmation.journalEnabled != enable) {
-                System.err.println("set-money-journal: requested " + (enable ? "on" : "off")
-                        + " but the engine reports " + (confirmation.journalEnabled ? "on" : "off")
-                        + " — the command did not take (an engine older than schema v4 ignores it)");
+            final FeedPositions positions = confirmation.read(cluster, epochs, giveUpWallMs);
+            if (!positions.confirms(enable)) {
+                System.err.println("set-money-journal: the requested setting was not confirmed on every source");
                 return EXIT_NOT_CONFIRMED;
             }
             System.out.println("money journal " + (enable ? "ARMED" : "DISARMED")
-                    + " (confirmed; consumePosition=" + confirmation.consumePosition
-                    + " lastAppliedTradeId=" + confirmation.lastAppliedTradeId + ")");
+                    + " (confirmed, " + positions.jsonFields() + ")");
             return EXIT_OK;
         } catch (final io.aeron.exceptions.TimeoutException | IllegalStateException e) {
-            System.err.println("set-money-journal: could not reach a core leader: " + e.getMessage());
+            System.err.println("set-money-journal: " + (offered ? "setting UNKNOWN" : "command not sent")
+                    + " (" + e.getMessage() + ")");
             return EXIT_TIMEOUT;
         } finally {
             CloseHelper.quietClose(cluster);
@@ -143,48 +140,34 @@ public final class CoreSetMoneyJournal {
         }
     }
 
-    /** Collects the single FeedPositionReport answering our query. */
+    /** Each phase uses a new set of correlation ids, so a late preflight cannot confirm a write. */
     private static final class Confirmation implements EgressListener {
         final long setCorr = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
-        final long queryCorr = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
+        private FeedPositions positions;
 
-        private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
-        private final FeedPositionReportDecoder reportDecoder = new FeedPositionReportDecoder();
-
-        boolean answered;
-        boolean journalEnabled;
-        long consumePosition;
-        long lastAppliedTradeId;
+        FeedPositions read(AeronCluster cluster, long[] epochs, long deadline) {
+            positions = new FeedPositions(epochs);
+            final UnsafeBuffer buffer = new UnsafeBuffer(new byte[64]);
+            for (int i = 0; i < positions.count(); i++) {
+                offerBlocking(cluster, buffer, positions.encode(buffer, i), deadline);
+            }
+            final IdleStrategy idle = new BackoffIdleStrategy();
+            while (!positions.complete()) {
+                if (System.currentTimeMillis() > deadline) {
+                    throw new IllegalStateException("feed position read timed out, check --me-epochs");
+                }
+                idle.idle(cluster.pollEgress());
+            }
+            return positions;
+        }
 
         @Override
         public void onMessage(final long clusterSessionId, final long timestamp,
                               final DirectBuffer buffer, final int offset, final int length,
                               final Header header) {
-            if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
-                return;
+            if (positions != null) {
+                positions.accept(buffer, offset, length);
             }
-            headerDecoder.wrap(buffer, offset);
-            if (headerDecoder.templateId() != FeedPositionReportDecoder.TEMPLATE_ID) {
-                return;
-            }
-            reportDecoder.wrapAndApplyHeader(buffer, offset, headerDecoder);
-            if (reportDecoder.correlationId() != queryCorr) {
-                return;
-            }
-            consumePosition = reportDecoder.consumePosition();
-            lastAppliedTradeId = reportDecoder.lastAppliedTradeId();
-            journalEnabled = reportDecoder.journalEnabled() == BoolFlag.TRUE;
-            answered = true;
         }
-    }
-
-    /** An ADMIN or TOOL credential from CORE_AUTH_CREDENTIAL (environment only). */
-    private static com.openexchange.core.auth.CoreCredentials toolCredentials() {
-        final com.openexchange.core.auth.CoreCredentials c = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
-        if (c == null) {
-            throw new IllegalStateException("Core credentials missing: set " + com.openexchange.core.auth.CoreCredentials.ENV
-                    + " to keyId:ADMIN:secretHex (or keyId:TOOL:...)");
-        }
-        return c;
     }
 }

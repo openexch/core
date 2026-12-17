@@ -8,7 +8,12 @@ public final class CoreConfigCommand {
 
     /** One market row, as on the wire. */
     public record MarketDef(int marketId, String symbol, int baseAssetId, int quoteAssetId, long tickSize, long minPrice,
-                            long maxPrice, long lotSize) { }
+                            long maxPrice, long lotSize, long meEpoch) {
+        public MarketDef(int marketId, String symbol, int baseAssetId, int quoteAssetId, long tickSize, long minPrice,
+                         long maxPrice, long lotSize) {
+            this(marketId, symbol, baseAssetId, quoteAssetId, tickSize, minPrice, maxPrice, lotSize, 0L);
+        }
+    }
 
     /** One asset row, as on the wire. */
     public record AssetDef(int assetId, String code, int scale) { }

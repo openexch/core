@@ -22,11 +22,11 @@ import com.openexchange.core.infrastructure.generated.AmendOrderDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CancelOrderDecoder;
 import com.openexchange.core.infrastructure.generated.CircuitBreakerDecoder;
-import com.openexchange.core.infrastructure.generated.CoreConfigDecoder;
+import com.openexchange.core.infrastructure.routed.CoreConfigDecoder;
 import com.openexchange.core.infrastructure.generated.CreateOrderDecoder;
 import com.openexchange.core.infrastructure.generated.DepositDecoder;
 import com.openexchange.core.infrastructure.generated.FeedHaltDecoder;
-import com.openexchange.core.infrastructure.generated.FeedLatchClearDecoder;
+import com.openexchange.core.infrastructure.routed.FeedLatchClearDecoder;
 import com.openexchange.core.infrastructure.generated.MarketTickDecoder;
 import com.openexchange.core.infrastructure.generated.MeCommandOutcomeDecoder;
 import com.openexchange.core.infrastructure.generated.MeCommandReleaseDecoder;
@@ -37,7 +37,7 @@ import com.openexchange.core.infrastructure.generated.MeJournalTradeDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.OrderEntryGateDecoder;
 import com.openexchange.core.infrastructure.generated.QuarantineOrderDecoder;
-import com.openexchange.core.infrastructure.generated.QueryFeedPositionDecoder;
+import com.openexchange.core.infrastructure.routed.QueryFeedPositionDecoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionDecoder;
 import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotDecoder;
 import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotDecoder;
@@ -101,9 +101,9 @@ public final class CoreSbeDemuxer {
      * jar's range is consulted ({@link WireCeiling#gate}), so members on different jars treat it alike.
      */
     static final int EXPECTED_SCHEMA_ID = MessageHeaderDecoder.SCHEMA_ID;
-    static final int EXPECTED_SCHEMA_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
+    static final int EXPECTED_SCHEMA_VERSION = com.openexchange.core.infrastructure.routed.MessageHeaderDecoder.SCHEMA_VERSION;
     /**
-     * The floor of the jar range: money schema 12, the only schema a genesis records (member compatibility g3.0). It is a
+     * The floor of the jar range: money schema 12. Routed genesis needs schema 13 (member compatibility g7.0). It is a
      * jar constant, so two jars with different floors would apply and drop the same frame: it changes only together with
      * a member compatibility generation change, which means a clean genesis. A literal on purpose, never derived from
      * the generated version.
@@ -119,6 +119,8 @@ public final class CoreSbeDemuxer {
     private static final int RELEASES_GROUP = 20;
 
     private final CoreEngine engine;
+    private final com.openexchange.core.infrastructure.routed.MessageHeaderDecoder routedHeader =
+            new com.openexchange.core.infrastructure.routed.MessageHeaderDecoder();
     private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
     /** The frame view: decoders see exactly [offset, offset + length), never the backing buffer. */
     private final UnsafeBuffer frame = new UnsafeBuffer();
@@ -544,6 +546,15 @@ public final class CoreSbeDemuxer {
                 engine.rejectUnauthorised(templateId, correlationIdOf(templateId), 0L, CoreRejectReason.NOT_OWNER, 0L);
                 return;
             }
+        }
+
+        if (engine.feeds().routed() && !routedAuthority(authority, templateId, version)) {
+            engine.rejectUnauthorised(templateId, correlationIdOf(templateId), 0L, CoreRejectReason.INVALID,
+                    authority.sourceEpoch());
+            if (templateId == RegisterSessionDecoder.TEMPLATE_ID) {
+                hooks.onSessionRejected(authority.sessionId());
+            }
+            return;
         }
 
         // 5b. No behaviour runs before the genesis CoreConfig is recorded: every money and order command is refused
@@ -983,6 +994,65 @@ public final class CoreSbeDemuxer {
                 && makerUser > 0 && takerOms > 0 && makerOms > 0;
     }
 
+    /**
+     * The class/registration and exact-size checks ran first. Never choose a source from an unverified body.
+     * Inspect every batch member before applying the first, even across a duplicate prefix.
+     */
+    private boolean routedAuthority(SessionAuthority authority, int template, int version) {
+        final boolean lane = authority.sessionClass() == SessionClass.BRIDGE
+                || authority.sessionClass() == SessionClass.FORWARDER;
+        if (lane && version != 13) {
+            return false;
+        }
+        if (template == RegisterSessionDecoder.TEMPLATE_ID) {
+            return true; // applyRegisterSession checks the newly declared source
+        }
+        final long epoch = authority.sourceEpoch();
+        if (lane && (!authority.isRegistered() || engine.feeds().source(epoch) == null)) {
+            return false;
+        }
+        if (template == QueryFeedPositionDecoder.TEMPLATE_ID || template == FeedLatchClearDecoder.TEMPLATE_ID) {
+            if (version != 13) {
+                return false;
+            }
+            int offset = template == QueryFeedPositionDecoder.TEMPLATE_ID
+                    ? QueryFeedPositionDecoder.meEpochEncodingOffset() : FeedLatchClearDecoder.meEpochEncodingOffset();
+            long requested = frame.getLong(HEADER + offset, ByteOrder.LITTLE_ENDIAN);
+            return (!lane || epoch == requested) && engine.feeds().source(requested) != null;
+        }
+        if (!isFeedTemplate(template) && template != MarketTickDecoder.TEMPLATE_ID && template != FeedHaltDecoder.TEMPLATE_ID) {
+            return true;
+        }
+        if (version != 13 || !lane) {
+            return false;
+        }
+        if (template == FeedHaltDecoder.TEMPLATE_ID) {
+            return true; // meEpochSeen is evidence, not the subject of the halt
+        }
+        if (template == MeJournalTradeBatchDecoder.TEMPLATE_ID) {
+            final int root = HEADER + headerDecoder.blockLength();
+            final int width = Short.toUnsignedInt(frame.getShort(root, ByteOrder.LITTLE_ENDIAN));
+            final int count = Short.toUnsignedInt(frame.getShort(root + 2, ByteOrder.LITTLE_ENDIAN));
+            int at = root + GROUP_HEADER + MeJournalTradeBatchDecoder.TradesDecoder.meEpochEncodingOffset();
+            for (int i = 0; i < count; i++, at += width) {
+                if (frame.getLong(at, ByteOrder.LITTLE_ENDIAN) != epoch) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        final int offset = switch (template) {
+            case MarketTickDecoder.TEMPLATE_ID -> MarketTickDecoder.meEpochEncodingOffset();
+            case MeJournalTradeDecoder.TEMPLATE_ID -> MeJournalTradeDecoder.meEpochEncodingOffset();
+            case MeJournalTerminalDecoder.TEMPLATE_ID -> MeJournalTerminalDecoder.meEpochEncodingOffset();
+            case MeCommandOutcomeDecoder.TEMPLATE_ID -> MeCommandOutcomeDecoder.meEpochEncodingOffset();
+            case MeCommandReleaseDecoder.TEMPLATE_ID -> MeCommandReleaseDecoder.meEpochEncodingOffset();
+            case MeEngineConfigDecoder.TEMPLATE_ID -> MeEngineConfigDecoder.meEpochEncodingOffset();
+            default -> -1;
+        };
+        return offset >= 0 && frame.getLong(HEADER + offset, ByteOrder.LITTLE_ENDIAN) == epoch;
+    }
+
     private static boolean isFeedTemplate(final int templateId) {
         switch (templateId) {
             case MeJournalTradeDecoder.TEMPLATE_ID:
@@ -1025,7 +1095,6 @@ public final class CoreSbeDemuxer {
                 laneHighest[at] = frameJournalSeq;
             }
         }
-        final long cursor = engine.feed().lastAppliedJournalSeq();
         long behind = 0;
         int w = 0;
         for (int i = 0; i < laneCount; i++) {
@@ -1036,7 +1105,7 @@ public final class CoreSbeDemuxer {
             laneSession[w] = laneSession[i];
             laneHighest[w] = laneHighest[i];
             w++;
-            if (laneHighest[i] < cursor) {
+            if (laneHighest[i] < engine.feeds().source(a.sourceEpoch()).lastAppliedJournalSeq()) {
                 behind++;
             }
         }
@@ -1083,7 +1152,7 @@ public final class CoreSbeDemuxer {
 
     /** CoreConfig (70, ADMIN): groups decoded with raw character checks first; the decision table is the engine's. */
     private void handleCoreConfig(long timestamp) {
-        coreConfigDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        coreConfigDecoder.wrapAndApplyHeader(frame, 0, routedHeader);
         final com.openexchange.core.domain.commands.CoreConfigCommand c = new com.openexchange.core.domain.commands.CoreConfigCommand();
         c.reset();
         c.correlationId = coreConfigDecoder.correlationId();
@@ -1101,7 +1170,7 @@ public final class CoreSbeDemuxer {
                 return;
             }
             markets.add(new com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef(m.marketId(), symbol, m.baseAssetId(),
-                    m.quoteAssetId(), m.tickSize(), m.minPrice(), m.maxPrice(), m.lotSize()));
+                    m.quoteAssetId(), m.tickSize(), m.minPrice(), m.maxPrice(), m.lotSize(), routedHeader.version() >= 13 ? m.meEpoch() : 0L));
         }
         final java.util.List<com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef> assets = new java.util.ArrayList<>();
         for (final CoreConfigDecoder.AssetsDecoder a : coreConfigDecoder.assets()) {
@@ -1115,7 +1184,7 @@ public final class CoreSbeDemuxer {
         c.markets = markets.toArray(new com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef[0]);
         c.assets = assets.toArray(new com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef[0]);
         applying = true;
-        engine.applyCoreConfig(c, timestamp);
+        engine.applyCoreConfig(c, timestamp, hooks::onSessionRejected);
     }
 
     private void handleQuarantineOrder(long timestamp) {
@@ -1132,9 +1201,10 @@ public final class CoreSbeDemuxer {
 
     /** Read-only: the engine answers with a FeedPositionReport through the sink. */
     private void handleQueryFeedPosition() {
-        queryFeedPositionDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        queryFeedPositionDecoder.wrapAndApplyHeader(frame, 0, routedHeader);
         applying = true;
-        engine.reportFeedPosition(queryFeedPositionDecoder.correlationId());
+        engine.reportFeedPosition(queryFeedPositionDecoder.correlationId(),
+                routedHeader.version() >= 13 ? queryFeedPositionDecoder.meEpoch() : 0L);
     }
 
     /**
@@ -1309,7 +1379,7 @@ public final class CoreSbeDemuxer {
 
     /** FeedLatchClear (76, ADMIN): {@code haltReason 1..5}. */
     private void handleFeedLatchClear(final long timestamp) {
-        feedLatchClearDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        feedLatchClearDecoder.wrapAndApplyHeader(frame, 0, routedHeader);
         final int reason = feedLatchClearDecoder.haltReasonRaw();
         if (reason < 1 || reason > 5) {
             rejectDecode("FeedLatchClear haltReason " + reason);
@@ -1317,7 +1387,7 @@ public final class CoreSbeDemuxer {
         }
         applying = true;
         engine.applyFeedLatchClear(feedLatchClearDecoder.correlationId(), com.openexchange.core.domain.FeedHaltReason.fromCode(reason),
-                feedLatchClearDecoder.journalSeq(), timestamp);
+                feedLatchClearDecoder.journalSeq(), routedHeader.version() >= 13 ? feedLatchClearDecoder.meEpoch() : 0L, timestamp);
     }
 
     /**

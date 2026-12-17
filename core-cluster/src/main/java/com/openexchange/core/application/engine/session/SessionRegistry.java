@@ -123,10 +123,16 @@ public final class SessionRegistry {
      * it through the transport hook). Returns how many were revoked.
      */
     public int revokeForeignEpoch(final long boundEpoch, final java.util.function.LongConsumer revoked) {
+        return revokeSources(a -> a.sourceEpoch() != 0 && a.sourceEpoch() != boundEpoch, revoked);
+    }
+
+    /** Routed genesis requires all bridge/forwarder sessions to register again under the new source rules. */
+    public int revokeSources(final java.util.function.Predicate<SessionAuthority> select,
+                             final java.util.function.LongConsumer revoked) {
         final List<SessionAuthority> hit = new ArrayList<>();
         forEachBySessionId(a -> {
             if (a.isRegistered() && (a.sessionClass() == SessionClass.FORWARDER || a.sessionClass() == SessionClass.BRIDGE)
-                    && a.sourceEpoch() != 0 && a.sourceEpoch() != boundEpoch) {
+                    && select.test(a)) {
                 hit.add(a);
             }
         });

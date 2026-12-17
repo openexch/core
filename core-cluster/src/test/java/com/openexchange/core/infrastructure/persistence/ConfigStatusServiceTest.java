@@ -175,7 +175,7 @@ public class ConfigStatusServiceTest {
                 new ConfigStatus.RiskRow(1, 1, 100_000, MAX, 0, Long.MAX_VALUE, 5_000, 1_000, 30_000, 5_000, Long.MAX_VALUE, 100),
                 new ConfigStatus.RiskRow(2, 1, 100, MAX, 0, Long.MAX_VALUE, 5_000, 1_000, 30_000, 5_000, Long.MAX_VALUE, 100));
         final var config = new ConfigStatus(7_301_000_000_000_002L, 1, 5, 12, true, null, null, List.of(), List.of(),
-                rows, 1, 900_000, 2048, 65_536, null);
+                rows, 1, 900_000, 2048, 65_536, null, List.of());
         assertEquals("cfdc435ad43f3491d1bc801e92690ec0403c251af613a73bd999c9d34e35e8d4", config.riskDigest());
     }
 

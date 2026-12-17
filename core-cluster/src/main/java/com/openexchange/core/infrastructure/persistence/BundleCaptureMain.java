@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
-import com.openexchange.core.infrastructure.generated.SettlementAppliedEncoder;
+import com.openexchange.core.infrastructure.routed.SettlementAppliedEncoder;
 import com.openexchange.cluster.BundleCapture;
 
 /**

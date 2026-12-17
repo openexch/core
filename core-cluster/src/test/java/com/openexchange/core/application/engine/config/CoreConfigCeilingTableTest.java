@@ -141,6 +141,7 @@ public final class CoreConfigCeilingTableTest {
     @Test
     public void aJarBelowTheRecordedCeilingStopsTheNodeAndNeverRejects() {
         // this jar decodes money-schema 12 at most (the production constant)
+        sm.setSupportedMaxWireVersion(12);
         assertEquals(12, sm.supportedMaxWireVersion());
         assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 12)));
         assertEquals(Decision.ACCEPT, decideAndApply(config(2, 1, 13)));
@@ -152,6 +153,7 @@ public final class CoreConfigCeilingTableTest {
 
     @Test
     public void anAdoptAboveThisJarStopsTheNode() {
+        sm.setSupportedMaxWireVersion(12);
         assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 13)));
         assertEquals(List.of("recorded maxWireVersion=13 is above this jar's money-schema version 12"), stops);
     }

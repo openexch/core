@@ -616,4 +616,33 @@ public class SessionEgressQueueTest {
         g.drainAll();
         assertEquals("CLOSED: no second close", 0, gone.closes);
     }
+
+    @Test
+    public void coalescesRoutedDispatchesWithoutDroppingEpochOrMixingVersions() {
+        ScriptedSession session = new ScriptedSession(77);
+        SessionEgressQueue queue = new SessionEgressQueue(session);
+        var buf = new UnsafeBuffer(new byte[128]);
+        var header = new com.openexchange.core.infrastructure.routed.MessageHeaderEncoder();
+        for (int i = 0; i < 64; i++) {
+            var d = new com.openexchange.core.infrastructure.routed.MeDispatchEncoder()
+                    .wrapAndApplyHeader(buf, 0, header).dispatchSeq(i + 1).meEpoch(50 + i % 2);
+            assertTrue(queue.append(buf, 0, 8 + d.encodedLength()));
+        }
+        var legacy = new com.openexchange.core.infrastructure.generated.MeDispatchEncoder()
+                .wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder()).dispatchSeq(65);
+        assertTrue(queue.append(buf, 0, 8 + legacy.encodedLength()));
+        queue.drainAll();
+        assertEquals(2, session.deliveredFrames.size());
+        var out = new UnsafeBuffer(session.deliveredFrames.get(0));
+        var h = new com.openexchange.core.infrastructure.routed.MessageHeaderDecoder();
+        var batch = new com.openexchange.core.infrastructure.routed.MeDispatchBatchDecoder().wrapAndApplyHeader(out, 0, h);
+        assertEquals(13, h.version());
+        int i = 0;
+        for (var d : batch.dispatches()) {
+            assertEquals(50 + i % 2, d.meEpoch());
+            assertEquals(++i, d.dispatchSeq());
+        }
+        assertEquals(64, i);
+        assertEquals(12, h.wrap(new UnsafeBuffer(session.deliveredFrames.get(1)), 0).version());
+    }
 }

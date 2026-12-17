@@ -8,6 +8,7 @@ import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.RecordingCoreSink;
 import com.openexchange.core.domain.AdminResult;
 import com.openexchange.core.domain.CoreRejectReason;
+import com.openexchange.core.infrastructure.MoneySchemaLayout;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CoreConfigDecoder;
 import com.openexchange.core.infrastructure.generated.MeCommandReleaseDecoder;
@@ -72,13 +73,13 @@ public class ReplicaClassTest {
         }
 
         /** A minimal well-formed frame of a known template: zero root of its minimum block, empty groups. */
-        int minimal(final int templateId) {
+        int minimal(final int templateId, final int version) {
             buf.setMemory(0, buf.capacity(), (byte) 0);
-            final int block = CoreSbeDemuxer.blockLength(templateId);
+            final int block = CoreSbeDemuxer.blockLength(templateId, version);
             header.wrap(buf, 0).blockLength(block).templateId(templateId)
-                    .schemaId(MessageHeaderEncoder.SCHEMA_ID).version(MessageHeaderEncoder.SCHEMA_VERSION);
+                    .schemaId(MessageHeaderEncoder.SCHEMA_ID).version(version);
             int at = HEADER + block;
-            for (final int entryBlock : groupEntryBlocks(templateId)) {
+            for (final int entryBlock : groupEntryBlocks(templateId, version)) {
                 buf.putShort(at, (short) entryBlock, ByteOrder.LITTLE_ENDIAN);
                 buf.putShort(at + 2, (short) 0, ByteOrder.LITTLE_ENDIAN);
                 at += 4;
@@ -99,12 +100,14 @@ public class ReplicaClassTest {
         }
     }
 
-    private static int[] groupEntryBlocks(final int templateId) {
+    private static int[] groupEntryBlocks(final int templateId, final int version) {
         switch (templateId) {
-            case MeJournalTradeBatchDecoder.TEMPLATE_ID: return new int[] {MeJournalTradeBatchDecoder.TradesDecoder.sbeBlockLength()};
-            case MeCommandReleaseDecoder.TEMPLATE_ID: return new int[] {MeCommandReleaseDecoder.ReleasesDecoder.sbeBlockLength()};
+            case MeJournalTradeBatchDecoder.TEMPLATE_ID:
+            case MeCommandReleaseDecoder.TEMPLATE_ID:
+                return new int[] {MoneySchemaLayout.entryLength(templateId, 20, version)};
             case CoreConfigDecoder.TEMPLATE_ID:
-                return new int[] {CoreConfigDecoder.MarketsDecoder.sbeBlockLength(), CoreConfigDecoder.AssetsDecoder.sbeBlockLength()};
+                return new int[] {MoneySchemaLayout.entryLength(templateId, 10, version),
+                        MoneySchemaLayout.entryLength(templateId, 11, version)};
             default: return new int[0];
         }
     }
@@ -162,25 +165,34 @@ public class ReplicaClassTest {
 
     @Test
     public void noIngressTemplateButRegisterSessionAdmitsAReplicaSession() {
+        for (int version = CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION; version <= CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION;
+             version++) {
+            assertReplicaDenied(version);
+        }
+    }
+
+    private static void assertReplicaDenied(final int version) {
         final Rig r = new Rig();
         final long replica = r.open(40, SessionClass.REPLICA);
         r.dispatch(replica, r.register(1, 7));
         int probed = 0;
         for (int t = 0; t < 256; t++) {
-            if (CoreSbeDemuxer.blockLength(t) < 0 || t == RegisterSessionDecoder.TEMPLATE_ID) {
+            if (CoreSbeDemuxer.blockLength(t, version) < 0 || t == RegisterSessionDecoder.TEMPLATE_ID) {
                 continue;
             }
             r.markNow();
-            r.dispatch(replica, r.minimal(t));
-            assertEquals("template " + t + ": " + r.events(), 1, r.events().size());
+            r.dispatch(replica, r.minimal(t, version));
+            assertEquals("wire " + version + " template " + t + ": " + r.events(), 1, r.events().size());
             final CoreEngineEvent.OrderReject rej = (CoreEngineEvent.OrderReject) r.events().get(0);
-            assertEquals("template " + t, CoreRejectReason.UNAUTHORIZED_CLASS, rej.reason());
+            assertEquals("wire " + version + " template " + t, CoreRejectReason.UNAUTHORIZED_CLASS, rej.reason());
             assertEquals(t, rej.refTemplateId());
             probed++;
         }
         assertEquals("every known template but 80 was probed", probed, r.demuxer.unauthorisedCount());
         assertEquals(0, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.unhandledTemplateCount());
+        assertEquals(0, r.demuxer.schemaRejectCount());
+        assertEquals(0, r.demuxer.aboveCeilingDropCount());
         assertTrue(probed > 30);
     }
 }

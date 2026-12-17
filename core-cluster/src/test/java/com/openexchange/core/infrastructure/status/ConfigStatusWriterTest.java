@@ -41,7 +41,7 @@ public class ConfigStatusWriterTest {
                 List.of(new ConfigStatus.MarketRow(1, "BTC-USD", 1, 0, 100, 100, 100_000_000_000_000L, 1_000)),
                 List.of(new ConfigStatus.RiskRow(1, 3, 1, Long.MAX_VALUE, 0, Long.MAX_VALUE, 2_000, 100,
                         1_000, 500, Long.MAX_VALUE, 500)), 2, 900_000, 256, 65_536,
-                logPosition == null ? null : new ConfigStatus.MeBinding(0x5EEDL, 2, 2, 4_096, 12));
+                logPosition == null ? null : new ConfigStatus.MeBinding(0x5EEDL, 2, 2, 4_096, 12), List.of());
     }
 
     private static void awaitIdle(final ConfigStatusWriter w) throws InterruptedException {

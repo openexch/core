@@ -45,6 +45,14 @@ public interface CoreConfigReportView {
 
     int meMaxWireVersion();
 
+    /** Routed feed bindings for config-status.json. Source rows are ordered by ascending target epoch. */
+    record Source(long meEpoch, long boundMeEpoch, long meConfigVersion, long meBehaviorVersion, long meLedgerCapacity,
+                  int meMaxWireVersion) { }
+
+    default int sourceCount() { return 0; }
+
+    default Source source(int index) { throw new IndexOutOfBoundsException(index); }
+
     int marketCount();
 
     int marketId(int index);
@@ -62,6 +70,8 @@ public interface CoreConfigReportView {
     long maxPrice(int index);
 
     long lotSize(int index);
+
+    default long meEpoch(int index) { return 0L; }
 
     long minQuantity(int index);
 

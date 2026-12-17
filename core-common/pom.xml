@@ -80,7 +80,6 @@
                         <configuration>
                             <mainClass>uk.co.real_logic.sbe.SbeTool</mainClass>
                             <arguments>
-                                <argument>${project.basedir}/src/main/resources/sbe/money-schema.xml</argument>
                                 <argument>${project.basedir}/src/main/resources/sbe/money-journal-schema.xml</argument>
                                 <argument>${project.basedir}/src/main/resources/sbe/order-journal-schema.xml</argument>
                             </arguments>
@@ -92,6 +91,30 @@
                                 <systemProperty>
                                     <key>sbe.target.language</key>
                                     <value>Java</value>
+                                </systemProperty>
+                            </systemProperties>
+                        </configuration>
+                    </execution>
+                    <!-- The in-tree money codecs are frozen at v12 and checked against the released baseline.
+                         Generate the routed package alongside them without replacing that public client API. -->
+                    <execution>
+                        <id>generate-routed-money</id>
+                        <phase>generate-sources</phase>
+                        <goals><goal>java</goal></goals>
+                        <configuration>
+                            <mainClass>uk.co.real_logic.sbe.SbeTool</mainClass>
+                            <sourceRoot>${project.build.directory}/generated-sources/routed</sourceRoot>
+                            <arguments>
+                                <argument>${project.basedir}/src/main/resources/sbe/money-schema.xml</argument>
+                            </arguments>
+                            <systemProperties>
+                                <systemProperty>
+                                    <key>sbe.target.namespace</key>
+                                    <value>com.openexchange.core.infrastructure.routed</value>
+                                </systemProperty>
+                                <systemProperty>
+                                    <key>sbe.output.dir</key>
+                                    <value>${project.build.directory}/generated-sources/routed</value>
                                 </systemProperty>
                             </systemProperties>
                         </configuration>

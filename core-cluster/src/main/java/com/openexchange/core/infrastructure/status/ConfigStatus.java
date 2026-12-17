@@ -24,7 +24,7 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
                            boolean moneyJournalEnabled, Long appliedAt, Long logPosition, List<AssetRow> assets, List<MarketRow> markets,
                            List<RiskRow> risk,
                            long limitsVersion, long requestTtlMs, int requestPerUserCap, int orderEventRingCapacity,
-                           MeBinding meBinding) {
+                           MeBinding meBinding, List<CoreConfigReportView.Source> sources) {
 
     /** The ME binding the core keeps (FeedState); null in the document while the feed is unbound. */
     public record MeBinding(long boundMeEpoch, long meConfigVersion, long meBehaviorVersion, long meLedgerCapacity,
@@ -33,7 +33,12 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
     public record AssetRow(int assetId, String code, int scale) { }
 
     public record MarketRow(int marketId, String symbol, int baseAssetId, int quoteAssetId, long tickSize, long minPrice,
-                            long maxPrice, long lotSize) { }
+                            long maxPrice, long lotSize, long meEpoch) {
+        public MarketRow(int marketId, String symbol, int baseAssetId, int quoteAssetId, long tickSize, long minPrice,
+                         long maxPrice, long lotSize) {
+            this(marketId, symbol, baseAssetId, quoteAssetId, tickSize, minPrice, maxPrice, lotSize, 0);
+        }
+    }
 
     /** The market's whole replicated RiskConfigSet record ({@code riskConfigVersion} is its configVersion). */
     public record RiskRow(int marketId, long riskConfigVersion, long minQuantity, long maxQuantity, long minNotional,
@@ -68,6 +73,7 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
         assets = List.copyOf(assets);
         markets = List.copyOf(markets);
         risk = List.copyOf(risk);
+        sources = List.copyOf(sources);
     }
 
     /**
@@ -88,17 +94,21 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
         final RiskRow[] risk = new RiskRow[marketCount];
         for (int i = 0; i < marketCount; i++) {
             markets[i] = new MarketRow(view.marketId(i), view.symbol(i), view.baseAssetId(i), view.quoteAssetId(i),
-                    view.tickSize(i), view.minPrice(i), view.maxPrice(i), view.lotSize(i));
+                    view.tickSize(i), view.minPrice(i), view.maxPrice(i), view.lotSize(i), view.meEpoch(i));
             risk[i] = new RiskRow(view.marketId(i), view.riskConfigVersion(i), view.minQuantity(i), view.maxQuantity(i),
                     view.minNotional(i), view.maxNotional(i), view.priceCollarBps(i), view.maxOrdersPerSec(i),
                     view.maxOrdersPerMin(i), view.maxOpenOrders(i), view.maxPositionPerMarket(i),
                     view.marketBuySlippageBps(i));
+        }
+        final List<CoreConfigReportView.Source> sources = new java.util.ArrayList<>();
+        for (int i = 0; i < view.sourceCount(); i++) {
+            sources.add(view.source(i));
         }
         return new ConfigStatus(view.genesisId(), view.configVersion(), view.behaviorVersion(), view.maxWireVersion(),
                 view.moneyJournalEnabled(), appliedAt, logPosition, List.of(assets), List.of(markets), List.of(risk), view.limitsVersion(),
                 view.requestTtlMs(),
                 view.requestPerUserCap(), view.orderEventRingCapacity(),
                 view.boundMeEpoch() == 0L ? null : new MeBinding(view.boundMeEpoch(), view.meConfigVersion(),
-                        view.meBehaviorVersion(), view.meLedgerCapacity(), view.meMaxWireVersion()));
+                        view.meBehaviorVersion(), view.meLedgerCapacity(), view.meMaxWireVersion()), sources);
     }
 }

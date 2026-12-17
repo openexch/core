@@ -16,8 +16,9 @@ import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 public final class CoreMemberCompat {
 
     /**
-     * g6.0 requires a clean genesis for all behaviours. CREATE and AMEND now reserve fillable quantities by
-     * side. The distinct g5.0 routed protocol uses money schema 13 and cannot share this v12 generation.
+     * g7.0 combines reserved exposure with routed behaviour 6 and money schema 13. Start with a fresh
+     * genesis. Neither the g6.0 single-source engine nor g5.0 routed members reserve the same orders
+     * on this wire. A g5.0 log may overcommit a position. A g6.0 member cannot interpret routed frames.
      * g4.0 starts from a clean genesis. A v12 behaviour-5 proposal refused by g3 can now install a recorded
      * catalog. Reading an old log from the beginning could therefore change which deposits applied. Layout 9
      * still serves behaviour 4 inside this generation, and layout 10 serves behaviour 5.
@@ -28,7 +29,7 @@ public final class CoreMemberCompat {
      * log term or snapshot). Money schema 12 (the wire floor and top), order journal 2 and snapshot layout v9 as g2.0.
      * g2.0 was money schema 12 at a clean genesis; g1.1 the first build after the member-compat genesis.
      */
-    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(6, 0);
+    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(7, 0);
 
     private CoreMemberCompat() {
     }
@@ -65,8 +66,8 @@ public final class CoreMemberCompat {
                 .wire(wireFloor(), wireTop())
                 .behaviors(CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS)
                 .layouts(BalanceSnapshotCodec.LAYOUTS)
-                .journal("money-schema", com.openexchange.core.infrastructure.generated.MessageHeaderDecoder.SCHEMA_ID,
-                        com.openexchange.core.infrastructure.generated.MessageHeaderDecoder.SCHEMA_VERSION)
+                .journal("money-schema", com.openexchange.core.infrastructure.routed.MessageHeaderDecoder.SCHEMA_ID,
+                        com.openexchange.core.infrastructure.routed.MessageHeaderDecoder.SCHEMA_VERSION)
                 .journal("money-journal",
                         com.openexchange.core.infrastructure.journal.generated.MessageHeaderDecoder.SCHEMA_ID,
                         com.openexchange.core.infrastructure.journal.generated.MessageHeaderDecoder.SCHEMA_VERSION)

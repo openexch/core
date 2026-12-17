@@ -15,6 +15,36 @@ import com.openexchange.core.domain.FeedHaltReason;
  */
 public final class FeedState {
 
+    /** Routed source identity and independent high-water marks. Zero identity denotes the legacy singleton. */
+    private final long expectedEpoch;
+    private long position;
+    private long sourceTradeId;
+    private long ledgerSize;
+    private boolean capacityHigh;
+    private long pending; // derived from the order and release indexes on restore
+
+    public FeedState() { this(0L); }
+
+    FeedState(final long expectedEpoch) { this.expectedEpoch = expectedEpoch; }
+
+    public long expectedEpoch() { return expectedEpoch; }
+    public long position() { return position; }
+    public void position(long value) { position = value; }
+    public long sourceTradeId() { return sourceTradeId; }
+    public void sourceTradeId(long value) { sourceTradeId = value; }
+    public long ledgerSize() { return ledgerSize; }
+    public void ledgerSize(long value) { ledgerSize = value; }
+    public boolean capacityHigh() { return capacityHigh; }
+    public void capacityHigh(boolean value) { capacityHigh = value; }
+    public long pending() { return pending; }
+    public void resetPending() { pending = 0L; }
+    public void changePending(int delta) {
+        pending += delta;
+        if (pending < 0) {
+            throw new IllegalStateException("negative pending count for source " + expectedEpoch);
+        }
+    }
+
     /** Section 10 head length (contract section 14): the fixed fields. */
     public static final int SNAPSHOT_BYTES = 92;
     /** Section 10 layout v2 (contract 3.8): the head, {@code freshDigest i64}, {@code digestCount u32}, then the digests. */

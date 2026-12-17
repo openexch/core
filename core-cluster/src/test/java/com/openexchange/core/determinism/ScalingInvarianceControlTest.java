@@ -9,6 +9,9 @@ import com.openexchange.core.infrastructure.journal.generated.JournalDepositDeco
 import com.openexchange.core.infrastructure.journal.generated.JournalSettleDecoder;
 import com.openexchange.core.infrastructure.orderjournal.generated.OrderJournalEventDecoder;
 import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
+import com.openexchange.core.infrastructure.routed.MeDispatchDecoder;
+import com.openexchange.core.infrastructure.routed.MeDispatchEncoder;
+import com.openexchange.core.infrastructure.routed.MessageHeaderEncoder;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -164,6 +167,16 @@ public class ScalingInvarianceControlTest {
                 OrderJournalEventDecoder.TEMPLATE_ID,
                 f -> unscale(f, OrderJournalEventDecoder.updatedAtUsEncodingOffset()),
                 "OrderJournalEvent.updatedAtUs (time field)");
+    }
+
+    @Test
+    public void aRoutedDispatchEpochMustBeIdenticalAtBothScales() {
+        final byte[] frame = new byte[MessageHeaderEncoder.ENCODED_LENGTH + MeDispatchEncoder.BLOCK_LENGTH];
+        new MeDispatchEncoder().wrapAndApplyHeader(new UnsafeBuffer(frame), 0, new MessageHeaderEncoder())
+                .marketId(1).meEpoch(123);
+        assertFrameFails(List.of(frame), List.of(frame), TimeFieldsAtScale.MONEY, MeDispatchDecoder.TEMPLATE_ID,
+                f -> f.us[MessageHeaderEncoder.ENCODED_LENGTH + MeDispatchDecoder.meEpochEncodingOffset()]++,
+                "MeDispatch.meEpoch (not a time field)");
     }
 
     /** The µs copy of the first frame of {@code templateId} altered by {@code alter} must fail, naming {@code text}. */

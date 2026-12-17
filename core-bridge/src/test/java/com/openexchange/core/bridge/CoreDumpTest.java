@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.bridge;
 
+import com.openexchange.cluster.auth.ClusterPrincipal;
+import com.openexchange.cluster.auth.ClusterSessionClass;
+import com.openexchange.cluster.time.ClusterTime;
+import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.domain.commands.CoreConfigCommand;
+import com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef;
+import com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef;
+import com.openexchange.core.infrastructure.persistence.CoreSbeDemuxer;
+import com.openexchange.core.infrastructure.publisher.CoreEventPublisher;
 import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateEncoder;
+import com.openexchange.core.infrastructure.generated.BoolFlag;
+import com.openexchange.core.infrastructure.generated.FeedHaltReason;
 import com.openexchange.core.infrastructure.generated.FeedPositionReportEncoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotBatchEncoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEndEncoder;
@@ -53,7 +64,9 @@ public class CoreDumpTest {
 
     private void feedPosition(CoreDump.SnapshotCollector c, long corr, long consume, long lastTrade) {
         FeedPositionReportEncoder e = new FeedPositionReportEncoder();
-        e.wrapAndApplyHeader(buf, 0, header).correlationId(corr).consumePosition(consume).lastAppliedTradeId(lastTrade);
+        e.wrapAndApplyHeader(buf, 0, header).correlationId(corr).consumePosition(consume).lastAppliedTradeId(lastTrade)
+                .journalEnabled(BoolFlag.FALSE).meEpoch(0).lastAppliedJournalSeq(0)
+                .feedHalted(BoolFlag.FALSE).haltReason(FeedHaltReason.NONE);
         c.onMessage(0, 0, buf, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), null);
     }
 
@@ -134,6 +147,73 @@ public class CoreDumpTest {
                 "{\"balances\":[{\"userId\":900001,\"assetId\":0,\"available\":800,\"locked\":200}],"
                         + "\"holds\":[],\"consumePosition\":1,\"lastAppliedTradeId\":2}",
                 c.toJson());
+    }
+
+    @Test
+    public void fullWidthAccountIdsCannotCollideInALedgerDump() {
+        var c = new CoreDump.SnapshotCollector();
+        feedBalance(c, 1, 0, 7, 0);
+        feedBalance(c, 1 + (1L << 44), 0, 9, 0);
+        feedPosition(c, c.posCorr, 1, 1);
+        assertTrue(c.toJson().contains("\"available\":7"));
+        assertTrue(c.toJson().contains("\"available\":9"));
+    }
+
+    @Test
+    public void routedToolQueriesUseTheActualWireAndRequireEveryRequestedSource() {
+        var epochs = FeedPositions.parse(new String[] {"--me-epochs", "7200,3200"}, 0);
+        var c = new CoreDump.SnapshotCollector(epochs);
+        var engine = new CoreEngine(ClusterTime.of(java.util.concurrent.TimeUnit.MICROSECONDS));
+        engine.setEventSink(new CoreEventPublisher((b, off, len, channel, route) ->
+                c.onMessage(1, 1, b, off, len, null), () -> true));
+        var config = new CoreConfigCommand();
+        config.configVersion = 1;
+        config.behaviorVersion = 6;
+        config.genesisId = 12;
+        config.maxWireVersion = 13;
+        config.assets = new AssetDef[] {new AssetDef(0, "A", 8), new AssetDef(1, "B", 8)};
+        config.markets = new MarketDef[] {
+                new MarketDef(1, "B-A", 1, 0, 1, 1, 10, 100_000_000, 7200),
+                new MarketDef(2, "A-B", 0, 1, 1, 1, 10, 100_000_000, 3200)};
+        engine.applyCoreConfig(config, 1);
+        assertTrue(engine.onMeEngineConfig(123, 1, 7200, 1, 2, 10, 13,
+                com.openexchange.core.domain.ConfigDecision.FRESH, 2, id -> org.junit.Assert.fail()));
+        engine.setMoneyJournalEnabled(true);
+        engine.sessions().open(42, ClusterPrincipal.anyUser(ClusterSessionClass.TOOL, 1).encode());
+        var demux = new CoreSbeDemuxer(engine);
+        feedBalanceEnd(c, c.balanceCorr, 0);
+        feedHoldEnd(c, c.holdCorr, 0);
+        for (int i : new int[] {1, 1, 0}) {
+            assertFalse(c.complete());
+            demux.dispatch(42, buf, 0, c.positions.encode(buf, i), 3);
+        }
+        assertTrue(c.complete());
+        assertTrue(c.positions.confirms(true));
+        assertFalse(c.positions.confirms(false));
+        assertEquals("{\"balances\":[],\"holds\":[],\"sources\":["
+                + "{\"meEpoch\":7200,\"boundMeEpoch\":7200,\"consumePosition\":123,"
+                + "\"lastAppliedTradeId\":0,\"lastAppliedJournalSeq\":1},"
+                + "{\"meEpoch\":3200,\"boundMeEpoch\":0,\"consumePosition\":0,"
+                + "\"lastAppliedTradeId\":0,\"lastAppliedJournalSeq\":0}]}", c.toJson());
+
+        for (long epoch : new long[] {0, 999}) {
+            var check = new FeedPositions(new long[] {epoch});
+            engine.setEventSink(new CoreEventPublisher((b, off, len, channel, route) ->
+                    check.accept(b, off, len), () -> true));
+            demux.dispatch(42, buf, 0, check.encode(buf, 0), 4);
+            org.junit.Assert.assertThrows(IllegalStateException.class, check::complete);
+        }
+    }
+
+    @Test
+    public void sourceListsRequireDistinctPositiveEpochsForBothCommands() {
+        org.junit.Assert.assertArrayEquals(new long[] {0}, FeedPositions.parse(new String[] {"on"}, 1));
+        org.junit.Assert.assertArrayEquals(new long[] {3, 2},
+                FeedPositions.parse(new String[] {"off", "--me-epochs", "3,2"}, 1));
+        for (String bad : new String[] {"", "0", "-1", "1,", "1,2,1", "1,abc"}) {
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> FeedPositions.parse(new String[] {"--me-epochs", bad}, 0));
+        }
     }
 
     @Test

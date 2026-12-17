@@ -225,7 +225,8 @@ public class SnapshotLayoutV9Test {
         final CoreEngine engine = story();
         raise(engine, 13);
         final byte[] raised = image(engine);
-        final CoreEngine onThisJar = new CoreEngine(com.openexchange.core.TestClusterTime.US); // supports money-schema 12 at most
+        final CoreEngine onThisJar = new CoreEngine(com.openexchange.core.TestClusterTime.US);
+        onThisJar.coreConfig().setSupportedMaxWireVersion(12);
         final List<String> stops = new java.util.ArrayList<>();
         onThisJar.setConfigFailFast(() -> stops.add(onThisJar.coreConfig().crossCheck()));
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(raised), 0, raised.length, onThisJar);

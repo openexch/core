@@ -7,7 +7,7 @@ import com.openexchange.core.domain.Market;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 import com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef;
 import com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef;
-import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
+import com.openexchange.core.infrastructure.routed.MessageHeaderDecoder;
 
 import java.util.Arrays;
 import java.util.Comparator;
@@ -22,9 +22,10 @@ public final class CoreConfigStateMachine {
 
     /** Behaviour 4 keeps its compiled identities. Behaviour 5 takes its identities from the replicated catalog. */
     public static final int CATALOG_BEHAVIOR_VERSION = 5;
-    public static final int[] SUPPORTED_BEHAVIOR_VERSIONS = {4, CATALOG_BEHAVIOR_VERSION};
+    public static final int ROUTED_BEHAVIOR_VERSION = 6;
+    public static final int[] SUPPORTED_BEHAVIOR_VERSIONS = {4, CATALOG_BEHAVIOR_VERSION, ROUTED_BEHAVIOR_VERSION};
 
-    // The complete report (75 + 102 bytes/market + 13 bytes/asset) fits a single 8 KiB frame at both limits.
+    // The complete report (75 + 110 bytes/market + 13 bytes/asset) fits a single 8 KiB frame at both limits.
     public static final int MAX_MARKETS = 64;
     public static final int MAX_ASSETS = 64;
 
@@ -69,6 +70,10 @@ public final class CoreConfigStateMachine {
     /** True once a CoreConfig is recorded; before that every money and order command is refused. */
     public boolean configured() {
         return recorded != null;
+    }
+
+    public boolean routed() {
+        return behaviorVersion() == ROUTED_BEHAVIOR_VERSION;
     }
 
     /** Dense storage widths. Pre-genesis snapshots and behaviour 4 always use the original widths. */
@@ -179,7 +184,7 @@ public final class CoreConfigStateMachine {
             }
             // Only a same-table switch can carry a behaviour-4 band or a disabled lot into a v10 image.
             final String priceError = catalogPriceError(config);
-            if (priceError != null && legacyMismatch(config) != null) {
+            if (priceError != null && (config.behaviorVersion == ROUTED_BEHAVIOR_VERSION || legacyMismatch(config) != null)) {
                 throw new IllegalStateException("balance snapshot CORE_CONFIG: " + priceError);
             }
         }
@@ -269,16 +274,16 @@ public final class CoreConfigStateMachine {
     }
 
     private static String genesisInvalidReason(final CoreConfigCommand c) {
-        if (c.behaviorVersion == CATALOG_BEHAVIOR_VERSION) {
-            if (c.maxWireVersion > SUPPORTED_MAX_WIRE_VERSION) {
-                return "ADOPT above this build's money wire version " + SUPPORTED_MAX_WIRE_VERSION;
+        if (c.behaviorVersion == CATALOG_BEHAVIOR_VERSION || c.behaviorVersion == ROUTED_BEHAVIOR_VERSION) {
+            if (c.behaviorVersion == CATALOG_BEHAVIOR_VERSION && c.maxWireVersion > 12) {
+                return "ADOPT above the behaviour 5 money wire version 12";
             }
             final String priceError = catalogPriceError(c);
             if (priceError != null) {
                 return priceError;
             }
         } else if (c.behaviorVersion != GENESIS_BEHAVIOR_VERSION) {
-            return "ADOPT at behaviour " + c.behaviorVersion + ": this build adopts only behaviour 4 or 5";
+            return "ADOPT at behaviour " + c.behaviorVersion + ": this build adopts only behaviour 4, 5 or 6";
         }
         if (c.genesisId <= 0) {
             return "ADOPT with genesisId " + c.genesisId + ": a genesis records only [1, 2^63 - 1]";
@@ -338,10 +343,27 @@ public final class CoreConfigStateMachine {
                 return "asset scale " + a.scale();
             }
         }
+        final boolean routed = c.behaviorVersion == ROUTED_BEHAVIOR_VERSION;
+        if (routed && c.maxWireVersion != 13) {
+            return "routed genesis requires money wire 13";
+        }
+        long firstEpoch = 0L;
+        boolean multiple = false;
         final java.util.Set<Integer> marketIds = new java.util.HashSet<>();
         for (final MarketDef m : c.markets) {
             if (m.marketId() <= 0 || !marketIds.add(m.marketId())) {
                 return "marketId " + m.marketId();
+            }
+            if (routed) {
+                if (m.meEpoch() <= 0 || m.meEpoch() == c.genesisId) {
+                    return "market " + m.marketId() + " requires an independent positive ME epoch";
+                }
+                if (firstEpoch == 0) {
+                    firstEpoch = m.meEpoch();
+                }
+                multiple |= firstEpoch != m.meEpoch();
+            } else if (m.meEpoch() != 0) {
+                return "ME routing requires behaviour 6";
             }
             if (catalog && m.marketId() > c.markets.length) {
                 return "marketId " + m.marketId() + " outside dense range 1.." + c.markets.length;
@@ -365,7 +387,7 @@ public final class CoreConfigStateMachine {
                 return "market " + m.marketId() + " tick/band/lot";
             }
         }
-        return null;
+        return routed && !multiple ? "routed genesis requires at least two match clusters" : null;
     }
 
     private static boolean printable(final String s, final int max) {

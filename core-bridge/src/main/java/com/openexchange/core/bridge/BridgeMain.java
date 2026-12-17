@@ -19,7 +19,7 @@ import java.util.Arrays;
 public final class BridgeMain {
 
     static final int EXIT_USAGE = 64;
-    static final String USAGE = "usage: java -jar core-bridge.jar dump | order-dump | set-money-journal on|off";
+    static final String USAGE = "usage: java -jar core-bridge.jar dump [--me-epochs list] | order-dump | set-money-journal on|off [--me-epochs list]";
 
     public static void main(final String[] args) {
         // First, for every subcommand: a deployment written for the retired names refuses before any setting is read.

@@ -916,7 +916,7 @@ final class ShadowRestore {
         final TailEgressSink sink = new TailEgressSink();
         final long[] frames = {0};
         final ClusterLogListener adapter = tailListener(term, frames);
-        applier.setEventSink(new CoreEventPublisher(sink, () -> false, CoreEventPublisher.LiveBalanceTap.NONE));
+        applier.setEventSink(new CoreEventPublisher(sink, () -> false, CoreEventPublisher.LiveBalanceTap.NONE, applier.engine().configReport()));
         final long startNs = clock.nanoTime();
         final long timeoutNs = TimeUnit.MILLISECONDS.toNanos(settings.tailReplayTimeoutMs());
         final long deadlineNs = startNs + timeoutNs;
