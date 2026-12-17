@@ -42,6 +42,11 @@ public final class RequestTable {
         public long orderId;       // decision payload (order id, or the money amount for deposits)
         public byte kind;
         public byte reason;        // CoreRejectReason / RejectReason code; 0 = accepted
+
+        /** The key spans operations. Deposits and withdrawals intentionally share the stored fingerprint format. */
+        public boolean matches(final int operation, final long payload) {
+            return kind == operation && fingerprint == payload;
+        }
     }
 
     private record Key(long userId, long high, long low) { }

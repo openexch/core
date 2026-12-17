@@ -293,8 +293,8 @@ public class CoreConfigCrossCheckTest {
         final CoreConfigCommand recorded = a.cfg().recorded();
         assertNotNull(recorded);
         final byte[] image = bytes(a.engine);
-        assertTrue("section 8 present: " + sectionIds(image),
-                sectionIds(image).contains((int) BalanceSnapshotCodec.SECTION_CORE_CONFIG));
+        assertEquals("catalog precedes accounts", (int) BalanceSnapshotCodec.SECTION_CATALOG,
+                (int) sectionIds(image).get(0));
 
         final Node b = new Node();
         restoreInto(b, image);

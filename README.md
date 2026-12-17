@@ -6,6 +6,29 @@ Status: nightly prerelease. Not for production use.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Reserved position limit compatibility
+
+This build requires member generation **g6.0** and a fresh genesis ID, cluster directory and archive
+for every behaviour. Replaying earlier logs can change admission, holds and dispatches. Keep earlier
+data with a compatible build. The wire schemas and snapshot layouts are unchanged. The package
+manifest reports `reserved-position-limit-v1` when the staged Core cluster jar carries that marker.
+
+For each user and market the position plus all remaining buys must stay at or below the limit.
+The position minus all remaining sells must stay at or above the negative limit. This includes
+armed stops, hidden iceberg quantity and orders awaiting dispatch or cancellation. An amendment
+reserves the larger remainder until the matching engine resolves it. A fill transfers quantity
+from the reservation to the signed position. Recovery rebuilds reservations from live orders.
+A lower risk limit is refused when any existing position or possible fill would breach it.
+
+## Recorded catalog compatibility
+
+The first build that adopts a recorded catalog requires member generation **g4.0** and a fresh genesis ID,
+cluster directory and archive. A behaviour-5 proposal inside an old log could have been rejected on every
+original member. Replaying it with catalog support could change the ledger. The startup, member, snapshot
+and log validators refuse earlier generations, including during a shadow tail replay. Preserve existing data
+with a compatible build. Never bypass a refusal by removing the member version file or reusing an archive.
+Behaviour 4 and layout 9 remain available within the new generation.
+
 ## Where it fits in v1
 
 v1 is six repositories:
@@ -34,6 +57,16 @@ SBE schema ids are unique across the repos: `sbe-schema-ids.txt` lists every id 
 The money arithmetic `FixedPoint` exists twice: `com.openexchange.core.domain.FixedPoint` here (the ledger) and `com.match.domain.FixedPoint` in [match](https://github.com/openexch/match) (the matching engine), and the two must agree on every result, rounding and overflow to the last unit. `FixedPointParityVectorsTest` (core-common) guards this: `core-common/src/test/resources/fixedpoint-parity-vectors.txt` holds the inputs and expected results of every shared public static method (the edges of each code path plus seeded random cases), is byte-identical in both repos (the test pins its SHA-256 with the same constant in both), must hold for this copy, must equal what `FixedPointParityVectorsGenerator` writes, and the test fails when the copy's public static methods differ from the list it names (this copy has one more method than match's, `multiplyFits`, tested by `FixedPointMultiplyFitsTest`). When the arithmetic changes on purpose: change both copies (and the generator in both, for a new case), then regenerate the file in each repo and set `VECTORS_SHA256` to the new hash in both tests. Regenerate with `mvn -q -pl core-common test-compile && java -cp core-common/target/classes:core-common/target/test-classes com.openexchange.core.domain.FixedPointParityVectorsGenerator core-common/src/test/resources/fixedpoint-parity-vectors.txt`.
 
 `grafana/` holds Prometheus scrape config and alert rules.
+
+## Recorded asset and market catalogs
+
+For a fresh catalog, every member must run the same build and advertise behaviour 5, layout 10 and money schema 12. Send one `CoreConfig` with a positive genesis ID. Its market IDs, symbols, ticks and bands must match the matching engine's `EngineConfig`. The core binds one matching journal per genesis and keeps the global order gate suspended until the feed binds and an administrator opens it.
+
+- Use 2 to 64 assets with consecutive IDs starting at 0, unique codes of 1 to 8 uppercase ASCII letters or digits, and scale 8.
+- Use 1 to 64 markets with consecutive IDs starting at 1. Each unique symbol must be `BASE-QUOTE` with two distinct declared assets and at most 16 characters.
+- Tick size, lot size and minimum price must be positive. Both price endpoints must fall on the tick, with maximum above minimum. The inclusive number of price levels must fit a signed 32-bit integer. Check matching engine memory requirements separately.
+
+The core sorts both tables by ID and records them in the log and snapshot. Tables are immutable for the lifetime of the ledger. Snapshot layout 10 restores the catalog before the balances, positions, risk rules and gates that depend on it. Behaviour 4 retains the original identities and layout 9.
 
 ## Ingress refusals
 
@@ -457,3 +490,15 @@ Release notes are in [GitHub Releases](https://github.com/openexch/core/releases
 ## License
 
 Apache License 2.0.
+
+### Recorded market history
+
+For a recorded catalog, set PROJECTOR_CORE_GENESIS_ID to the positive journal genesis and
+PROJECTOR_MARKET_ASSETS to the ordered base and quote asset IDs, starting with market 1.
+For example, 1:0,2:1 maps market 2 to base 2 and quote 1. Generate both values from the
+same immutable plan used for the core. Fixed-market installations omit the mapping.
+
+V007 binds the asset map before the projector consumes its first movement. A different
+genesis, a changed mapping, or a nonempty history without a binding refuses startup.
+Use a separate empty history database for a new catalog. The money check reader can read the
+identity and asset count in money_catalog. It cannot change the mapping.

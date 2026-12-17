@@ -6,6 +6,7 @@ import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.application.engine.order.CoreMetricsView;
 import com.openexchange.core.application.engine.order.MeOutcomeView;
 import com.openexchange.core.application.engine.order.MeReleaseView;
+import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.application.engine.order.OrderEngine;
 import com.openexchange.core.application.engine.session.SessionAuthority;
 import com.openexchange.core.application.engine.session.SessionRegistry;
@@ -19,10 +20,9 @@ import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.domain.Account;
-import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.FixedPoint;
-import com.openexchange.core.domain.Market;
+import com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef;
 import com.openexchange.core.domain.MoneyJournalSink;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
@@ -114,8 +114,10 @@ public final class CoreEngine {
     private final DeadlineIndex deadlines = new DeadlineIndex();
     /** Every live session's authority; replicated-derived, snapshotted (section 9). */
     private final SessionRegistry sessions = new SessionRegistry();
+    private final com.openexchange.core.application.engine.config.CoreConfigStateMachine coreConfig =
+            new com.openexchange.core.application.engine.config.CoreConfigStateMachine();
     /** The replicated order-entry gate; snapshotted (section 5). */
-    private final OrderEntryGate gate = new OrderEntryGate();
+    private final OrderEntryGate gate = new OrderEntryGate(coreConfig);
     /** Order lifecycle, risk and the requestId table (sections 2, 3, 4, 6). */
     private final OrderEngine orders = new OrderEngine(this);
     /** The replicated limits record: request TTL, per-user request cap, order-event ring capacity. Snapshotted. */
@@ -285,14 +287,14 @@ public final class CoreEngine {
         // Validate, THEN mutate: a rejected command creates no account. Everything that can
         // refuse a deposit on a NEW account is decidable before the account exists (a fresh account's
         // headroom is Long.MAX_VALUE, so only the amount and the asset can reject it).
-        if (!validAsset(c.getAssetId())) {
+        if (!coreConfig.validAsset(c.getAssetId())) {
             return; // the demuxer already counted and refused this; defensive only
         }
         final long fingerprint = OrderEngine.moneyFingerprint(c.getUserId(), c.getAssetId(), c.getAmount());
         if (c.hasRequestId()) {
             final var seen = orders.requests().get(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
             if (seen != null) {
-                if (seen.fingerprint != fingerprint) {
+                if (!seen.matches(RequestTable.KIND_DEPOSIT, fingerprint)) {
                     sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
                             c.getAssetId(), c.getAmount(), RejectReason.REQUEST_ID_MISMATCH);
                     return;
@@ -330,7 +332,7 @@ public final class CoreEngine {
             }
             if (c.hasRequestId()) {
                 orders.rememberMoney(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow(), fingerprint,
-                        com.openexchange.core.application.engine.order.RequestTable.KIND_DEPOSIT, c.getAmount(), lastLogTime);
+                        RequestTable.KIND_DEPOSIT, c.getAmount(), lastLogTime);
             }
         } else {
             sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
@@ -339,7 +341,7 @@ public final class CoreEngine {
     }
 
     private void applyWithdraw(WithdrawCommand c, long timestamp) {
-        if (!validAsset(c.getAssetId())) {
+        if (!coreConfig.validAsset(c.getAssetId())) {
             return; // never a throw, never an account
         }
         final long fingerprint = OrderEngine.moneyFingerprint(c.getUserId(), c.getAssetId(), c.getAmount());
@@ -347,7 +349,7 @@ public final class CoreEngine {
             final var seen = orders.requests().get(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
             if (seen != null) {
                 // money commands are remembered only when ACCEPTED (a refused one may be retried as-is)
-                if (seen.fingerprint != fingerprint) {
+                if (!seen.matches(RequestTable.KIND_WITHDRAW, fingerprint)) {
                     sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(), RejectReason.REQUEST_ID_MISMATCH);
                 } else {
                     final Account existing = accounts.get(c.getUserId());
@@ -379,7 +381,7 @@ public final class CoreEngine {
             }
             if (c.hasRequestId()) {
                 orders.rememberMoney(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow(), fingerprint,
-                        com.openexchange.core.application.engine.order.RequestTable.KIND_WITHDRAW, c.getAmount(), lastLogTime);
+                        RequestTable.KIND_WITHDRAW, c.getAmount(), lastLogTime);
             }
         } else {
             sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(), r);
@@ -400,7 +402,7 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
-        final Market m = marketOrNull(c.getMarketId());
+        final MarketDef m = coreConfig.market(c.getMarketId());
         if (m == null) {
             return refuseSettle(c, SettleRejectReason.UNKNOWN_MARKET, c.getMarketId());
         }
@@ -418,8 +420,8 @@ public final class CoreEngine {
             return refuseSettle(c, SettleRejectReason.NOTIONAL_OVERFLOW, c.getPrice());
         }
         captureOpeningEpochIfArmed();
-        int base = m.baseAsset().id();
-        int quote = m.quoteAsset().id();
+        int base = m.baseAssetId();
+        int quote = m.quoteAssetId();
         long baseAmt = c.getQuantity();
         long quoteAmt = FixedPoint.multiply(c.getPrice(), c.getQuantity());
 
@@ -497,23 +499,6 @@ public final class CoreEngine {
         settleRejectCount++;
         sink.onSettleRejected(c.getTradeId(), c.getMarketId(), c.getJournalPosition(), reason, detail);
         return false;
-    }
-
-    private static boolean validAsset(int assetId) {
-        return assetId >= 0 && assetId < Asset.count();
-    }
-
-    /** Non-throwing market lookup: the apply path must never throw on input. */
-    private static Market marketOrNull(int marketId) {
-        if (marketId < 1 || marketId > Market.MAX_ID) {
-            return null;
-        }
-        for (final Market m : Market.ALL) {
-            if (m.marketId() == marketId) {
-                return m;
-            }
-        }
-        return null;
     }
 
     // ---- money journal (movements only; holds/releases never journal: they do not change totals) ----
@@ -645,7 +630,7 @@ public final class CoreEngine {
     public Account getOrCreateAccount(long userId) {
         Account a = accounts.get(userId);
         if (a == null) {
-            a = new Account(userId);
+            a = new Account(userId, coreConfig.assetCount());
             accounts.put(userId, a);
         }
         return a;
@@ -835,7 +820,7 @@ public final class CoreEngine {
                     + ", latched " + feed.latched() + ", halt table empty " + feed.haltTableEmpty() + ")";
         }
         final OrderEntryGate genesisGate = new OrderEntryGate();
-        for (int m = 0; m <= OrderEntryGate.MARKETS; m++) {
+        for (int m = 0; m < coreConfig.marketSlots(); m++) {
             if (gate.state(m) != genesisGate.state(m) || gate.reason(m) != genesisGate.reason(m)
                     || gate.reasons(m) != genesisGate.reasons(m)) {
                 return "gate " + m + " " + gate.state(m) + "/" + gate.reason(m) + " reasons 0x"
@@ -857,7 +842,7 @@ public final class CoreEngine {
      * @throws IllegalStateException naming the first breach
      */
     public void verifyRestoredInvariants() {
-        final int assets = Asset.count();
+        final int assets = coreConfig.assetCount();
         final long[] sumHold = new long[assets];
         final Account[] offender = new Account[1];
         final String[] breach = new String[1];
@@ -867,7 +852,14 @@ public final class CoreEngine {
             }
             java.util.Arrays.fill(sumHold, 0L);
             acc.forEachHold((orderId, assetId, remaining) -> {
-                if (assetId >= 0 && assetId < assets) {
+                final var order = orders.orders().get(orderId);
+                if (order != null && (order.userId != acc.userId() || order.holdAssetId != assetId)) {
+                    breach[0] = "hold does not match order " + orderId + " user=" + acc.userId() + " asset=" + assetId;
+                    return;
+                }
+                if (assetId < 0 || assetId >= assets || remaining <= 0 || remaining > Long.MAX_VALUE - sumHold[assetId]) {
+                    breach[0] = "invalid hold user=" + acc.userId() + " asset=" + assetId + " order=" + orderId;
+                } else {
                     sumHold[assetId] += remaining;
                 }
             });
@@ -886,7 +878,7 @@ public final class CoreEngine {
             throw new IllegalStateException("restored ledger fails its invariants: " + breach[0]);
         }
         // The gate reason sets and the feed state
-        for (int m = 0; m <= OrderEntryGate.MARKETS; m++) {
+        for (int m = 0; m < coreConfig.marketSlots(); m++) {
             final String g = gate.restoreBreach(m);
             if (g != null) {
                 throw new IllegalStateException("restored gates fail their invariants: " + g);
@@ -956,8 +948,6 @@ public final class CoreEngine {
 
     // ---- CoreConfig and the behaviour version ----
 
-    private final com.openexchange.core.application.engine.config.CoreConfigStateMachine coreConfig =
-            new com.openexchange.core.application.engine.config.CoreConfigStateMachine();
     /** Node-local fail-fast hook for the CoreConfig cross-check; the service installs its halt. */
     private Runnable configFailFast = () -> { };
     /**
@@ -1082,6 +1072,10 @@ public final class CoreEngine {
                 return;
             default:
                 break;
+        }
+        if (limits.version() != 0 && catalogGenesisHeld()) {
+            sink.onAdminAck(correlationId, 77, AdminResult.REJECTED, CoreRejectReason.GATE_CLOSED.code(), limits.version());
+            return;
         }
         limits.set(configVersion, requestTtlMs, requestPerUserCap, orderEventRingCapacity);
         orders.eventRing().resize(orderEventRingCapacity);
@@ -2036,10 +2030,20 @@ public final class CoreEngine {
         return x == 0 ? 1 : x;
     }
 
+    /**
+     * Pin each initial risk and limits row until the first OPEN is applied to the replicated log.
+     * A later ADMIN write cannot replace a checked row between verification and that OPEN.
+     * A subsequent operational suspension does not set GENESIS again.
+     */
+    public boolean catalogGenesisHeld() {
+        return coreConfig.behaviorVersion() >= com.openexchange.core.application.engine.config.CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION
+                && (gate.reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.GENESIS.code())) != 0;
+    }
+
     /** OrderEntryGate (ADMIN, replicated): set one gate; DUPLICATE when unchanged; broadcast the new state. */
     public void applyOrderEntryGate(long correlationId, int marketId, GateState state, GateReason reason, long timestamp) {
         observeLogTime(timestamp);
-        if (!OrderEntryGate.validMarket(marketId) || state == null || reason == null) {
+        if (!gate.validMarket(marketId) || state == null || reason == null) {
             sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_MARKET.code(), 0L);
             return;
         }

@@ -60,6 +60,7 @@ public final class ProjectorMain {
     private static void run(final EngineLifecycle lifecycle) {
         // The settings first, before anything starts: an invalid value (PROJECTOR_IDLE_MODE, PROJECTOR_DRIVER_MODE, a
         // number that does not parse, an unreadable secret file) refuses the start with exit 78.
+        final ProjectorCatalog catalog = SettingRefused.read(ProjectorCatalog::fromEnv);
         final ProjectorConfig config = SettingRefused.read(ProjectorConfig::fromEnv);
         final ProjectorDriver driverSettings = SettingRefused.read(ProjectorDriver::fromEnv);
         final ProjectorIdle.Mode idleMode = SettingRefused.read(ProjectorIdle::fromEnv);
@@ -89,6 +90,8 @@ public final class ProjectorMain {
         // yet, under the appliers' advisory lock (ProjectorSchema). A disagreement refuses the start (exit 78).
         try (java.sql.Connection connection = dataSource.getConnection()) {
             ProjectorSchema.migrate(connection, ProjectorSchema.packaged(), System.out::println);
+            catalog.bind(connection);
+            state.genesisId = catalog.genesisId();
         } catch (final java.sql.SQLException e) {
             dataSource.close();
             throw new IllegalStateException("money schema: no connection to " + config.postgresUrl + ": " + e, e);

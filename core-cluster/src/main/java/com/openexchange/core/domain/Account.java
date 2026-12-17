@@ -37,16 +37,23 @@ public final class Account {
         void visit(int assetId, long available, long locked);
     }
 
-    private static final int ASSETS = Asset.count();
-
     private final long userId;
     // [avail_0, locked_0, avail_1, locked_1, ...] — index 2*assetId = available, +1 = locked.
-    private final long[] bal = new long[2 * ASSETS];
+    private final long[] bal;
     private final Long2ObjectHashMap<Hold> holds = new Long2ObjectHashMap<>();
     private final ArrayDeque<Hold> holdPool = new ArrayDeque<>();
 
     public Account(long userId) {
+        this(userId, Asset.count());
+    }
+
+    public Account(final long userId, final int assetCount) {
         this.userId = userId;
+        this.bal = new long[2 * assetCount];
+    }
+
+    public int assetCount() {
+        return bal.length / 2;
     }
 
     public long userId() {
@@ -365,7 +372,7 @@ public final class Account {
      * (the dense array's natural, deterministic order). Snapshot-query use only — not hot-path.
      */
     public void forEachNonZeroBalance(BalanceVisitor v) {
-        for (int assetId = 0; assetId < ASSETS; assetId++) {
+        for (int assetId = 0; assetId < assetCount(); assetId++) {
             long available = bal[2 * assetId];
             long locked = bal[2 * assetId + 1];
             if (available != 0L || locked != 0L) {

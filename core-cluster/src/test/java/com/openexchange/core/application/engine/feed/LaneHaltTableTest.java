@@ -450,11 +450,11 @@ public class LaneHaltTableTest {
         // a v4 tag
         final byte[] v4 = good.clone();
         new UnsafeBuffer(v4).putLong(0, BalanceSnapshotCodec.LAYOUT_V4_TAG);
-        assertRefused(v4, "reads only v9");
+        assertRefused(v4, "reads only v10 and v9");
         // and the v5 tag (the layout before the limits record and the event ring)
         final byte[] v5 = good.clone();
         new UnsafeBuffer(v5).putLong(0, BalanceSnapshotCodec.LAYOUT_V5_TAG);
-        assertRefused(v5, "reads only v9");
+        assertRefused(v5, "reads only v10 and v9");
     }
 
     @Test

@@ -6,6 +6,7 @@ import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.Market;
 import com.openexchange.core.infrastructure.generated.SessionClass;
+import com.openexchange.core.infrastructure.status.ConfigStatus;
 import com.openexchange.core.infrastructure.status.ConfigStatusWriter;
 import org.agrona.ExpandableArrayBuffer;
 import org.junit.Rule;
@@ -169,6 +170,36 @@ public class ConfigStatusServiceTest {
     }
 
     @Test
+    public void riskDigestMatchesTheTwoMarketCatalogVector() {
+        final var rows = List.of(
+                new ConfigStatus.RiskRow(1, 1, 100_000, MAX, 0, Long.MAX_VALUE, 5_000, 1_000, 30_000, 5_000, Long.MAX_VALUE, 100),
+                new ConfigStatus.RiskRow(2, 1, 100, MAX, 0, Long.MAX_VALUE, 5_000, 1_000, 30_000, 5_000, Long.MAX_VALUE, 100));
+        final var config = new ConfigStatus(7_301_000_000_000_002L, 1, 5, 12, true, null, null, List.of(), List.of(),
+                rows, 1, 900_000, 2048, 65_536, null);
+        assertEquals("cfdc435ad43f3491d1bc801e92690ec0403c251af613a73bd999c9d34e35e8d4", config.riskDigest());
+    }
+
+    private static String riskToken(final CoreClusteredService service) {
+        return Arrays.stream(service.probe().detail().split(" ")).filter(t -> t.startsWith("riskSha256="))
+                .findFirst().orElseThrow();
+    }
+
+    @Test
+    public void probeReportsAcceptedRiskWithoutDependingOnAFileWriter() throws Exception {
+        final Fixture f = new Fixture(null);
+        assertEquals("riskSha256=none", riskToken(f.rig.service));
+        f.adopt();
+        final String before = riskToken(f.rig.service);
+        assertTrue(before.matches("riskSha256=[0-9a-f]{64}"));
+        f.admin(f.rig.enc.riskConfig(f.rig.nextCorr(), 3, 2, 50, 100, 1_000));
+        final String after = riskToken(f.rig.service);
+        assertNotEquals(before, after);
+        assertEquals("riskSha256=" + ConfigStatus.of(f.rig.engine().configReport(), null, null).riskDigest(), after);
+        f.admin(f.rig.enc.riskConfig(f.rig.nextCorr(), 3, 2, 50, 1, 1_000)); // stale, same version
+        assertEquals(after, riskToken(f.rig.service));
+    }
+
+    @Test
     public void theGenesisCoreConfigWritesTheRecordedConfigAtItsEntry() throws Exception {
         final Fixture f = new Fixture();
         try {
@@ -282,6 +313,8 @@ public class ConfigStatusServiceTest {
         try {
             b.restoreFromImage(image, length);
             assertEquals("one value after the load", 1, w.submitted());
+            assertEquals("the restored member reports the same risk", riskToken(a.rig.service), riskToken(b));
+            assertNotEquals("riskSha256=none", riskToken(b));
             final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (!w.idle() && System.nanoTime() < deadline) {
                 Thread.sleep(1);

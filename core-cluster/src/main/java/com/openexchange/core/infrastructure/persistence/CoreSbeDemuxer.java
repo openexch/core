@@ -11,7 +11,6 @@ import com.openexchange.core.infrastructure.generated.OrderEntryGateDecoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionDecoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.publisher.CoreEventPublisher;
-import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.commands.AmendOrderCommand;
 import com.openexchange.core.domain.commands.CancelOrderCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
@@ -1373,8 +1372,8 @@ public final class CoreSbeDemuxer {
 
     // ---- validity helpers (no allocation, no throw) ----
 
-    private static boolean validAsset(final int assetId) {
-        return assetId >= 0 && assetId < Asset.count();
+    private boolean validAsset(final int assetId) {
+        return engine.coreConfig().validAsset(assetId);
     }
 
     /** A money boolean is 0 or 1. 255 (NULL_VAL) is not a value for money either. */

@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 
 ARTIFACT_TYPE = "application/vnd.openexchange.component.v1+json"
 MANIFEST_MEDIA_TYPE = "application/vnd.openexchange.manifest.v1+json"
@@ -100,6 +101,20 @@ def cmd_stage(a):
     print(f"staged {len(entries)} files for {a.goos}/{a.goarch}")
 
 
+def artifact_support(directory, names, marker, required):
+    # A dispatch can package an older build with this revision's scripts.
+    # Read the capability from the artifacts that were actually staged.
+    support = []
+    for name in required:
+        if name not in names:
+            return False
+        with zipfile.ZipFile(os.path.join(directory, name)) as artifact:
+            support.append(marker in artifact.namelist() and artifact.read(marker) == b"1\n")
+    if any(support) and not all(support):
+        refuse(f"{marker} capabilities differ across staged artifacts")
+    return all(support)
+
+
 def cmd_manifest(a):
     check_sha(a.sha, "--sha")
     if a.channel not in CHANNELS:
@@ -153,6 +168,16 @@ def cmd_manifest(a):
             refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
         m["moneySchemaVersion"] = a.money_version
         m["moneySchemaSha256"] = a.money_sha256
+    if a.repo == "core" and not a.no_money_schema:
+        cluster = "core-cluster.jar-linux-all"
+        markers = {
+            "market-catalog-v1": (cluster, "core-projector.jar-linux-all"),
+            "reserved-position-limit-v1": (cluster,),
+        }
+        features = sorted(marker for marker, required in markers.items()
+                          if artifact_support(files_dir, names, marker, required))
+        if features:
+            m["features"] = features
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)

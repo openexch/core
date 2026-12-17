@@ -991,6 +991,15 @@ final class ShadowRestore {
         return term[0];
     }
 
+    /** The direct archive reader bypasses Aeron's service-container validator, including at virtual genesis. */
+    static void checkTailVersion(final int appVersion) {
+        final var own = CoreMemberCompat.own();
+        final var recorded = com.openexchange.cluster.MemberCompat.fromAppVersion(appVersion);
+        if (!own.compatibleWith(recorded)) {
+            throw new Halt("FATAL shadow restore: log term " + recorded + " incompatible with " + own);
+        }
+    }
+
     /** The listener a tail replays through: every entry to the applier, every term event checked first (6.4, G28). */
     ClusterLogListener tailListener(final long[] term, final long[] frames) {
         return new ClusterLogListener() {
@@ -1034,6 +1043,7 @@ final class ShadowRestore {
                                                  final long timestamp, final long termBaseLogPosition,
                                                  final int leaderMemberId, final int logSessionId,
                                                  final TimeUnit timeUnit, final int appVersion) {
+                checkTailVersion(appVersion);
                 // G28: the live service sets its term id from every term event (ACS onNewLeadershipTermEvent)
                 if (!faults.tailTermUpdateOff) {
                     term[0] = leadershipTermId;
