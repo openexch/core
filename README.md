@@ -8,7 +8,7 @@ User documentation (architecture, configuration, operations): https://openexchan
 
 ## Routed feed compatibility
 
-Source routing requires member generation **g5.0**, a fresh genesis ID, cluster directory and archive.
+Source routing requires member generation **g7.0**, a fresh genesis ID, cluster directory and archive.
 Schema 13 changes admission before a genesis has been recorded. A log from a prior generation can
 therefore have a different journal history. Do not roll this release into a catalog-only generation.
 Behaviour 6 records schema 13. Behaviour 4 and 5 clients continue to use schema 12.
@@ -25,6 +25,20 @@ epoch (zero before binding), consume position, trade ID and journal sequence. On
 are queried. Include every epoch when checking the whole exchange. A TOOL credential can read positions
 but cannot enumerate the catalog. Changing the journal requires ADMIN and queries each supplied epoch
 before and after the write. Omit the option for a single legacy feed.
+
+## Reserved position limit compatibility
+
+Member generation **g7.0** requires a fresh genesis ID, cluster directory and archive
+for every behaviour. Replaying earlier logs can change admission, holds and dispatches. Keep earlier
+data with a compatible build. The package
+manifest reports `reserved-position-limit-v1` when the staged Core cluster jar carries that marker.
+
+For each user and market the position plus all remaining buys must stay at or below the limit.
+The position minus all remaining sells must stay at or above the negative limit. This includes
+armed stops, hidden iceberg quantity and orders awaiting dispatch or cancellation. An amendment
+reserves the larger remainder until the matching engine resolves it. A fill transfers quantity
+from the reservation to the signed position. Recovery rebuilds reservations from live orders.
+A lower risk limit is refused when any existing position or possible fill would breach it.
 
 ## Recorded catalog compatibility
 

@@ -33,9 +33,13 @@ public class MemberCompatManifestTest {
     }
 
     @Test
-    public void catalogGenesisRefusesEarlierBootDirectoriesAndLogTerms() throws IOException {
+    public void positionLimitGenesisRefusesEarlierBootDirectoriesAndLogTerms() throws IOException {
         final MemberCompat own = CoreMemberCompat.MEMBER_COMPAT;
-        assertTrue("g3 rejected v12 behaviour-5 proposals", own.generation() >= 4);
+        assertTrue("g5 admitted orders without aggregate reservations", own.generation() >= 6);
+        try (InputStream marker = getClass().getResourceAsStream("/reserved-position-limit-v1")) {
+            org.junit.Assert.assertNotNull(marker);
+            assertEquals("1\n", new String(marker.readAllBytes(), StandardCharsets.UTF_8));
+        }
         final var directory = java.nio.file.Files.createTempDirectory("core-compat-").toFile();
         try {
             final MemberCompat old = MemberCompat.of(own.generation() - 1, 0);

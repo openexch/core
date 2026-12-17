@@ -124,6 +124,14 @@ public final class CoreOrder implements CoreOrderView {
         stateFlags &= ~flag;
     }
 
+    /**
+     * The matching engine can replace only at the expected old remainder. Either leg may
+     * win until resolution. Old-leg fills consume the reservation even while amending.
+     */
+    long fillableQuantity() {
+        return has(F_REPLACE_PENDING) ? Math.max(remainingQty, pendingQuantity - filledQty) : remainingQty;
+    }
+
     /** FILLED, CANCELLED, REJECTED or EXPIRED. */
     public boolean isTerminal() {
         return status == 2 || status == 3 || status == 4 || status == 5;
