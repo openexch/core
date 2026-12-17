@@ -18,7 +18,9 @@ public final class CoreMemberCompat {
     /**
      * g5.0 starts from a clean genesis. Routed behaviour 6 adds schema 13 and changes which frames can
      * affect the engine before configuration. Earlier logs cannot be replayed with that ingress rule.
-     * g3.1 adds behaviour 5 with a recorded catalog and snapshot layout 10. Behaviour 4 still writes layout 9.
+     * g4.0 starts from a clean genesis. A v12 behaviour-5 proposal refused by g3 can now install a recorded
+     * catalog. Reading an old log from the beginning could therefore change which deposits applied. Layout 9
+     * still serves behaviour 4 inside this generation, and layout 10 serves behaviour 5.
      * g3.0: the ingress gate takes exactly one layout per version (root block, group entries and frame end exact; a
      * longer block or a trailing byte is refused). The gate runs where every member applies the log, so a g2 build,
      * which accepts a longer block and applies the command, and a g3 build, which refuses it, would apply the same log

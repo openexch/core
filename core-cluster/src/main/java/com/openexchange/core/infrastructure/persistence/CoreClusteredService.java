@@ -393,6 +393,8 @@ public final class CoreClusteredService implements ClusteredService {
      * before that or when it could not start. Nothing in the cluster reads the file back.
      */
     private volatile com.openexchange.core.infrastructure.status.ConfigStatusWriter configStatusWriter;
+    /** The immutable copy for node probes, independent of the asynchronous file writer. */
+    private volatile com.openexchange.core.infrastructure.status.ConfigStatus recordedConfig;
     /** Config-status values this thread could not hand over (no writer, or building the value threw). */
     private volatile long configStatusDropped;
     /** Failures of writers this member closed (onTerminate), so the counter never goes back. */
@@ -441,9 +443,10 @@ public final class CoreClusteredService implements ClusteredService {
     /** {@code timestamp} in the cluster's time unit, as the log carries it. */
     private void submitConfigStatus(final com.openexchange.core.domain.CoreConfigReportView recorded, final Long timestamp,
                                     final Long logPosition) {
+        com.openexchange.core.infrastructure.status.ConfigStatus status = null;
         try {
-            final com.openexchange.core.infrastructure.status.ConfigStatus status =
-                    com.openexchange.core.infrastructure.status.ConfigStatus.of(recorded, timestamp, logPosition);
+            status = com.openexchange.core.infrastructure.status.ConfigStatus.of(recorded, timestamp, logPosition);
+            recordedConfig = status;
             if (status == null) {
                 return; // nothing recorded: a virgin member writes nothing
             }
@@ -454,6 +457,8 @@ public final class CoreClusteredService implements ClusteredService {
             }
             w.submit(status);
         } catch (final Throwable t) {
+            // Clear the old value on a capture failure. A writer failure leaves the current copy intact.
+            recordedConfig = status;
             configStatusDropped++;
             System.err.println("[CONFIG-STATUS] not handed to the writer: " + t);
         }
@@ -844,6 +849,7 @@ public final class CoreClusteredService implements ClusteredService {
                 balanceFeed != null ? balanceFeed::onBalanceUpdate
                         : CoreEventPublisher.LiveBalanceTap.NONE, engine.configReport());
         applier.setEventSink(livePublisher);
+        recordedConfig = null;
         startConfigStatusWriter(cluster);
         if (snapshotImage != null) {
             // The container read the unit from the snapshot before onStart: bound (or the member halts) before the
@@ -912,6 +918,10 @@ public final class CoreClusteredService implements ClusteredService {
      */
     private com.openexchange.core.infrastructure.metrics.CoreMetricsBody metricsBody() {
         return new com.openexchange.core.infrastructure.metrics.CoreMetricsBody(nodeMetrics)
+                .gauge("core_catalog_genesis_id", "Recorded catalog genesis or zero for fixed markets",
+                        () -> { final var s = recordedConfig; return s != null && s.behaviourVersion() >= 5 ? s.genesisId() : 0L; })
+                .gauge("core_catalog_assets", "Recorded catalog asset count or zero for fixed markets",
+                        () -> { final var s = recordedConfig; return s != null && s.behaviourVersion() >= 5 ? s.assets().size() : 0L; })
                 .gauge("core_accounts",
                         "Accounts in the ledger (never shrinks; a rejected command still creates its account)",
                         () -> engine.accountCount())
@@ -1494,8 +1504,12 @@ public final class CoreClusteredService implements ClusteredService {
      * detail line on every answer.
      */
     com.openexchange.cluster.NodeReadiness.Probe probe() {
-        final com.openexchange.cluster.NodeReadiness.Probe base =
+        final com.openexchange.cluster.NodeReadiness.Probe current =
                 withArchiveLoss(withJournalRetention(readiness.probe()));
+        final var config = recordedConfig;
+        final String risk = config == null ? "none" : config.riskDigest();
+        final var base = new com.openexchange.cluster.NodeReadiness.Probe(current.live(), current.ready(),
+                current.detail() + " riskSha256=" + risk);
         final com.openexchange.core.infrastructure.journal.OrderJournal j = orderJournal;
         if (j == null) {
             return base;

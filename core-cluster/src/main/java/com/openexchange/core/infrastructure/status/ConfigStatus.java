@@ -3,6 +3,10 @@ package com.openexchange.core.infrastructure.status;
 
 import com.openexchange.core.domain.CoreConfigReportView;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -40,6 +44,30 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
     public record RiskRow(int marketId, long riskConfigVersion, long minQuantity, long maxQuantity, long minNotional,
                           long maxNotional, int priceCollarBps, int maxOrdersPerSec, int maxOrdersPerMin,
                           int maxOpenOrders, long maxPositionPerMarket, int marketBuySlippageBps) { }
+
+    /**
+     * The whole recorded risk table, including the limits absent from a v12 CoreConfigReport.
+     * The node endpoint hashes this immutable snapshot off the apply thread. The canonical input
+     * is ASCII decimal, in market id order, bound to this genesis and each row's version.
+     */
+    public String riskDigest() {
+        final StringBuilder b = new StringBuilder("core-risk-v1|genesisId=").append(genesisId)
+                .append("|markets=").append(risk.size());
+        for (final RiskRow r : risk) {
+            b.append('|').append(r.marketId()).append(',').append(r.riskConfigVersion())
+                    .append(',').append(r.minQuantity()).append(',').append(r.maxQuantity())
+                    .append(',').append(r.minNotional()).append(',').append(r.maxNotional())
+                    .append(',').append(r.priceCollarBps()).append(',').append(r.maxOrdersPerSec())
+                    .append(',').append(r.maxOrdersPerMin()).append(',').append(r.maxOpenOrders())
+                    .append(',').append(r.maxPositionPerMarket()).append(',').append(r.marketBuySlippageBps());
+        }
+        try {
+            final byte[] bytes = b.toString().getBytes(StandardCharsets.US_ASCII);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (final NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e); // SHA-256 is mandatory on the JVM
+        }
+    }
 
     public ConfigStatus {
         assets = List.copyOf(assets);

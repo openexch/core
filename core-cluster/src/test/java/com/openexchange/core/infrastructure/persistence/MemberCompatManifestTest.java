@@ -33,6 +33,28 @@ public class MemberCompatManifestTest {
     }
 
     @Test
+    public void catalogGenesisRefusesEarlierBootDirectoriesAndLogTerms() throws IOException {
+        final MemberCompat own = CoreMemberCompat.MEMBER_COMPAT;
+        assertTrue("g3 rejected v12 behaviour-5 proposals", own.generation() >= 4);
+        final var directory = java.nio.file.Files.createTempDirectory("core-compat-").toFile();
+        try {
+            final MemberCompat old = MemberCompat.of(own.generation() - 1, 0);
+            org.junit.Assert.assertNull(MemberCompat.checkBeforeLaunch(directory, old, "old"));
+            org.junit.Assert.assertNotNull(MemberCompat.checkBeforeLaunch(directory, own, "new"));
+            final var validator = MemberCompat.validator(own, (a, b) -> { });
+            for (int g = 1; g < own.generation(); g++) {
+                final int version = MemberCompat.of(g, 0).appVersion();
+                org.junit.Assert.assertFalse(validator.isVersionCompatible(own.appVersion(), version));
+                org.junit.Assert.assertThrows(ShadowRestore.Halt.class, () -> ShadowRestore.checkTailVersion(version));
+            }
+            ShadowRestore.checkTailVersion(own.appVersion());
+        } finally {
+            java.nio.file.Files.deleteIfExists(MemberCompat.seenFile(directory));
+            java.nio.file.Files.delete(directory.toPath());
+        }
+    }
+
+    @Test
     public void theBuildsManifestEqualsTheCommittedFileOfItsLevel() throws IOException {
         final MemberCompat own = CoreMemberCompat.MEMBER_COMPAT;
         final List<String> failures = MemberCompat.manifestFailures(own, CoreMemberCompat.manifest(), resource(own),

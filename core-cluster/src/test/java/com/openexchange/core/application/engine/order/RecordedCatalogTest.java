@@ -9,6 +9,9 @@ import com.openexchange.core.determinism.RecordingCoreSink;
 import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.GateReason;
+import com.openexchange.core.domain.RejectReason;
+import com.openexchange.core.domain.commands.DepositCommand;
+import com.openexchange.core.domain.commands.WithdrawCommand;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 import com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef;
@@ -106,6 +109,88 @@ public class RecordedCatalogTest {
         }
         assertArrayEquals(image(r.engine), image(restored));
         assertArrayEquals(image(restored), image(restore(image(restored))));
+    }
+
+    @Test
+    public void aRequestIdCannotReplayTheOppositeMoneyOperationEvenAcrossRestore() {
+        for (boolean depositFirst : new boolean[] {true, false}) {
+            OrderRig r = OrderRig.open(catalog(8));
+            r.engine.setMoneyJournalEnabled(true);
+            r.deposit(11, 7, 3 * ONE);
+            var d = new DepositCommand();
+            d.setUserId(11);
+            d.setAssetId(7);
+            d.setAmount(ONE);
+            d.setRequestIdLow(42);
+            var w = new WithdrawCommand();
+            w.setUserId(11);
+            w.setAssetId(7);
+            w.setAmount(ONE);
+            w.setRequestIdLow(42);
+            if (depositFirst) {
+                r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, d, r.now);
+            } else {
+                r.engine.applyCommand(CoreEngine.CMD_WITHDRAW, w, r.now);
+            }
+            final byte[] accepted = image(r.engine);
+            for (CoreEngine e : new CoreEngine[] {r.engine, restore(accepted)}) {
+                var replies = new RecordingCoreSink();
+                e.setEventSink(replies);
+                if (depositFirst) {
+                    e.applyCommand(CoreEngine.CMD_WITHDRAW, w, r.now);
+                    var reject = (CoreEngineEvent.WithdrawReject) replies.events().getLast();
+                    assertEquals(RejectReason.REQUEST_ID_MISMATCH, reject.reason());
+                    e.applyCommand(CoreEngine.CMD_DEPOSIT, d, r.now);
+                    assertTrue(((CoreEngineEvent.DepositAck) replies.events().getLast()).duplicate());
+                } else {
+                    e.applyCommand(CoreEngine.CMD_DEPOSIT, d, r.now);
+                    var reject = (CoreEngineEvent.DepositReject) replies.events().getLast();
+                    assertEquals(RejectReason.REQUEST_ID_MISMATCH, reject.reason());
+                    e.applyCommand(CoreEngine.CMD_WITHDRAW, w, r.now);
+                    assertTrue(((CoreEngineEvent.WithdrawAck) replies.events().getLast()).duplicate());
+                }
+                assertEquals(2, e.getJournalSeq());
+                assertEquals((depositFirst ? 4 : 2) * ONE, e.account(11).available(7));
+                assertArrayEquals(accepted, image(e));
+            }
+        }
+    }
+
+    @Test
+    public void icebergDisplayMustBeAWholeLotBeforeAnyHoldOrDispatch() {
+        var config = catalog(8);
+        config.markets[7] = new MarketDef(8, "A0-A7", 0, 7, 1, 1, 10, ONE);
+        var r = OrderRig.open(config);
+        r.deposit(11, 7, ONE);
+        var iceberg = r.limit(11, 8, OrderEngine.SIDE_BUY, 1, 2 * ONE);
+        iceberg.orderType = OrderEngine.TYPE_ICEBERG;
+        iceberg.displayQty = ONE / 2;
+        r.markNow();
+        r.create(iceberg);
+        assertEquals(CoreRejectReason.QTY_OFF_LOT, r.only(CoreEngineEvent.OrderReject.class).reason());
+        assertEquals(0, r.engine.account(11).holdCount());
+        assertNull(r.orders.requests().get(11, iceberg.requestIdHigh, iceberg.requestIdLow));
+        iceberg.displayQty = ONE;
+        r.markNow();
+        r.create(iceberg);
+        assertEquals(ONE, r.first(CoreEngineEvent.MeDispatch.class).quantity());
+        assertEquals(2, r.engine.account(11).locked(7));
+        assertArrayEquals(image(r.engine), image(restore(image(r.engine))));
+    }
+
+    @Test
+    public void equalHoldTotalsCannotHideAnAssetSwapOnRestore() {
+        var r = OrderRig.open(catalog(8));
+        r.deposit(11, 7, PX);
+        r.deposit(11, 6, PX);
+        r.create(r.limit(11, 8, OrderEngine.SIDE_BUY, PX, ONE));
+        r.create(r.limit(11, 7, OrderEngine.SIDE_BUY, PX, ONE));
+        var account = r.engine.account(11);
+        assertEquals(PX, account.holdRemaining(1));
+        assertEquals(PX, account.holdRemaining(2));
+        account.restoreHold(1, 6, PX);
+        account.restoreHold(2, 7, PX);
+        assertThrows(IllegalStateException.class, () -> restore(image(r.engine)));
     }
 
     @Test
