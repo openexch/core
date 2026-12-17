@@ -23,7 +23,6 @@ import static com.openexchange.core.application.engine.order.EdgeSupport.ME_EXPI
 import static com.openexchange.core.application.engine.order.EdgeSupport.baseWithWideSell;
 import static com.openexchange.core.application.engine.order.EdgeSupport.eventsOf;
 import static com.openexchange.core.application.engine.order.EdgeSupport.kinds;
-import static com.openexchange.core.application.engine.order.EdgeSupport.withdraw;
 import static com.openexchange.core.application.engine.order.FeedRig.LEG1;
 import static com.openexchange.core.application.engine.order.FeedRig.MKT;
 import static com.openexchange.core.application.engine.order.OrderRig.BTC;
@@ -208,65 +207,48 @@ public class FeedEdgeCasesTest {
         assertEquals(0, r.events().size());
     }
 
-    /**
-     * 3.1: a fill that wraps the user's net position is ORDERFAULT POSITION_OVERFLOW with the fill quantity, the
-     * position clamped and the money settled. The SELL side cannot wrap (its hold is the base quantity, so two
-     * sells are capped at the balance); the BUY side can, because at price 1 raw unit a 2^62 BUY locks only
-     * 461 USD, and two such BUYs admitted at position 0 wrap on the second fill.
-     */
     @Test
-    public void positionOverflowOnTheSecondFillFaultsClampsAndStillSettles() {
+    public void positionOverflowIsRefusedBeforeHoldAndCorruptPositionStillFaultsOnFill() {
         final long q = 1L << 62;
-        final long notional = FixedPoint.multiply(1L, q); // 46116860184 raw USD per order
+        final long notional = FixedPoint.multiply(1L, q);
         final OrderRig r = OrderRig.open();
         r.deposit(1, USD, 1_000 * ONE);
-        r.deposit(2, BTC, q); // Long.MAX_VALUE / 2 + 1 base each
-        r.deposit(3, BTC, q);
+        r.deposit(2, BTC, q);
+        r.create(r.limit(1, 1, BUY, 1L, q));
         r.markNow();
-        r.create(r.limit(1, 1, BUY, 1L, q));  // order 1
-        r.create(r.limit(1, 1, BUY, 1L, q));  // order 2: admitted at position 0, no projected wrap
-        r.create(r.limit(2, 1, SELL, 1L, q)); // order 3
-        r.create(r.limit(3, 1, SELL, 1L, q)); // order 4
-        assertEquals("precondition: all four admitted, got " + r.events(), 4, r.count(CoreEngineEvent.OrderAck.class));
-        assertEquals(2 * notional, r.engine.account(1).locked(USD));
+        r.create(r.limit(1, 1, BUY, 1L, q));
+        assertEquals(CoreRejectReason.INVALID, r.reject().reason());
+        assertEquals(notional, r.engine.account(1).locked(USD));
+        r.create(r.limit(2, 1, SELL, 1L, q));
         ack(r, 1, 101L);
-        ack(r, 2, 102L);
-        ack(r, 3, 303L);
-        ack(r, 4, 404L);
+        ack(r, 2, 202L);
+        // Valid admissions can no longer reach this guard. Inject an invalid position after admission.
+        r.orders.user(1).position[1] = q;
         r.markNow();
-        trade(r, 1, 1, 3, 303L, 2, 1, 101L, 1, 1L, q, false);
-        assertEquals("the first fill fits: no fault", 0, r.count(CoreEngineEvent.OrderFault.class));
-        assertEquals(q, r.orders.user(1).position[1]);
-        assertEquals(-q, r.orders.user(2).position[1]);
-        assertNull(r.orders.orders().get(1));
-        assertEquals(q, r.engine.account(1).available(BTC));
-        withdraw(r, 1, BTC, q); // the position is net filled, not inventory: shed the base so the next credit fits
-        assertEquals(0, r.engine.account(1).available(BTC));
-        r.markNow();
-        trade(r, 2, 1, 4, 404L, 3, 2, 102L, 1, 1L, q, false);
+        trade(r, 1, 1, 2, 202L, 2, 1, 101L, 1, 1L, q, false);
         assertEquals("a wrapping fill is loud: one ORDERFAULT POSITION_OVERFLOW (3.1)", 1, r.count(CoreEngineEvent.OrderFault.class));
         final CoreEngineEvent.OrderFault fault = r.first(CoreEngineEvent.OrderFault.class);
         assertEquals(OrderFaultKind.POSITION_OVERFLOW, fault.kind());
-        assertEquals("ORDERFAULT kind=POSITION_OVERFLOW order=2 u=1 market=1 trade=2 amount=" + q, fault.render());
+        assertEquals("ORDERFAULT kind=POSITION_OVERFLOW order=1 u=1 market=1 trade=1 amount=" + q, fault.render());
         assertEquals("the position is clamped, never wrapped", Long.MAX_VALUE, r.orders.user(1).position[1]);
-        assertEquals(-q, r.orders.user(3).position[1]);
+        assertEquals(-q, r.orders.user(2).position[1]);
         assertEquals(1, r.orders.orderFaultCount());
         assertEquals("money still settled", 1, r.count(CoreEngineEvent.Settled.class));
         assertEquals(0, r.count(CoreEngineEvent.SettleFault.class));
         assertEquals(4, r.count(CoreEngineEvent.Balance.class));
-        assertEquals(2, r.engine.getLastAppliedTradeId());
+        assertEquals(1, r.engine.getLastAppliedTradeId());
         assertEquals(0, r.engine.account(1).locked(USD));
-        assertEquals(1_000 * ONE - 2 * notional, r.engine.account(1).available(USD));
+        assertEquals(1_000 * ONE - notional, r.engine.account(1).available(USD));
         assertEquals(q, r.engine.account(1).available(BTC));
-        assertEquals(notional, r.engine.account(3).available(USD));
-        assertEquals(0, r.engine.account(3).locked(BTC));
-        final List<CoreEngineEvent.OrderEvent> e2 = eventsOf(r, 2);
-        assertEquals(1, e2.size());
-        assertEquals(EventKind.FILL, e2.get(0).kind());
-        assertEquals("the order accounting still completes the order", OrderStatus.FILLED, e2.get(0).status());
-        assertEquals(q, e2.get(0).lastQty());
+        assertEquals(notional, r.engine.account(2).available(USD));
+        assertEquals(0, r.engine.account(2).locked(BTC));
+        final List<CoreEngineEvent.OrderEvent> buyer = eventsOf(r, 1);
+        assertEquals(1, buyer.size());
+        assertEquals(EventKind.FILL, buyer.get(0).kind());
+        assertEquals("the order accounting still completes the order", OrderStatus.FILLED, buyer.get(0).status());
+        assertEquals(q, buyer.get(0).lastQty());
         assertNull(r.orders.orders().get(2));
-        assertNull(r.orders.orders().get(4));
+        assertNull(r.orders.orders().get(1));
         // Guard: at the clamped position a further BUY projects a wrap and is INVALID at admission
         r.markNow();
         r.create(r.limit(1, 1, BUY, 1L, ONE));

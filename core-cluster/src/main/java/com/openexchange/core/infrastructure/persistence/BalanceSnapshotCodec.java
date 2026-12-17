@@ -662,8 +662,14 @@ public final class BalanceSnapshotCodec {
         if (count < 0 || (long) count * UserRisk.snapshotBytes(engine.coreConfig().marketSlots()) != limit - pos) {
             throw new IllegalStateException("balance snapshot USER_RISK section declares " + count + " users");
         }
+        long previousUser = 0;
         for (int i = 0; i < count; i++) {
-            final UserRisk u = engine.orders().userOrCreate(src.getLong(pos)); pos += 8;
+            final long userId = src.getLong(pos); pos += 8;
+            if (userId <= previousUser) {
+                throw new IllegalStateException("balance snapshot USER_RISK: expected unique, ascending positive user IDs");
+            }
+            previousUser = userId;
+            final UserRisk u = engine.orders().userOrCreate(userId);
             u.secBucket = src.getLong(pos); pos += 8;
             u.secCount = src.getInt(pos); pos += 4;
             u.minBucket = src.getLong(pos); pos += 8;
