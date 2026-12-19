@@ -277,7 +277,7 @@ jobs:
           sparse-checkout: .github/scripts
 
       - name: Collect the staged architectures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: package-*
           path: pkg
@@ -346,7 +346,7 @@ jobs:
         with:
           sparse-checkout: .github/scripts
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: package
           path: dl
@@ -409,7 +409,7 @@ jobs:
         with:
           sparse-checkout: .github/scripts
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: package
           path: dl
