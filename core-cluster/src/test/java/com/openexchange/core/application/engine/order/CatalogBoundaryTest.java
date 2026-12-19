@@ -67,6 +67,33 @@ public class CatalogBoundaryTest {
     }
 
     @Test
+    public void preflightChecksEachTailAgainstItsOwnCapacityWithoutMutation() {
+        for (int count : new int[]{63, 64}) {
+            var assets = OrderRig.open(pairs(count, 63));
+            var markets = OrderRig.open(pairs(64, count));
+            byte[] a = image(assets.engine);
+            byte[] m = image(markets.engine);
+            AssetDef extra = new AssetDef(count, "ADA", 8);
+            MarketDef cross = pairs(64, count + 1).markets[count];
+            var risk = markets.riskConfig(count + 1, 1);
+            var example = new CatalogAddition.LimitExample(ONE, ONE);
+            if (count == 63) {
+                assertEquals(extra, CatalogAddition.prepare(assets.engine.coreConfig(), V3Genesis.GENESIS_ID,
+                        1, extra, null, null, null).asset());
+                assertEquals(cross, CatalogAddition.prepare(markets.engine.coreConfig(), V3Genesis.GENESIS_ID,
+                        1, null, cross, risk, example).market());
+            } else {
+                assertThrows(IllegalArgumentException.class, () -> CatalogAddition.prepare(assets.engine.coreConfig(),
+                        V3Genesis.GENESIS_ID, 1, extra, null, null, null));
+                assertThrows(IllegalArgumentException.class, () -> CatalogAddition.prepare(markets.engine.coreConfig(),
+                        V3Genesis.GENESIS_ID, 1, null, cross, risk, example));
+            }
+            assertArrayEquals(a, image(assets.engine));
+            assertArrayEquals(m, image(markets.engine));
+        }
+    }
+
+    @Test
     public void replacingAFullTableCannotRenumberLiveOrdersOrTheirHolds() {
         final OrderRig r = OrderRig.open(pairs(63, 62));
         r.deposit(11, 0, 40 * ONE);
