@@ -1381,21 +1381,24 @@ public final class CoreSbeDemuxer {
         return raw == BoolFlag.FALSE.value() || raw == BoolFlag.TRUE.value();
     }
 
+    /** Schema-declared cap of MeJournalTradeBatch (62) entries per frame. */
+    static final int TRADE_BATCH_GROUP_CAP = 64;
     /** Frozen v7 cap of MeCommandRelease (67) entries per frame (keeps the journal frame unfragmented). */
     static final int RELEASE_GROUP_CAP = 48;
 
     /**
      * Where a frame of {@code templateId} whose root ends at {@code rootEnd} ends: {@code rootEnd} for a template
-     * without groups; after its groups for a grouped one (MeJournalTradeBatch's trades, CoreConfig's markets then
-     * assets, MeCommandRelease's releases with at most {@link #RELEASE_GROUP_CAP} entries), each entry of exactly its
-     * length at the header's version. -1 when a group header is missing, an entry length differs, or the entries run
-     * past the frame. No ingress template carries variable-length data.
+     * without groups; after its groups for a grouped one (MeJournalTradeBatch's trades with at most
+     * {@link #TRADE_BATCH_GROUP_CAP} entries, CoreConfig's markets then assets, MeCommandRelease's releases with at
+     * most {@link #RELEASE_GROUP_CAP} entries), each entry of exactly its length at the header's version. -1 when a
+     * group header is missing, an entry length differs, the count exceeds its cap, or the entries run past the frame.
+     * No ingress template carries variable-length data.
      */
     private int frameEnd(final int templateId, final int version, final int rootEnd, final int length) {
         switch (templateId) {
             case MeJournalTradeBatchDecoder.TEMPLATE_ID:
                 return groupEnd(rootEnd, entryLengths.entryLength(templateId, TRADES_GROUP, version), length,
-                        Integer.MAX_VALUE);
+                        TRADE_BATCH_GROUP_CAP);
             case CoreConfigDecoder.TEMPLATE_ID: {
                 final int marketsEnd = groupEnd(rootEnd, entryLengths.entryLength(templateId, MARKETS_GROUP, version),
                         length, Integer.MAX_VALUE);
