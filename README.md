@@ -139,7 +139,6 @@ The main engine settings:
 | `CORE_DRIVER_DIR_ACTIVE_MS` | `10000` | embedded mode: a driver directory whose heartbeat is at most this old belongs to a live driver and refuses the boot (2000..600000); external mode ignores it |
 | `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` | none, required (members and the replica, either driver mode; profiles `5000`) | embedded mode: the member driver's client liveness timeout (1000..600000). It is also the longest whole-process pause (a frozen VM, a stopped container) a member survives: after a longer stall the member's own Aeron clients close themselves and the member exits 1 for a supervised restart. External mode takes `aeron.client.liveness.timeout` from the aeronmd's properties instead |
 | `TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS` | none, required (members and the replica, either driver mode; profiles `10000`) | embedded mode: the member driver's publication unblock timeout (2000..1200000); it must exceed `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` or the boot refuses (Aeron's rule). External mode: `aeron.publication.unblock.timeout` |
-| `BALANCE_FEED_CHANNEL`, `BALANCE_FEED_STREAM_ID` | unset (off); stream `4201` | optional balance update side channel; a stream id that is not an integer refuses the boot |
 | `CORE_LEADER_HEARTBEAT_INTERVAL_MS` | `100` | how often the leader sends a heartbeat |
 | `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval |
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |

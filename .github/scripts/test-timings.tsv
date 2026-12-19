@@ -89,7 +89,6 @@ com.openexchange.core.cluster.ArchiveBytesAcrossMembersTest	4.20
 com.openexchange.core.cluster.ArchiveReplayCapClusterTest	34.99
 com.openexchange.core.cluster.ArchiveTailClusterTest	66.83
 com.openexchange.core.cluster.AuthenticatedClusterTest	1.79
-com.openexchange.core.cluster.BalanceFeedClusterTest	1.03
 com.openexchange.core.cluster.ClusterBootSmokeTest	1.15
 com.openexchange.core.cluster.ClusterTimeUnitBootClusterTest	5.41
 com.openexchange.core.cluster.ClusterTimeUnitBootExternalDriverProcessTest	5.54
@@ -238,7 +237,6 @@ com.openexchange.core.infrastructure.WireRoundTripTest	0.13
 com.openexchange.core.infrastructure.archive.ArchiveJournalSourceTest	1.67
 com.openexchange.core.infrastructure.auth.CoreAuthenticatorTest	0.05
 com.openexchange.core.infrastructure.auth.KitAuthenticatorInstalledTest	0.09
-com.openexchange.core.infrastructure.feed.BalanceConflationStoreTest	0.17
 com.openexchange.core.infrastructure.journal.CoreJournalProfilesTest	0.04
 com.openexchange.core.infrastructure.journal.JournalTailEquivalenceTest	26.80
 com.openexchange.core.infrastructure.journal.MoneyJournalTailTest	0.46

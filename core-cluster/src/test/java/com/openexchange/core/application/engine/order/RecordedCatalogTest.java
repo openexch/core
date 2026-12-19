@@ -16,7 +16,6 @@ import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 import com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef;
 import com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef;
-import com.openexchange.core.infrastructure.feed.BalanceConflationStore;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
@@ -250,7 +249,7 @@ public class RecordedCatalogTest {
     }
 
     @Test
-    public void wireAndSideFeedCarryTheHighestAssetAndMarket() {
+    public void wireCarriesTheHighestAssetAndMarket() {
         final OrderRig r = OrderRig.open(catalog(64));
         final CoreSbeDemuxer demux = new CoreSbeDemuxer(r.engine);
         final ExpandableArrayBuffer b = new ExpandableArrayBuffer();
@@ -273,16 +272,6 @@ public class RecordedCatalogTest {
         final var lines = new UserBalancesDecoder().wrapAndApplyHeader(b, 0, new MessageHeaderDecoder()).balances();
         assertEquals(1, lines.count());
         assertEquals(63, lines.next().assetId());
-
-        final var store = new BalanceConflationStore();
-        store.onBalanceUpdate(42, 1, ONE, 0);
-        store.onBalanceUpdate(42, 63, ONE, 0);
-        store.onBalanceUpdate(42, 1, 2 * ONE, 0);
-        assertEquals(2, store.liveSlots());
-        assertEquals(63, store.slotAt(1).assetId());
-        final long[] pair = new long[2];
-        store.slotAt(0).readInto(pair);
-        assertEquals(2 * ONE, pair[0]);
     }
 
     private static void refuses(final Consumer<CoreConfigCommand> change) {

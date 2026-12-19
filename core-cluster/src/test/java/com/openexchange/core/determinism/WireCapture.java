@@ -32,7 +32,7 @@ final class WireCapture {
                 final byte[] frame = new byte[length];
                 buffer.getBytes(offset, frame);
                 egress.add(frame);
-            }, () -> false, CoreEventPublisher.LiveBalanceTap.NONE);
+            }, () -> false);
     private final MoneyJournal money = new MoneyJournal(1 << 20);
     private final OrderJournal orders = new OrderJournal(OrderJournalSettings.defaults());
 
