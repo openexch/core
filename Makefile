@@ -5,8 +5,13 @@
 build build-java:
 	mvn clean package -DskipTests
 
-test:
-	mvn test
+test fast:
+	@tests=$$(python3 .github/scripts/shards.py quick) && \
+	  mvn $(MVN_FLAGS) test -Dsurefire.reuseForks=true -Djacoco.skip=true -Pfast -Dtest="$$tests" -Dsurefire.failIfNoSpecifiedTests=false
+
+full:
+	mvn $(MVN_FLAGS) test
+	$(MAKE) nightly nightly-shadow
 
 # Fast, in-process determinism + snapshot-replay + conservation + recovery suite (the gate).
 determinism:
@@ -45,3 +50,5 @@ nightly-million:
 
 clean:
 	mvn clean
+
+.PHONY: fast full

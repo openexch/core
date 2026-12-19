@@ -181,6 +181,22 @@ def cmd_matrix(a):
     print(json.dumps(list(range(1, a.shards + 1))))
 
 
+def cmd_quick(a):
+    # Unknown timings stay in the PR suite so new unit tests run immediately.
+    jobs, seconds = plan("fast", 1)
+    integration = (
+        "IntegrationTest", "ArchiveJournalSourceTest", "SnapshotChunkingTransportTest",
+        "PgTest", "MoneyJournalRequestIdSchemaTest", "BalanceMovementsViewTest",
+        "ProjectorPruneConcurrencyTest", "MoneyHistoryRetentionTest", "ProjectorPayloadCompareTest",
+        "ProjectorPrunedReplayTest", "ProjectorSourceSwitchTest",
+    )
+    tests = [c for c in jobs["unit"] if not is_cluster(c) and seconds[c] <= 2
+             and not c.endswith(integration)]
+    if not tests:
+        sys.exit("empty PR suite")
+    print(",".join(tests))
+
+
 def cmd_tests(a):
     jobs, _ = plan(a.profile, a.shards)
     key = "unit" if a.group == "unit" else a.shard
@@ -315,6 +331,7 @@ def cmd_timings(a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("quick", help="PR unit classes, at most two recorded seconds each")
     m = sub.add_parser("matrix")
     m.add_argument("--shards", type=int, required=True)
     for name in ("plan", "tests", "check", "verify"):
@@ -334,7 +351,7 @@ def main():
     a = p.parse_args()
     if a.cmd == "tests" and a.group == "cluster" and a.shard is None:
         p.error("--group cluster needs --shard")
-    {"matrix": cmd_matrix, "plan": cmd_plan, "tests": cmd_tests, "check": cmd_check,
+    {"quick": cmd_quick, "matrix": cmd_matrix, "plan": cmd_plan, "tests": cmd_tests, "check": cmd_check,
      "verify": cmd_verify, "timings": cmd_timings}[a.cmd](a)
 
 
