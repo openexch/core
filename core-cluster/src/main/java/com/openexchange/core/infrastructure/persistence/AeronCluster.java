@@ -130,15 +130,6 @@ public final class AeronCluster {
                         SettingRefused.read(com.openexchange.core.infrastructure.journal.OrderJournalSettings::fromEnv));
         coreService.setOrderJournal(orderJournalRuntime.journal(), orderJournalRuntime.settings());
 
-        // Balance feed side-channel (dark unless BALANCE_FEED_CHANNEL is set): the conflation store
-        // is wired NOW so the service thread taps live balance updates from the first applied
-        // command; the publisher thread starts inside the launch path once the media driver is up.
-        final com.openexchange.core.infrastructure.feed.BalanceFeedRuntime feedRuntime = SettingRefused.read(
-                () -> com.openexchange.core.infrastructure.feed.BalanceFeedRuntime.createIfEnabled(nodeId));
-        if (feedRuntime != null) {
-            coreService.setBalanceFeed(feedRuntime.store());
-        }
-
         // the layout from the settings: CORE_NODE_PORT, TRANSPORT_CONSENSUS_TERM_LENGTH, TRANSPORT_SNAPSHOT_TERM_LENGTH,
         // ARCHIVE_SEGMENT_LENGTH, CLUSTER_TIME_UNIT, the CORE_AUTH_KEYS table and the member's CORE_AUTH_CREDENTIAL
         // (class REPLICA, a key of that table, from the process environment only) are parsed here
@@ -231,9 +222,9 @@ public final class AeronCluster {
         try {
             if (driverMode == DriverMode.EXTERNAL) {
                 launchWithExternalDriver(clusterConfig, aeronDir, lifecycle, journalRuntime, orderJournalRuntime,
-                        feedRuntime, archiveBoot);
+                        archiveBoot);
             } else {
-                launchWithEmbeddedDriver(clusterConfig, lifecycle, journalRuntime, orderJournalRuntime, feedRuntime,
+                launchWithEmbeddedDriver(clusterConfig, lifecycle, journalRuntime, orderJournalRuntime,
                         transport.driverDirActiveMs(), transport.driverTimeouts(), archiveBoot);
             }
         } finally {
@@ -258,7 +249,6 @@ public final class AeronCluster {
             final ClusterConfig clusterConfig, final String aeronDir, final EngineLifecycle lifecycle,
             final com.openexchange.core.infrastructure.journal.MoneyJournalRuntime journalRuntime,
             final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime,
-            final com.openexchange.core.infrastructure.feed.BalanceFeedRuntime feedRuntime,
             final CoreArchiveBoot archiveBoot) {
         log.info("Driver mode EXTERNAL: connecting to media driver at %s", aeronDir);
         final long driverWaitMs = EngineLifecycle.driverWaitMs();
@@ -267,9 +257,7 @@ public final class AeronCluster {
 
         // The journal writer is an archive CLIENT recording on the node's own archive (no second
         // archive): declared right after the Archive so it outlives the container (the ring keeps
-        // draining through service shutdown) but closes before the Archive stops recording. The
-        // balance feed is a plain driver client with no durable half; same outlive-the-container
-        // placement so the store's tail drains through service shutdown.
+        // draining through service shutdown) but closes before the Archive stops recording.
         try (
                 Archive ignored = Archive.launch(clusterConfig.archiveContext());
                 com.openexchange.core.infrastructure.journal.MoneyJournalRuntime ignoredJournal =
@@ -279,10 +267,6 @@ public final class AeronCluster {
                 com.openexchange.core.infrastructure.journal.OrderJournalRuntime ignoredOrderJournal =
                         orderJournalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
                                 clusterConfig.archiveContext().errorHandler());
-                com.openexchange.core.infrastructure.feed.BalanceFeedRuntime ignoredFeed =
-                        feedRuntime == null ? null
-                                : feedRuntime.start(aeronDir,
-                                        clusterConfig.archiveContext().errorHandler());
                 ConsensusModule ignored1 = watchQuorum(lifecycle, verified(archiveBoot, clusterConfig,
                         ConsensusModule.launch(clusterConfig.consensusModuleContext()
                                 .terminationHook(lifecycle::onClusterTermination))), archiveBoot, clusterConfig);
@@ -318,7 +302,6 @@ public final class AeronCluster {
             final ClusterConfig clusterConfig, final EngineLifecycle lifecycle,
             final com.openexchange.core.infrastructure.journal.MoneyJournalRuntime journalRuntime,
             final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime,
-            final com.openexchange.core.infrastructure.feed.BalanceFeedRuntime feedRuntime,
             final long driverDirActiveMs,
             final TransportConfig.DriverTimeouts driverTimeouts,
             final CoreArchiveBoot archiveBoot) {
@@ -348,12 +331,6 @@ public final class AeronCluster {
                 com.openexchange.core.infrastructure.journal.OrderJournalRuntime ignoredOrderJournal =
                         orderJournalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
                                 clusterConfig.archiveContext().errorHandler());
-                // Same for the balance feed publisher (plain driver client, no archive).
-                com.openexchange.core.infrastructure.feed.BalanceFeedRuntime ignoredFeed =
-                        feedRuntime == null ? null
-                                : feedRuntime.start(
-                                        clusterConfig.mediaDriverContext().aeronDirectoryName(),
-                                        clusterConfig.archiveContext().errorHandler());
                 ClusteredServiceContainer ignored1 = ClusteredServiceContainer.launch(
                         clusterConfig.clusteredServiceContext().terminationHook(lifecycle::onClusterTermination))) {
             lifecycle.awaitStop();

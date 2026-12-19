@@ -15,15 +15,15 @@ public class IntegerSettingTest {
 
     @Test
     public void aNumberParsesTrimmed() {
-        assertEquals(4201, IntegerSetting.parseInt("BALANCE_FEED_STREAM_ID", " 4201 "));
+        assertEquals(4201, IntegerSetting.parseInt("EXAMPLE_STREAM_ID", " 4201 "));
         assertEquals(-1, IntegerSetting.parseInt("X", "-1"));
         assertEquals(60_000L, IntegerSetting.parseLong("PROJECTOR_GAP_UNFILLED_PARK_MS", "60000"));
     }
 
     @Test
     public void anythingElseIsRefusedNamingTheSetting() {
-        assertEquals("BALANCE_FEED_STREAM_ID=42x: not an integer",
-                refused(() -> IntegerSetting.parseInt("BALANCE_FEED_STREAM_ID", " 42x ")));
+        assertEquals("EXAMPLE_STREAM_ID=42x: not an integer",
+                refused(() -> IntegerSetting.parseInt("EXAMPLE_STREAM_ID", " 42x ")));
         assertEquals("TRANSPORT_MTU=: not an integer", refused(() -> IntegerSetting.parseInt("TRANSPORT_MTU", "  ")));
         assertEquals("TRANSPORT_MTU=: not an integer", refused(() -> IntegerSetting.parseInt("TRANSPORT_MTU", null)));
         assertEquals("PROJECTOR_METRICS_PORT=99999999999: not an integer",
