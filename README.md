@@ -6,9 +6,17 @@ Status: nightly prerelease. Not for production use.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Trade batch ingress compatibility
+
+This build requires member generation **g7.0** and a fresh genesis ID, cluster directory and archive.
+MeJournalTradeBatch now enforces its schema-declared 64-entry cap at the replicated ingress fence. A g6 member
+would apply entries above the cap while a g7 member refuses the same logged frame, so the generations cannot share
+a cluster or replay one another's logs. Keep earlier data with a compatible build. The wire schemas and snapshot
+layouts are unchanged.
+
 ## Reserved position limit compatibility
 
-This build requires member generation **g6.0** and a fresh genesis ID, cluster directory and archive
+Member generation **g6.0** introduced a fresh genesis ID, cluster directory and archive
 for every behaviour. Replaying earlier logs can change admission, holds and dispatches. Keep earlier
 data with a compatible build. The wire schemas and snapshot layouts are unchanged. The package
 manifest reports `reserved-position-limit-v1` when the staged Core cluster jar carries that marker.

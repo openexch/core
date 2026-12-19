@@ -35,7 +35,8 @@ public class MoneySchemaRollGuardTest {
             2, new int[] {192, 192, 192, 232, 192, 151},
             3, new int[] {192, 192, 192, 232, 192, 151},
             4, new int[] {192, 192, 192, 232, 192, 151},
-            6, new int[] {192, 192, 192, 232, 192, 151});
+            6, new int[] {192, 192, 192, 232, 192, 151},
+            7, new int[] {192, 192, 192, 232, 192, 151});
 
     private static final String[] NAMES = {"OrderEvent", "the OrderEventBatch entry", "the OrderEventsPage entry",
             "the order journal record", "the replay ring record", "the order journal body copy"};
