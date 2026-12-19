@@ -286,6 +286,15 @@ public final class CoreConfigStateMachine {
         return null;
     }
 
+    /** Validate an entire proposed catalog without taking a genesis decision or changing recorded state. */
+    public static String catalogError(final CoreConfigCommand c) {
+        if (c.behaviorVersion != CATALOG_BEHAVIOR_VERSION) {
+            return "expected a recorded catalog";
+        }
+        final String invalid = invalidReason(c);
+        return invalid != null ? invalid : catalogPriceError(c);
+    }
+
     private static String catalogPriceError(final CoreConfigCommand c) {
         for (final MarketDef m : c.markets) {
             if (m.lotSize() <= 0) {
