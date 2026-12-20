@@ -28,7 +28,7 @@ mkdir -p core-cluster/target
 echo "${label}" > core-cluster/target/nightly-step-running
 
 mvn_rc=0
-mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics \
+./test-mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics \
   -Dtest="${tests}" -Dsurefire.failIfNoSpecifiedTests=false "$@" || mvn_rc=$?
 
 gate_rc=0
