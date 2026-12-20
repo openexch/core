@@ -23,12 +23,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Ordinary PRs test inside compile. Full runs require every downstream test job.
   # ---- the test gate ----
   # compile -> unit + cluster (1..N, in parallel, each on its own runner) -> build.
   #
   # .github/scripts/shards.py discovers the test classes from src/test/java with surefire's rules and the profile's
-  # excludes (-Pfast on a pull request, a branch push and the schedule; everything on a tag, which also runs the long
-  # replica process tests), and splits them: `unit` takes every module's tests except core-cluster's cluster tests
+  # excludes. Main uses -Pfast. Full runs include the long replica tests. The unit job takes every module's
+  # tests except core-cluster's cluster tests
   # (*ClusterTest, *ProcessTest, the cluster packages), which go to the N `cluster` shards, balanced by the per-class
   # seconds in .github/scripts/test-timings.tsv. Each job runs surefire on an explicit -Dtest list of fully qualified
   # class names, so the jobs are disjoint and together run exactly the set one `mvn verify` ran; the build job checks
@@ -43,8 +44,10 @@ jobs:
   # restored classes), and installing these fixed, non-SNAPSHOT versions into a cached ~/.m2 is how a stale jar gets
   # picked up by a later run. The compile job is the one place a compile error is reported, and it makes the plan.
   compile:
+    env:
+      QUICK: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 5 || 20 }}
     permissions:
       contents: read
       packages: read
@@ -84,9 +87,10 @@ jobs:
       # SHARDS is the number of cluster shards; this is the only place it is set.
       - name: Plan the test jobs
         id: plan
+        if: env.QUICK != 'true'
         env:
           SHARDS: 5
-          PROFILE: ${{ startsWith(github.ref, 'refs/tags/') && 'full' || 'fast' }}
+          PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'fast' || 'full' }}
         run: |
           set -euo pipefail
           {
@@ -101,7 +105,14 @@ jobs:
             python3 .github/scripts/shards.py tests --profile "${PROFILE}" --shards "${SHARDS}" --group cluster --shard "$k" > /dev/null
           done
 
+      - name: Fast unit tests
+        if: env.QUICK == 'true'
+        run: time make test MVN_FLAGS="-B -s .mvn-settings.xml"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Compile and package
+        if: env.QUICK != 'true'
         run: mvn -B -s .mvn-settings.xml clean package -DskipTests
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -112,7 +123,7 @@ jobs:
       # go-offline never sees, so one fast class runs here; the ls fails the job if that ever stops fetching it,
       # rather than leaving every shard to download it again.
       - name: Warm the Maven repository for the test jobs
-        if: steps.m2.outputs.cache-hit != 'true'
+        if: env.QUICK != 'true' && steps.m2.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mvn -B -s .mvn-settings.xml package -Pci-diagnostics,fast dependency:go-offline \
@@ -122,7 +133,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Save the Maven repository
-        if: steps.m2.outputs.cache-hit != 'true'
+        if: env.QUICK != 'true' && steps.m2.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.m2/repository
@@ -130,7 +141,7 @@ jobs:
 
       # A pull request's image-check job builds the container image from this jar.
       - name: Keep the engine jar for the image check
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/upload-artifact@v4
         with:
           name: image-jar
@@ -143,6 +154,7 @@ jobs:
   # -Dmaven.test.failure.ignore so a failing core-cluster class does not skip core-bridge (which depends on
   # core-cluster) and every module reports; the check step after it is where the job goes red.
   unit:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     needs: [compile]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -225,15 +237,16 @@ jobs:
   # core-cluster's cluster and process tests, one shard per runner. A tag build also runs the long replica process
   # tests here (about 30 minutes for the longest shard), hence the longer timeout.
   cluster:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     needs: [compile]
     strategy:
       # One shard failing must not cancel the others: every shard reports.
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.compile.outputs.matrix) }}
+        shard: ${{ fromJSON(needs.compile.outputs.matrix || '[1]') }}
     runs-on: ubuntu-latest
     # A hung test must fail the job, not hold the runner for six hours.
-    timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/') && 75 || 30 }}
+    timeout-minutes: ${{ needs.compile.outputs.profile == 'full' && 75 || 30 }}
     permissions:
       contents: read
       packages: read
@@ -309,7 +322,7 @@ jobs:
   # planned class exactly once. publish depends on it; it keeps the name `build` that the single job before the split
   # had. Runs even when a test job failed, so the gate is red rather than skipped.
   build:
-    needs: [compile, unit, cluster]
+    needs: [compile, unit, cluster, nightly-harness, nightly-shadow]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -318,9 +331,19 @@ jobs:
     steps:
       - name: Every test job passed
         env:
+          QUICK: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
+          if [ "$QUICK" = true ]; then
+            jq -e '.compile.result == "success" and .unit.result == "skipped" and .cluster.result == "skipped"' <<< "$RESULTS" || exit 1
+            exit 0
+          fi
+          # Main still runs all ordinary shards. The two long harnesses run before release.
+          if [ "$MAIN_PUSH" = true ]; then
+            RESULTS=$(jq 'del(."nightly-harness", ."nightly-shadow")' <<< "$RESULTS")
+          fi
           echo "${RESULTS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "${RESULTS}" | jq -e 'all(.[]; .result == "success")' > /dev/null || {
             echo "::error::a test job did not pass; its own log and jvm-diagnostics artifact say why"
@@ -328,8 +351,10 @@ jobs:
           }
 
       - uses: actions/checkout@v7
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
 
       - name: Fetch the test jobs' summaries
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/download-artifact@v4
         with:
           pattern: test-summary-*
@@ -337,6 +362,7 @@ jobs:
           merge-multiple: true
 
       - name: Every planned class ran exactly once
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         env:
           PROFILE: ${{ needs.compile.outputs.profile }}
           SHARDS: ${{ needs.compile.outputs.shards }}
@@ -345,7 +371,7 @@ jobs:
           python3 .github/scripts/shards.py verify --profile "${PROFILE}" --shards "${SHARDS}" --dir test-summaries \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Nightly harness: flagged tests that are too slow for the PR gate. On the schedule, or started by hand.
+  # Nightly harness: flagged tests that are too slow for the PR gate. On full runs.
   # Every nightly step runs .github/scripts/nightly-step.sh: it empties the surefire reports, runs its -Dtest list and
   # then .github/scripts/nightly-gate.py on the reports whether or not Maven failed: a skipped test (an assumption that
   # did not hold), a flaky one, a listed class with no report or a Class#method that matched nothing fails the step,
@@ -354,7 +380,7 @@ jobs:
   nightly-harness:
     # compile: the key of the Maven repository this job restores.
     needs: [compile]
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: needs.compile.outputs.profile == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -437,7 +463,7 @@ jobs:
   nightly-shadow:
     # compile: the key of the Maven repository this job restores.
     needs: [compile]
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: needs.compile.outputs.profile == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -803,7 +829,7 @@ jobs:
   # It runs beside the tests rather than after them: it publishes nothing, so it gates nothing.
   image-check:
     needs: [compile]
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

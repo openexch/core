@@ -30,6 +30,7 @@
     </modules>
 
     <properties>
+        <surefire.reuseForks>false</surefire.reuseForks>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
@@ -203,7 +204,7 @@
                     <configuration>
                         <!-- Aeron-heavy tests accumulate native + heap memory; a fresh JVM per
                              test class (deterministic heap) keeps results runner-independent. -->
-                        <reuseForks>false</reuseForks>
+                        <reuseForks>${surefire.reuseForks}</reuseForks>
                         <forkedProcessTimeoutInSeconds>${surefire.fork.timeout.seconds}</forkedProcessTimeoutInSeconds>
                         <argLine>
                             ${argLine}
