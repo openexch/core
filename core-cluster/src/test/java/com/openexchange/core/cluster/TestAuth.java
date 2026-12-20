@@ -76,22 +76,22 @@ public final class TestAuth {
     }
 
     public static CredentialsSupplier credentials(final SessionClass sessionClass) {
-        return credentialsOf(sessionClass).supplier();
+        return credentialsOf(sessionClass).sessionSupplier();
     }
 
     /** The TREASURY key scoped to user 7 only (RED-F18). */
     public static CredentialsSupplier treasuryForUser7() {
-        return new CoreCredentials(SessionClass.TREASURY, 4, HexFormat.of().parseHex(SECRET_TREASURY_7)).supplier();
+        return new CoreCredentials(SessionClass.TREASURY, 4, HexFormat.of().parseHex(SECRET_TREASURY_7)).sessionSupplier();
     }
 
     /** A key the table does not hold. */
     public static CredentialsSupplier unknownKey() {
-        return new CoreCredentials(SessionClass.ADMIN, 99, HexFormat.of().parseHex("99".repeat(32))).supplier();
+        return new CoreCredentials(SessionClass.ADMIN, 99, HexFormat.of().parseHex("99".repeat(32))).sessionSupplier();
     }
 
     /** The right key presented under the wrong class. */
     public static CredentialsSupplier wrongClass() {
-        return new CoreCredentials(SessionClass.ADMIN, 2, HexFormat.of().parseHex(SECRET_TOOL)).supplier();
+        return new CoreCredentials(SessionClass.ADMIN, 2, HexFormat.of().parseHex(SECRET_TOOL)).sessionSupplier();
     }
 
     public static CoreCredentials credentialsOf(final SessionClass sessionClass) {

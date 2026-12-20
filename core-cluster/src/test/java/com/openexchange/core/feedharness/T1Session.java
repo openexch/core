@@ -60,7 +60,7 @@ public final class T1Session implements EgressListener, AutoCloseable {
         final long deadline = System.currentTimeMillis() + 60_000;
         while (c == null && System.currentTimeMillis() < deadline) {
             try {
-                c = AeronCluster.connect(new AeronCluster.Context().credentialsSupplier(credentials.supplier()).egressListener(this)
+                c = AeronCluster.connect(new AeronCluster.Context().credentialsSupplier(credentials.sessionSupplier()).egressListener(this)
                         .egressChannel("aeron:udp?endpoint=localhost:0").ingressChannel(INGRESS_CHANNEL)
                         .aeronDirectoryName(aeronDir).ingressEndpoints(ingress).messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
             } catch (RuntimeException e) {

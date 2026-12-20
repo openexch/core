@@ -234,7 +234,7 @@ public final class ClusterConfig {
         // kit copy of the authenticator with the core policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a fail-closed window
         // for Aeron's shared backup session id (-1) that outlives the session timeout (review DEFECT-1).
         // The table and the member credential were parsed above, before any context.
-        consensusModuleContext.authenticatorSupplier(() -> new com.openexchange.cluster.auth.ClusterAuthenticator(
+        consensusModuleContext.authenticatorSupplier(() -> com.openexchange.cluster.auth.ClusterAuthenticator.forSessions(
                 authKeys,
                 com.openexchange.cluster.auth.ClusterAuthenticator.DEFAULT_MAX_PENDING,
                 () -> com.openexchange.cluster.auth.ClusterAuthenticator.backupWindowMsFor(

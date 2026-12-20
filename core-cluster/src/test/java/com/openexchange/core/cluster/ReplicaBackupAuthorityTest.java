@@ -87,7 +87,7 @@ public class ReplicaBackupAuthorityTest {
             // (b) GATEWAY: authenticated, then denied by the class table
             final long acceptedBefore = sum(auth, ClusterAuthenticator::acceptedCount);
             final long[] deniedBefore = denied(r);
-            try (Backup b = new Backup(r, ReplicaRig.SLOT + 1, "gateway", TestAuth.credentials(SessionClass.GATEWAY))) {
+            try (Backup b = new Backup(r, ReplicaRig.SLOT + 1, "gateway", TestAuth.credentialsOf(SessionClass.GATEWAY).supplier())) {
                 final long deadline = System.currentTimeMillis() + 15_000;
                 r.rig.await(() -> b.events.responses() > 0 || anyDenied(r, deniedBefore)
                         || System.currentTimeMillis() > deadline, 20_000, "pump");
@@ -112,7 +112,7 @@ public class ReplicaBackupAuthorityTest {
             r.windowGap();
 
             // (c) REPLICA: a response and live-log progress
-            try (Backup b = new Backup(r, ReplicaRig.SLOT + 2, "replica", TestAuth.credentials(SessionClass.REPLICA))) {
+            try (Backup b = new Backup(r, ReplicaRig.SLOT + 2, "replica", TestAuth.credentialsOf(SessionClass.REPLICA).supplier())) {
                 r.rig.await(() -> b.events.responses() > 0 && b.events.liveLogPosition() > 0, 60_000,
                         () -> "the REPLICA backup got no response and live log: responses=" + b.events.responses()
                                 + " live=" + b.events.liveLogPosition() + " lastFailure=" + b.events.lastFailure());

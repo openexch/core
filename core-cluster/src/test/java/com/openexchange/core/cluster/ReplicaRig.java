@@ -465,7 +465,7 @@ final class ReplicaRig implements AutoCloseable {
                 .aeronDir(new File(rig.tmp, name + "-driver").getAbsolutePath())
                 .engineId(CoreLogApplier.ENGINE_ID_CORE)
                 .nodePort(freeTcp())
-                .credentials(TestAuth.credentials(SessionClass.REPLICA))
+                .credentials(TestAuth.credentialsOf(SessionClass.REPLICA).supplier())
                 .backupQueryIntervalMs(12_000)
                 .shadowBufferMb(16)
                 .shadowTermLength("1m")
