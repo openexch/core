@@ -2,6 +2,7 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.order.CoreOrder;
+import com.openexchange.core.domain.OrderStatus;
 
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
@@ -52,7 +53,15 @@ public final class OfflineRestoreMain {
                     || order.has(CoreOrder.F_ME_RELEASED) || order.has(CoreOrder.F_DISPATCH_PENDING)) {
                 throw new IllegalStateException("unresolved core order");
             }
-            if (!order.isTerminal()) {
+            // Armed stops remain in the Core ledger and trigger book until fire() issues a CREATE.
+            if (order.statusCode() == OrderStatus.PENDING_TRIGGER.code()) {
+                if (order.hasLeg() || order.oldLegId != 0) {
+                    throw new IllegalStateException("armed core order has a Match leg");
+                }
+            } else if (!order.isTerminal()) {
+                if (!order.hasLeg()) {
+                    throw new IllegalStateException("working core order has no Match leg");
+                }
                 digest.update(key.putLong(0, order.orderId).array());
                 live[0]++;
             }

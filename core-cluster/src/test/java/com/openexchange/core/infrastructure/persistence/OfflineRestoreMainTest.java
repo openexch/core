@@ -2,7 +2,13 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.TestClusterTime;
+import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.gate.OrderEntryGate;
+import com.openexchange.core.application.engine.order.OrderEngine;
 import com.openexchange.core.determinism.V3Genesis;
+import com.openexchange.core.domain.OrderStatus;
+import com.openexchange.core.domain.commands.CreateOrderCommand;
+import com.openexchange.core.domain.commands.DepositCommand;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.ConfigDecision;
 import com.openexchange.core.infrastructure.generated.MeEngineConfigEncoder;
@@ -86,6 +92,59 @@ public class OfflineRestoreMainTest {
             }
         }
         return HexFormat.of().formatHex(witness);
+    }
+
+    @Test public void armedStopKeepsItsHoldButHasNoPairedMatchOrder() throws Exception {
+        final Path dir = temp.getRoot().toPath();
+        final var writer = TestClusterTime.bound(new CoreLogApplier(() -> fail("config")));
+        final var engine = writer.engine();
+        V3Genesis.boot(engine, 1);
+        engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        final long one = 100_000_000L;
+        final var deposit = new DepositCommand();
+        deposit.reset();
+        deposit.setUserId(2);
+        deposit.setAssetId(1);
+        deposit.setAmount(one);
+        engine.applyCommand(CoreEngine.CMD_DEPOSIT, deposit, 2);
+        engine.orders().applyMarketTick(1, 1, 100 * one, 101 * one, 0, 0, V3Genesis.GENESIS_ID, 3);
+        final var stop = new CreateOrderCommand();
+        stop.reset();
+        stop.userId = 2;
+        stop.marketId = 1;
+        stop.side = 1;
+        stop.orderType = OrderEngine.TYPE_STOP_LOSS;
+        stop.stopPrice = 95 * one;
+        stop.quantity = one;
+        stop.requestIdHigh = 1;
+        stop.requestIdLow = 1;
+        engine.orders().applyCreate(stop, 4);
+        final var order = engine.orders().orders().get(1);
+        assertEquals(OrderStatus.PENDING_TRIGGER.code(), order.statusCode());
+        assertEquals(one, order.holdAmount);
+        assertFalse(order.hasLeg());
+
+        for (final long leg : new long[] {0, 99}) {
+            order.currentLegId = leg;
+            final byte[] snapshot = image(writer);
+            Files.write(dir.resolve("snapshot.bin"), snapshot);
+            try (var out = new DataOutputStream(Files.newOutputStream(dir.resolve("replay.bin")))) {
+                out.writeBytes("OER1");
+                out.writeLong(128);
+                out.writeLong(256);
+                out.writeByte(2);
+                out.writeInt(1);
+                out.write(MessageDigest.getInstance("SHA-256").digest(snapshot));
+                callback(out, 5, 256, new byte[0]);
+            }
+            if (leg == 0) {
+                final String report = OfflineRestoreMain.verify(dir);
+                assertTrue(report, report.contains("\"liveOrders\":0"));
+                assertTrue(report, report.contains(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest())));
+            } else {
+                assertThrows(IllegalStateException.class, () -> OfflineRestoreMain.verify(dir));
+            }
+        }
     }
 
     @Test public void restoresAndReplaysBridgeBind() throws Exception {
