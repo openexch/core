@@ -77,7 +77,7 @@ public final class CoreSetMoneyJournal {
         AeronCluster cluster = null;
         try {
             cluster = AeronCluster.connect(new AeronCluster.Context()
-                    .credentialsSupplier(toolCredentials().supplier())
+                    .credentialsSupplier(toolCredentials().sessionSupplier())
                     .messageTimeoutNs(TimeUnit.SECONDS.toNanos(8))
                     .aeronDirectoryName(driver.aeronDirectoryName())
                     .ingressChannel("aeron:udp?term-length=4m")

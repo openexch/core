@@ -184,7 +184,7 @@ jobs:
           set -euo pipefail
           TESTS=$(python3 .github/scripts/shards.py tests --profile "${PROFILE}" --shards "${SHARDS}" --group unit)
           MVN_PROFILES=(-Pci-diagnostics); [ "${PROFILE}" = fast ] && MVN_PROFILES+=(-Pfast)
-          mvn -B -s .mvn-settings.xml clean test "${MVN_PROFILES[@]}" \
+          ./test-mvn -B -s .mvn-settings.xml clean test "${MVN_PROFILES[@]}" \
             --fail-at-end -Dmaven.test.failure.ignore=true \
             -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false
         env:
@@ -270,7 +270,7 @@ jobs:
             --group cluster --shard "${{ matrix.shard }}")
           echo "${TESTS}" | tr ',' '\n'
           MVN_PROFILES=(-Pci-diagnostics); [ "${PROFILE}" = fast ] && MVN_PROFILES+=(-Pfast)
-          mvn -B -s .mvn-settings.xml clean test -pl core-cluster -am "${MVN_PROFILES[@]}" \
+          ./test-mvn -B -s .mvn-settings.xml clean test -pl core-cluster -am "${MVN_PROFILES[@]}" \
             --fail-at-end -Dmaven.test.failure.ignore=true \
             -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false
         env:

@@ -91,7 +91,7 @@ final class CoreFeedClient implements AutoCloseable, EgressListener {
         final AeronCluster cluster = AeronCluster.connect(new AeronCluster.Context()
                 // The core authenticates every session. The bridge presents its BRIDGE key
                 // (CORE_AUTH_CREDENTIAL, environment only); without one the connect is rejected.
-                .credentialsSupplier(requireCredentials().supplier())
+                .credentialsSupplier(requireCredentials().sessionSupplier())
                 .aeronDirectoryName(aeronDirectoryName)
                 // mtu MUST match the core cluster ingress (TransportConfig.mtuLength(), default 8192)
                 // and every other core client (8k). At the default 1408 a full

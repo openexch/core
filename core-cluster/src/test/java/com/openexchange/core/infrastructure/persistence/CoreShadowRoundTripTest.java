@@ -236,8 +236,8 @@ public class CoreShadowRoundTripTest {
         final File dir = Files.createTempDirectory("core-shadow-staging-").toFile();
         // the fixture archive does not authenticate; the staging archive still presents a REPLICA credential
         try (StagingArchive staging = StagingArchive.launch(dir,
-                com.openexchange.core.cluster.TestAuth.credentials(
-                        com.openexchange.core.infrastructure.generated.SessionClass.REPLICA))) {
+                com.openexchange.core.cluster.TestAuth.credentialsOf(
+                        com.openexchange.core.infrastructure.generated.SessionClass.REPLICA).supplier())) {
             final long copy = staging.replicate(fixture.controlChannel(), written.recordingId(), Aeron.NULL_VALUE,
                     AeronArchive.NULL_POSITION);
             final Aeron aeron = staging.archive().context().aeron();

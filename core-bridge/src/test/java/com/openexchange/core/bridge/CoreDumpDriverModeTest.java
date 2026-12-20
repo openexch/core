@@ -244,7 +244,7 @@ public class CoreDumpDriverModeTest {
         FundingClient(final String aeronDir, final SessionClass cls, final int keyId, final String secret) {
             cluster = AeronCluster.connect(new AeronCluster.Context()
                     .credentialsSupplier(new com.openexchange.core.auth.CoreCredentials(cls, keyId,
-                            HexFormat.of().parseHex(secret)).supplier())
+                            HexFormat.of().parseHex(secret)).sessionSupplier())
                     .aeronDirectoryName(aeronDir)
                     .ingressChannel("aeron:udp?term-length=4m|mtu=8192")
                     .ingressEndpoints("0=localhost:" + (CORE_PORT_BASE + 2))

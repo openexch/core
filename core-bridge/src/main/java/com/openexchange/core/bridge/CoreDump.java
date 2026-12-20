@@ -141,7 +141,7 @@ public final class CoreDump {
         AeronCluster cluster = null;
         try {
             cluster = AeronCluster.connect(new AeronCluster.Context()
-                    .credentialsSupplier(credentials.supplier())
+                    .credentialsSupplier(credentials.sessionSupplier())
                     .messageTimeoutNs(java.util.concurrent.TimeUnit.SECONDS.toNanos(8))
                     .aeronDirectoryName(aeronDir)
                     .ingressChannel("aeron:udp?term-length=4m")
