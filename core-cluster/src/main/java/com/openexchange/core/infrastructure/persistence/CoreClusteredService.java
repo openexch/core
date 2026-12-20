@@ -365,15 +365,6 @@ public final class CoreClusteredService implements ClusteredService {
         }
     }
 
-    /**
-     * This node's balance-feed conflation store, or null when the feed is off (the default). Written
-     * by this service thread on every LIVE balance update — on followers too, so the store is always
-     * current on every node — and published by the feed's own agent thread while this node leads.
-     * Node-local transport state like the egress queues: never replicated, never snapshotted. Must be
-     * set before the container launches, like the journal sink.
-     */
-    private com.openexchange.core.infrastructure.feed.BalanceConflationStore balanceFeed;
-
     /** The archive boot of this member (its /metrics series and loss flag); null in a rig without one. */
     private volatile CoreArchiveBoot archiveBoot;
 
@@ -483,10 +474,6 @@ public final class CoreClusteredService implements ClusteredService {
     private String archiveBootMetrics() {
         final CoreArchiveBoot boot = archiveBoot;
         return boot == null ? "" : boot.metrics();
-    }
-
-    public void setBalanceFeed(com.openexchange.core.infrastructure.feed.BalanceConflationStore store) {
-        this.balanceFeed = store;
     }
 
     // What this node answers about ITSELF, for whatever supervises it. The
@@ -845,9 +832,7 @@ public final class CoreClusteredService implements ClusteredService {
         this.idleStrategy = cluster.idleStrategy();
         this.isLeader = cluster.role() == Cluster.Role.LEADER;
         nodeMetrics.setRole(cluster.role().code());
-        livePublisher = new CoreEventPublisher(this::enqueueEgress, () -> originIsQuery,
-                balanceFeed != null ? balanceFeed::onBalanceUpdate
-                        : CoreEventPublisher.LiveBalanceTap.NONE);
+        livePublisher = new CoreEventPublisher(this::enqueueEgress, () -> originIsQuery);
         applier.setEventSink(livePublisher);
         recordedConfig = null;
         startConfigStatusWriter(cluster);
@@ -857,7 +842,6 @@ public final class CoreClusteredService implements ClusteredService {
             // session message and timer, binds it.
             bindClusterTime(cluster.timeUnit(), "snapshot");
             loadSnapshot(snapshotImage);
-            seedBalanceFeedFromSnapshot();
         }
         checkRestoredSessions(cluster);
         publishedGenesisId = new CoreShadowIdentity(engine).genesisId();
@@ -2231,12 +2215,6 @@ public final class CoreClusteredService implements ClusteredService {
     private void applyOnRoleChange(Cluster.Role newRole) {
         this.isLeader = newRole == Cluster.Role.LEADER;
         nodeMetrics.setRole(newRole.code());
-        // The feed publishes only on the leader; a GAIN also queues a full-store sweep, which is the
-        // feed's natural baseline for consumers across the failover (the store itself is current on
-        // every node because the live tap runs during apply everywhere).
-        if (balanceFeed != null) {
-            balanceFeed.onRoleChange(isLeader);
-        }
         // A live role also means recovery is behind us; CANDIDATE withdraws
         // readiness, which is exactly when a rolling restart has to wait.
         readiness.roleChanged(newRole);
@@ -2589,25 +2567,6 @@ public final class CoreClusteredService implements ClusteredService {
     /** Exposed for tests / diagnostics: deadline sweep timer fires on this node. */
     public long sweepTimerFires() {
         return sweepTimerFires;
-    }
-
-    /**
-     * Seed the balance-feed store from restored state. The snapshot codec writes balances straight
-     * into accounts (no sink events), so a node recovering from a snapshot would otherwise hold a
-     * feed store that knows only the keys the post-snapshot replay touches — and its
-     * leadership-gain sweep would be a PARTIAL baseline, the silently-wrong kind. Boot-time only,
-     * off the money path; replayed commands then overwrite through the live tap.
-     */
-    private void seedBalanceFeedFromSnapshot() {
-        final com.openexchange.core.infrastructure.feed.BalanceConflationStore feed = balanceFeed;
-        if (feed == null) {
-            return;
-        }
-        engine.forEachAccountByUserId(account -> {
-            final long userId = account.userId();
-            account.forEachNonZeroBalance((assetId, available, locked) ->
-                    feed.onBalanceUpdate(userId, assetId, available, locked));
-        });
     }
 
     /**

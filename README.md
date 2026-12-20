@@ -6,9 +6,17 @@ Status: nightly prerelease. Not for production use.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Trade batch ingress compatibility
+
+This build requires member generation **g7.0** and a fresh genesis ID, cluster directory and archive.
+MeJournalTradeBatch now enforces its schema-declared 64-entry cap at the replicated ingress fence. A g6 member
+would apply entries above the cap while a g7 member refuses the same logged frame, so the generations cannot share
+a cluster or replay one another's logs. Keep earlier data with a compatible build. The wire schemas and snapshot
+layouts are unchanged.
+
 ## Reserved position limit compatibility
 
-This build requires member generation **g6.0** and a fresh genesis ID, cluster directory and archive
+Member generation **g6.0** introduced a fresh genesis ID, cluster directory and archive
 for every behaviour. Replaying earlier logs can change admission, holds and dispatches. Keep earlier
 data with a compatible build. The wire schemas and snapshot layouts are unchanged. The package
 manifest reports `reserved-position-limit-v1` when the staged Core cluster jar carries that marker.
@@ -134,7 +142,6 @@ The main engine settings:
 | `CORE_DRIVER_DIR_ACTIVE_MS` | `10000` | embedded mode: a driver directory whose heartbeat is at most this old belongs to a live driver and refuses the boot (2000..600000); external mode ignores it |
 | `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` | none, required (members and the replica, either driver mode; profiles `5000`) | embedded mode: the member driver's client liveness timeout (1000..600000). It is also the longest whole-process pause (a frozen VM, a stopped container) a member survives: after a longer stall the member's own Aeron clients close themselves and the member exits 1 for a supervised restart. External mode takes `aeron.client.liveness.timeout` from the aeronmd's properties instead |
 | `TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS` | none, required (members and the replica, either driver mode; profiles `10000`) | embedded mode: the member driver's publication unblock timeout (2000..1200000); it must exceed `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` or the boot refuses (Aeron's rule). External mode: `aeron.publication.unblock.timeout` |
-| `BALANCE_FEED_CHANNEL`, `BALANCE_FEED_STREAM_ID` | unset (off); stream `4201` | optional balance update side channel; a stream id that is not an integer refuses the boot |
 | `CORE_LEADER_HEARTBEAT_INTERVAL_MS` | `100` | how often the leader sends a heartbeat |
 | `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval |
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |
@@ -363,7 +370,7 @@ Migration `V006__money_check_reader.sql` creates the money check's read role `oe
 
 A record at or below the PostgreSQL high-water is never inserted. It is compared field by field (legs and log position included) with its stored rows, and a difference or a missing row parks the projector with PAYLOAD_CONFLICT. A dense gap on one source commits everything below it, and the next epoch reads the next configured source; only a gap that every source shows at the same high-water parks the projector (GAP). While no source has filled a gap, `projector_gap_pending` is 1 and `projector_gap_high_water` is the committed high-water below it; if no other source delivers anything within `PROJECTOR_GAP_UNFILLED_PARK_MS` (default 60000) the projector parks with reason GAP. `PROJECTOR_HALT_ON_GAP=false` projects past a gap and leaves a hole below the high-water: a source that later delivers the skipped record parks it with PAYLOAD_CONFLICT, so use it only with a manual repair.
 
-Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas), `PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID` (the members' archive control request stream id, `10` unless they set another), `PROJECTOR_POSTGRES_URL` (no credential in it), `PROJECTOR_POSTGRES_USER`, `PROJECTOR_METRICS_PORT` (`/metrics` and `/health`, 0..65535, 0 for an ephemeral port) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. A number that does not parse refuses as `<NAME>=<value>: not an integer`. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1. cluster-kit's lifecycle settings are required too, before any other: `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS` and `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` (unset or invalid: `[money-projector] REFUSED (exit 78): [LIFECYCLE] REFUSED ...`).
+Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas), `PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID` (the members' archive control request stream id, `10` unless they set another), `PROJECTOR_POSTGRES_URL` (no credential in it), `PROJECTOR_POSTGRES_USER`, `PROJECTOR_METRICS_PORT` (`/metrics` and `/health` on `127.0.0.1`, 0..65535, 0 for an ephemeral port) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. A number that does not parse refuses as `<NAME>=<value>: not an integer`. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1. cluster-kit's lifecycle settings are required too, before any other: `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS` and `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` (unset or invalid: `[money-projector] REFUSED (exit 78): [LIFECYCLE] REFUSED ...`).
 
 Idle mode: `PROJECTOR_IDLE_MODE=busy_spin|backoff|sleep` (default `backoff`; an unknown value refuses the start, exit 78), the stack profile's idle setting as the core members read it from `TRANSPORT_IDLE_MODE`. It sets the agent's idle, the archive clients' idle and, with `PROJECTOR_DRIVER_MODE=embedded`, every idle strategy of the projector's own media driver (an external driver is not the projector's to set). `sleep` is a 1 ms sleep: up to 1 ms of wake-up latency, nothing of the process spins or yields. The start log prints the effective mode (`[PROJECTOR] idle mode ...`, and `idleMode=` in the `starting` line).
 
@@ -468,7 +475,7 @@ it exits 1; wipe `BASE_DIR`. Switch a member to `SNAPSHOT_MODE=shadow` only when
 by as much as `shadow_trigger_total{kind="ALIGNED"}`, and `shadow_replica_verified` is 1. Details in cluster-kit's
 `docs/replica.md` ("Live oracle").
 
-HTTP endpoints: each engine member serves `/health`, `/ready` and `/metrics` on its probe port. The projector serves `/health` and `/metrics` on `PROJECTOR_METRICS_PORT` (required). Each answers only a GET of exactly its path with no query and no body: another method is 405, a longer path 404, a query or a body 400.
+HTTP endpoints: each engine member serves `/health`, `/ready` and `/metrics` on its probe port. The projector serves `/health` and `/metrics` on `127.0.0.1` at `PROJECTOR_METRICS_PORT` (required). It uses two HTTP workers and queues up to 16 requests from the local agent. Excess work is rejected. Each answers only a GET of exactly its path with no query and no body: another method is 405, a longer path 404, a query or a body 400.
 
 ## Order load generator
 

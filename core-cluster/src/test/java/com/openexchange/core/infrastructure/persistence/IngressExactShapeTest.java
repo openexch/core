@@ -36,7 +36,7 @@ public class IngressExactShapeTest {
         final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         final RecordingCoreSink sink = new RecordingCoreSink();
         final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
-        final UnsafeBuffer buf = new UnsafeBuffer(new byte[1024]);
+        final UnsafeBuffer buf = new UnsafeBuffer(new byte[8192]);
         int mark;
 
         Rig() {
@@ -50,6 +50,21 @@ public class IngressExactShapeTest {
             final DepositEncoder e = new DepositEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
                     .correlationId(7).userId(1).assetId(0).amount(amount).requestIdHigh(0).requestIdLow(0);
             return HEADER + e.encodedLength();
+        }
+
+        /** An exactly sized v12 MeJournalTradeBatch frame with zeroed entries. */
+        int tradeBatchShape(final int count) {
+            final int root = MeJournalTradeBatchDecoder.BLOCK_LENGTH;
+            final int entry = MeJournalTradeBatchDecoder.TradesDecoder.sbeBlockLength();
+            final int length = HEADER + root + 4 + count * entry;
+            buf.setMemory(0, length, (byte) 0);
+            buf.putShort(0, (short) root, ByteOrder.LITTLE_ENDIAN);
+            buf.putShort(2, (short) MeJournalTradeBatchDecoder.TEMPLATE_ID, ByteOrder.LITTLE_ENDIAN);
+            buf.putShort(4, (short) CoreSbeDemuxer.EXPECTED_SCHEMA_ID, ByteOrder.LITTLE_ENDIAN);
+            buf.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
+            buf.putShort(HEADER + root, (short) entry, ByteOrder.LITTLE_ENDIAN);
+            buf.putShort(HEADER + root + 2, (short) count, ByteOrder.LITTLE_ENDIAN);
+            return length;
         }
 
         void dispatch(final int length) {
@@ -156,6 +171,27 @@ public class IngressExactShapeTest {
         b.putShort(HEADER + root + 2, (short) 1, ByteOrder.LITTLE_ENDIAN);
         r.dispatch(exact + entry - 1);
         assertEquals("an entry cut short", 3, r.demuxer.frameShapeRejectCount());
+    }
+
+    @Test
+    public void aTradeBatchAccepts64EntriesAndRefuses65BeforeDecode() {
+        final Rig atCap = new Rig();
+        atCap.open(90L, SessionClass.GATEWAY);
+        atCap.dispatchAs(90L, atCap.tradeBatchShape(CoreSbeDemuxer.TRADE_BATCH_GROUP_CAP));
+        assertEquals("the documented 64-entry batch reaches the authority gate", 0,
+                atCap.demuxer.frameShapeRejectCount());
+        assertEquals("the unregistered control proves frame validation completed", 1,
+                atCap.demuxer.unauthorisedCount());
+
+        final Rig aboveCap = new Rig();
+        aboveCap.open(91L, SessionClass.GATEWAY);
+        final int length = aboveCap.tradeBatchShape(CoreSbeDemuxer.TRADE_BATCH_GROUP_CAP + 1);
+        aboveCap.dispatchAs(91L, length);
+        assertEquals("65 entries are a frame-shape refusal", 1, aboveCap.demuxer.frameShapeRejectCount());
+        assertEquals("the refusal is counted as a decode rejection", 1, aboveCap.demuxer.decodeRejectCount());
+        assertEquals("the oversized frame stops before authority or body decode", 0,
+                aboveCap.demuxer.unauthorisedCount());
+        assertOnlyReject(aboveCap.events(), 0L, MeJournalTradeBatchDecoder.TEMPLATE_ID, length);
     }
 
     @Test

@@ -250,16 +250,6 @@ public class MembershipRefusalProcessTest {
         assertRefused(run(with("TRANSPORT_MTU", "jumbo")), "[CORE] setting refused: TRANSPORT_MTU=jumbo: not an integer");
     }
 
-    @Test
-    public void aBalanceFeedStreamIdThatIsNotAnIntegerExits78() throws Exception {
-        assertRefused(run(dir -> {
-            final Map<String, String> e = member(dir);
-            e.put("BALANCE_FEED_CHANNEL", "aeron:ipc");
-            e.put("BALANCE_FEED_STREAM_ID", "4201x");
-            return e;
-        }), "[CORE] setting refused: BALANCE_FEED_STREAM_ID=4201x: not an integer");
-    }
-
     /**
      * The money journal's required readers name the money projector and the order journal's the order projector, in
      * every mode: a list without its projector, the kit's {@code none} included, exits 78.

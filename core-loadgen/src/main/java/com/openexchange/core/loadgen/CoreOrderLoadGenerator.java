@@ -1062,7 +1062,7 @@ public final class CoreOrderLoadGenerator {
                                         final com.openexchange.core.auth.CoreCredentials cred,
                                         final EgressListener listener) {
         return AeronCluster.connect(new AeronCluster.Context()
-                .credentialsSupplier(cred.supplier())
+                .credentialsSupplier(cred.sessionSupplier())
                 .messageTimeoutNs(TimeUnit.SECONDS.toNanos(10))
                 .newLeaderTimeoutNs(TimeUnit.SECONDS.toNanos(10))
                 .aeronDirectoryName(aeronDir)

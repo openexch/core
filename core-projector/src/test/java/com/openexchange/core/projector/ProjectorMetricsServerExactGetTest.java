@@ -9,8 +9,13 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -37,6 +42,40 @@ public class ProjectorMetricsServerExactGetTest {
                 : HttpRequest.BodyPublishers.ofString(body);
         return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
                 .method(method, publisher).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    public void bindsOnlyToTheAgentLoopback() {
+        assertEquals("127.0.0.1", server.address().getAddress().getHostAddress());
+    }
+
+    @Test
+    public void rejectsOverflowWithoutStartingMoreWorkers() throws Exception {
+        final ThreadPoolExecutor pool = ProjectorMetricsServer.newWorkers();
+        final CountDownLatch running = new CountDownLatch(2);
+        final CountDownLatch release = new CountDownLatch(1);
+        try {
+            for (int i = 0; i < 2; i++) {
+                pool.execute(() -> {
+                    running.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+            for (int i = 0; i < 16; i++) {
+                pool.execute(() -> { });
+            }
+            assertThrows(RejectedExecutionException.class, () -> pool.execute(() -> { }));
+            assertEquals(2, pool.getLargestPoolSize());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+        assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
     }
 
     @Test
