@@ -104,4 +104,31 @@ public class NodePortAndConsensusTermTest {
             assertTrue(expected.getMessage(), expected.getMessage().startsWith("TRANSPORT_CONSENSUS_TERM_LENGTH '16mb'"));
         }
     }
+
+    private ClusterConfig withThreading(final String value) {
+        final var env = com.openexchange.core.cluster.TestAuth.memberEnv();
+        return ClusterConfig.create(key -> key.equals("TRANSPORT_DRIVER_THREADING") ? value : env.apply(key),
+                0, HOSTS, 9300, CONFIG_ONLY_DIR, new CoreClusteredService());
+    }
+
+    @Test
+    public void sharedNetworkUsesSharedArchiveAndConflictingSettingsAreRefused() {
+        final String property = "transport.driver.threading";
+        final String previous = System.getProperty(property);
+        try {
+            System.setProperty(property, "shared_network");
+            final ClusterConfig cfg = withThreading(null);
+            assertEquals("SHARED_NETWORK", cfg.mediaDriverContext().threadingMode().name());
+            assertEquals("SHARED", cfg.archiveContext().threadingMode().name());
+            org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> withThreading("shared"));
+            System.clearProperty(property);
+            org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> withThreading("invalid"));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
+        }
+    }
 }

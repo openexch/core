@@ -95,6 +95,15 @@ public class ClusterBootSmokeTest {
 
     @Test
     public void bootsAcceptsIngressAndEmitsEgress() throws Exception {
+        boot(null);
+    }
+
+    @Test
+    public void sharedDriverAndArchiveAcceptIngressAndEmitEgress() throws Exception {
+        boot("shared");
+    }
+
+    private void boot(final String threading) throws Exception {
         final File tmp = new File(System.getProperty("java.io.tmpdir"),
                 "core-boot-smoke-" + PORT_BASE);
         IoUtil.delete(tmp, true);
@@ -103,7 +112,13 @@ public class ClusterBootSmokeTest {
 
         final List<String> hosts = List.of("localhost");
         final CoreClusteredService service = new CoreClusteredService();
-        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, baseDir, service);
+        final var env = TestAuth.memberEnv();
+        final ClusterConfig cfg = ClusterConfig.create(
+                name -> "TRANSPORT_DRIVER_THREADING".equals(name) ? threading : env.apply(name),
+                0, hosts, PORT_BASE, baseDir, service);
+        final String expected = threading == null ? "DEDICATED" : "SHARED";
+        assertEquals(expected, cfg.mediaDriverContext().threadingMode().name());
+        assertEquals(expected, cfg.archiveContext().threadingMode().name());
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new); // never busy-spin
