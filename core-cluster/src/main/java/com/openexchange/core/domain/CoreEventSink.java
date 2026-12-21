@@ -62,9 +62,10 @@ public interface CoreEventSink {
                               boolean journalEnabled);
 
     /**
-     * EXCEPTIONAL: a settle leg could not draw fully from its order hold (reconciler race or a
-     * genuine breach). {@code drawnFromAvailable} was recovered from the payer's available;
-     * {@code uncovered} could not be moved at all (the counterparty was credited only what was
+     * EXCEPTIONAL: a settle leg could not draw fully from its order hold, or its payee could not be
+     * credited: an invariant breach inside core (every trade is bound to holds that cover it before it
+     * applies). {@code drawnFromAvailable} is always 0: a debit never touches the payer's available
+     * balance. {@code uncovered} could not be moved at all (the counterparty was credited only what was
      * debited, so conservation holds). MUST be alerted on.
      */
     void onSettleFault(long tradeId, long orderId, long userId, int assetId,

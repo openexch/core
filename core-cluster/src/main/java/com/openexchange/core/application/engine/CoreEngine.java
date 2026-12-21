@@ -389,15 +389,14 @@ public final class CoreEngine {
     }
 
     /**
-     * Apply a trade. Returns {@code false} when the trade was REFUSED before any mutation (unknown market,
-     * non-positive price or quantity, notional overflow, bad party): a {@code SettleRejected} is emitted,
-     * nothing moves, and the caller must NOT advance the journal cursor past it. Every one of these
-     * used to be a throw out of the apply path, which would have latched this replica and, on replay,
-     * every replica. Reached only from the order engine's trade apply, which admits exactly
-     * {@code lastAppliedTradeId + 1} (a duplicate or a gap is refused there, TRADE_GAP), so the tradeId is
-     * always new here. Refused with no reply before the genesis CoreConfig.
+     * Judge a trade's own fields, mutating nothing. Returns {@code false} when the trade is REFUSED (unknown market,
+     * non-positive price or quantity, notional overflow, bad party): a {@code SettleRejected} is emitted, nothing moves,
+     * and the caller must NOT advance the journal cursor past it. Every one of these used to be a throw out of the apply
+     * path, which would have latched this replica and, on replay, every replica. Refused with no reply before the genesis
+     * CoreConfig. The order engine's trade apply runs this, then the binding of the trade to its orders, and only then
+     * {@link #applySettle}: one judging step before the first mutation.
      */
-    public boolean settle(SettleCommand c, long timestamp) {
+    public boolean admitSettle(SettleCommand c, long timestamp) {
         if (refuseUnconfigured()) {
             return false;
         }
@@ -419,6 +418,17 @@ public final class CoreEngine {
         if (!FixedPoint.multiplyFits(c.getPrice(), c.getQuantity())) {
             return refuseSettle(c, SettleRejectReason.NOTIONAL_OVERFLOW, c.getPrice());
         }
+        return true;
+    }
+
+    /**
+     * Move the money of a trade the judging step accepted ({@link #admitSettle} and the order engine's binding: each side
+     * names a live order of its party whose hold covers its debit). Reached only from the order engine's trade apply,
+     * which admits exactly {@code lastAppliedTradeId + 1} (a duplicate or a gap is refused there, TRADE_GAP), so the
+     * tradeId is always new here. Never throws.
+     */
+    public void applySettle(SettleCommand c, long timestamp) {
+        final MarketDef m = coreConfig.market(c.getMarketId());
         captureOpeningEpochIfArmed();
         int base = m.baseAssetId();
         int quote = m.quoteAssetId();
@@ -449,18 +459,17 @@ public final class CoreEngine {
             exhaustedHoldsReaped++;
         }
 
-        // Exceptional path: a leg that could not draw fully from its order hold. Emitted BEFORE the
-        // balance lines (the fault explains them). Deterministic, loud, never a throw — a throw here
-        // would re-crash the service on every log replay.
+        // Invariant breach only: the binding judged that each hold covers its debit, so a leg that could not draw fully
+        // from its order hold is a fault inside core. Nothing is taken from available; the shortfall is reported as
+        // uncovered (drawnFromAvailable is always 0). Emitted BEFORE the balance lines (the fault explains them).
+        // Deterministic, loud, never a throw — a throw here would re-crash the service on every log replay.
         if (settlement.buyerLeg().debitFaulted()) {
             settleFaultCount++;
-            sink.onSettleFault(c.getTradeId(), buyerOrder, buyerUser, quote,
-                    settlement.buyerLeg().drawnFromAvailable, settlement.buyerLeg().uncovered);
+            sink.onSettleFault(c.getTradeId(), buyerOrder, buyerUser, quote, 0L, settlement.buyerLeg().uncovered);
         }
         if (settlement.sellerLeg().debitFaulted()) {
             settleFaultCount++;
-            sink.onSettleFault(c.getTradeId(), sellerOrder, sellerUser, base,
-                    settlement.sellerLeg().drawnFromAvailable, settlement.sellerLeg().uncovered);
+            sink.onSettleFault(c.getTradeId(), sellerOrder, sellerUser, base, 0L, settlement.sellerLeg().uncovered);
         }
         // The other half of a conservation breach: the PAYEE could not receive, because that asset's
         // total for their account has reached Long.MAX_VALUE (assets#18). Attributed to the party who
@@ -492,10 +501,10 @@ public final class CoreEngine {
                     seller.available(base) + seller.locked(base), seller.available(quote) + seller.locked(quote),
                     timestamp, logPosition);
         }
-        return true;
     }
 
-    private boolean refuseSettle(SettleCommand c, SettleRejectReason reason, long detail) {
+    /** Refuse a trade before any mutation: SettleRejected with {@code reason} and {@code detail}, counted; returns false. */
+    public boolean refuseSettle(SettleCommand c, SettleRejectReason reason, long detail) {
         settleRejectCount++;
         sink.onSettleRejected(c.getTradeId(), c.getMarketId(), c.getJournalPosition(), reason, detail);
         return false;

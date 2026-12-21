@@ -56,7 +56,7 @@ public class OrderEngineMetricsTest {
         "core_backlog_parked_total", "core_released_late_total", "core_me_invalid_total", "core_me_release_early_total",
         "core_me_amend_mismatch_total", "core_me_capacity_while_open_total", "core_me_capacity_outcome_total",
         "core_me_link_mismatch_total", "core_me_ledger_size_clamped_total", "core_late_apply_on_dead_order_total",
-        "core_leg_zero_refused_total", "core_fill_unknown_order_total", "core_terminal_with_pending_create_total",
+        "core_leg_zero_refused_total", "core_terminal_with_pending_create_total",
         "core_me_ledger_size", "core_me_ledger_capacity",
         "core_me_capacity_estimate", "core_pending_commands", "core_release_backlog", "core_release_backlog_parked",
         "core_release_backlog_oldest_seq", "core_me_capacity_parked", "core_behavior_version", "core_pending_oldest_seq",
@@ -91,6 +91,19 @@ public class OrderEngineMetricsTest {
         assertEquals(r.cursor(), (long) m.get("core_feed_cursor"));
         assertEquals(r.engine.gate().reasons(0), (long) m.get("core_order_entry_gate_reasons"));
         assertEquals("the summed SEQ discard closes", 7L, (long) m.get("core_egress_discard_closes_total"));
+    }
+
+    /** One series per binding row, B1 to B10, each the engine's count of trades refused on that row. */
+    @Test
+    public void tradeUnboundIsOneSeriesPerBindingRow() {
+        final V3Rig r = com.openexchange.core.infrastructure.persistence.MeLinkSnapshotTest.rich();
+        final Map<String, Long> m = scrapeAll(r.engine.metricsView());
+        for (int row = 1; row <= 10; row++) {
+            final String key = "core_trade_unbound_total{row=\"B" + row + "\"}";
+            assertTrue(key + " registered", m.containsKey(key));
+            assertEquals(key, r.engine.orders().tradeUnboundCount(row), (long) m.get(key));
+        }
+        assertFalse("the retired series is gone", m.containsKey("core_fill_unknown_order_total"));
     }
 
     /** Every rendered line (labelled ones too), "name" or "name{label=\"v\"}" -> value. */

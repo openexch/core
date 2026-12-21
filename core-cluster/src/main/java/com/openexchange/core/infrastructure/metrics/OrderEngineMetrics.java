@@ -45,6 +45,18 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
         return out;
     }
 
+    /** The {@code row} label values of {@code core_trade_unbound_total}: the binding rows B1..B10. */
+    static final String[] UNBOUND_ROW_LABELS = {"B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10"};
+
+    private static LongSupplier[] unboundSuppliers(final CoreMetricsView view) {
+        final LongSupplier[] out = new LongSupplier[UNBOUND_ROW_LABELS.length];
+        for (int i = 0; i < out.length; i++) {
+            final int row = i + 1;
+            out[i] = () -> view.tradeUnbound(row);
+        }
+        return out;
+    }
+
     /** The {@code market} label values of the per-market quote gauges: marketId 1..catalog capacity. */
     static final String[] MARKET_LABELS = marketLabels();
 
@@ -76,6 +88,9 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .counter("core_order_cancel_refused_total", "Cancels the ME refused (1, 4, 5, 6)", v::cancelRefused)
          .counter("core_order_replace_slow_total", "Replace windows past their observability deadline", v::replaceSlow)
          .counter("core_order_trade_gaps_total", "Trades refused for a tradeId gap", v::tradeGaps)
+         .labelledCounter("core_trade_unbound_total",
+                 "Trades refused before any money moved because core could not bind them to its own orders, by binding row",
+                 "row", UNBOUND_ROW_LABELS, unboundSuppliers(v))
          .counter("core_order_faults_total", "OrderFault events emitted by the order core", v::faults)
          .counter("core_order_leg_regressions_total", "Leg installs refused by the monotonicity belt", v::legRegressions)
          .gauge("core_order_quarantined", "Live quarantined core orders", v::quarantinedLive)
@@ -138,9 +153,7 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
                  v::meLedgerSizeClamped)
          .counter("core_late_apply_on_dead_order_total", "APPLIED outcomes for an order the core had ended (U5, U5b)",
                  v::lateApplyOnDeadOrder)
-         .counter("core_leg_zero_refused_total", "Fills or terminals naming leg 0 refused by the engine guard", v::legZeroRefused)
-         .counter("core_fill_unknown_order_total", "Trade sides naming no live core order (settled, nothing filled)",
-                 v::fillUnknownOrder)
+         .counter("core_leg_zero_refused_total", "Terminals naming leg 0 refused by the engine guard", v::legZeroRefused)
          .counter("core_terminal_with_pending_create_total", "Terminals with a pending CREATE (R1 assertion, must stay 0)",
                  v::terminalWithPendingCreate)
         // Gauges

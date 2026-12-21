@@ -6,9 +6,20 @@ Status: nightly prerelease. Not for production use.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Trade binding compatibility
+
+This build requires member generation **g8.0** and a fresh genesis ID, cluster directory and archive.
+Every trade is now bound to the core's own orders before any money moves: each side must name a live
+order of that party on the trade's market and side, on a leg the core accepts, within that leg's
+remaining quantity, the order's limit price and the order's hold. A trade that fails any of these is
+refused with nothing moved and the feed halts on it, where an earlier member settled it first. A settle
+debit draws only on the order's hold, never on the available balance. Members of generation g7 cannot
+replay a log written by g8 (or the reverse) and the generations cannot share a cluster. Keep earlier data
+with a compatible build. The wire schemas and snapshot layouts are unchanged.
+
 ## Trade batch ingress compatibility
 
-This build requires member generation **g7.0** and a fresh genesis ID, cluster directory and archive.
+Member generation **g7.0** introduced a fresh genesis ID, cluster directory and archive.
 MeJournalTradeBatch now enforces its schema-declared 64-entry cap at the replicated ingress fence. A g6 member
 would apply entries above the cap while a g7 member refuses the same logged frame, so the generations cannot share
 a cluster or replay one another's logs. Keep earlier data with a compatible build. The wire schemas and snapshot

@@ -20,9 +20,10 @@ public final class CoreMetricsBody {
     private final Map<String, LongSupplier> counters = new LinkedHashMap<>();
     private final Map<String, LongSupplier> gauges = new LinkedHashMap<>();
     private final Map<String, Labelled> labelledGauges = new LinkedHashMap<>();
+    private final Map<String, Labelled> labelledCounters = new LinkedHashMap<>();
     private final java.util.List<java.util.function.Supplier<String>> texts = new java.util.ArrayList<>();
 
-    /** One gauge family with one label: {@code name{label="v"} value} per entry, one HELP and TYPE line. */
+    /** One gauge or counter family with one label: {@code name{label="v"} value} per entry, one HELP and TYPE line. */
     private record Labelled(String help, String label, String[] values, LongSupplier[] suppliers,
                             java.util.function.IntSupplier count) { }
 
@@ -61,6 +62,19 @@ public final class CoreMetricsBody {
     }
 
     /**
+     * A counter family with one label ({@code core_trade_unbound_total{row="B1"}}); {@code values[i]} is read from
+     * {@code suppliers[i]}. A family name must not also be registered unlabelled.
+     */
+    public CoreMetricsBody labelledCounter(final String name, final String help, final String label, final String[] values,
+                                           final LongSupplier[] suppliers) {
+        if (values.length != suppliers.length) {
+            throw new IllegalArgumentException(name + ": " + values.length + " label values for " + suppliers.length + " suppliers");
+        }
+        labelledCounters.put(name, new Labelled(help, label, values.clone(), suppliers.clone(), () -> values.length));
+        return this;
+    }
+
+    /**
      * Series a component renders itself, HELP and TYPE lines included (families whose label values are not known at
      * startup, such as the registered readers of a journal). The supplier runs per scrape on the endpoint's thread and
      * answers whole lines, each ended by a line end, or an empty string.
@@ -86,16 +100,8 @@ public final class CoreMetricsBody {
         for (final Map.Entry<String, LongSupplier> e : gauges.entrySet()) {
             appendSeries(sb, e.getKey(), "gauge", e.getValue().getAsLong());
         }
-        for (final Map.Entry<String, Labelled> e : labelledGauges.entrySet()) {
-            final Labelled l = e.getValue();
-            sb.append("# HELP ").append(e.getKey()).append(' ').append(l.help()).append('\n');
-            sb.append("# TYPE ").append(e.getKey()).append(" gauge\n");
-            final int count = l.count().getAsInt();
-            for (int i = 0; i < count; i++) {
-                sb.append(e.getKey()).append('{').append(l.label()).append("=\"").append(l.values()[i]).append("\"} ")
-                        .append(l.suppliers()[i].getAsLong()).append('\n');
-            }
-        }
+        appendLabelled(sb, labelledGauges, "gauge");
+        appendLabelled(sb, labelledCounters, "counter");
 
         for (final java.util.function.Supplier<String> text : texts) {
             sb.append(text.get());
@@ -179,6 +185,19 @@ public final class CoreMetricsBody {
                 "Wait until the archive had ingested the last snapshot (-1 = never)",
                 metrics.lastSnapshotRecordNanos());
         return sb.toString();
+    }
+
+    private static void appendLabelled(final StringBuilder sb, final Map<String, Labelled> families, final String type) {
+        for (final Map.Entry<String, Labelled> e : families.entrySet()) {
+            final Labelled l = e.getValue();
+            sb.append("# HELP ").append(e.getKey()).append(' ').append(l.help()).append('\n');
+            sb.append("# TYPE ").append(e.getKey()).append(' ').append(type).append('\n');
+            final int count = l.count().getAsInt();
+            for (int i = 0; i < count; i++) {
+                sb.append(e.getKey()).append('{').append(l.label()).append("=\"").append(l.values()[i]).append("\"} ")
+                        .append(l.suppliers()[i].getAsLong()).append('\n');
+            }
+        }
     }
 
     private static void appendHistogram(final StringBuilder sb, final String name, final String help,

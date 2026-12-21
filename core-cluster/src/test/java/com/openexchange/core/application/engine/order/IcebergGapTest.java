@@ -4,7 +4,6 @@ package com.openexchange.core.application.engine.order;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
-import com.openexchange.core.domain.OrderFaultKind;
 import com.openexchange.core.domain.OrderStatus;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import org.junit.Test;
@@ -77,58 +76,53 @@ public class IcebergGapTest {
 
     // ---------------------------------------------------------------- (1) fill past the slice
 
-    /** 3.4: slice 1 (1.0) gets a 1.4 trade: 0.4 comes out of hidden, ORDERFAULT SETTLE 0.4, refill = min(1, 1.6). */
+    /**
+     * 3.4 with the binding (B7): a trade past the current slice is not bound, even within remainingQty. Slice 1 (1.0) gets
+     * a 1.4 trade: refused (maker side, detail 72) before any money moves; the state image is unchanged and no refill
+     * is minted.
+     */
     @Test
-    public void fillPastTheSliceTakesTheExcessOutOfHiddenAndFaultsSettle() {
+    public void aTradePastTheSliceIsRefusedAndChangesNothing() {
         final IcebergRig k = IcebergRig.buy(3 * ONE, ONE);
         final OrderRig r = k.r;
         final long a = k.seller(PX, 2 * ONE);
         k.ackSlice(0, S1);
-        final long faultsBefore = r.orders.orderFaultCount();
+        final byte[] before = k.f.image();
         r.markNow();
-        k.sellerTakes(a, S1, PX, ONE + T4);
-        final List<CoreEngineEvent.OrderFault> f = faults(r);
-        assertEquals("3.4: one ORDERFAULT for the fill past the slice, got " + r.events(), 1, f.size());
-        assertEquals("3.4: kind SETTLE", OrderFaultKind.SETTLE, f.get(0).kind());
-        assertEquals("3.4: the fault names the iceberg", ICE, f.get(0).orderId());
-        assertEquals("3.4: amount = the excess over the slice (0.4)", T4, f.get(0).amount());
-        assertEquals("3.4: the fault carries the trade id", 1L, f.get(0).tradeId());
-        assertEquals("the fault is counted", faultsBefore + 1, r.orders.orderFaultCount());
-        assertEquals("not an OVERFILL: the trade is within remainingQty", 0,
-                f.stream().filter(x -> x.kind() == OrderFaultKind.OVERFILL).count());
-        k.assertRefilled("3.4: the exhausted slice refills in the fill apply", 1, ONE);
-        k.assertSliceState("3.4: hidden 2 - 0.4 - 1 (refill) = 0.6, slice 1, filled 1.4, remaining 1.6",
-                T6, ONE, ONE + T4, ONE + T6, 0L, S1, 1);
-        assertEquals("the FILL event reports the whole 1.4", ONE + T4, OutcomeFeed.event(r, ICE, EventKind.FILL).lastQty());
-        assertEquals("cumQuote = 100 x 1.4 exact", notional(PX, ONE + T4), k.ice().cumQuoteQty);
-        assertEquals("hold remaining = 300 - 140", notional(PX, 3 * ONE) - notional(PX, ONE + T4), k.holdRemaining());
-        assertEquals("bought 1.4 BTC", ONE + T4, r.engine.account(ICE_USER).available(BTC));
-        k.f.assertLockedEqualsHolds(ICE_USER);
+        k.sellerTakesRefused(a, S1, PX, ONE + T4);
+        assertUnboundPastTheSlice(r);
+        assertArrayEquals("the state image is unchanged", before, k.f.image());
+        assertTrue("no refill, got " + k.iceDispatches(), k.iceDispatches().isEmpty());
+        assertEquals(0L, r.orders.sliceCount());
     }
 
-    /** 3.4: after a fill past slice 1 the reduced hidden drives the next refill: slices 1.4 (filled), 1, then 0.6. */
+    /** 3.4: after a refused trade past slice 1 the slices still fill exactly and refill as usual: 1, 1, then 1. */
     @Test
-    public void nextRefillAfterAFillPastTheSliceUsesTheReducedHidden() {
+    public void exactSliceFillsAfterARefusedTradePastTheSliceRefillAsUsual() {
         final IcebergRig k = IcebergRig.buy(3 * ONE, ONE);
         final OrderRig r = k.r;
         final long a = k.seller(PX, 2 * ONE);
         final long b = k.seller(PX, ONE);
-        final long c = k.seller(PX, T6);
         k.ackSlice(0, S1);
-        k.sellerTakes(a, S1, PX, ONE + T4);
+        r.markNow();
+        k.sellerTakesRefused(a, S1, PX, ONE + T4);
+        assertUnboundPastTheSlice(r);
+        r.markNow();
+        k.sellerTakes(a, S1, PX, ONE);
+        assertTrue("an exact slice fill raises no fault, got " + r.events(), faults(r).isEmpty());
+        k.assertRefilled("3.4: slice 2 = min(display 1, hidden 2) = 1", 1, ONE);
         k.ackSlice(1, S2);
         r.markNow();
         k.sellerTakes(b, S2, PX, ONE);
         assertTrue("an exact slice fill raises no fault, got " + r.events(), faults(r).isEmpty());
-        k.assertRefilled("3.4: slice 3 = min(display 1, hidden 0.6) = 0.6", 2, T6);
-        k.assertSliceState("after slice 2", 0L, T6, 2 * ONE + T4, T6, 0L, S2, 2);
+        k.assertRefilled("3.4: slice 3 = min(display 1, hidden 1) = 1", 2, ONE);
         assertEquals("two refills", 2L, r.orders.sliceCount());
         k.ackSlice(2, S3);
         r.markNow();
-        k.sellerTakes(c, S3, PX, T6);
+        k.sellerTakes(a, S3, PX, ONE);
         assertTrue("no fourth slice, got " + k.iceDispatches(), k.iceDispatches().isEmpty());
         final CoreEngineEvent.OrderEvent end = k.lastIceEvent();
-        assertEquals("the parent is FILLED on the 0.6 slice", OrderStatus.FILLED, end.status());
+        assertEquals("the parent is FILLED on slice 3", OrderStatus.FILLED, end.status());
         assertEquals("filled = 3", 3 * ONE, end.filledQty());
         assertNull("FILLED parent removed", r.orders.orders().get(ICE));
         assertEquals("nothing locked", 0L, r.engine.account(ICE_USER).locked(USD));
@@ -136,28 +130,30 @@ public class IcebergGapTest {
         assertEquals("bought 3 BTC", 3 * ONE, r.engine.account(ICE_USER).available(BTC));
     }
 
-    /** 3.4: a fill past the slice that completes the order: SETTLE fault for the hidden part, FILLED, no refill. */
+    /** 3.4 with the binding (B7): a trade of the whole order on slice 1 is refused; nothing moves, the order stays live. */
     @Test
-    public void fillPastTheSliceThatCompletesTheOrderFaultsAndFills() {
+    public void aTradeOfTheWholeOrderOnTheFirstSliceIsRefused() {
         final IcebergRig k = IcebergRig.buy(3 * ONE, ONE);
         final OrderRig r = k.r;
         final long a = k.seller(PX, 3 * ONE);
         k.ackSlice(0, S1);
+        final byte[] before = k.f.image();
         r.markNow();
-        k.sellerTakes(a, S1, PX, 3 * ONE);
-        final List<CoreEngineEvent.OrderFault> f = faults(r);
-        assertEquals("3.4: one ORDERFAULT, got " + r.events(), 1, f.size());
-        assertEquals("3.4: SETTLE", OrderFaultKind.SETTLE, f.get(0).kind());
-        assertEquals("3.4: excess over the slice = 2", 2 * ONE, f.get(0).amount());
-        assertTrue("no refill when nothing is left, got " + k.iceDispatches(), k.iceDispatches().isEmpty());
-        assertEquals("no SLICE_SUBMITTED", 0, OutcomeFeed.kindCount(r, ICE, EventKind.SLICE_SUBMITTED));
-        final CoreEngineEvent.OrderEvent end = k.lastIceEvent();
-        assertEquals("FILLED on the FILL event", EventKind.FILL, end.kind());
-        assertEquals(OrderStatus.FILLED, end.status());
-        assertEquals("filled 3", 3 * ONE, end.filledQty());
-        assertNull("parent removed", r.orders.orders().get(ICE));
-        assertEquals("nothing locked", 0L, r.engine.account(ICE_USER).locked(USD));
+        k.sellerTakesRefused(a, S1, PX, 3 * ONE);
+        assertUnboundPastTheSlice(r);
+        assertArrayEquals("the state image is unchanged", before, k.f.image());
+        assertNotNull("the iceberg is live", r.orders.orders().get(ICE));
+        assertEquals("nothing filled", 0L, k.ice().filledQty);
         assertEquals("no refill counted", 0L, r.orders.sliceCount());
+    }
+
+    /** One SettleRejected, unbound on B7 for the maker (the iceberg), and nothing else. */
+    private static void assertUnboundPastTheSlice(final OrderRig r) {
+        assertEquals("one event, got " + r.events(), 1, r.events().size());
+        final CoreEngineEvent.SettleRejected rej = r.first(CoreEngineEvent.SettleRejected.class);
+        assertEquals(OrderEngine.TRADE_NOT_BOUND, rej.reason());
+        assertEquals("B7, maker", 72L, rej.detail());
+        assertEquals("the trade is not applied", 0L, r.engine.getLastAppliedTradeId());
     }
 
     // ---------------------------------------------------------------- (2) quarantined iceberg

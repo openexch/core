@@ -237,7 +237,11 @@ public class BehaviourFourOnlyTest {
             e.suspendGateInternally(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL,
                     com.openexchange.core.domain.GateReason.ME_CAPACITY);
             e.suspendGateInternally(1, com.openexchange.core.domain.GateReason.ME_LEG_LIVE);
-            final boolean settled = e.settle(settleCommand(), NOW);
+            // the ledger's half of a trade: its judging step refuses before the genesis; after it the money moves
+            final boolean settled = e.admitSettle(settleCommand(), NOW);
+            if (settled) {
+                e.applySettle(settleCommand(), NOW);
+            }
             final String when = genesis ? "after the genesis" : "before the genesis";
             if (!genesis) {
                 assertEquals(when + ": no output at all", 0, sink.events().size() - from);

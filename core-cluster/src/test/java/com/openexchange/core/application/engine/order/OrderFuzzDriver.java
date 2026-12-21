@@ -6,7 +6,6 @@ import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.FixedPoint;
-import com.openexchange.core.domain.OrderFaultKind;
 import com.openexchange.core.domain.OrderStatus;
 import com.openexchange.core.domain.commands.AmendOrderCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
@@ -28,7 +27,7 @@ import static com.openexchange.core.application.engine.order.OrderRig.USD;
  * and for a BUY inside a replace window at or below the lower of its old and pending limit, so a hold always
  * covers a non-overfill trade before and after the window resolves; amends go only to GTC orders (a GTD expiry
  * inside a replace window is not specified); a trade on an order in a replace window never carries filled to or
- * past the pending quantity; OVERFILL is generated only for orders outside a window. All prices are whole units
+ * past the pending quantity; OVERFILL is generated only for orders outside a window and is refused (binding row B7). All prices are whole units
  * and all quantities multiples of 0.01, so every FixedPoint product is exact.</p>
  */
 final class OrderFuzzDriver extends OrderFuzzHarness {
@@ -237,22 +236,33 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         final MOrder taker = takerIsBuy ? b : s;
         final MOrder maker = takerIsBuy ? s : b;
         final long id = ++tradeId;
-        lastTrade = new long[]{id, taker.leg, taker.user, maker.leg, maker.user, price, qty, takerIsBuy ? 1 : 0, taker.id, maker.id};
         opText = "TRADE #" + id + " buy=" + b.id + " sell=" + s.id + " px=" + price + " qty=" + qty + " takerBuy=" + takerIsBuy
                 + (qty > Math.min(remB, remS) ? " OVERFILL" : "");
         r.orders.applyTradeV3(0L, ++egressSeq, id, MARKET, taker.leg, taker.user, maker.leg, maker.user, price, qty, takerIsBuy, r.now,
                 taker.id, maker.id, 0L, r.now);
-        // money: the full trade quantity is drawn from each hold (3.1.2), the shortfall of an overfill from available
+        if (qty > Math.min(remB, remS)) {
+            // an overfill is never bound (row B7, the taker judged first): one SettleRejected and nothing else, nothing
+            // moves, and the tradeId is not consumed
+            final long detail = qty > taker.remaining() ? 71 : 72;
+            if (r.events().size() != 1 || !(r.events().get(0) instanceof CoreEngineEvent.SettleRejected rej)
+                    || rej.tradeId() != id || rej.reason() != OrderEngine.TRADE_NOT_BOUND || rej.detail() != detail) {
+                throw fail("an overfill is refused with one SETTLEREJECTED detail " + detail + " and nothing else, got " + events());
+            }
+            tradeId--;
+            if (r.engine.getLastAppliedTradeId() != tradeId) {
+                throw fail("a refused overfill leaves lastAppliedTradeId at " + tradeId + ", is " + r.engine.getLastAppliedTradeId());
+            }
+            return true;
+        }
+        lastTrade = new long[]{id, taker.leg, taker.user, maker.leg, maker.user, price, qty, takerIsBuy ? 1 : 0, taker.id, maker.id};
+        // money: the full trade quantity is drawn from each hold (3.1.2)
         final long cost = FixedPoint.multiply(price, qty);
         b.residual -= Math.min(b.residual, cost);
         s.residual -= Math.min(s.residual, qty);
-        final long fillB = Math.min(qty, remB);
-        final long fillS = Math.min(qty, remS);
+        final long fillB = qty;
+        final long fillS = qty;
         position.get(b.user)[MARKET] += fillB;
         position.get(s.user)[MARKET] -= fillS;
-        if (fillB < qty || fillS < qty) {
-            overfilled = true;
-        }
         find(CoreEngineEvent.Settled.class, e -> e.tradeId() == id, "SETTLED tradeId=" + id);
         if (r.engine.getLastAppliedTradeId() != id) {
             throw fail("lastAppliedTradeId must advance to " + id + ", is " + r.engine.getLastAppliedTradeId());
@@ -265,13 +275,6 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
     private void fill(final MOrder o, final long price, final long fillQty, final long tradeQty) {
         o.filled += fillQty;
         o.cum += FixedPoint.multiply(price, fillQty);
-        if (fillQty < tradeQty) {
-            final CoreEngineEvent.OrderFault f = find(CoreEngineEvent.OrderFault.class,
-                    e -> e.kind() == OrderFaultKind.OVERFILL && e.orderId() == o.id, "ORDERFAULT OVERFILL for order " + o.id);
-            if (f.amount() != tradeQty - fillQty || f.tradeId() != tradeId) {
-                throw fail("OVERFILL fault carries the excess " + (tradeQty - fillQty) + " and trade " + tradeId + ": " + f.render());
-            }
-        }
         final CoreEngineEvent.OrderEvent ev = orderEvent(o.id, EventKind.FILL);
         if (ev.lastQty() != fillQty || ev.lastPrice() != price || ev.tradeId() != tradeId) {
             throw fail("FILL event carries lastPrice " + price + " lastQty " + fillQty + " trade " + tradeId + ": " + ev.render());

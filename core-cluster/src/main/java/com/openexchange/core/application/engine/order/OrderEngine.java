@@ -20,6 +20,7 @@ import com.openexchange.core.domain.ReleaseResult;
 import com.openexchange.core.domain.ReleaseScope;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.commands.SettleCommand;
+import com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef;
 import com.openexchange.core.domain.Market;
 import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.domain.OrderStatus;
@@ -28,7 +29,6 @@ import com.openexchange.core.domain.commands.AmendOrderCommand;
 import com.openexchange.core.domain.commands.CancelOrderCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import com.openexchange.core.domain.commands.RiskConfigSetCommand;
-import com.openexchange.core.infrastructure.Logger;
 import org.agrona.collections.Long2ObjectHashMap;
 
 import java.util.Arrays;
@@ -45,8 +45,6 @@ import java.util.function.Consumer;
  * INVALID, FOK is refused UNSUPPORTED_TIF (critic D3), IOC is accepted with its flag and emulated at ACK_NEW.</p>
  */
 public final class OrderEngine {
-
-    private static final Logger LOG = Logger.getLogger(OrderEngine.class);
 
     public static final int SIDE_BUY = 0;
     public static final int SIDE_SELL = 1;
@@ -108,7 +106,25 @@ public final class OrderEngine {
 
     private static final int ST_PENDING_TRIGGER = 7;
 
+    /**
+     * The SettleRejected reason of a trade core cannot bind to its own orders (rows B1-B10 of {@link #bind}), detail =
+     * {@code row * 10 + side} (side 1 taker, 2 maker, 0 trade-level). The wire has no dedicated value yet; INVALID_PARTY is
+     * the existing one whose meaning covers it (a party of the trade is not a valid party to it), and its detail never
+     * collides: the field checks put the party id there, which is then {@code <= 0}, while a binding detail is 11..100.
+     * When the schema gains its own value this one line switches.
+     */
+    public static final SettleRejectReason TRADE_NOT_BOUND = SettleRejectReason.INVALID_PARTY;
+    /** The leg cases of a bound trade side (B6): the current leg, the implicit ack of a pending CREATE, a replace's new leg. */
+    private static final int LEG_CURRENT = 1, LEG_IMPLICIT_ACK = 2, LEG_NEW_IN_WINDOW = 3;
+
     private final SettleCommand settleCommand = new SettleCommand();
+    /** The result of the last {@link #bind}: the two orders and their leg cases (valid only inside the trade apply). */
+    private CoreOrder boundTaker;
+    private CoreOrder boundMaker;
+    private int boundTakerCase;
+    private int boundMakerCase;
+    /** Node-local: trades refused for binding row B{@code i} (index 1..10; index 0 unused). */
+    private final long[] tradeUnboundCount = new long[11];
     private final TriggerBook triggers = new TriggerBook();
     private final org.agrona.collections.LongArrayList firedScratch = new org.agrona.collections.LongArrayList();
     private long invalidTickCount;
@@ -207,7 +223,6 @@ public final class OrderEngine {
     private long meLedgerSizeClampedCount;
     private long lateApplyOnDeadOrderCount;
     private long legZeroRefusedCount;
-    private long fillUnknownOrderCount;
     private long terminalWithPendingCreateCount;
     private long restoreCapacityBitWithoutHighCount;
     private long pendingReplyVisited;
@@ -816,7 +831,7 @@ public final class OrderEngine {
     }
 
     /** 12.2: a leg may be installed only when it is newer than every leg the order has had. */
-    private boolean beltRefuses(final CoreOrder o, final long legId) {
+    private static boolean beltRefuses(final CoreOrder o, final long legId) {
         return legId <= Math.max(o.currentLegId, o.oldLegId);
     }
 
@@ -1337,7 +1352,7 @@ public final class OrderEngine {
                               final long quantity, final boolean takerIsBuy, final long takerOmsOrderId, final long makerOmsOrderId,
                               final long timestamp) {
         final long now = ledger.getLastLogTime();
-        // 1. money, for the full trade quantity, through the ledger's settle (hold-scoped, faults never silent)
+        // 1. judge the whole trade before anything moves: the trade's own fields, then its binding to core's orders
         final SettleCommand sc = settleCommand;
         sc.reset();
         sc.setJournalPosition(journalPosition);
@@ -1350,54 +1365,175 @@ public final class OrderEngine {
         sc.setPrice(price);
         sc.setQuantity(quantity);
         sc.setTakerIsBuy(takerIsBuy);
-        if (!ledger.settle(sc, timestamp)) {
+        if (!ledger.admitSettle(sc, timestamp)) {
             return false; // refused before any mutation (SettleRejected emitted); the order accounting stays untouched too
         }
-        if (ledger.coreConfig().market(marketId) != null && tradeId > markets[marketId].lastTradeId) {
+        final int unbound = bind(marketId, takerOmsOrderId, takerLegId, takerUserId, makerOmsOrderId, makerLegId, makerUserId,
+                price, quantity, takerIsBuy);
+        if (unbound != 0) {
+            tradeUnboundCount[unbound / 10]++;
+            ledger.refuseSettle(sc, TRADE_NOT_BOUND, unbound);
+            return false; // nothing moved: no balance, hold, order, risk, market reference or journal state
+        }
+        // 2. money, for the full trade quantity, out of the two holds the binding judged
+        ledger.applySettle(sc, timestamp);
+        if (tradeId > markets[marketId].lastTradeId) {
             markets[marketId].lastTradeId = tradeId; // The collar reference follows settled trades
             markets[marketId].lastTradePrice = price;
         }
-        // 2. the two core orders; a side naming no live core order is a counted fault (applyFill)
-        applyFill(takerOmsOrderId, takerLegId, takerUserId, price, quantity, tradeId, now);
-        applyFill(makerOmsOrderId, makerLegId, makerUserId, price, quantity, tradeId, now);
+        // 3. the two core orders, on the leg case the binding found (distinct orders: the taker's apply leaves the maker's
+        // record as the binding saw it)
+        applyFill(boundTaker, boundTakerCase, takerLegId, price, quantity, tradeId, now);
+        applyFill(boundMaker, boundMakerCase, makerLegId, price, quantity, tradeId, now);
+        boundTaker = null;
+        boundMaker = null;
         return true;
     }
 
-    private void applyFill(final long omsOrderId, final long legId, final long userId, final long price, final long quantity,
-                           final long tradeId, final long now) {
-        final CoreOrder o = orders.get(omsOrderId);
-        if (o == null) {
-            // Not a legitimate ME stream: every order the ME trades was dispatched by this core, and the journal orders
-            // a leg's terminal after its last trade (a replayed trade never gets here, TRADE_GAP). The trade's money
-            // already stands; nothing of an order changes. Counted exactly; the line is sampled like the demuxer's drops
-            // (the first, then one in a thousand). Both read log inputs only, so every member agrees.
-            final long n = ++fillUnknownOrderCount;
-            if (Logger.sampled(n)) {
-                LOG.error("FILL ON UNKNOWN ORDER: tradeId=%d omsOrderId=%d legId=%d userId=%d quantity=%d logPosition=%d"
-                        + " (the trade settled; no core order to fill); fillUnknownOrders=%d", tradeId, omsOrderId, legId,
-                        userId, quantity, ledger.getLogPosition(), n);
-            }
-            return;
+    /**
+     * The binding of one trade to core's own orders (the rows B1-B10), judged before anything moves. Reads the order
+     * table, the accounts' holds and the recorded catalog only; mutates nothing but the result fields
+     * {@link #boundTaker}, {@link #boundMaker} and their leg cases. Returns 0 when every row holds for both sides, else
+     * the first failing row as {@code row * 10 + side} (side 1 taker, 2 maker, 0 for the trade-level rows B5 and B10).
+     * Rows are judged in the order B1, B5, B2, B3, B4, B6, B7, B8, B9, B10, the taker before the maker in each: B5 is
+     * judged before B4 because one order can carry only one side, so B4 would always hide it.
+     */
+    private int bind(final int marketId, final long takerOms, final long takerLeg, final long takerUser, final long makerOms,
+                     final long makerLeg, final long makerUser, final long price, final long quantity, final boolean takerIsBuy) {
+        boundTaker = null;
+        boundMaker = null;
+        final CoreOrder t = orders.get(takerOms);
+        if (t == null) {
+            return 11; // B1
         }
+        final CoreOrder m = orders.get(makerOms);
+        if (m == null) {
+            return 12;
+        }
+        if (t == m) {
+            return 50; // B5
+        }
+        if (t.userId != takerUser) {
+            return 21; // B2
+        }
+        if (m.userId != makerUser) {
+            return 22;
+        }
+        if (t.marketId != marketId) {
+            return 31; // B3
+        }
+        if (m.marketId != marketId) {
+            return 32;
+        }
+        final int takerSide = takerIsBuy ? SIDE_BUY : SIDE_SELL;
+        if (t.side != takerSide) {
+            return 41; // B4
+        }
+        if (m.side != (takerIsBuy ? SIDE_SELL : SIDE_BUY)) {
+            return 42;
+        }
+        final int tCase = legCase(t, takerLeg);
+        if (tCase == 0) {
+            return 61; // B6
+        }
+        final int mCase = legCase(m, makerLeg);
+        if (mCase == 0) {
+            return 62;
+        }
+        if (quantity > fillableOnLeg(t, tCase)) {
+            return 71; // B7
+        }
+        if (quantity > fillableOnLeg(m, mCase)) {
+            return 72;
+        }
+        if (!insideLimit(t, tCase, price)) {
+            return 81; // B8
+        }
+        if (!insideLimit(m, mCase, price)) {
+            return 82;
+        }
+        final MarketDef market = ledger.coreConfig().market(marketId); // known: admitSettle refused an unknown market
+        final long quoteAmt = FixedPoint.multiply(price, quantity); // fits: admitSettle refused an overflowing notional
+        if (!holdCovers(t, market, quoteAmt, quantity)) {
+            return 91; // B9
+        }
+        if (!holdCovers(m, market, quoteAmt, quantity)) {
+            return 92;
+        }
+        if (quoteAmt <= 0) {
+            return 100; // B10
+        }
+        boundTaker = t;
+        boundMaker = m;
+        boundTakerCase = tCase;
+        boundMakerCase = mCase;
+        return 0;
+    }
+
+    /**
+     * B6: the leg case of a trade on {@code legId} for {@code o}, or 0 when core does not accept that leg. Exactly the legs
+     * the fill accepted without a fault before the binding existed: the current leg (old-leg trades inside a replace
+     * window included), the implicit ack of a pending CREATE, and the new leg of a pending replace; the latter two only
+     * when the monotonicity belt admits the leg.
+     */
+    private static int legCase(final CoreOrder o, final long legId) {
         if (legId <= 0) {
-            // The leg-0 engine guard for every caller; the trade's money already stands
-            legZeroRefusedCount++;
-            fault(OrderFaultKind.SETTLE, o, tradeId, quantity);
-            return;
+            return 0;
         }
-        if (o.userId != userId) {
-            fault(OrderFaultKind.SETTLE, o, tradeId, quantity);
-            return;
+        if (o.currentLegId == 0 && o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_CREATE) {
+            return beltRefuses(o, legId) ? 0 : LEG_IMPLICIT_ACK; // a refusal here was belt site 1
         }
+        if (legId == o.currentLegId) {
+            return LEG_CURRENT;
+        }
+        if (o.has(CoreOrder.F_REPLACE_PENDING) && o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_AMEND) {
+            return beltRefuses(o, legId) ? 0 : LEG_NEW_IN_WINDOW; // a refusal here was belt site 2
+        }
+        return 0;
+    }
+
+    /**
+     * B7: what a trade on the leg case {@code legCase} can still fill. The current leg and an implicit ack fill the order's
+     * remaining quantity, an iceberg only its current slice. The new leg of a replace fills what the replace leaves:
+     * {@code max(0, pendingQuantity - filledQty)}, the remaining quantity resolveReplace installs. That is never above the
+     * leg the AMEND minted ({@code pendingLegQty = pendingQuantity - filledQty} at the mint, and filledQty only grows).
+     */
+    private static long fillableOnLeg(final CoreOrder o, final int legCase) {
+        if (legCase == LEG_NEW_IN_WINDOW) {
+            return Math.max(0L, o.pendingQuantity - o.filledQty);
+        }
+        return o.orderType == TYPE_ICEBERG ? Math.min(o.remainingQty, o.sliceRemainingQty) : o.remainingQty;
+    }
+
+    /**
+     * B8: a buy never above its limit, a sell never below it; the limit of a replace's new leg is the pending price. An
+     * order with no limit price (MARKET, STOP_LOSS, TRAILING_STOP) has no limit row: the hold bounds it (B9).
+     */
+    private static boolean insideLimit(final CoreOrder o, final int legCase, final long price) {
+        if (isPriceLess(o.orderType)) {
+            return true;
+        }
+        final long limit = legCase == LEG_NEW_IN_WINDOW ? o.pendingPrice : o.price;
+        return o.side == SIDE_BUY ? price <= limit : price >= limit;
+    }
+
+    /** B9: the order's hold is in the asset its side pays and still has the debit (buyer: the quote amount, seller: the quantity). */
+    private boolean holdCovers(final CoreOrder o, final MarketDef market, final long quoteAmt, final long quantity) {
+        final Account a = ledger.account(o.userId);
+        if (a == null) {
+            return false;
+        }
+        final boolean buy = o.side == SIDE_BUY;
+        final int asset = buy ? market.quoteAssetId() : market.baseAssetId();
+        return a.holdAssetId(o.orderId) == asset && a.holdRemaining(o.orderId) >= (buy ? quoteAmt : quantity);
+    }
+
+    /** The order accounting of a bound trade side ({@link #bind} judged every row; nothing here re-judges them). */
+    private void applyFill(final CoreOrder o, final int legCase, final long legId, final long price, final long quantity,
+                           final long tradeId, final long now) {
         boolean implicitAck = false;
         boolean windowClosedByTrade = false;
-        if (legId != 0 && o.currentLegId == 0 && o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_CREATE) {
-            if (beltRefuses(o, legId)) {
-                // Site 1: e.g. a late trade on the just-exhausted slice; the money stands, no leg is learned
-                legRegressionCount++;
-                fault(OrderFaultKind.SETTLE, o, tradeId, quantity);
-                return;
-            }
+        if (legCase == LEG_IMPLICIT_ACK) {
             // implicit ack: the leg exists at the ME (contract 3.1); the post-ack rules run after the fill below
             o.unset(CoreOrder.F_ME_RELEASED); // review Q3: the ME judged this id above its floor
             deferUpTo(o, DispatchKind.CREATE.code()); // M1
@@ -1408,48 +1544,20 @@ public final class OrderEngine {
             implicitAckCount++;
             implicitAck = true;
             emitEvent(o, EventKind.ACK_NEW, CoreRejectReason.NONE, 0L, 0L, 0L, now);
-        } else if (legId != 0 && legId != o.currentLegId) {
-            if (o.has(CoreOrder.F_REPLACE_PENDING) && o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_AMEND) {
-                if (beltRefuses(o, legId)) {
-                    legRegressionCount++; // Site 2: an older leg cannot be the replace's new leg
-                    fault(OrderFaultKind.SETTLE, o, tradeId, quantity);
-                    return;
-                }
-                // a trade on the NEW leg before the amend outcome: resolve first (B7), then fill; the window is closed
-                // by this trade, so the post-window rules (3.8 #9/#13: a cancel flagged meanwhile) run after the fill
-                o.unset(CoreOrder.F_ME_RELEASED); // review Q3
-                deferUpTo(o, DispatchKind.AMEND.code()); // M2
-                clearPending(o);
-                resolveReplace(o, legId, now);
-                windowClosedByTrade = true;
-            } else {
-                fault(OrderFaultKind.SETTLE, o, tradeId, quantity);
-                return;
-            }
+        } else if (legCase == LEG_NEW_IN_WINDOW) {
+            // a trade on the NEW leg before the amend outcome: resolve first (B7), then fill; the window is closed
+            // by this trade, so the post-window rules (3.8 #9/#13: a cancel flagged meanwhile) run after the fill
+            o.unset(CoreOrder.F_ME_RELEASED); // review Q3
+            deferUpTo(o, DispatchKind.AMEND.code()); // M2
+            clearPending(o);
+            resolveReplace(o, legId, now);
+            windowClosedByTrade = true;
         }
-        final long fillQty = Math.min(quantity, o.remainingQty);
-        final long excess = quantity - fillQty;
-        if (excess > 0) {
-            fault(OrderFaultKind.OVERFILL, o, tradeId, excess);
-        }
-        if (fillQty <= 0) {
-            if (implicitAck) {
-                afterAck(o, now);
-            }
-            return;
-        }
+        final long fillQty = quantity; // B7: at most what the leg can still fill
         o.filledQty += fillQty;
         o.remainingQty -= fillQty;
         if (o.orderType == TYPE_ICEBERG) {
-            if (fillQty > o.sliceRemainingQty) {
-                // the ME filled past the slice (within the order): keep remaining == slice + hidden, say so
-                final long past = fillQty - o.sliceRemainingQty;
-                o.hiddenQty -= Math.min(past, o.hiddenQty);
-                o.sliceRemainingQty = 0L;
-                fault(OrderFaultKind.SETTLE, o, tradeId, past);
-            } else {
-                o.sliceRemainingQty -= fillQty;
-            }
+            o.sliceRemainingQty -= fillQty; // B7: within the current slice
         }
         addCumQuote(o, FixedPoint.multiply(price, fillQty), tradeId);
         o.lastPrice = price;
@@ -2534,7 +2642,6 @@ public final class OrderEngine {
     public long meLedgerSizeClampedCount() { return meLedgerSizeClampedCount; }
     public long lateApplyOnDeadOrderCount() { return lateApplyOnDeadOrderCount; }
     public long legZeroRefusedCount() { return legZeroRefusedCount; }
-    public long fillUnknownOrderCount() { return fillUnknownOrderCount; }
     public long terminalWithPendingCreateCount() { return terminalWithPendingCreateCount; }
     public long restoreCapacityBitWithoutHighCount() { return restoreCapacityBitWithoutHighCount; }
     /** Index slots the last RequestPendingDispatch reply visited (test hook, G7). */
@@ -2947,6 +3054,8 @@ public final class OrderEngine {
     public long cancelRefusedCount() { return cancelRefusedCount; }
     public long replaceSlowCount() { return replaceSlowCount; }
     public long tradeGapCount() { return tradeGapCount; }
+    /** Trades refused because binding row B{@code row} (1..10) failed for a side or the trade. */
+    public long tradeUnboundCount(final int row) { return tradeUnboundCount[row]; }
     public long orderFaultCount() { return orderFaultCount; }
 
     // ---------------------------------------------------------------- money requestIds (Deposit/Withdraw)

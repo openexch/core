@@ -16,6 +16,11 @@ import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 public final class CoreMemberCompat {
 
     /**
+     * g8.0 binds every trade to core's own orders before any money moves: a trade whose sides do not name live orders of
+     * their parties, on that market and side, on a leg core accepts, within the leg's quantity, the order's limit and the
+     * order's hold, is refused and latches the feed, where a g7 member settled it first. A settle debit no longer draws
+     * on the payer's available balance. A g7 member and a g8 member would apply the same log differently, so g8 requires
+     * a clean genesis and cannot share a cluster, log or snapshot with g7.
      * g7.0 enforces the schema-declared 64-entry MeJournalTradeBatch cap at the replicated ingress fence. A g6 member
      * would apply entries above the cap while a g7 member refuses the same logged frame, so g7 requires a clean
      * genesis and cannot share a cluster, log or snapshot with g6.
@@ -31,7 +36,7 @@ public final class CoreMemberCompat {
      * log term or snapshot). Money schema 12 (the wire floor and top), order journal 2 and snapshot layout v9 as g2.0.
      * g2.0 was money schema 12 at a clean genesis; g1.1 the first build after the member-compat genesis.
      */
-    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(7, 0);
+    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(8, 0);
 
     private CoreMemberCompat() {
     }
