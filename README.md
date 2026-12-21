@@ -127,7 +127,8 @@ changes and check every Console environment for installed, pending and rollback
 Core SHAs. Enter their full comma-separated values in `active_shas` and select
 `inventory_verified` only if the inventory is complete. Keep rollouts paused
 until the workflow finishes. If unsure, leave the fields blank to skip deletion.
-GitHub cannot detect an omitted installation.
+GitHub cannot detect an omitted installation. Reruns never prune packages.
+Start a new manual run with a fresh inventory to retry cleanup.
 
 Cleanup after Edge verification keeps the newest five Edge packages plus
 protected versions. It excludes release manifests, Git-tagged commits and

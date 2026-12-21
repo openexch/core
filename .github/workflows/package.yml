@@ -426,7 +426,7 @@ jobs:
           echo "published ${REPOSITORY}:${SOURCE_SHA}"
 
       - name: Keep the latest five Edge packages and all protected versions
-        if: github.event_name == 'workflow_dispatch' && inputs.inventory_verified && inputs.active_shas != '' && needs.resolve.outputs.channel == 'edge'
+        if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.inventory_verified && inputs.active_shas != '' && needs.resolve.outputs.channel == 'edge'
         env:
           ACTIVE_SHAS: ${{ inputs.active_shas }}
           GH_TOKEN: ${{ github.token }}

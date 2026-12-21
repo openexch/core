@@ -36,6 +36,10 @@ class Retention(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.candidates([version(1)], {sha(2)}, sha(1))
 
+    def test_duplicate_pages_abort_before_deletion(self, _):
+        with self.assertRaises(ValueError):
+            policy.candidates([version(1), version(1)], {sha(1)}, sha(1))
+
     @patch.object(policy, "run")
     def test_recheck_release_and_version_before_delete(self, run, _):
         pages = [[version(n) for n in range(1, 5)], [version(n) for n in range(5, 8)]]

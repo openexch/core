@@ -47,6 +47,9 @@ def read_package(digest):
 def candidates(versions, active, published):
     edges = []
     known = set()
+    for key in ("id", "name"):
+        if len({v[key] for v in versions}) != len(versions):
+            raise ValueError("Duplicate GHCR version, refusing cleanup")
     for v in versions:
         tags = v["metadata"]["container"]["tags"]
         if len(tags) != 1 or not SHA.fullmatch(tags[0]):
@@ -55,6 +58,8 @@ def candidates(versions, active, published):
         m = read_package(v["name"])
         if m.get("repo") != "core" or m.get("sha") != sha:
             continue
+        if sha in known:
+            raise ValueError("Duplicate package SHA, refusing cleanup")
         known.add(sha)
         if (m.get("channel") == "edge" and m.get("tag") == "" and
                 m.get("version") == "" and m.get("ref") == "refs/heads/main"):
@@ -83,6 +88,7 @@ def prune(active, published):
 
 if __name__ == "__main__":
     if (os.environ["GITHUB_REPOSITORY"] != "openexch/core" or
+            os.environ["GITHUB_RUN_ATTEMPT"] != "1" or
             os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch" or
             os.environ["GITHUB_REF"] != "refs/heads/main"):
         raise SystemExit("Expected a manual Core main workflow")
