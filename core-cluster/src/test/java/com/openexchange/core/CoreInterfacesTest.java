@@ -57,19 +57,58 @@ public class CoreInterfacesTest {
         assertEquals(money, schemaVersionAttribute("/sbe/money-schema.xml"));
         assertEquals(orderJournal, schemaVersionAttribute("/sbe/order-journal-schema.xml"));
 
-        final byte[] hello = new ClusterCredentials(ClusterSessionClass.ADMIN, 7, new byte[32])
-                .sessionSupplier().encodedCredentials();
         final int[] behaviours = CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS;
 
         final Map<String, Integer> expected = new TreeMap<>();
         expected.put("money-wire", money);
         expected.put("order-journal", orderJournal);
-        expected.put("cluster-auth", (int) hello[0]);
+        expected.put("cluster-auth", CoreInterfaces.CLUSTER_AUTH);
         expected.put("core-behaviour", Arrays.stream(behaviours).max().orElseThrow());
         expected.put("aeron-protocol", CoreInterfaces.AERON_PROTOCOL);
         expected.put("config-status", Integer.parseInt(ConfigStatusJson.FORMAT.replace("oe-config-status/", "")));
         expected.put("engine-http", CoreInterfaces.ENGINE_HTTP);
         assertEquals(expected, CoreInterfaces.provides());
+    }
+
+    @Test
+    public void clusterAuthIsTheVersionOfTheKitsSessionHello() {
+        final ClusterCredentials c = new ClusterCredentials(ClusterSessionClass.ADMIN, 7, new byte[32]);
+        assertEquals(CoreInterfaces.CLUSTER_AUTH, c.sessionSupplier().encodedCredentials()[0]);
+        assertEquals(CoreInterfaces.CLUSTER_AUTH, c.archiveSupplier().encodedCredentials()[0]);
+    }
+
+    /**
+     * aeron-protocol 1 is Aeron 1.54.3 with cluster codecs schema 111 version 18 and archive codecs schema 101 version
+     * 14. An Aeron upgrade fails here: when the other repositories' clients cannot speak the new wire, bump
+     * {@link CoreInterfaces#AERON_PROTOCOL} and the ranges that read it; then record the new release here.
+     */
+    @Test
+    public void aeronProtocolIsThePinnedAeronRelease() {
+        assertEquals(1, CoreInterfaces.AERON_PROTOCOL);
+        assertEquals("1.54.3", io.aeron.AeronVersion.VERSION);
+        assertEquals(111, io.aeron.cluster.codecs.MessageHeaderDecoder.SCHEMA_ID);
+        assertEquals(18, io.aeron.cluster.codecs.MessageHeaderDecoder.SCHEMA_VERSION);
+        assertEquals(101, io.aeron.archive.codecs.MessageHeaderDecoder.SCHEMA_ID);
+        assertEquals(14, io.aeron.archive.codecs.MessageHeaderDecoder.SCHEMA_VERSION);
+    }
+
+    /**
+     * engine-http 1 is these metric names, which the money check reads from every member's {@code /metrics}. A name
+     * that goes or changes meaning fails here: bump {@link CoreInterfaces#ENGINE_HTTP} and record the new set.
+     */
+    @Test
+    public void engineHttpIsTheMetricNamesOtherRepositoriesRead() throws Exception {
+        assertEquals(1, CoreInterfaces.ENGINE_HTTP);
+        final StringBuilder sources = new StringBuilder();
+        try (java.util.stream.Stream<Path> files = Files.walk(Path.of("src", "main", "java"))) {
+            for (final Path f : (Iterable<Path>) files.filter(p -> p.toString().endsWith(".java"))::iterator) {
+                sources.append(Files.readString(f));
+            }
+        }
+        for (final String name : List.of("core_journal_seq", "core_pending_commands", "core_release_backlog",
+                "core_member_id", "core_catalog_genesis_id", "core_catalog_assets", "core_money_journal_enabled")) {
+            assertTrue(name + " is not served", Pattern.compile("\"" + name + "[\" ]").matcher(sources).find());
+        }
     }
 
     @Test

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core;
 
-import com.openexchange.cluster.auth.ClusterCredentials;
-import com.openexchange.cluster.auth.ClusterSessionClass;
 import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.config.PackageDescription;
 import com.openexchange.core.infrastructure.status.ConfigStatusJson;
@@ -18,11 +16,18 @@ import java.util.TreeSet;
  * environment settings it accepts. {@code java -cp core-cluster.jar com.openexchange.core.CoreInterfaces} prints them
  * as one JSON line ({@link PackageDescription#json}); the package manifest is written from that line.
  *
- * <p>Every version is the one the code speaks: the schema version of the generated codecs, the hello the cluster
- * authentication sends, the highest behaviour version the jar runs, the format of the config status file. The two
- * interfaces below with no version elsewhere in the code are declared here.</p>
+ * <p>Every version is the one the code speaks: the schema version of the generated codecs, the highest behaviour version
+ * the jar runs, the format of the config status file. The three interfaces below with no version constant elsewhere in
+ * this repository are declared here; {@code CoreInterfacesTest} ties each to what it names (the kit's session hello, the
+ * pinned Aeron release and its codec schemas, the metric names other repositories read).</p>
  */
 public final class CoreInterfaces {
+
+    /**
+     * The cluster and archive authentication the members serve (the kit's OE-AUTH2 session challenge and OE-ARCH2
+     * archive challenge): the version byte of the session hello a client sends.
+     */
+    public static final int CLUSTER_AUTH = 2;
 
     /**
      * The Aeron cluster and archive protocol the member speaks with the other repositories' clients (Aeron 1.54.3, the
@@ -48,7 +53,7 @@ public final class CoreInterfaces {
         p.put("money-wire", com.openexchange.core.infrastructure.generated.MessageHeaderDecoder.SCHEMA_VERSION);
         p.put("order-journal",
                 com.openexchange.core.infrastructure.orderjournal.generated.MessageHeaderDecoder.SCHEMA_VERSION);
-        p.put("cluster-auth", clusterAuthVersion());
+        p.put("cluster-auth", CLUSTER_AUTH);
         p.put("core-behaviour", Arrays.stream(CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS).max().orElseThrow());
         p.put("aeron-protocol", AERON_PROTOCOL);
         p.put("config-status", configStatusVersion());
@@ -67,13 +72,6 @@ public final class CoreInterfaces {
             }
         }
         return List.copyOf(names);
-    }
-
-    /** The version byte of the session hello the kit's cluster authentication sends (OE-AUTH2 and OE-ARCH2). */
-    static int clusterAuthVersion() {
-        final byte[] hello = new ClusterCredentials(ClusterSessionClass.TOOL, 1, new byte[ClusterCredentials.SECRET_LENGTH])
-                .sessionSupplier().encodedCredentials();
-        return hello[0];
     }
 
     /** N of the {@code oe-config-status/N} format this jar writes. */
