@@ -42,6 +42,7 @@ public class AuthDeterminismScanTest {
         CREDENTIAL("\\b(ClusterCredentials|CoreCredentials|encodedCredentials)\\b"),
         CREDENTIALS_SUPPLIER("\\bCredentialsSupplier\\b"),
         AUTHENTICATOR("\\b(ClusterAuthenticator|Authenticator|AuthenticatorSupplier|authenticatorSupplier)\\b"),
+        ARCHIVE_ACCESS("\\bCoreArchiveAccess\\b"),
         AUTH_POLICY("\\b(AuthPolicy|CoreAuth)\\b"),
         AUTH_SETTING_NAME(null),
         AUTH_SETTING_READ("\\b(getenv|getProperty)\\s*\\(.*(?i:auth|secret|credential)");
@@ -76,6 +77,10 @@ public class AuthDeterminismScanTest {
         CLUSTER_ALLOWLIST.put("com/openexchange/core/infrastructure/persistence/ClusterConfig.java",
                 new Allowed(EnumSet.allOf(AuthRule.class),
                         "boot wiring before launch: parses the key table, installs the consensus authenticator"));
+        CLUSTER_ALLOWLIST.put("com/openexchange/core/infrastructure/persistence/CoreArchiveAccess.java",
+                new Allowed(EnumSet.of(AuthRule.ARCHIVE_ACCESS, AuthRule.KEY_TABLE, AuthRule.AUTHENTICATOR,
+                        AuthRule.CREDENTIAL, AuthRule.CREDENTIALS_SUPPLIER),
+                        "archive conductor authentication and local IPC owner capability"));
         CLUSTER_ALLOWLIST.put("com/openexchange/core/infrastructure/persistence/BundleCaptureMain.java",
                 new Allowed(EnumSet.allOf(AuthRule.class),
                         "standalone capture tool main, an archive client in its own process"));
@@ -93,6 +98,9 @@ public class AuthDeterminismScanTest {
                 new Allowed(EnumSet.of(AuthRule.CREDENTIALS_SUPPLIER),
                         "startup shadow pull presents the supplier to a peer archive; the image is verified by content"));
 
+        COMMON_ALLOWLIST.put("com/openexchange/core/infrastructure/archive/ArchiveJournalSource.java",
+                new Allowed(EnumSet.of(AuthRule.CREDENTIALS_SUPPLIER),
+                        "journal client in the separate Money Projector process"));
         COMMON_ALLOWLIST.put("com/openexchange/core/auth/CoreAuth.java",
                 new Allowed(EnumSet.allOf(AuthRule.class),
                         "the auth policy: setting names, member credential load at boot"));
@@ -132,6 +140,7 @@ public class AuthDeterminismScanTest {
                 "  String s = System.getenv(\"CORE_AUTH_CREDENTIAL\");",
                 "  io.aeron.security.CredentialsSupplier c;",
                 "  String help = \"authenticated against CORE_AUTH_KEYS\";",
+                "  CoreArchiveAccess forbidden;",
                 "}"), StandardCharsets.UTF_8);
 
         final List<String> found = scan(root).stream().map(Finding::toString).toList();
@@ -145,7 +154,9 @@ public class AuthDeterminismScanTest {
                 "com/openexchange/core/application/engine/Planted.java:7 CREDENTIALS_SUPPLIER")));
         assertTrue(found.toString(), found.stream().noneMatch(f -> f.contains(".java:2 ")
                 || f.contains(".java:3 ") || f.contains(".java:8 ")));
-        assertEquals(found.toString(), 4, found.size());
+        assertTrue(found.toString(), found.stream().anyMatch(f -> f.startsWith(
+                "com/openexchange/core/application/engine/Planted.java:9 ARCHIVE_ACCESS")));
+        assertEquals(found.toString(), 5, found.size());
     }
 
     private static void assertClean(final Path root, final Map<String, Allowed> allowlist) {
