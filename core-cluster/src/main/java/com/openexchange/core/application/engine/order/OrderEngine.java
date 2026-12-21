@@ -897,13 +897,13 @@ public final class OrderEngine {
 
     /**
      * B7 resolution: the ME replaced the leg; install the new leg and leave exactly its cost in the hold. A resolve by a
-     * new-leg trade ({@code holdSettled}) had its hold set before that trade's settlement (see {@link #tradeBody}).
+     * new-leg trade runs after that trade's settlement and passes its quantity as {@code settling}: the hold left is the
+     * cost of what remains after it. The amend's accept held the window's worst case ({@link #amendWorstHold}), so the
+     * resolve only ever releases.
      */
-    private void resolveReplace(final CoreOrder o, final long newLegId, final long now, final boolean holdSettled) {
+    private void resolveReplace(final CoreOrder o, final long newLegId, final long now, final long settling) {
         final long reserved = o.fillableQuantity();
-        if (!holdSettled) {
-            holdTo(o, resolvedHold(o, 0L));
-        }
+        releaseHoldTo(o, resolvedHold(o, settling));
         o.holdAmount = o.pendingHoldTarget;
         o.price = o.pendingPrice;
         o.quantity = o.pendingQuantity;
@@ -928,29 +928,12 @@ public final class OrderEngine {
         return o.side == SIDE_BUY ? FixedPoint.multiply(o.pendingPrice, remaining) : remaining;
     }
 
-    /** The debit a trade of {@code quantity} at {@code quoteAmt} draws from {@code o}'s hold: a buy the quote, a sell the base. */
-    private static long holdDebit(final CoreOrder o, final long quoteAmt, final long quantity) {
-        return o.side == SIDE_BUY ? quoteAmt : quantity;
-    }
-
     /**
-     * The hold {@link #holdTo} would leave for {@code target}, from the hold actually there: a surplus comes down to the
-     * target, a shortfall is filled from available only as far as available covers it. Reads only.
+     * Bring the order's hold down to {@code target}: the surplus goes back to available. A resolve never takes from
+     * available; a hold below the target (an invariant breach, the accept held the worst case) is left as it is and the
+     * binding's B9 judges the fills it does not cover.
      */
-    private static long heldAfter(final Account a, final CoreOrder o, final long target) {
-        final long held = a.holdRemaining(o.orderId);
-        if (held >= target) {
-            return target;
-        }
-        return held + Math.min(target - held, a.available(o.holdAssetId));
-    }
-
-    /**
-     * Set the order's hold to {@code target} from the hold actually there: the surplus goes back to available, a shortfall
-     * is taken from available only as far as available covers it, by the amend's own top-up (the hold, then the balance
-     * line). A shortfall available cannot cover is not taken: a later fill it leaves uncovered meets B9.
-     */
-    private void holdTo(final CoreOrder o, final long target) {
+    private void releaseHoldTo(final CoreOrder o, final long target) {
         final Account a = ledger.account(o.userId);
         if (a == null) {
             return;
@@ -958,15 +941,43 @@ public final class OrderEngine {
         final long held = a.holdRemaining(o.orderId);
         if (held > target) {
             ledger.releaseOrderHold(o.userId, o.orderId, held - target);
-            return;
-        }
-        final long take = heldAfter(a, o, target) - held;
-        if (take > 0 && a.hold(o.orderId, o.holdAssetId, take).accepted()) {
-            ledger.eventSink().onBalanceUpdate(o.userId, o.holdAssetId, a.available(o.holdAssetId), a.locked(o.holdAssetId));
         }
     }
 
-    /** B7 abort: the ME refused the amend; give back the top-up, the order stays live on the old leg. */
+    /**
+     * The hold an amend's accept must leave so that no window sequence the ME can journal needs more, R the old leg's
+     * remaining, L the new leg's quantity ({@code newQty - filledQty}), op and np the old and new prices, m = min(R, L):
+     * a buy holds {@code max(floor(op*R), floor(np*L), floor(op*m + np*(L-m)))} of the quote, a sell {@code max(R, L)}.
+     * Returns -1 when the sum does not fit a long.
+     *
+     * <p>Proof (buy). The window fills w of the old leg at prices p_i <= op, costing sum floor(p_i*q_i) <= floor(op*w).
+     * The ME answers the amend from the old leg's remaining R - w: w = 0 places L, 0 < w < L places L - w (newQty less
+     * what the window took), w >= L places nothing and cancels the old leg; a remaining above the expected one is
+     * refused. A placed leg needs floor(np*(L-w)) at the resolve, and its fills at prices <= np cost at most that. So the
+     * order needs floor(op*R) (the old leg may fill completely and nothing is placed) and, for every w in [0, m],
+     * floor(op*w) + floor(np*(L-w)) <= floor(op*w + np*(L-w)). That argument is linear in w, so on [0, m] it is at most
+     * its value at w = 0 (np*L) or at w = m, and floor is monotone. One floor over the sum is needed: the two floors
+     * taken separately at w = m can be one raw unit below an interior w when tick*lot is not a whole raw unit. The bound
+     * over-holds by at most one raw unit, released at the resolve. A sell's hold is in base: max(R, L) by the same cases.</p>
+     */
+    private static long amendWorstHold(final int side, final long op, final long np, final long r, final long l) {
+        if (side != SIDE_BUY) {
+            return Math.max(r, l);
+        }
+        final long m = Math.min(r, l);
+        final long s = FixedPoint.SCALE_FACTOR;
+        // floor((op*m + np*(l-m)) / S) = floor(op*m/S) + floor(np*(l-m)/S) + carry of the two remainders (0 or 1);
+        // (a*b) mod S = ((a mod S) * (b mod S)) mod S, and both factors are below 10^8, so the remainders fit
+        final long carry = ((op % s) * (m % s) % s + (np % s) * ((l - m) % s) % s) / s;
+        try {
+            final long sum = Math.addExact(Math.addExact(FixedPoint.multiply(op, m), FixedPoint.multiply(np, l - m)), carry);
+            return Math.max(Math.max(FixedPoint.multiply(op, r), FixedPoint.multiply(np, l)), sum);
+        } catch (final ArithmeticException overflow) {
+            return -1L; // FixedPoint.OverflowException or the sum: the accept refuses it as too large
+        }
+    }
+
+    /** B7 abort: the ME refused the amend; give back exactly the top-up its accept took, the order stays live on the old leg. */
     private void abortReplace(final CoreOrder o, final CoreRejectReason reason, final long now) {
         if (o.pendingHoldDelta > 0) {
             ledger.releaseOrderHold(o.userId, o.orderId, o.pendingHoldDelta);
@@ -1427,15 +1438,7 @@ public final class OrderEngine {
             ledger.refuseSettle(sc, TRADE_NOT_BOUND, unbound);
             return false; // nothing moved: no balance, hold, order, risk, market reference or journal state
         }
-        // 2. money, for the full trade quantity, out of the two holds the binding judged. A side on the new leg of a
-        // replace resolves it: its hold is first set to the new leg's cost after this trade plus this trade's debit
-        final long quoteAmt = FixedPoint.multiply(price, quantity);
-        if (boundTakerCase == LEG_NEW_IN_WINDOW) {
-            holdTo(boundTaker, resolvedHold(boundTaker, quantity) + holdDebit(boundTaker, quoteAmt, quantity));
-        }
-        if (boundMakerCase == LEG_NEW_IN_WINDOW) {
-            holdTo(boundMaker, resolvedHold(boundMaker, quantity) + holdDebit(boundMaker, quoteAmt, quantity));
-        }
+        // 2. money, for the full trade quantity, out of the two holds the binding judged
         ledger.applySettle(sc, timestamp);
         if (tradeId > markets[marketId].lastTradeId) {
             markets[marketId].lastTradeId = tradeId; // The collar reference follows settled trades
@@ -1514,10 +1517,10 @@ public final class OrderEngine {
         }
         final MarketDef market = ledger.coreConfig().market(marketId); // known: admitSettle refused an unknown market
         final long quoteAmt = FixedPoint.multiply(price, quantity); // fits: admitSettle refused an overflowing notional
-        if (!holdCovers(t, tCase, market, quoteAmt, quantity)) {
+        if (!holdCovers(t, market, quoteAmt, quantity)) {
             return 91; // B9
         }
-        if (!holdCovers(m, mCase, market, quoteAmt, quantity)) {
+        if (!holdCovers(m, market, quoteAmt, quantity)) {
             return 92;
         }
         if (quoteAmt <= 0) {
@@ -1577,26 +1580,15 @@ public final class OrderEngine {
         return o.side == SIDE_BUY ? price <= limit : price >= limit;
     }
 
-    /**
-     * B9: the order's hold is in the asset its side pays and still has the debit (buyer: the quote amount, seller: the
-     * quantity). On the new leg of a replace the hold is the one the resolve sets before the settlement ({@link #holdTo}).
-     */
-    private boolean holdCovers(final CoreOrder o, final int legCase, final MarketDef market, final long quoteAmt,
-                               final long quantity) {
+    /** B9: the order's hold is in the asset its side pays and still has the debit (buyer: the quote amount, seller: the quantity). */
+    private boolean holdCovers(final CoreOrder o, final MarketDef market, final long quoteAmt, final long quantity) {
         final Account a = ledger.account(o.userId);
         if (a == null) {
             return false;
         }
-        final int asset = o.side == SIDE_BUY ? market.quoteAssetId() : market.baseAssetId();
-        final long debit = holdDebit(o, quoteAmt, quantity);
-        if (legCase != LEG_NEW_IN_WINDOW) {
-            return a.holdAssetId(o.orderId) == asset && a.holdRemaining(o.orderId) >= debit;
-        }
-        if (o.holdAssetId != asset || (a.hasHold(o.orderId) && a.holdAssetId(o.orderId) != asset)) {
-            return false;
-        }
-        final long target = resolvedHold(o, quantity) + debit;
-        return target >= debit && heldAfter(a, o, target) >= debit; // target < debit only on an overflow
+        final boolean buy = o.side == SIDE_BUY;
+        final int asset = buy ? market.quoteAssetId() : market.baseAssetId();
+        return a.holdAssetId(o.orderId) == asset && a.holdRemaining(o.orderId) >= (buy ? quoteAmt : quantity);
     }
 
     /** The order accounting of a bound trade side ({@link #bind} judged every row; nothing here re-judges them). */
@@ -1621,7 +1613,7 @@ public final class OrderEngine {
             o.unset(CoreOrder.F_ME_RELEASED); // review Q3
             deferUpTo(o, DispatchKind.AMEND.code()); // M2
             clearPending(o);
-            resolveReplace(o, legId, now, true);
+            resolveReplace(o, legId, now, quantity);
             windowClosedByTrade = true;
         }
         final long fillQty = quantity; // B7: at most what the leg can still fill
@@ -1782,7 +1774,7 @@ public final class OrderEngine {
                 deferUpTo(o, DispatchKind.AMEND.code()); // M3
             }
             clearPending(o);
-            resolveReplace(o, legId, now, false);
+            resolveReplace(o, legId, now, 0L);
         }
         if (!o.has(CoreOrder.F_REPLACE_PENDING) && legId != 0 && o.currentLegId == 0 && legId != o.oldLegId
                 && o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_CREATE) {
@@ -2233,7 +2225,7 @@ public final class OrderEngine {
             case RESULT_APPLIED:
                 deferUpTo(o, DispatchKind.AMEND.code()); // M7 (M11 instead if afterWindow terminalizes)
                 clearPending(o);
-                resolveReplace(o, legId, now, false);
+                resolveReplace(o, legId, now, 0L);
                 afterWindow(o, now);
                 break;
             case RESULT_REJECTED:
@@ -2876,18 +2868,15 @@ public final class OrderEngine {
             rejectAmend(sink, c, CoreRejectReason.POSITION_LIMIT, projected, now, true);
             return;
         }
-        // hold target and delta (LS:93-103, 162-174 formulas, exact fixed point)
-        final long holdTarget;
-        final long holdDelta;
-        if (o.side == SIDE_BUY) {
-            holdTarget = FixedPoint.multiply(newPrice, newQty);
-            final long oldLeg = FixedPoint.multiply(o.price, o.quantity - o.filledQty);
-            holdDelta = legNotional - oldLeg;
-        } else {
-            holdTarget = newQty;
-            holdDelta = legQty - (o.quantity - o.filledQty);
+        // the hold the window may need at most (amendWorstHold); the accept tops the hold up to it, the resolve only releases
+        final long holdTarget = o.side == SIDE_BUY ? FixedPoint.multiply(newPrice, newQty) : newQty;
+        final long worst = amendWorstHold(o.side, o.price, newPrice, o.quantity - o.filledQty, legQty);
+        if (worst < 0) {
+            rejectAmend(sink, c, CoreRejectReason.NOTIONAL_TOO_LARGE, newPrice, now, true);
+            return;
         }
         final Account account = ledger.account(c.userId);
+        final long holdDelta = Math.max(0L, worst - (account == null ? 0L : account.holdRemaining(o.orderId)));
         if (holdDelta > 0) {
             final RejectReason held = account == null ? RejectReason.INSUFFICIENT_FUNDS
                     : account.hold(o.orderId, o.holdAssetId, holdDelta);

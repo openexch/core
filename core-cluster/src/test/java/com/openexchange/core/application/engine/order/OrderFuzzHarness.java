@@ -104,7 +104,6 @@ class OrderFuzzHarness {
     long expectedStaleOutcomes;
     long expectedRedundantOutcomes;
     long expectedCancelRefused;
-    boolean overfilled;
     boolean justSwept;
     int op;
     String opText = "setup";
@@ -260,7 +259,6 @@ class OrderFuzzHarness {
         x.external = external;
         x.residualByOrder = residuals();
         x.positionByUser = position;
-        x.positionsMayNotNet = overfilled;
         x.justSwept = justSwept;
         LifecycleInvariants.check(r, x);
         final OrderStore store = r.orders.orders();

@@ -366,9 +366,9 @@ public class AmendEdgeCasesTest {
         assertEquals(CoreRejectReason.ME_REJECTED, r.first(CoreEngineEvent.OrderEvent.class).reason());
         // a negative delta moves no money in the apply; the release is the one BALANCE at resolution (3.3)
         r.markNow();
-        s.amend(1, 1, 0, 50_000_000L); // delta = 100 x 0.5 - 100 x 1 = -50
-        assertEquals("no BALANCE for a negative delta in the apply", 0, r.count(CoreEngineEvent.Balance.class));
-        assertEquals(-50 * ONE, s.order(1).pendingHoldDelta);
+        s.amend(1, 1, 0, 50_000_000L); // the worst case is the hold already there (100 x 1): the accept takes nothing
+        assertEquals("no BALANCE for an accept that takes nothing", 0, r.count(CoreEngineEvent.Balance.class));
+        assertEquals(0L, s.order(1).pendingHoldDelta);
         r.markNow();
         s.outcome(1, 1, 2, KIND_AMEND, APPLIED, NEW_LEG, LEG);
         assertEquals("one BALANCE at resolution", 1, r.count(CoreEngineEvent.Balance.class));

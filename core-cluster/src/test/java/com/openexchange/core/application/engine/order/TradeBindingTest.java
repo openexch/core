@@ -155,6 +155,40 @@ public class TradeBindingTest {
     }
 
     @Test
+    public void b9_aSellWhoseHoldDoesNotCoverTheQuantityIsRefused() {
+        // A sell's hold is its remaining base; take 4 of the seller's 5 out of the hold (a breach no command reaches) so
+        // the remaining quantity is still 5 (B7 holds) and only the hold row can refuse
+        final FeedRig f = book();
+        assertEquals(4 * ONE, f.r.engine.account(2).release(2, 4 * ONE));
+        assertRefused("B9 taker: a SELL of 2 against a 1 BTC hold", f, 91, () -> hit(f, 100 * ONE, 2 * ONE));
+        assertRefused("B9 maker", f, 92, () -> f.trade(1, 1, LEG1, 1, 2, LEG2, 2, 100 * ONE, 2 * ONE, true));
+    }
+
+    @Test
+    public void aRefusedTradeWithALaterTimestampMovesOnlyTheLogTime() {
+        // The one field a refusal moves: lastLogTime (the judging step observes the entry's timestamp before it judges).
+        // Everything else in the image is byte for byte the same.
+        final FeedRig f = book();
+        final byte[] before = f.image();
+        final long t0 = f.r.engine.getLastLogTime();
+        f.r.now += 5_000;
+        f.r.markNow();
+        hit(f, 100 * ONE, 6 * ONE); // B7 taker: 6 against a remaining 5
+        assertEquals(71L, f.r.first(CoreEngineEvent.SettleRejected.class).detail());
+        assertEquals("the log time moved to the entry's timestamp", f.r.now, f.r.engine.getLastLogTime());
+        assertTrue("the log time moved forward", f.r.engine.getLastLogTime() > t0);
+        final byte[] after = f.image();
+        assertEquals(before.length, after.length);
+        final int at = 32; // [layoutTag, lastAppliedTradeId, consumePosition, journalSeq, lastLogTime, ...]
+        assertEquals(f.r.now, java.nio.ByteBuffer.wrap(after, at, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong());
+        for (int i = 0; i < before.length; i++) {
+            if (i < at || i >= at + 8) {
+                assertEquals("byte " + i + " outside lastLogTime", before[i], after[i]);
+            }
+        }
+    }
+
+    @Test
     public void b10_aTradeWhoseNotionalFloorsToZeroIsRefused() {
         final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 5 * ONE, 1L, 5 * ONE); // a SELL at 1e-8
         assertRefused("B10: 1e-8 x 1e-8 is no money", f, 100, () -> hit(f, 1L, 1L));

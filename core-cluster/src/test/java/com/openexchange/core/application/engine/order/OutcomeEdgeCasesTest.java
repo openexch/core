@@ -318,9 +318,9 @@ public class OutcomeEdgeCasesTest {
         final OrderRig r = s.r;
         s.sellSide();                  // order 2 = dispatch 3 (2 and 4 are the UP_TO releases of the creates)
         s.fillBase(60_000_000L);       // trade 1: 0.6 at 100
-        s.amend(1, 1, 0, 80_000_000L); // total 0.8: legQty 0.2, delta = 100 x 0.2 - 100 x 0.4 = -20; AMEND = dispatch 5
+        s.amend(1, 1, 0, 80_000_000L); // total 0.8: legQty 0.2; the worst case is the 40 held, the accept takes nothing; AMEND = dispatch 5
         CoreOrder o = s.order(1);
-        assertEquals("precondition (3.4)", -20 * ONE, o.pendingHoldDelta);
+        assertEquals("precondition: no top-up", 0L, o.pendingHoldDelta);
         s.fillBase(20_000_000L);       // trade 2 inside the window, on the old leg
         o = s.order(1);
         assertEquals(80_000_000L, o.filledQty);
@@ -341,7 +341,7 @@ public class OutcomeEdgeCasesTest {
         assertEquals(0, replaced.remainingQty());
         assertEquals(NEW_LEG, replaced.meOrderId());
         assertEquals(80 * ONE, replaced.holdAmount());
-        assertEquals("the -delta release ran before the event", 0, replaced.holdRemaining());
+        assertEquals("the resolve released the surplus before the event", 0, replaced.holdRemaining());
         final CoreEngineEvent.OrderEvent fill = e.get(1);
         assertEquals(OrderStatus.FILLED, fill.status());
         assertEquals(80_000_000L, fill.filledQty());

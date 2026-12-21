@@ -179,9 +179,9 @@ public class AmendTest {
         assertEquals(60_000_000L, o.remainingQty);
         assertEquals(OrderStatus.PARTIALLY_FILLED.code(), o.status);
         r.markNow();
-        s.amend(1, 1, 0, 80_000_000L); // total 0.8: legQty 0.4, delta = 100 x 0.4 - 100 x 0.6 = -20
+        s.amend(1, 1, 0, 80_000_000L); // total 0.8: legQty 0.4; the worst case is the 60 held: the accept takes nothing
         o = s.order(1);
-        assertEquals(-20 * ONE, o.pendingHoldDelta);
+        assertEquals(0L, o.pendingHoldDelta);
         assertEquals(80 * ONE, o.pendingHoldTarget);
         assertEquals(PRICE, o.pendingPrice);
         assertEquals(80_000_000L, o.pendingQuantity);
@@ -192,7 +192,7 @@ public class AmendTest {
         assertEquals(LEG, d.oldOrderId());
         r.markNow();
         s.outcome(1, 1, 1, KIND_AMEND, APPLIED, NEW_LEG, LEG);
-        assertEquals("resolution releases -delta = 20", 40 * ONE, a.holdRemaining(1));
+        assertEquals("resolution leaves the new leg's cost, 100 x 0.4", 40 * ONE, a.holdRemaining(1));
         assertEquals(40 * ONE, a.locked(USD));
         assertEquals(920 * ONE, a.available(USD));
         o = s.order(1);
@@ -419,9 +419,9 @@ public class AmendTest {
         assertEquals(250_000_000L, o.quantity);
         assertEquals(89L, o.currentLegId);
         r.markNow();
-        s.amend(2, 1, 0, 2 * ONE); // down: delta = 2 - 2.5 = -0.5 BTC
+        s.amend(2, 1, 0, 2 * ONE); // down: the worst case is the 2.5 BTC held, the accept takes nothing
         o = s.order(1);
-        assertEquals(-50_000_000L, o.pendingHoldDelta);
+        assertEquals(0L, o.pendingHoldDelta);
         assertEquals("nothing released until resolution", 250_000_000L, a.holdRemaining(1));
         assertEquals("attempt 2, kind AMEND", (2L << 2) | 2, r.first(CoreEngineEvent.MeDispatch.class).commandIdLow());
         s.outcome(2, 1, 2, KIND_AMEND, APPLIED, 90L, 89L);

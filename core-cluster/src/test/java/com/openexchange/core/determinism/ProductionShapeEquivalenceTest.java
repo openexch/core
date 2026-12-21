@@ -30,7 +30,7 @@ import static org.junit.Assume.assumeTrue;
  * {@link LifecycleTrafficGenerator#SEED}, committed as {@code determinism/core_lifecycle_production_shape.scenario}).
  *
  * <p>The file sits in the corpus directory, so {@link DeterminismCorpusTest} (golden, run twice, wall clock) and
- * {@link SnapshotReplayEquivalenceTest} (the kit splice at EVERY cut: 1,503 lines, 1,504 cuts, measured 12.4 s) already
+ * {@link SnapshotReplayEquivalenceTest} (the kit splice at EVERY cut of its about 1,500 lines) already
  * cover it. This class adds what those cannot see: the file is the generator's output, the generator's predictions hold
  * against the engine (so the stream exercises what it claims to), and the mix covers every lifecycle path.
  * {@code -Dcore.scenario.large=true} adds a 30,000-line stream from the same generator with a strided splice

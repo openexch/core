@@ -402,9 +402,16 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         final long eQty = newQty == 0 ? o.qty : newQty;
         final long legQty = eQty - o.filled;
         final long target = o.side == OrderEngine.SIDE_BUY ? FixedPoint.multiply(ePrice, eQty) : eQty;
-        final long delta = o.side == OrderEngine.SIDE_BUY
-                ? FixedPoint.multiply(ePrice, legQty) - FixedPoint.multiply(o.price, o.remaining())
-                : legQty - o.remaining();
+        // the accept tops the hold up to the window's worst case (R the old leg, L the new leg, m = min(R, L))
+        final long oldR = o.qty - o.filled;
+        final long m = Math.min(oldR, legQty);
+        final long worst = o.side == OrderEngine.SIDE_BUY
+                ? Math.max(Math.max(FixedPoint.multiply(o.price, oldR), FixedPoint.multiply(ePrice, legQty)),
+                        java.math.BigInteger.valueOf(o.price).multiply(java.math.BigInteger.valueOf(m))
+                                .add(java.math.BigInteger.valueOf(ePrice).multiply(java.math.BigInteger.valueOf(legQty - m)))
+                                .divide(java.math.BigInteger.valueOf(FixedPoint.SCALE_FACTOR)).longValueExact())
+                : Math.max(oldR, legQty);
+        final long delta = Math.max(0L, worst - o.residual);
         final AmendOrderCommand c = new AmendOrderCommand();
         c.reset();
         c.correlationId = 11_000 + nextAmendRequest;
@@ -459,14 +466,11 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         final long newLeg = applied ? nextLeg++ : 0L;
         final long delta = o.pDelta;
         opText = "OUTCOME AMEND order=" + o.id + " attempt=" + o.attempt + (applied ? " APPLIED leg=" + newLeg : " REJECTED") + " delta=" + delta;
-        // the resolve leaves the new leg's cost in the hold, from the hold there: the surplus released, a shortfall taken
-        // from available as far as it goes
+        // the resolve brings the hold down to the new leg's cost; it never takes from available
         final long resolvedRemaining = o.pQty - o.filled;
         final long resolvedTarget = o.side == OrderEngine.SIDE_BUY ? FixedPoint.multiply(o.pPrice, resolvedRemaining) : resolvedRemaining;
-        final long available = r.engine.account(o.user).available(o.holdAsset);
         final long residualBefore = o.residual;
-        final long resolvedResidual = residualBefore >= resolvedTarget ? resolvedTarget
-                : residualBefore + Math.min(resolvedTarget - residualBefore, available);
+        final long resolvedResidual = Math.min(residualBefore, resolvedTarget);
         r.orders.applyOutcome(++egressSeq, o.id, (long) o.attempt << 2 | DispatchKind.AMEND.code(), o.user, o.id, o.oldLeg, o.pPrice,
                 o.pQty - o.filled, 0L, MARKET, DispatchKind.AMEND.code(), applied ? 0 : 1, newLeg, 0, r.now, 0L, r.now);
         if (applied) {
