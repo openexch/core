@@ -895,11 +895,14 @@ public final class OrderEngine {
         orders.remove(o);
     }
 
-    /** B7 resolution: the ME replaced the leg; install the window and settle the hold to its target. */
-    private void resolveReplace(final CoreOrder o, final long newLegId, final long now) {
+    /**
+     * B7 resolution: the ME replaced the leg; install the new leg and leave exactly its cost in the hold. A resolve by a
+     * new-leg trade ({@code holdSettled}) had its hold set before that trade's settlement (see {@link #tradeBody}).
+     */
+    private void resolveReplace(final CoreOrder o, final long newLegId, final long now, final boolean holdSettled) {
         final long reserved = o.fillableQuantity();
-        if (o.pendingHoldDelta < 0) {
-            ledger.releaseOrderHold(o.userId, o.orderId, -o.pendingHoldDelta);
+        if (!holdSettled) {
+            holdTo(o, resolvedHold(o, 0L));
         }
         o.holdAmount = o.pendingHoldTarget;
         o.price = o.pendingPrice;
@@ -912,6 +915,55 @@ public final class OrderEngine {
         closeReplaceWindow(o, now, reserved);
         emitEvent(o, EventKind.REPLACED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
         clearPendingClientId(o); // the other side rides the REPLACED event only
+    }
+
+    /**
+     * The hold a resolving replace leaves once {@code settling} more of the order is filled: a buy keeps
+     * {@code floor(newPrice * remaining)} of the quote, a sell the remaining base quantity, where remaining is
+     * {@code pendingQuantity - filledQty - settling}. Fits: the amend admitted {@code newPrice * legQty}, and remaining is
+     * never above the minted leg.
+     */
+    private static long resolvedHold(final CoreOrder o, final long settling) {
+        final long remaining = Math.max(0L, o.pendingQuantity - o.filledQty - settling);
+        return o.side == SIDE_BUY ? FixedPoint.multiply(o.pendingPrice, remaining) : remaining;
+    }
+
+    /** The debit a trade of {@code quantity} at {@code quoteAmt} draws from {@code o}'s hold: a buy the quote, a sell the base. */
+    private static long holdDebit(final CoreOrder o, final long quoteAmt, final long quantity) {
+        return o.side == SIDE_BUY ? quoteAmt : quantity;
+    }
+
+    /**
+     * The hold {@link #holdTo} would leave for {@code target}, from the hold actually there: a surplus comes down to the
+     * target, a shortfall is filled from available only as far as available covers it. Reads only.
+     */
+    private static long heldAfter(final Account a, final CoreOrder o, final long target) {
+        final long held = a.holdRemaining(o.orderId);
+        if (held >= target) {
+            return target;
+        }
+        return held + Math.min(target - held, a.available(o.holdAssetId));
+    }
+
+    /**
+     * Set the order's hold to {@code target} from the hold actually there: the surplus goes back to available, a shortfall
+     * is taken from available only as far as available covers it, by the amend's own top-up (the hold, then the balance
+     * line). A shortfall available cannot cover is not taken: a later fill it leaves uncovered meets B9.
+     */
+    private void holdTo(final CoreOrder o, final long target) {
+        final Account a = ledger.account(o.userId);
+        if (a == null) {
+            return;
+        }
+        final long held = a.holdRemaining(o.orderId);
+        if (held > target) {
+            ledger.releaseOrderHold(o.userId, o.orderId, held - target);
+            return;
+        }
+        final long take = heldAfter(a, o, target) - held;
+        if (take > 0 && a.hold(o.orderId, o.holdAssetId, take).accepted()) {
+            ledger.eventSink().onBalanceUpdate(o.userId, o.holdAssetId, a.available(o.holdAssetId), a.locked(o.holdAssetId));
+        }
     }
 
     /** B7 abort: the ME refused the amend; give back the top-up, the order stays live on the old leg. */
@@ -1375,7 +1427,15 @@ public final class OrderEngine {
             ledger.refuseSettle(sc, TRADE_NOT_BOUND, unbound);
             return false; // nothing moved: no balance, hold, order, risk, market reference or journal state
         }
-        // 2. money, for the full trade quantity, out of the two holds the binding judged
+        // 2. money, for the full trade quantity, out of the two holds the binding judged. A side on the new leg of a
+        // replace resolves it: its hold is first set to the new leg's cost after this trade plus this trade's debit
+        final long quoteAmt = FixedPoint.multiply(price, quantity);
+        if (boundTakerCase == LEG_NEW_IN_WINDOW) {
+            holdTo(boundTaker, resolvedHold(boundTaker, quantity) + holdDebit(boundTaker, quoteAmt, quantity));
+        }
+        if (boundMakerCase == LEG_NEW_IN_WINDOW) {
+            holdTo(boundMaker, resolvedHold(boundMaker, quantity) + holdDebit(boundMaker, quoteAmt, quantity));
+        }
         ledger.applySettle(sc, timestamp);
         if (tradeId > markets[marketId].lastTradeId) {
             markets[marketId].lastTradeId = tradeId; // The collar reference follows settled trades
@@ -1454,10 +1514,10 @@ public final class OrderEngine {
         }
         final MarketDef market = ledger.coreConfig().market(marketId); // known: admitSettle refused an unknown market
         final long quoteAmt = FixedPoint.multiply(price, quantity); // fits: admitSettle refused an overflowing notional
-        if (!holdCovers(t, market, quoteAmt, quantity)) {
+        if (!holdCovers(t, tCase, market, quoteAmt, quantity)) {
             return 91; // B9
         }
-        if (!holdCovers(m, market, quoteAmt, quantity)) {
+        if (!holdCovers(m, mCase, market, quoteAmt, quantity)) {
             return 92;
         }
         if (quoteAmt <= 0) {
@@ -1517,15 +1577,26 @@ public final class OrderEngine {
         return o.side == SIDE_BUY ? price <= limit : price >= limit;
     }
 
-    /** B9: the order's hold is in the asset its side pays and still has the debit (buyer: the quote amount, seller: the quantity). */
-    private boolean holdCovers(final CoreOrder o, final MarketDef market, final long quoteAmt, final long quantity) {
+    /**
+     * B9: the order's hold is in the asset its side pays and still has the debit (buyer: the quote amount, seller: the
+     * quantity). On the new leg of a replace the hold is the one the resolve sets before the settlement ({@link #holdTo}).
+     */
+    private boolean holdCovers(final CoreOrder o, final int legCase, final MarketDef market, final long quoteAmt,
+                               final long quantity) {
         final Account a = ledger.account(o.userId);
         if (a == null) {
             return false;
         }
-        final boolean buy = o.side == SIDE_BUY;
-        final int asset = buy ? market.quoteAssetId() : market.baseAssetId();
-        return a.holdAssetId(o.orderId) == asset && a.holdRemaining(o.orderId) >= (buy ? quoteAmt : quantity);
+        final int asset = o.side == SIDE_BUY ? market.quoteAssetId() : market.baseAssetId();
+        final long debit = holdDebit(o, quoteAmt, quantity);
+        if (legCase != LEG_NEW_IN_WINDOW) {
+            return a.holdAssetId(o.orderId) == asset && a.holdRemaining(o.orderId) >= debit;
+        }
+        if (o.holdAssetId != asset || (a.hasHold(o.orderId) && a.holdAssetId(o.orderId) != asset)) {
+            return false;
+        }
+        final long target = resolvedHold(o, quantity) + debit;
+        return target >= debit && heldAfter(a, o, target) >= debit; // target < debit only on an overflow
     }
 
     /** The order accounting of a bound trade side ({@link #bind} judged every row; nothing here re-judges them). */
@@ -1550,7 +1621,7 @@ public final class OrderEngine {
             o.unset(CoreOrder.F_ME_RELEASED); // review Q3
             deferUpTo(o, DispatchKind.AMEND.code()); // M2
             clearPending(o);
-            resolveReplace(o, legId, now);
+            resolveReplace(o, legId, now, true);
             windowClosedByTrade = true;
         }
         final long fillQty = quantity; // B7: at most what the leg can still fill
@@ -1711,7 +1782,7 @@ public final class OrderEngine {
                 deferUpTo(o, DispatchKind.AMEND.code()); // M3
             }
             clearPending(o);
-            resolveReplace(o, legId, now);
+            resolveReplace(o, legId, now, false);
         }
         if (!o.has(CoreOrder.F_REPLACE_PENDING) && legId != 0 && o.currentLegId == 0 && legId != o.oldLegId
                 && o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_CREATE) {
@@ -2162,7 +2233,7 @@ public final class OrderEngine {
             case RESULT_APPLIED:
                 deferUpTo(o, DispatchKind.AMEND.code()); // M7 (M11 instead if afterWindow terminalizes)
                 clearPending(o);
-                resolveReplace(o, legId, now);
+                resolveReplace(o, legId, now, false);
                 afterWindow(o, now);
                 break;
             case RESULT_REJECTED:

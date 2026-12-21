@@ -459,12 +459,18 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         final long newLeg = applied ? nextLeg++ : 0L;
         final long delta = o.pDelta;
         opText = "OUTCOME AMEND order=" + o.id + " attempt=" + o.attempt + (applied ? " APPLIED leg=" + newLeg : " REJECTED") + " delta=" + delta;
+        // the resolve leaves the new leg's cost in the hold, from the hold there: the surplus released, a shortfall taken
+        // from available as far as it goes
+        final long resolvedRemaining = o.pQty - o.filled;
+        final long resolvedTarget = o.side == OrderEngine.SIDE_BUY ? FixedPoint.multiply(o.pPrice, resolvedRemaining) : resolvedRemaining;
+        final long available = r.engine.account(o.user).available(o.holdAsset);
+        final long residualBefore = o.residual;
+        final long resolvedResidual = residualBefore >= resolvedTarget ? resolvedTarget
+                : residualBefore + Math.min(resolvedTarget - residualBefore, available);
         r.orders.applyOutcome(++egressSeq, o.id, (long) o.attempt << 2 | DispatchKind.AMEND.code(), o.user, o.id, o.oldLeg, o.pPrice,
                 o.pQty - o.filled, 0L, MARKET, DispatchKind.AMEND.code(), applied ? 0 : 1, newLeg, 0, r.now, 0L, r.now);
         if (applied) {
-            if (delta < 0) {
-                o.residual -= -delta;
-            }
+            o.residual = resolvedResidual;
             o.holdAmount = o.pTarget;
             o.price = o.pPrice;
             o.qty = o.pQty;
@@ -487,7 +493,7 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         if (ev.reason() != reason || ev.status() != OrderStatus.fromCode(o.status)) {
             throw fail("REPLACED carries reason " + reason + " and status " + OrderStatus.fromCode(o.status) + ": " + ev.render());
         }
-        if ((applied && delta < 0) || (!applied && delta > 0)) {
+        if ((applied && resolvedResidual != residualBefore) || (!applied && delta > 0)) {
             balanceEvent(o.user, o.holdAsset, "the hold change of the resolved window");
         } else if (r.count(CoreEngineEvent.Balance.class) != 0) {
             throw fail("no money moves when the resolution releases nothing, got " + events());
