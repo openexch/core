@@ -243,7 +243,7 @@ public final class ProjectorAgent implements Runnable {
                 aeronDirectoryName,
                 config.localHost,
                 aeronErrorHandler,
-                ProjectorIdle.newStrategy(idleMode))) {
+                ProjectorIdle.newStrategy(idleMode), config.archiveReader)) {
             currentSource = source.endpoint();
             state.journalSource = currentSource;
             followChain(source);

@@ -35,7 +35,7 @@ public final class CoreSettingNames {
                 com.openexchange.core.infrastructure.persistence.ClusterConfig.NODE_PORT_SETTING, "core.node.port",
                 // the key table (members) and the REPLICA credential, both read from the environment only: the
                 // properties are listed so a set one reaches its own named refusal (exit 78), not this list's
-                "CORE_AUTH_KEYS", "core.auth.keys", "CORE_AUTH_CREDENTIAL", "core.auth.credential",
+                "CORE_ARCHIVE_READER_KEY_IDS", "CORE_AUTH_KEYS", "core.auth.keys", "CORE_AUTH_CREDENTIAL", "core.auth.credential",
                 "CORE_APPLY_SAMPLE_SHIFT", "core.apply.sample.shift",
                 com.openexchange.core.infrastructure.TransportConfig.DRIVER_DIR_ACTIVE_MS,
                 "core.egress.max.capacity.bytes"));

@@ -176,9 +176,12 @@ public final class ClusterConfig {
         // replication): it presents this member's REPLICA credential.
         final AeronArchive.Context replicationArchiveContext = new AeronArchive.Context()
                 .controlResponseChannel("aeron:udp?endpoint=" + hostname + ":0")
-                .credentialsSupplier(peerCredentials.supplier());
+                .credentialsSupplier(peerCredentials.archiveSupplier());
 
+        final CoreArchiveAccess access = new CoreArchiveAccess(authKeys, env.apply("CORE_ARCHIVE_READER_KEY_IDS"));
         final Archive.Context archiveContext = new Archive.Context()
+                .authenticatorSupplier(() -> access)
+                .authorisationServiceSupplier(() -> access::allowed)
                 .aeronDirectoryName(aeronDirName)
                 .archiveDir(new File(baseDir, ARCHIVE_SUB_DIR))
                 .controlChannel(udpChannel(memberId, hostname, portBase))
@@ -200,6 +203,7 @@ public final class ClusterConfig {
                         .maxConcurrentReplays());
 
         final AeronArchive.Context aeronArchiveContext = new AeronArchive.Context()
+                .credentialsSupplier(access.owner())
                 .lock(NoOpLock.INSTANCE)
                 .controlRequestChannel(archiveContext.localControlChannel())
                 .controlRequestStreamId(archiveContext.localControlStreamId())
@@ -237,8 +241,9 @@ public final class ClusterConfig {
         // kit copy of the authenticator with the core policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a fail-closed window
         // for Aeron's shared backup session id (-1) that outlives the session timeout (review DEFECT-1).
         // The table and the member credential were parsed above, before any context.
+        final var ingressKeys = authKeys.withoutKey(com.openexchange.core.auth.CoreAuth.MONEY_READER_ID);
         consensusModuleContext.authenticatorSupplier(() -> com.openexchange.cluster.auth.ClusterAuthenticator.forSessions(
-                authKeys,
+                ingressKeys,
                 com.openexchange.cluster.auth.ClusterAuthenticator.DEFAULT_MAX_PENDING,
                 () -> com.openexchange.cluster.auth.ClusterAuthenticator.backupWindowMsFor(
                         consensusModuleContext.sessionTimeoutNs())));
@@ -259,7 +264,7 @@ public final class ClusterConfig {
             engineService.clusterTimeUnit(timeUnit);
             // the retention floor's read of the leader's log start, the shadow puller (startup and running) and the
             // leader's remote floor: built here around this member's REPLICA credential; the service gets the readers
-            engineService.peerArchiveReaders(peerArchiveReaders(peerCredentials.supplier()));
+            engineService.peerArchiveReaders(peerArchiveReaders(peerCredentials.archiveSupplier()));
         }
 
         final List<ClusteredServiceContainer.Context> serviceContexts = new ArrayList<>();

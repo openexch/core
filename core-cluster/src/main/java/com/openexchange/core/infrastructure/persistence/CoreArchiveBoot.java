@@ -175,7 +175,7 @@ public final class CoreArchiveBoot implements AutoCloseable {
                     }
                     try (AeronArchive archive = AeronArchive.connect(LogExtent.remoteContext(aeron, null,
                             peer.archiveEndpoint(), LogExtent.hostOf(self.archiveEndpoint()), timeoutMs,
-                            cfg.peerCredentials().supplier(),
+                            cfg.peerCredentials().archiveSupplier(),
                             t -> log.accept("[ARCHIVE-TAIL] peer " + peer.id() + " archive: " + t)))) {
                         final LogExtent extent = LogExtent.byStream(archive, cm.logStreamId());
                         if (extent == null) {

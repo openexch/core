@@ -116,3 +116,12 @@ gh attestation verify oci://ghcr.io/openexch/core:<sha> -R openexch/core
 - `deploy/oci/smoke.sh --jar <core-cluster.jar> [--cluster-tools-image <image>]`: builds the image and starts a
   one-member cluster in it until `/health` answers 200; with the cluster-tools image it also runs the member on an
   external driver sidecar and requires the member to exit non-zero when the driver is killed.
+
+### Archive authentication
+
+Upgrade members, replica, projectors, bundle tools and Console configuration together. Generate a new key set before starting the upgraded services. Do not load it on earlier members.
+
+* Member replication and archive listings use the member or replica REPLICA key. The backup consensus query protocol is unchanged.
+* Set CORE_ARCHIVE_READER_KEY_IDS on each member to the comma-separated GATEWAY key IDs of the Money Projector and each history projector. An empty list admits no journal readers. Archive read access covers the shared catalog and replay, including both journals.
+* Reserve GATEWAY key ID 2147483647 for the Money Projector. Supply its own CORE_AUTH_CREDENTIAL to that process. Core excludes this key from consensus ingress. History projectors keep their individual cluster keys.
+* Use a private network and isolate each media driver directory. Archive challenge authentication does not encrypt recordings or traffic. Only local clients get the per-process owner credential.

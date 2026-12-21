@@ -137,7 +137,7 @@ public class ServiceReachesNoPeerCredentialTest {
         // with readers, the service gets what they built
         final ShadowRestore.StartupPull[] built = new ShadowRestore.StartupPull[1];
         final CoreClusteredService.PeerArchiveReaders readers =
-                ClusterConfig.peerArchiveReaders(com.openexchange.core.cluster.TestAuth.memberCredentials().supplier());
+                ClusterConfig.peerArchiveReaders(com.openexchange.core.cluster.TestAuth.memberCredentials().archiveSupplier());
         built[0] = CoreClusteredService.startupPull(readers, enabled, "localhost", () -> false, s -> { }, p -> { });
         assertSame(ShadowRestore.StartupPull.class, built[0].getClass());
     }

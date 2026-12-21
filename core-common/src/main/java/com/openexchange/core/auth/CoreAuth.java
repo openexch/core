@@ -17,6 +17,8 @@ import java.util.function.Function;
  * line with no users field or an empty {@code users=} fails the load naming the key; it never grants any-user.
  */
 public final class CoreAuth {
+    /** Reserved for the read-only Money Projector. Never a cluster session. */
+    public static final int MONEY_READER_ID = Integer.MAX_VALUE;
 
     public static final AuthPolicy POLICY = AuthPolicy.of("core",
             "core.auth.keys", "CORE_AUTH_KEYS",

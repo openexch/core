@@ -27,6 +27,7 @@ public class ProjectorSettingRefusalProcessTest {
         e.put("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "10");
         e.put("PROJECTOR_POSTGRES_URL", "jdbc:postgresql://127.0.0.1:1/core");
         e.put("PROJECTOR_POSTGRES_USER", "core");
+        e.put("CORE_AUTH_CREDENTIAL", "2147483647:GATEWAY:" + "ab".repeat(32));
         e.put("PROJECTOR_METRICS_PORT", "0");
         e.put("PROJECTOR_LOCAL_HOST", "localhost");
         return e;
@@ -66,6 +67,12 @@ public class ProjectorSettingRefusalProcessTest {
                 "PROJECTOR_POSTGRES_USER", "PROJECTOR_METRICS_PORT")) {
             assertRefused(run(with(key, null)), key + " is required");
         }
+    }
+
+    @Test(timeout = 60000)
+    public void requiresDedicatedArchiveReader() throws Exception {
+        assertRefused(run(with("CORE_AUTH_CREDENTIAL", null)), "CORE_AUTH_CREDENTIAL");
+        assertRefused(run(with("CORE_AUTH_CREDENTIAL", "53:GATEWAY:" + "bc".repeat(32))), "CORE_AUTH_CREDENTIAL must use the dedicated Money Projector key");
     }
 
     /** The kit's lifecycle settings have no default: each one unset exits 78 naming it, before anything starts. */
