@@ -109,6 +109,32 @@ The nightly replica load rows (lag, supplier loss, leader loss, replica kill, wi
 
 The feed harness jar used by cluster-tools' compatibility tests is built with `mvn -s .mvn-settings.xml -pl core-cluster -am -Pfeed-harness -DskipTests package` and published on demand by `.github/workflows/feed-harness.yml` (run it by hand on the commit to publish) as the asset `core-feed-harness-<sha>.jar` of the single `feed-harness` prerelease.
 
+## Manual Edge packages
+
+In GitHub Actions, select **package → Run workflow** on `main`. Enter the
+full 40-character lowercase commit SHA as `ref`. Leave `dry_run` checked
+to verify the package locally on the runner. Uncheck it only to publish
+a public package at `ghcr.io/openexch/core-package:<sha>`.
+
+The commit must be on main with a successful main push CI run. The workflow
+checks that run again before publishing. It reuses an existing SHA without
+overwriting it. Edge creates no version tag or GitHub Release and does not
+run the release-tag test suite. Check automatic rollout settings on any
+Dev box tracking Edge before publishing.
+
+Both packaging artifacts expire after one day. To prune GHCR, pause rollout
+changes and check every Console environment for installed, pending and rollback
+Core SHAs. Enter their full comma-separated values in `active_shas` and select
+`inventory_verified` only if the inventory is complete. Keep rollouts paused
+until the workflow finishes. If unsure, leave the fields blank to skip deletion.
+GitHub cannot detect an omitted installation. Reruns never prune packages.
+Start a new manual run with a fresh inventory to retry cleanup.
+
+Cleanup after Edge verification keeps the newest five Edge packages plus
+protected versions. It excludes release manifests, Git-tagged commits and
+multi-tag versions from deletion. The workflow needs package admin access
+for deletion. A cleanup failure can occur after a successful publication.
+
 ## Configuration
 
 Every setting is read from the environment first, then from a JVM system property. Most then fall back to a default; a setting marked required (for example `CLUSTER_NODE` and `CLUSTER_ADDRESSES`) has none. Every setting is read and checked before anything is launched: a missing, malformed or ambiguous one refuses the boot with exit 78 and one line naming it (`[CORE] setting refused: ...`, or the reader's own prefix), which the units never restart. The state of the host (what the kernel grants, a directory that cannot be written, a file that cannot be read) is not a setting: it fails the start with exit 1. The role has no default: `java -jar core-cluster.jar member|replica`, or `CORE_ROLE` where an image cannot pass an argument. `CORE_ROLE` and `-Dcore.role`, `TRANSPORT_DRIVER_MODE` and `-Dtransport.driver.mode`, and every other required membership and transport setting go through one check: the environment value and the property both set and different refuse the boot (exit 78) with the setting named. A number that does not parse refuses as `<NAME>=<value>: not an integer`. `CORE_AUTH_KEYS` is parsed in that same phase, from the environment only: a malformed table or a set `-Dcore.auth.keys` refuses the boot with 78, and so does a member's `CORE_AUTH_CREDENTIAL` that is unset, malformed, of a class other than `REPLICA` or not a key of `CORE_AUTH_KEYS` (the message names the setting and at most the keyId, never the secret). The sources of truth are:
