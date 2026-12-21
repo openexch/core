@@ -26,6 +26,14 @@ on:
         required: true
         default: true
         type: boolean
+      active_shas:
+        description: All installed and in-flight Core SHAs from Console (comma-separated). Leave blank to skip cleanup.
+        type: string
+        required: false
+      inventory_verified:
+        description: I verified the complete list and paused deployment changes for cleanup of Edge builds beyond the newest five.
+        type: boolean
+        default: false
   # The release path: CI runs the full gate on a tag push; this workflow starts when that run completes.
   workflow_run:
     workflows: [CI]
@@ -37,6 +45,8 @@ on:
       - .github/workflows/package.yml
       - .github/scripts/release-gate.sh
       - .github/scripts/edge-gate.sh
+      - .github/scripts/edge_retention.py
+      - .github/scripts/test_edge_retention.py
       - .github/scripts/test-release-gate.sh
       - .github/scripts/package.py
       - .github/scripts/install-oras.sh
@@ -262,7 +272,7 @@ jobs:
           name: package-all
           path: package/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   # One manifest for the whole package (every architecture), written once and handed to GHCR and the GitHub Release, so
   # both carry the same bytes. Then the package goes through a local OCI layout and back: push, pull, every file checked
@@ -328,7 +338,7 @@ jobs:
             pkg/files/
             SHA256SUMS
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
 
   # GHCR: a verified Edge build or release. One OCI manifest, so the tag exists only when every layer is in. A sha is
   # published once: a tag that already exists is left as it is (a re-dispatch, or a release of a commit already on the
@@ -414,6 +424,13 @@ jobs:
             exit 1
           }
           echo "published ${REPOSITORY}:${SOURCE_SHA}"
+
+      - name: Keep the latest five Edge packages and all protected versions
+        if: github.event_name == 'workflow_dispatch' && inputs.inventory_verified && inputs.active_shas != '' && needs.resolve.outputs.channel == 'edge'
+        env:
+          ACTIVE_SHAS: ${{ inputs.active_shas }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/edge_retention.py
 
   # The GitHub Release of a v* tag: every file and SHA256SUMS, then manifest.json LAST (a release without it is an
   # upload in progress, which the console refuses). Then every asset is downloaded with no token and checked.

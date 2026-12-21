@@ -76,3 +76,4 @@ state=in_progress deny_edge
 result=failure deny_edge
 missing=ci deny_edge
 deny_edge 124
+python3 -B .github/scripts/test_edge_retention.py
