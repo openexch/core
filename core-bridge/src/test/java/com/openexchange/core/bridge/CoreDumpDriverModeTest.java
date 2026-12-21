@@ -140,6 +140,9 @@ public class CoreDumpDriverModeTest {
             admin.awaitAtLeast(admin.adopted, 1, "the genesis CoreConfig ADOPTED");
         }
         try (FundingClient funding = new FundingClient(clusterDriverDir, SessionClass.TOOL, 2, TOOL_SECRET)) {
+            // The live BalanceUpdate is a broadcast: a session receives it only once registered for it.
+            funding.register(SessionClass.TOOL);
+            funding.awaitAtLeast(funding.registered, 1, "the TOOL RegisterSession accepted");
             funding.deposit(USER_A, Asset.BTC.id(), FixedPoint.fromDouble(1.5));
             funding.deposit(USER_B, Asset.USD.id(), FixedPoint.fromDouble(50000.0));
             funding.awaitAtLeast(funding.balanceUpdates, 2, "deposit balance updates");
@@ -306,13 +309,13 @@ public class CoreDumpDriverModeTest {
             offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 
-        /** RegisterSession as {@code cls}, acks and control only. */
+        /** RegisterSession as {@code cls}: acks and control, and the balance stream for the TOOL that funds. */
         void register(final SessionClass cls) {
             final RegisterSessionEncoder e = new RegisterSessionEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
                     .correlationId(0x80).sessionClass(cls).readerKind((short) 0)
                     .resumable(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE).identity(0).sourceEpoch(0);
             final EgressChannelsEncoder ch = e.channels().clear();
-            ch.acks(true).control(true);
+            ch.acks(true).control(true).balances(cls == SessionClass.TOOL);
             offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 
