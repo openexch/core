@@ -13,6 +13,7 @@ import com.openexchange.core.infrastructure.generated.OrderEventBatchEncoder;
 import com.openexchange.core.infrastructure.generated.OrderEventDecoder;
 import com.openexchange.core.infrastructure.generated.SettlementAppliedBatchEncoder;
 import com.openexchange.core.infrastructure.generated.SettlementAppliedDecoder;
+import com.openexchange.cluster.auth.ClusterPrincipal;
 import io.aeron.Publication;
 import io.aeron.cluster.service.ClientSession;
 import org.agrona.DirectBuffer;
@@ -118,13 +119,20 @@ public final class SessionEgressQueue {
     private long oversizeDrops;
     private int peakPendingBytes;
     /**
-     * Which BROADCAST egress channels this session wants — replies to its own commands bypass this
-     * mask entirely. Defaults to everything, so a client that never sends Subscribe behaves exactly
-     * as it did before subscriptions existed. Transport state, never snapshotted: after a leader
-     * change or a snapshot restore it falls back to this default, which is the safe direction (more
-     * traffic, never missing traffic).
+     * Which BROADCAST egress channels this session asked for (RegisterSession or Subscribe) — replies to its own
+     * commands bypass this mask entirely. Empty until the session asks: a session that never registers receives no
+     * broadcast. Transport state, never snapshotted: the service rebuilds it from the replicated registration after a
+     * leader change ({@code CoreClusteredService#bindScope}).
      */
-    private int channelMask = CoreEventPublisher.CH_ALL;
+    private int requestedMask;
+    /** The broadcast channels this session's class may receive ({@link BroadcastScope#entitledChannels}); 0 until bound. */
+    private int entitledMask;
+    /** {@link #requestedMask} AND {@link #entitledMask}: the one mask the egress path reads. */
+    private int channelMask;
+    /** The session's principal; {@link ClusterPrincipal#NONE} (no user, no class) until bound. */
+    private ClusterPrincipal principal = ClusterPrincipal.NONE;
+    /** Precomputed {@code principal.anyUser()}: the one test an any-user session costs on the egress path. */
+    private boolean anyUser;
     /**
      * Whether this session's consumer has PROVEN it can survive losing the session: set when it sends
      * QueryFeedPosition, the first step of the resume protocol (reconnect -> re-query -> skip-filter,
@@ -201,6 +209,26 @@ public final class SessionEgressQueue {
         return (channelMask & channel) != 0;
     }
 
+    /** The principal may act for any user: every broadcast its mask selects is offered without a user check. */
+    public boolean anyUser() {
+        return anyUser;
+    }
+
+    public ClusterPrincipal principal() {
+        return principal;
+    }
+
+    /**
+     * Bind the session's principal and the channels its class is entitled to. The effective mask becomes what the
+     * session asked for AND {@code entitledChannels}, whatever order the two arrive in.
+     */
+    public void bindScope(final ClusterPrincipal principal, final int entitledChannels) {
+        this.principal = principal == null ? ClusterPrincipal.NONE : principal;
+        this.anyUser = this.principal.anyUser();
+        this.entitledMask = entitledChannels;
+        this.channelMask = requestedMask & entitledMask;
+    }
+
     /** The consumer sent QueryFeedPosition: it owns a resume protocol. See {@link #resumable}. */
     public void markResumable() {
         this.resumable = true;
@@ -211,7 +239,9 @@ public final class SessionEgressQueue {
     }
 
     /**
-     * The mask is taken exactly as asked: it narrows BROADCAST streams only, because request-scoped
+     * The mask is taken as asked, then limited to the channels the session's class is entitled to
+     * ({@link #bindScope}); a channel outside the entitlement is never delivered, whatever the session asked.
+     * It narrows BROADCAST streams only, because request-scoped
      * replies are routed to their origin unconditionally (see
      * {@code CoreClusteredService#enqueueToOrigin}). SNAPSHOTS used to imply BALANCES here; a
      * snapshot reply streams its entries as ordinary BalanceUpdate frames, and a mask that could
@@ -221,7 +251,8 @@ public final class SessionEgressQueue {
      * guarded.
      */
     public void subscribe(final int channels) {
-        this.channelMask = channels;
+        this.requestedMask = channels;
+        this.channelMask = requestedMask & entitledMask;
     }
 
     /**

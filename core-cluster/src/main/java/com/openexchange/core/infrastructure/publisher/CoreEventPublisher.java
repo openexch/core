@@ -110,11 +110,8 @@ public final class CoreEventPublisher implements CoreEventSink {
     public static final int CH_DISPATCH = 1 << 5;
     /** v6: AdmissionState (gate and breaker changes). */
     public static final int CH_CONTROL = 1 << 6;
-    /**
-     * What a session gets when it never subscribes or registers: the four pre-v6 channels. The three
-     * v6 streams are opt-in (RegisterSession), so a v5-era tool never receives the order firehose.
-     */
-    public static final int CH_ALL = CH_ACKS | CH_BALANCES | CH_SETTLEMENTS | CH_SNAPSHOTS;
+    // A session that never registers or subscribes receives no broadcast (SessionEgressQueue); who may receive
+    // which broadcast is BroadcastScope's (class entitlement and user scope).
 
     /**
      * One encode buffer for every frame. 256 B fitted every v5 frame; the OrderSnapshotBatch (106) carries up to

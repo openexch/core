@@ -84,6 +84,7 @@ public final class CoreClusteredService implements ClusteredService {
                 refreshSessionsIfNeeded();
                 final SessionEgressQueue queue = egressBySessionId.get(sessionId);
                 if (queue != null) {
+                    bindScope(queue); // the user scope and the class's channels, then the registered mask within them
                     queue.subscribe(channelMask);
                     if (resumable) {
                         queue.markResumable();
@@ -260,6 +261,9 @@ public final class CoreClusteredService implements ClusteredService {
     // (cluster.clientSessions() returns a JDK unmodifiable wrapper whose iterator() allocates).
     private final Long2ObjectHashMap<SessionEgressQueue> egressBySessionId = new Long2ObjectHashMap<>();
     private SessionEgressQueue[] egressQueues = new SessionEgressQueue[0];
+    /** Reads the user(s) a broadcast frame is about, for scoped sessions only (see {@link #enqueueEgress}). */
+    private final com.openexchange.core.infrastructure.publisher.BroadcastScope broadcastScope =
+            new com.openexchange.core.infrastructure.publisher.BroadcastScope();
     /** Peeks ingress frames for the transport-level messages handled or observed at this boundary. */
     private final MessageHeaderDecoder peekHeaderDecoder = new MessageHeaderDecoder();
     private final SubscribeDecoder subscribeDecoder = new SubscribeDecoder();
@@ -2575,7 +2579,10 @@ public final class CoreClusteredService implements ClusteredService {
      * back-pressured consumer parks the whole deterministic thread.
      *
      * <p><b>Routing.</b> {@code BROADCAST} frames (live balance updates, settlements) are copied into
-     * every subscribed session's queue, as always. {@code ORIGIN} frames (acks, rejects, query replies)
+     * every session whose effective mask selects the channel (asked for AND entitled to by its class) and,
+     * for a session whose key is scoped to some users, only when the frame is about users that key may act for
+     * ({@link com.openexchange.core.infrastructure.publisher.BroadcastScope}). An any-user session costs one
+     * flag test; the frame's users are read once, and only when a scoped session wants it. {@code ORIGIN} frames (acks, rejects, query replies)
      * go ONLY to the session whose command is being applied — and go there UNCONDITIONALLY: the
      * Subscribe channel mask narrows broadcast streams, never the replies to a session's own commands
      * (you sent the command, you get its answer). Session count is no longer a multiplier on
@@ -2610,10 +2617,21 @@ public final class CoreClusteredService implements ClusteredService {
         }
         refreshSessionsIfNeeded();
         final SessionEgressQueue[] queues = egressQueues;
+        boolean subjectsRead = false;
         for (int i = 0; i < queues.length; i++) {
             final SessionEgressQueue queue = queues[i];
             if (!queue.wants(channel)) {
-                continue; // this session did not subscribe to this class of egress
+                continue; // not subscribed to this channel, or its class is not entitled to it
+            }
+            if (!queue.anyUser()) {
+                // A scoped key sees a frame only about users it may act for (BroadcastScope)
+                if (!subjectsRead) {
+                    broadcastScope.read(buffer, offset, length);
+                    subjectsRead = true;
+                }
+                if (!broadcastScope.visibleTo(queue.principal())) {
+                    continue;
+                }
             }
             if (!queue.append(buffer, offset, length)) {
                 appendAfterFreeingSpace(queue, buffer, offset, length);
@@ -2747,6 +2765,7 @@ public final class CoreClusteredService implements ClusteredService {
             SessionEgressQueue queue = egressBySessionId.get(session.id());
             if (queue == null || queue.session() != session) {
                 queue = new SessionEgressQueue(session, this::countDiscardClose);
+                bindScope(queue);
                 egressBySessionId.put(session.id(), queue);
             }
             rebuilt[i++] = queue;
@@ -2770,6 +2789,22 @@ public final class CoreClusteredService implements ClusteredService {
         }
         egressQueues = rebuilt;
         sessionsDirty = false;
+    }
+
+    /**
+     * Bind a queue to its session's replicated authority (read only, never written here): the principal (user scope)
+     * and the channels its class is entitled to. A session the registry does not hold binds to no user and no channel.
+     * Called when a queue is created (its mask then empty: a new leader's queue receives no broadcast until the
+     * session registers again) and at every accepted registration, which then sets the registered mask.
+     */
+    private void bindScope(final SessionEgressQueue queue) {
+        final com.openexchange.core.application.engine.session.SessionAuthority a = engine.sessions().get(queue.sessionId());
+        if (a == null) {
+            queue.bindScope(com.openexchange.cluster.auth.ClusterPrincipal.NONE, 0);
+            return;
+        }
+        queue.bindScope(a.principal(),
+                com.openexchange.core.infrastructure.publisher.BroadcastScope.entitledChannels(a.sessionClass()));
     }
 
     /**
