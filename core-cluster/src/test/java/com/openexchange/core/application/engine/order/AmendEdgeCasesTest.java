@@ -364,7 +364,8 @@ public class AmendEdgeCasesTest {
                 r.events().size());
         OutcomeFeed.oneRelease(r, "the aborted amend", 1, (1L << 2) | 2, com.openexchange.core.domain.ReleaseScope.UP_TO, 4);
         assertEquals(CoreRejectReason.ME_REJECTED, r.first(CoreEngineEvent.OrderEvent.class).reason());
-        // a negative delta moves no money in the apply; the release is the one BALANCE at resolution (3.3)
+        // an amend down takes nothing at the accept (the worst case is the hold already there); the release of the surplus
+        // is the one BALANCE, at resolution
         r.markNow();
         s.amend(1, 1, 0, 50_000_000L); // the worst case is the hold already there (100 x 1): the accept takes nothing
         assertEquals("no BALANCE for an accept that takes nothing", 0, r.count(CoreEngineEvent.Balance.class));
