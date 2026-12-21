@@ -121,8 +121,8 @@ public final class SessionEgressQueue {
     /**
      * Which BROADCAST egress channels this session asked for (RegisterSession or Subscribe) — replies to its own
      * commands bypass this mask entirely. Empty until the session asks: a session that never registers receives no
-     * broadcast. Transport state, never snapshotted: the service rebuilds it from the replicated registration after a
-     * leader change ({@code CoreClusteredService#bindScope}).
+     * broadcast. Transport state, never snapshotted: a new leader's queue starts empty until the
+     * session registers again.
      */
     private int requestedMask;
     /** The broadcast channels this session's class may receive ({@link BroadcastScope#entitledChannels}); 0 until bound. */
