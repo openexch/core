@@ -648,7 +648,7 @@ final class ShadowRestore {
     }
 
     /**
-     * 3b: one startup pull on this (the onStart) thread with its own clients, closed after. The target ranks an
+     * 3b: one startup pull on a recovery worker. onStart waits for client cleanup before rescanning. The target ranks an
      * ALIGNED at exactly P_cm first (EQUAL), then the newest with {@code logStart <= P_s < P_cm} (a TAIL base), then
      * the newest above P_cm (a SKIP base, judged by rule 2 after). {@code SHADOW_PULL_STARTUP_WAIT_MS} from now is the
      * one bound: a replication still in flight at the deadline is stopped and purged.
@@ -665,33 +665,35 @@ final class ShadowRestore {
                 : alias.logPosition() >= logStart && alias.logPosition() < pCm ? 1
                 : alias.logPosition() > pCm ? 2 : -1;
         final io.aeron.archive.client.AeronArchive.Context ctx = in.archiveContext().clone();
-        final ShadowPuller puller = new ShadowPuller(aeron, ctx, CoreLogApplier.ENGINE_ID_CORE, in.clusterId(),
-                () -> genesisId, pull.leaderNow, pull.responseHost, pull.credentials, ps, verdicts, shadowCounters,
-                clock,
-                TimeUnit.MILLISECONDS.toNanos(settings.loadTimeoutMs()), Thread.currentThread().getName());
-        pull.created.accept(puller);
         final org.agrona.concurrent.AgentInvoker invoker = aeron.conductorAgentInvoker();
-        try {
-            final ShadowPuller.Report report = puller.pullOnce(target, deadlineNs, () -> {
-                if (invoker != null) {
-                    invoker.invoke();
-                }
-            });
-            final long ms = TimeUnit.NANOSECONDS.toMillis(clock.nanoTime() - t0);
-            if (report.kind() == ShadowPuller.Report.Kind.VERIFIED) {
-                pull.status.accept("restore: pulled shadow " + report.pulled().alias().format() + " from "
-                        + report.pulledFrom());
-                System.out.println("[shadow restore] 3b pulled shadow " + report.pulled().alias().format() + " from "
-                        + report.pulledFrom() + " in " + ms + " ms (" + report.text() + ")"
-                        + (ms > settings.readyBudgetMs() ? "; above SNAPSHOT_RESTORE_READY_BUDGET_MS="
-                        + settings.readyBudgetMs() + " (a measurement, not a limit)" : ""));
-            } else {
-                System.out.println("[shadow restore] 3b nothing pulled in " + ms + " ms: " + report.text());
+        final ShadowPuller.Report report = RecoveryWorker.run(active -> {
+            final ShadowPuller puller = new ShadowPuller(aeron, ctx, CoreLogApplier.ENGINE_ID_CORE, in.clusterId(),
+                    () -> genesisId, pull.leaderNow, pull.responseHost, pull.credentials, ps, verdicts, shadowCounters,
+                    clock,
+                    TimeUnit.MILLISECONDS.toNanos(settings.loadTimeoutMs()), Thread.currentThread().getName());
+            try (puller) {
+                pull.created.accept(puller);
+                // Archive itself can invoke the conductor while waiting. Give this worker
+                // exclusive use of the invoker until the service resumes.
+                return puller.pullOnce(target, deadlineNs, () -> {
+                    if (invoker != null) {
+                        invoker.invoke();
+                    }
+                }, active);
             }
-            return report;
-        } finally {
-            puller.close();
+        });
+        final long ms = TimeUnit.NANOSECONDS.toMillis(clock.nanoTime() - t0);
+        if (report.kind() == ShadowPuller.Report.Kind.VERIFIED) {
+            pull.status.accept("restore: pulled shadow " + report.pulled().alias().format() + " from "
+                    + report.pulledFrom());
+            System.out.println("[shadow restore] 3b pulled shadow " + report.pulled().alias().format() + " from "
+                    + report.pulledFrom() + " in " + ms + " ms (" + report.text() + ")"
+                    + (ms > settings.readyBudgetMs() ? "; above SNAPSHOT_RESTORE_READY_BUDGET_MS="
+                    + settings.readyBudgetMs() + " (a measurement, not a limit)" : ""));
+        } else {
+            System.out.println("[shadow restore] 3b nothing pulled in " + ms + " ms: " + report.text());
         }
+        return report;
     }
 
     // ------------------------------------------------------------------------------------------- candidates
