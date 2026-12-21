@@ -1,4 +1,6 @@
 name: CI
+# The gates read the suite of a manual run from this name.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('CI {0} suite', inputs.suite) || '' }}
 
 on:
   push:
@@ -9,7 +11,15 @@ on:
   schedule:
     - cron: '17 2 * * *'
   # GitHub may drop a scheduled run; the nightly jobs can also be started by hand.
+  # `full` is the daily suite. `edge` leaves out the two nightly jobs: enough for an Edge package of the commit,
+  # not for a release and not for the Maven modules.
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Tests to run
+        type: choice
+        options: [full, edge]
+        default: full
 
 # PR runs supersede each other: only the latest push to a branch is interesting.
 # Push and tag runs NEVER cancel each other, which is why they are grouped by sha
@@ -18,7 +28,7 @@ on:
 # unfetchable later — exactly when someone is trying to replay an old incident.
 concurrency:
   group: >-
-    ci-${{ github.workflow }}-${{
+    ci-${{ github.workflow }}-${{ github.event_name }}-${{
       github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -28,7 +38,7 @@ jobs:
   # compile -> unit + cluster (1..N, in parallel, each on its own runner) -> build.
   #
   # .github/scripts/shards.py discovers the test classes from src/test/java with surefire's rules and the profile's
-  # excludes. Main uses -Pfast. Full runs include the long replica tests. The unit job takes every module's
+  # excludes. The edge suite uses -Pfast. Full runs include the long replica tests. The unit job takes every module's
   # tests except core-cluster's cluster tests
   # (*ClusterTest, *ProcessTest, the cluster packages), which go to the N `cluster` shards, balanced by the per-class
   # seconds in .github/scripts/test-timings.tsv. Each job runs surefire on an explicit -Dtest list of fully qualified
@@ -45,9 +55,9 @@ jobs:
   # picked up by a later run. The compile job is the one place a compile error is reported, and it makes the plan.
   compile:
     env:
-      QUICK: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+      QUICK: ${{ !(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 5 || 20 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && 20 || 5 }}
     permissions:
       contents: read
       packages: read
@@ -92,7 +102,7 @@ jobs:
         if: env.QUICK != 'true'
         env:
           SHARDS: 5
-          PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'fast' || 'full' }}
+          PROFILE: ${{ inputs.suite == 'edge' && 'fast' || 'full' }}
         run: |
           set -euo pipefail
           {
@@ -156,7 +166,7 @@ jobs:
   # -Dmaven.test.failure.ignore so a failing core-cluster class does not skip core-bridge (which depends on
   # core-cluster) and every module reports; the check step after it is where the job goes red.
   unit:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     needs: [compile]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -239,7 +249,7 @@ jobs:
   # core-cluster's cluster and process tests, one shard per runner. A tag build also runs the long replica process
   # tests here (about 30 minutes for the longest shard), hence the longer timeout.
   cluster:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     needs: [compile]
     strategy:
       # One shard failing must not cancel the others: every shard reports.
@@ -324,7 +334,7 @@ jobs:
   # planned class exactly once. publish depends on it; it keeps the name `build` that the single job before the split
   # had. Runs even when a test job failed, so the gate is red rather than skipped.
   build:
-    needs: [compile, unit, cluster, nightly-harness, nightly-shadow]
+    needs: [compile, critical, unit, cluster, nightly-harness, nightly-shadow]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -333,17 +343,18 @@ jobs:
     steps:
       - name: Every test job passed
         env:
-          QUICK: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          QUICK: ${{ !(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+          EDGE: ${{ needs.compile.outputs.profile == 'fast' }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
           if [ "$QUICK" = true ]; then
-            jq -e '.compile.result == "success" and .unit.result == "skipped" and .cluster.result == "skipped"' <<< "$RESULTS" || exit 1
+            jq -e '.compile.result == "success" and .critical.result == "success" and .unit.result == "skipped" and .cluster.result == "skipped"' <<< "$RESULTS" || exit 1
             exit 0
           fi
-          # Main still runs all ordinary shards. The two long harnesses run before release.
-          if [ "$MAIN_PUSH" = true ]; then
+          RESULTS=$(jq 'del(.critical)' <<< "$RESULTS")
+          # The edge suite has no nightly jobs.
+          if [ "$EDGE" = true ]; then
             RESULTS=$(jq 'del(."nightly-harness", ."nightly-shadow")' <<< "$RESULTS")
           fi
           echo "${RESULTS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
@@ -353,10 +364,10 @@ jobs:
           }
 
       - uses: actions/checkout@v7
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'full-ci')
 
       - name: Fetch the test jobs' summaries
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/download-artifact@v4
         with:
           pattern: test-summary-*
@@ -364,7 +375,7 @@ jobs:
           merge-multiple: true
 
       - name: Every planned class ran exactly once
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         env:
           PROFILE: ${{ needs.compile.outputs.profile }}
           SHARDS: ${{ needs.compile.outputs.shards }}
@@ -372,6 +383,49 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/shards.py verify --profile "${PROFILE}" --shards "${SHARDS}" --dir test-summaries \
             | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The tests of .github/critical-tests.txt: a few cluster, restore and journal tests that every change must pass.
+  critical:
+    if: ${{ !(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Restore the Maven repository
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-repo-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-repo-${{ runner.os }}-
+
+      - name: Kernel socket buffer limits for the log channel
+        run: sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
+
+      - name: Critical tests
+        run: .github/scripts/critical-tests.sh -B -s .mvn-settings.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Keep the test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-critical-attempt-${{ github.run_attempt }}
+          path: |
+            */target/surefire-reports/
+            **/hs_err_pid*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Nightly harness: flagged tests that are too slow for the PR gate. On full runs.
   # Every nightly step runs .github/scripts/nightly-step.sh: it empties the surefire reports, runs its -Dtest list and
@@ -592,8 +646,9 @@ jobs:
           exit-code: 1
           ignore-unfixed: true
 
-  # Main publishes pinned Maven dependencies for downstream builds. Only verified
-  # version tags publish runtime jars and images.
+  # A green full suite on main publishes pinned Maven dependencies for downstream builds: the daily run, or a manual
+  # one when a consumer cannot wait. A push to main publishes nothing. Only verified version tags publish runtime jars
+  # and images.
   publish:
     # compile for the key of the Maven repository it restores (build already waits for it).
     needs: [compile, build, security]
@@ -601,7 +656,7 @@ jobs:
     # exist in a fresh clone or a fork, and a workflow that hard-fails on absent
     # infrastructure turns main red for a reason unrelated to the code. Turn it on
     # with: gh variable set ARTIFACT_PUBLISH --body true
-    if: github.event_name == 'push' && vars.ARTIFACT_PUBLISH == 'true'
+    if: vars.ARTIFACT_PUBLISH == 'true' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.compile.outputs.profile == 'full')
     concurrency:
       group: publish-${{ github.repository }}-${{ github.ref }}
       cancel-in-progress: false
@@ -815,6 +870,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # The daily run may meet a commit that is already published: once is enough.
+          META=https://maven.pkg.github.com/openexch/core/com/openexchange/core/core-common/maven-metadata.xml
+          CODE=$(curl -sL -o metadata.xml -w '%{http_code}' -H "Authorization: Bearer $GITHUB_TOKEN" "$META")
+          [ "$CODE" = 200 ] || { echo "::error::cannot read the published versions of core-common: HTTP $CODE"; exit 1; }
+          if grep -q "\.g${GITHUB_SHA::7}</version>" metadata.xml; then
+            echo "core-common of ${GITHUB_SHA::7} is already published"; exit 0
+          fi
           V="0.1.0.$(date -u +%Y%m%d%H%M%S).g${GITHUB_SHA::7}"
           mvn -B -q org.codehaus.mojo:versions-maven-plugin:2.16.2:set \
             -DnewVersion="$V" -DgenerateBackupPoms=false
@@ -824,6 +886,23 @@ jobs:
             -DaltDeploymentRepository=github::https://maven.pkg.github.com/openexch/core
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "published com.openexchange.core:{core-common,core-cluster}:$V"
+
+  # The full suite runs once a day, so nobody watches it: a red run on main opens an issue, the next green one closes it.
+  daily-issue:
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.suite == 'full')
+    needs: [build, security, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open, update or close the issue
+        run: .github/scripts/daily-issue.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ toJSON(needs) }}
 
   # ---- container image ----
   # The engine image (deploy/oci/Dockerfile) wraps the jar: nothing is compiled in the image build. A pull request

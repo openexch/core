@@ -1,0 +1,13 @@
+# Cluster and database tests that run on every pull request, beside the unit tests. Keep the job under five minutes:
+# everything else of this kind runs in the daily full suite.
+OrderCommandClusterTest            # an order command goes through a real cluster and its result comes back
+MoneyJournalReplicationClusterTest # every member writes the same money journal
+RequestOriginEgressClusterTest     # a reply reaches the session that asked and no other
+OrderEventReplayClusterTest        # a client that lost events replays them without a gap or a repeat
+SnapshotChunkedRestoreClusterTest  # a cluster restored from a chunked snapshot holds the same balances
+SnapshotStateHashClusterTest       # members agree on the state hash of a snapshot
+RestoreAfterJournalPurgeClusterTest # a restore still works after the journal was purged
+WireBumpRollingClusterTest         # members of two wire versions stay consistent during a rolling upgrade
+SnapshotReplayEquivalenceTest      # snapshot plus replay equals a full replay
+CoreShadowRestoreEquivalenceTest   # a shadow snapshot restores the state of a member snapshot
+MoneyHistoryRetentionTest          # pruning the PostgreSQL money history keeps what a balance needs
