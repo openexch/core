@@ -38,10 +38,14 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-  # A change to this workflow or its scripts is proven on its pull request by a dry run of main's tip: gate check,
-  # jars, manifest and the local OCI layout round trip. It never pushes to GHCR and never creates a release.
+  # A change to this workflow, its scripts or interfaces.json is proven on its pull request by a dry run: the gate
+  # check of main's tip, then the jars, the manifest and the local OCI layout round trip of the pull request's own head
+  # (the manifest reads the code it packages, so a change to both is proven together). It never pushes to GHCR and
+  # never creates a release.
   pull_request:
     paths:
+      - interfaces.json
+      - .github/scripts/test_package.py
       - .github/workflows/package.yml
       - .github/scripts/release-gate.sh
       - .github/scripts/edge-gate.sh
@@ -79,8 +83,6 @@ jobs:
       push_ghcr: ${{ steps.r.outputs.push_ghcr }}
       release: ${{ steps.r.outputs.release }}
       built_at: ${{ steps.r.outputs.built_at }}
-      money_version: ${{ steps.r.outputs.money_version }}
-      money_sha256: ${{ steps.r.outputs.money_sha256 }}
       ci_run: ${{ steps.r.outputs.ci_run }}
     steps:
       - uses: actions/checkout@v7
@@ -98,6 +100,8 @@ jobs:
           WR_SHA: ${{ github.event.workflow_run.head_sha }}
           WR_BRANCH: ${{ github.event.workflow_run.head_branch }}
           WR_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
           # The CI jobs that gate a publish, the same ones ci.yml's S3 publish job needs
           GATES: compile build security
@@ -152,11 +156,12 @@ jobs:
             echo "gate $g: success (CI run ${RUN})"
           done
 
-          # The money schema this build speaks is the schema file in this commit: its version attribute and sha256.
-          SCHEMA=core-common/src/main/resources/sbe/money-schema.xml
-          MONEY_VERSION=$(git show "${SHA}:${SCHEMA}" | python3 -I -c 'import sys, xml.etree.ElementTree as E; v = E.parse(sys.stdin).getroot().get("version"); assert v and v.isdigit() and int(v) > 0; print(int(v))')
-          # The exact bytes this build speaks: the field the console's gate compares with gateway's and cluster-tools' pins
-          MONEY_SHA256=$(git show "${SHA}:${SCHEMA}" | sha256sum | cut -d' ' -f1)
+          # A pull request's dry run packages its own head once the gate above was proven on main's tip.
+          if [ "$EVENT" = "pull_request" ]; then
+            [[ "${PR_HEAD}" =~ ^[0-9a-f]{40}$ ]] || refuse "pull request head '${PR_HEAD}' is not a full sha"
+            git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null || refuse "pull request head ${PR_HEAD} was not fetched"
+            SHA="${PR_HEAD}"; REF="refs/pull/${PR_NUMBER}/head"
+          fi
           {
             echo "sha=${SHA}"
             echo "short_sha=$(git rev-parse --short "${SHA}")"
@@ -169,8 +174,6 @@ jobs:
             echo "push_ghcr=${PUSH_GHCR}"
             echo "release=${RELEASE}"
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "money_version=${MONEY_VERSION}"
-            echo "money_sha256=${MONEY_SHA256}"
             echo "ci_run=${RUN}"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -265,6 +268,8 @@ jobs:
             FILES="${FILES} $m.jar"
           done
           python3 -I .ci/.github/scripts/package.py stage --dist dist --out package --files "${FILES}" --goarch all
+          # The ranges this commit's readers accept; the manifest's requires come from it
+          cp interfaces.json package/interfaces.json
 
       - name: Hand the package to the publishing jobs
         uses: actions/upload-artifact@v4
@@ -302,6 +307,13 @@ jobs:
       - name: Install oras
         run: .github/scripts/install-oras.sh "${RUNNER_TEMP}/oras"
 
+      # Each staged jar prints what it provides and the settings it accepts: the manifest is written from that output
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
       - name: Write manifest.json
         env:
           ARCHES: ${{ needs.resolve.outputs.arches }}
@@ -311,8 +323,6 @@ jobs:
           CHANNEL: ${{ needs.resolve.outputs.channel }}
           VERSION: ${{ needs.resolve.outputs.version }}
           BUILT_AT: ${{ needs.resolve.outputs.built_at }}
-          MONEY_VERSION: ${{ needs.resolve.outputs.money_version }}
-          MONEY_SHA256: ${{ needs.resolve.outputs.money_sha256 }}
         run: |
           set -euo pipefail
           ARCH_ARGS=()
@@ -320,7 +330,7 @@ jobs:
           python3 -I .github/scripts/package.py manifest --pkg pkg "${ARCH_ARGS[@]}" \
             --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
             --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
-            --money-version "${MONEY_VERSION}" --money-sha256 "${MONEY_SHA256}"
+            --interfaces pkg/interfaces.json
           python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
 
       - name: Round-trip through a local OCI layout

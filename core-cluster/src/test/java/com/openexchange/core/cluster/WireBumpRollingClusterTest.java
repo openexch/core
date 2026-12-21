@@ -68,9 +68,10 @@ public class WireBumpRollingClusterTest {
             int deposits = 0;
             tool.deposits(20);
             deposits += 20;
-            for (final Member m : rig.live()) {
-                assertEquals(12L, m.service.engine().coreConfig().recordedMaxWireVersion());
-            }
+            // an ack means a majority committed: the third member may not have applied the ADOPT yet
+            rig.await(() -> rig.live().stream().allMatch(m ->
+                            m.service.engine().coreConfig().recordedMaxWireVersion() == 12L), 60_000,
+                    () -> "core_max_wire_version must read 12 on every member after the ADOPT");
 
             // roll every member to the next jar, one at a time, followers first and the leader last, a v12 producer
             // depositing in between; the clients leave before each roll and reconnect through a member that stays up
