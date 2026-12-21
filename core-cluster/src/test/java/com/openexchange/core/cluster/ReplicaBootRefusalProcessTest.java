@@ -72,6 +72,7 @@ public class ReplicaBootRefusalProcessTest {
         if (credential) {
             env.put("CORE_AUTH_CREDENTIAL", REPLICA_CREDENTIAL);
         }
+        env.put("CORE_AUTH_KEYS", TestAuth.KEYS);
         return env;
     }
 
@@ -171,6 +172,35 @@ public class ReplicaBootRefusalProcessTest {
             assertTrue(row.getKey() + " names both" + c.tails(), c.err().contains("CORE REPLICA BOOT GUARD: "
                     + row.getKey() + "='" + env.get(row.getKey()) + "' and -D" + property + "='" + other
                     + "' disagree; set one"));
+            assertNothingLaunched(c);
+        }
+    }
+
+    /**
+     * The replica's key table has no default: missing, blank or without a REPLICA key, the real process exits 78 naming
+     * {@code CORE_AUTH_KEYS} before any Aeron component, and never prints a secret.
+     */
+    @Test(timeout = 180_000)
+    public void aMissingEmptyOrReplicaLessKeyTableExits78() throws Exception {
+        final String secret = "55".repeat(32);
+        final Map<String, String> rows = new java.util.LinkedHashMap<>();
+        rows.put("missing", null);
+        rows.put("blank", " ");
+        rows.put("no-replica-key", "5:GATEWAY:" + secret + "::users=*");
+        for (final Map.Entry<String, String> row : rows.entrySet()) {
+            final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
+            env.put("CLUSTER_PORT_STRIDE", "100");
+            if (row.getValue() == null) {
+                env.remove("CORE_AUTH_KEYS");
+            } else {
+                env.put("CORE_AUTH_KEYS", row.getValue());
+            }
+            final ReplicaChild c = ReplicaChild.start(dir(), "keys-" + row.getKey(), env, List.of("replica"));
+            assertEquals(row.getKey() + " exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
+            final String text = "CORE REPLICA BOOT GUARD: CORE_AUTH_KEYS "
+                    + ("no-replica-key".equals(row.getKey()) ? "has no REPLICA key" : "is required");
+            assertTrue(row.getKey() + " names the setting" + c.tails(), c.err().contains(text));
+            assertFalse("a secret was printed", (c.out() + c.err()).contains(secret));
             assertNothingLaunched(c);
         }
     }

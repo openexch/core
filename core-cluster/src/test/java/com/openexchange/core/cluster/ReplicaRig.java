@@ -465,8 +465,10 @@ final class ReplicaRig implements AutoCloseable {
                 .aeronDir(new File(rig.tmp, name + "-driver").getAbsolutePath())
                 .engineId(CoreLogApplier.ENGINE_ID_CORE)
                 .nodePort(freeTcp())
-                .credentials(TestAuth.credentialsOf(SessionClass.REPLICA).supplier())
+                .credentials(TestAuth.credentialsOf(SessionClass.REPLICA).backupSupplier())
                 .archiveCredentials(TestAuth.credentialsOf(SessionClass.REPLICA).archiveSupplier())
+                .archiveKeys(com.openexchange.cluster.auth.AuthKeyTable.fromSpec(TestAuth.KEYS,
+                        com.openexchange.core.auth.CoreAuth.POLICY))
                 .backupQueryIntervalMs(12_000)
                 .shadowBufferMb(16)
                 .shadowTermLength("1m")

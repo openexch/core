@@ -34,8 +34,13 @@ public class CoreCredentialsTest {
         assertArrayEquals(c.encode(), CoreCredentials.fromSpec("3:BRIDGE:" + hex).encode());
         assertArrayEquals(c.encode(), CoreCredentials.fromSpec("3:bridge:" + hex).encode());
         assertArrayEquals(c.encode(), CoreCredentials.fromSpec(" 3 : 3 : " + hex).encode());
-        assertArrayEquals(c.encode(), c.supplier().encodedCredentials());
-        assertEquals(0, c.supplier().onChallenge(new byte[4]).length);
+        // a supplier presents the hello (version 2, class, key id) and answers nothing but its own challenge
+        final byte[] hello = {2, 3, 3, 0, 0, 0};
+        for (final io.aeron.security.CredentialsSupplier s : java.util.List.of(c.backupSupplier(), c.archiveSupplier(),
+                c.sessionSupplier())) {
+            assertArrayEquals(hello, s.encodedCredentials());
+            assertEquals(0, s.onChallenge(new byte[4]).length);
+        }
     }
 
     @Test
