@@ -19,7 +19,7 @@ layouts are unchanged.
 Member generation **g6.0** introduced a fresh genesis ID, cluster directory and archive
 for every behaviour. Replaying earlier logs can change admission, holds and dispatches. Keep earlier
 data with a compatible build. The wire schemas and snapshot layouts are unchanged. The package
-manifest reports `reserved-position-limit-v1` when the staged Core cluster jar carries that marker.
+manifest provides `reserved-position-limit` 1 when the staged Core cluster jar carries that marker.
 
 For each user and market the position plus all remaining buys must stay at or below the limit.
 The position minus all remaining sells must stay at or above the negative limit. This includes
@@ -108,6 +108,21 @@ The PR test job has five minutes including setup. `.github/scripts/shards.py qui
 The nightly replica load rows (lag, supplier loss, leader loss, replica kill, wipe and re-bootstrap under order load) take every bound as a `-Dcore.lag.*` property; the supplier-loss bound `core.lag.peerloss.bound.s` defaults to 30 s because the recovery is the supplier's liveness timeout (about 3 s), the backup's 12 s cool-down, one backup query and the catch-up of the bytes written meanwhile, measured at 16 to 28 s on the dev box; 20 s failed one run in four. `integration` and `nightly` launch clusters. On a machine that also runs a live engine, pin them to spare cores, for example `taskset -c 20-23 make integration`.
 
 The feed harness jar used by cluster-tools' compatibility tests is built with `mvn -s .mvn-settings.xml -pl core-cluster -am -Pfeed-harness -DskipTests package` and published on demand by `.github/workflows/feed-harness.yml` (run it by hand on the commit to publish) as the asset `core-feed-harness-<sha>.jar` of the single `feed-harness` prerelease.
+
+## Package manifest
+
+Every package carries `manifest.json` (contract 2). Besides the build's identity and its files it states:
+
+- `provides`: each interface the package serves and its version. Each jar prints its own from the code
+  (`java -cp core-cluster.jar com.openexchange.core.CoreInterfaces`, `...core.projector.ProjectorInterfaces`,
+  `...core.bridge.BridgeInterfaces`); capability markers in the jars add `market-catalog` and
+  `reserved-position-limit`.
+- `requires`: the inclusive `[min, max]` range of each interface the package reads, from `interfaces.json`.
+  `CoreInterfacesTest` fails when a range differs from the floor and ceiling in the code.
+- `moneySchemaSha256`: the sha256 of the money schema inside the cluster jar.
+- `settings`: the environment variables `core-cluster.jar`'s strict settings reader accepts.
+
+The packaging refuses an interface name it does not know and a range whose min is above its max.
 
 ## Manual Edge packages
 

@@ -1,0 +1,6 @@
+{
+  "requires": {
+    "aeron-protocol": [1, 1],
+    "core-behaviour": [4, 5]
+  }
+}
