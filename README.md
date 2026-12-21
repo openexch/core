@@ -118,6 +118,7 @@ Every package carries `manifest.json` (contract 2). Besides the build's identity
   `...core.bridge.BridgeInterfaces`); capability markers in the jars add `market-catalog` and
   `reserved-position-limit`.
 - `requires`: the inclusive `[min, max]` range of each interface the package reads, from `interfaces.json`.
+  `money-wire` and `core-behaviour` are what a member can replay from a cluster's recorded log and config.
   `CoreInterfacesTest` fails when a range differs from the floor and ceiling in the code.
 - `moneySchemaSha256`: the sha256 of the money schema inside the cluster jar.
 - `settings`: the environment variables `core-cluster.jar`'s strict settings reader accepts.

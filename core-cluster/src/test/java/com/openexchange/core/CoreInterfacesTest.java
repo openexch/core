@@ -5,6 +5,7 @@ import com.openexchange.cluster.auth.ClusterCredentials;
 import com.openexchange.cluster.auth.ClusterSessionClass;
 import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.config.PackageDescription;
+import com.openexchange.core.infrastructure.persistence.CoreMemberCompat;
 import com.openexchange.core.infrastructure.status.ConfigStatusJson;
 import org.junit.Test;
 import org.w3c.dom.Element;
@@ -148,7 +149,11 @@ public class CoreInterfacesTest {
             requires.put(m.group(1), new int[]{Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3))});
         }
         // every range in the file is checked below: a new one needs its check here
-        assertEquals(new TreeSet<>(List.of("aeron-protocol", "core-behaviour")), requires.keySet());
+        assertEquals(new TreeSet<>(List.of("aeron-protocol", "core-behaviour", "money-wire")), requires.keySet());
+
+        // the money schema versions a member decodes and replays: the ingress floor and the jar's wire ceiling
+        assertArrayEquals(new int[]{CoreMemberCompat.wireFloor(), CoreMemberCompat.wireTop()},
+                requires.get("money-wire"));
 
         // the replicated behaviour version the core runs: the supported set, which must have no gap
         final int[] behaviours = CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS.clone();

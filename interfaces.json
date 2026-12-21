@@ -1,6 +1,7 @@
 {
   "requires": {
     "aeron-protocol": [1, 1],
-    "core-behaviour": [4, 5]
+    "core-behaviour": [4, 5],
+    "money-wire": [12, 12]
   }
 }
