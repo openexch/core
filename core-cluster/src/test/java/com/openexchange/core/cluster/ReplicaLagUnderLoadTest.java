@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.cluster;
 
+import com.openexchange.cluster.replica.ReplicaConfig;
 import org.junit.Test;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.Assert.assertTrue;
 
@@ -22,11 +25,15 @@ import static org.junit.Assert.assertTrue;
  * <p>Controls in the row: (b) the sampler pause: the replica's apply held for {@code core.lag.pause.s}; the lag must
  * rise above its pre-pause maximum and recover below the term within {@code core.lag.pause.recovery.s}; the same
  * window without the hold must fail with {@code sampler saw no lag during a <n> s pause}. (a) a second replica with
- * {@code REPLICA_READY_MAX_LAG_BYTES=1} reads {@code /ready} 503 {@code apply-lag} under the load. Vacuity: no lag in
+ * {@code REPLICA_READY_MAX_LAG_BYTES=1}, its apply slowed once it caught up, reads {@code /ready} 503 {@code apply-lag}
+ * under the load, at a lag the default bound would accept. Vacuity: no lag in
  * the whole window fails with {@code no lag observed: the load did not reach the replica}.</p>
  */
 public class ReplicaLagUnderLoadTest {
 
+    /** The slowed apply of control (a): 64 frames a pass at this pace stay far below the follower's stale bound. */
+    private static final long SLOW_APPLY_MS = 20;
+    private static final Pattern LAG_BYTES = Pattern.compile(" lagBytes=(\\d+) ");
     private static final int PORT_BASE = 17000; // members 17000..17200, the replica slots 17300, 17400
 
     @Test(timeout = 1_800_000)
@@ -85,15 +92,32 @@ public class ReplicaLagUnderLoadTest {
             x.r.windowGap();
             x.r.startReplica(x.builder(ReplicaRig.SLOT + 1, "replica-ready-lag").readyMaxLagBytes(1).build());
             x.r.awaitBootstrapped(ReplicaRig.WAIT_MS);
-            x.r.awaitCaughtUp(120_000); // a replica still catching up reads apply-lag at any bound: past that first
+            x.r.awaitCaughtUp(120_000);
+            // a replica still catching up reads apply-lag at any bound, and /ready names the positions of the follower's
+            // last status: past both first, so the lag read below is the slowed apply's
             final String[][] seen = {null};
             x.rig.await(() -> {
                 final String[] ready = x.ready();
                 seen[0] = ready;
-                return "503".equals(ready[0]) && ready[1].contains("apply-lag");
+                return "200".equals(ready[0]);
+            }, 120_000, () -> "the caught-up replica never read /ready 200 (last " + seen[0][0] + " " + seen[0][1]
+                    + ")");
+            // a replica that keeps up reads a lag of 0 at most polls. With its apply slowed per frame it lags at every
+            // poll (not held: a held follower publishes no positions)
+            x.r.faults.sleepPerFrameMs = SLOW_APPLY_MS;
+            x.rig.await(() -> {
+                final String[] ready = x.ready();
+                seen[0] = ready;
+                return "503".equals(ready[0]) && ready[1].contains("recovery=apply-lag");
             }, 120_000, () -> "REPLICA_READY_MAX_LAG_BYTES=1 never read /ready 503 apply-lag (last " + seen[0][0] + " "
                     + seen[0][1] + ")");
             System.out.println("NC READY_MAX_LAG_BYTES_1 -> /ready " + seen[0][0] + " " + seen[0][1].trim());
+            x.r.faults.sleepPerFrameMs = 0;
+            final Matcher lag = LAG_BYTES.matcher(seen[0][1]);
+            assertTrue("the reading names its lag: " + seen[0][1], lag.find());
+            final long lagBytes = Long.parseLong(lag.group(1));
+            assertTrue("the configured bound of 1 decided, not the default one: lagBytes=" + lagBytes,
+                    lagBytes > 1 && lagBytes <= ReplicaConfig.DEFAULT_READY_MAX_LAG_BYTES);
             extra.put("ready_max_lag_1", seen[0][0] + " " + seen[0][1].trim());
 
             extra.put("generator", x.endLoad());

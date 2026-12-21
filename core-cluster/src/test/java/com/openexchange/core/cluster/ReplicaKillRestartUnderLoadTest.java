@@ -55,6 +55,10 @@ public class ReplicaKillRestartUnderLoadTest {
                 x.rig.await(() -> x.childMetric("shadow_align_verified_position") >= p1, 120_000,
                         () -> "the first life never verified an ALIGNED at " + p1 + ReplicaLoadRig.tails(first));
                 x.rig.pumpMs(3_000);
+                // a member's pruner applies its first floor on its own pass (every 5 s), not when the ALIGNED verifies:
+                // before that pass there is no floor, and the comparison below would see the first one appear
+                x.rig.await(() -> floors(x).values().stream().allMatch(v -> v[0] >= 0), 60_000,
+                        () -> "a member's pruner never applied a floor: " + text(floors(x)));
                 final Map<Integer, long[]> before = floors(x);
                 final long commitAtKill = x.commit();
                 first.destroyForcibly(); // kill -9 mid-follow

@@ -318,6 +318,16 @@ final class ShadowClusterRig implements AutoCloseable {
         }
 
         /**
+         * Waits until this session follows the member that leads now (the NewLeaderEvent arrived and the ingress
+         * publication to it is connected). Before that an offer goes to the old leader's publication, which still
+         * accepts for a while after that member died, and the message is lost.
+         */
+        void awaitOnTheLeader() {
+            await(() -> notConnectedToTheLeader() == null, OP_TIMEOUT_MS,
+                    () -> "the session never followed the leader: " + notConnectedToTheLeader());
+        }
+
+        /**
          * Null when this session can carry a re-offer: a live member is LEADER, the session's leader is that member
          * (its NewLeaderEvent arrived) and the ingress publication to it is connected. Otherwise why not.
          */
