@@ -32,13 +32,13 @@ import org.agrona.concurrent.NoOpLock;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import com.openexchange.core.infrastructure.TransportConfig;
 
 /**
  * Cluster configuration builder (Real Logic Aeron sample, forked for the core). Directory
  * names are isolated with an {@code -core-} / {@code aeron-core-} prefix so the core's embedded
- * driver and state never collide with the co-resident matching engine. Threading modes stay DEDICATED
- * but the actual idle strategy is overridden at runtime via {@link #idleStrategySupplier}; the core
- * defaults to BACKOFF (see {@code TransportConfig}) so it does not busy-spin on a shared box.
+ * driver and state never collide with the co-resident matching engine. The member's embedded
+ * driver and archive use the configured threading mode. Idle strategies are set independently.
  */
 public final class ClusterConfig {
 
@@ -152,9 +152,10 @@ public final class ClusterConfig {
         final String ingressHostname = ingressHostnames.get(memberId - startingMemberId);
         final String hostname = clusterHostnames.get(memberId - startingMemberId);
 
+        final TransportConfig.DriverThreading threading = TransportConfig.driverThreading(env);
         final MediaDriver.Context mediaDriverContext = new MediaDriver.Context()
                 .aeronDirectoryName(aeronDirName)
-                .threadingMode(ThreadingMode.DEDICATED)
+                .threadingMode(ThreadingMode.valueOf(threading.name()))
                 .termBufferSparseFile(false)
                 .conductorIdleStrategy(new org.agrona.concurrent.BusySpinIdleStrategy())
                 .senderIdleStrategy(new org.agrona.concurrent.BusySpinIdleStrategy())
@@ -185,7 +186,9 @@ public final class ClusterConfig {
                 .localControlChannel("aeron:ipc?term-length=16m")
                 .replicationChannel("aeron:udp?endpoint=" + hostname + ":0")
                 .recordingEventsEnabled(false)
-                .threadingMode(ArchiveThreadingMode.DEDICATED)
+                // Archive has no separate network mode.
+                .threadingMode(threading == TransportConfig.DriverThreading.DEDICATED
+                        ? ArchiveThreadingMode.DEDICATED : ArchiveThreadingMode.SHARED)
                 .catalogCapacity(1024 * 1024)
                 // ARCHIVE_SEGMENT_LENGTH (default max(64m, log term)); the boot guard refused a bad value already
                 .segmentFileLength(

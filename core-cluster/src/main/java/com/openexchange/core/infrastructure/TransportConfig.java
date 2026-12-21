@@ -22,6 +22,23 @@ public final class TransportConfig {
 
     public enum DriverMode { EXTERNAL, EMBEDDED }
 
+    public enum DriverThreading { DEDICATED, SHARED, SHARED_NETWORK }
+
+    /** Members only. External media drivers choose their own threading independently. */
+    public static DriverThreading driverThreading(final java.util.function.Function<String, String> env) {
+        final String key = "TRANSPORT_DRIVER_THREADING";
+        final String property = "transport.driver.threading";
+        final String value = ClusterMembership.agreed(key, env.apply(key), property, System.getProperty(property));
+        if (value == null) {
+            return DriverThreading.DEDICATED;
+        }
+        try {
+            return DriverThreading.valueOf(value.toUpperCase(java.util.Locale.ROOT));
+        } catch (final IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid " + key + " (expected dedicated|shared|shared_network)");
+        }
+    }
+
     public enum IdleMode { BUSY_SPIN, BACKOFF, SLEEP }
 
     private TransportConfig() {

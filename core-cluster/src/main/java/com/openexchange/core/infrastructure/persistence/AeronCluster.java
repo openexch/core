@@ -216,6 +216,9 @@ public final class AeronCluster {
                         : null);
         coreService.archiveBoot(archiveBoot);
 
+        log.info("Core threading: mediaDriver=%s archive=%s",
+                driverMode == DriverMode.EXTERNAL ? "external" : clusterConfig.mediaDriverContext().threadingMode(),
+                clusterConfig.archiveContext().threadingMode());
         log.info("Core node %d starting: portBase=%d driverMode=%s idle=%s memberCompat=%s %s",
                 nodeId, portBase, driverMode, idleMode, own, electionTiming);
 
