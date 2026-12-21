@@ -656,7 +656,11 @@ jobs:
     # exist in a fresh clone or a fork, and a workflow that hard-fails on absent
     # infrastructure turns main red for a reason unrelated to the code. Turn it on
     # with: gh variable set ARTIFACT_PUBLISH --body true
-    if: vars.ARTIFACT_PUBLISH == 'true' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.compile.outputs.profile == 'full')
+    # The explicit results: without a status function GitHub skips a job when any job further up the chain was skipped,
+    # and every run skips either `critical` or the full suite's jobs.
+    if: >-
+      !cancelled() && needs.compile.result == 'success' && needs.build.result == 'success' &&
+      needs.security.result == 'success' && vars.ARTIFACT_PUBLISH == 'true' && (github.event_name == 'push' && github.ref_type == 'tag' || github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.compile.outputs.profile == 'full')
     concurrency:
       group: publish-${{ github.repository }}-${{ github.ref }}
       cancel-in-progress: false
@@ -945,7 +949,7 @@ jobs:
   # Build the release image from the exact jar verified above.
   image:
     needs: [publish]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: ${{ !cancelled() && needs.publish.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
     # Serialise publication of the same version.
     concurrency:
       group: image-${{ github.repository }}-${{ github.ref }}
