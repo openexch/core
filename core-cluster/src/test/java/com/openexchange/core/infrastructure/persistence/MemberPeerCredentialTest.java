@@ -38,9 +38,9 @@ public class MemberPeerCredentialTest {
     private static final java.io.File CONFIG_ONLY_DIR =
             new java.io.File(System.getProperty("java.io.tmpdir"), "core-config-test");
 
-    private static final byte[] MEMBER = TestAuth.memberCredentials().encode();
+    private static final byte[] MEMBER = TestAuth.memberCredentials().archiveSupplier().encodedCredentials();
     /** The replica's own key: a member never presents it. */
-    private static final byte[] REPLICA = TestAuth.credentialsOf(SessionClass.REPLICA).encode();
+    private static final byte[] REPLICA = TestAuth.credentialsOf(SessionClass.REPLICA).archiveSupplier().encodedCredentials();
 
     @After
     public void tearDown() {
@@ -61,7 +61,7 @@ public class MemberPeerCredentialTest {
     public void createHandsTheMemberCredentialToTheReplicationClientAndTheService() {
         final CoreClusteredService service = new CoreClusteredService();
         final ClusterConfig cfg = config(service);
-        assertArrayEquals("the config's credential", MEMBER, cfg.peerCredentials().encode());
+        assertArrayEquals("the config's credential", TestAuth.memberCredentials().encode(), cfg.peerCredentials().encode());
         // the client the member archive opens to a peer's archive for every replication (log catch-up, snapshots)
         assertArrayEquals("the archive's replication client", MEMBER,
                 cfg.archiveContext().archiveClientContext().credentialsSupplier().encodedCredentials());
@@ -98,11 +98,11 @@ public class MemberPeerCredentialTest {
         final CoreClusteredService service = new CoreClusteredService();
         final ClusterConfig cfg = config(service);
         final byte[][] presented = {
-                cfg.peerCredentials().encode(),
+                cfg.peerCredentials().archiveSupplier().encodedCredentials(),
                 cfg.archiveContext().archiveClientContext().credentialsSupplier().encodedCredentials(),
                 startupPullCredential(service),
                 ClusterCredentials.fromSpec(com.openexchange.core.KitTestSettings.MEMBER.get("CORE_AUTH_CREDENTIAL"))
-                        .encode(),
+                        .archiveSupplier().encodedCredentials(),
         };
         for (final byte[] p : presented) {
             assertFalse("a member presents the replica's key", java.util.Arrays.equals(REPLICA, p));
@@ -146,7 +146,7 @@ public class MemberPeerCredentialTest {
     @Test
     public void theMemberRuleUsesTheEnvironmentValue() {
         final AuthKeyTable keys = AuthKeyTable.fromSpec(TestAuth.KEYS, CoreAuth.POLICY);
-        assertArrayEquals(MEMBER, CoreAuth.requireMemberCredential(TestAuth.memberEnv(), keys).encode());
+        assertArrayEquals(TestAuth.memberCredentials().encode(), CoreAuth.requireMemberCredential(TestAuth.memberEnv(), keys).encode());
         final java.util.List<String> asked = new ArrayList<>();
         CoreAuth.requireMemberCredential(name -> {
             asked.add(name);
@@ -214,7 +214,7 @@ public class MemberPeerCredentialTest {
     public void theKeyTableComesFromTheEnvironment() {
         final CoreClusteredService service = new CoreClusteredService();
         final ClusterConfig cfg = config(service);
-        assertArrayEquals(MEMBER, cfg.peerCredentials().encode());
+        assertArrayEquals(TestAuth.memberCredentials().encode(), cfg.peerCredentials().encode());
         try {
             config(Map.of(CoreAuth.POLICY.credentialEnv(), TestAuth.MEMBER_CREDENTIAL)::get, new CoreClusteredService());
             fail("a member whose environment holds no key table was configured");
@@ -244,10 +244,10 @@ public class MemberPeerCredentialTest {
     private static final List<Site> SITES = List.of(
             // the catch-up watchdog's read of the leader's log start (both driver modes)
             new Site("AeronCluster.java", Pattern.compile("\\blifecycle\\.watchQuorum\\("), 2,
-                    "clusterConfig.peerCredentials().supplier()", 2),
+                    "clusterConfig.peerCredentials().archiveSupplier()", 2),
             // the peers' log-start read before launch (external driver mode)
             new Site("CoreArchiveBoot.java", Pattern.compile("\\bLogExtent\\.remoteContext\\("), 5,
-                    "cfg.peerCredentials().supplier()", 1),
+                    "cfg.peerCredentials().archiveSupplier()", 1),
             // the readers ClusterConfig builds for the service, which never holds the credential: the retention
             // floor's read of the leader's log start, the member's shadow housekeeping (the running puller and the
             // leader's remote floor) and the startup pull (3b) of the shadow restore
@@ -256,7 +256,7 @@ public class MemberPeerCredentialTest {
             new Site("ClusterConfig.java", Pattern.compile("\\bnew ShadowRestore\\.StartupPull\\("), 2, "credentials",
                     1),
             new Site("ClusterConfig.java", Pattern.compile("\\.peerArchiveReaders\\("), 0,
-                    "peerArchiveReaders(peerCredentials.supplier())", 1),
+                    "peerArchiveReaders(peerCredentials.archiveSupplier())", 1),
             new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bnew ShadowPuller\\("), 7, "peerCredentials", 1),
             new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bshadow\\.RemoteFloor\\("), 8,
                     "peerCredentials", 1),

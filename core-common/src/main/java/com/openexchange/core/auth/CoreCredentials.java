@@ -72,6 +72,10 @@ public final class CoreCredentials {
     }
 
     /** Normal cluster sessions only. Archive and backup use supplier(). */
+    public CredentialsSupplier archiveSupplier() {
+        return kit.archiveSupplier();
+    }
+
     public CredentialsSupplier sessionSupplier() {
         return kit.sessionSupplier();
     }

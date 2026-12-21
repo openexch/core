@@ -79,6 +79,24 @@ public final class ProjectorConfig {
             final int metricsPort,
             final String localHost,
             final long gapUnfilledParkMs) {
+        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword, haltOnGap,
+                metricsPort, localHost, gapUnfilledParkMs, new io.aeron.security.NullCredentialsSupplier());
+    }
+
+    final io.aeron.security.CredentialsSupplier archiveReader;
+
+    private ProjectorConfig(
+            final List<String> journalArchiveEndpoints,
+            final int archiveControlStreamId,
+            final String postgresUrl,
+            final String postgresUser,
+            final String postgresPassword,
+            final boolean haltOnGap,
+            final int metricsPort,
+            final String localHost,
+            final long gapUnfilledParkMs,
+            final io.aeron.security.CredentialsSupplier archiveReader) {
+        this.archiveReader = archiveReader;
         requireNoCredentialInUrl(postgresUrl);
         if (gapUnfilledParkMs <= 0) {
             throw new IllegalArgumentException("PROJECTOR_GAP_UNFILLED_PARK_MS must be > 0, got " + gapUnfilledParkMs);
@@ -110,7 +128,22 @@ public final class ProjectorConfig {
                         "the /metrics and /health port, 0 for an ephemeral one")),
                 required("PROJECTOR_LOCAL_HOST", "the host the members' archives reply to"),
                 IntegerSetting.parseLong("PROJECTOR_GAP_UNFILLED_PARK_MS",
-                        envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))));
+                        envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))),
+                reader(System::getenv));
+    }
+
+    static io.aeron.security.CredentialsSupplier reader(java.util.function.Function<String, String> env) {
+        final com.openexchange.cluster.auth.ClusterCredentials credential;
+        try {
+            credential = com.openexchange.core.auth.CoreAuth.requireCredential(
+                    env, com.openexchange.cluster.auth.ClusterSessionClass.GATEWAY);
+        } catch (IllegalStateException refused) {
+            throw new IllegalArgumentException(refused.getMessage());
+        }
+        if (credential.keyId() != com.openexchange.core.auth.CoreAuth.MONEY_READER_ID) {
+            throw new IllegalArgumentException("CORE_AUTH_CREDENTIAL must use the dedicated Money Projector key");
+        }
+        return credential.archiveSupplier();
     }
 
     /** A stream id setting: an integer in 1..2^31-1. */

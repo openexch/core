@@ -744,6 +744,7 @@ public final class ReplicaSettings {
                 .idleMode(idleMode)
                 .sourceType(sourceType)
                 .credentials(credentials.supplier())
+                .archiveCredentials(credentials.archiveSupplier())
                 .memberBackupWindowMs(numeric(Key.REPLICA_MEMBER_BACKUP_WINDOW_MS))
                 .backupCooldownMs(numeric(Key.REPLICA_BACKUP_COOLDOWN_MS))
                 .backupResponseTimeoutMs(numeric(Key.REPLICA_BACKUP_RESPONSE_TIMEOUT_MS))

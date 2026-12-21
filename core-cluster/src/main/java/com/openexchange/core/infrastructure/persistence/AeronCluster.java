@@ -362,7 +362,7 @@ public final class AeronCluster {
         // with the member archive: a member that cut its log after a host restart and can no longer catch up exits
         // 78 naming the cut (a restart cannot bring the cut range back); the catch-up watchdog reads the leader's log
         // start presenting this member's REPLICA credential
-        lifecycle.watchQuorum(module.context(), archiveBoot.archiveDir(), clusterConfig.peerCredentials().supplier());
+        lifecycle.watchQuorum(module.context(), archiveBoot.archiveDir(), clusterConfig.peerCredentials().archiveSupplier());
         return module;
     }
 
@@ -371,7 +371,7 @@ public final class AeronCluster {
                                                     final CoreArchiveBoot archiveBoot,
                                                     final ClusterConfig clusterConfig) {
         lifecycle.watchQuorum(driver.consensusModule().context(), archiveBoot.archiveDir(),
-                clusterConfig.peerCredentials().supplier());
+                clusterConfig.peerCredentials().archiveSupplier());
         return driver;
     }
 
