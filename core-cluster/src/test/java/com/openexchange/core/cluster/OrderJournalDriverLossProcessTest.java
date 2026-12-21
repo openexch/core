@@ -303,9 +303,12 @@ public class OrderJournalDriverLossProcessTest {
             return aeron;
         }
 
+        /** A reader of the child's archive: a client of another process presents the member's REPLICA credential. */
         AeronArchive archive() {
             if (archive == null) {
-                archive = AeronArchive.connect(layout.aeronArchiveContext().clone().aeron(aeron()).ownsAeronClient(false));
+                archive = AeronArchive.connect(layout.aeronArchiveContext().clone()
+                        .credentialsSupplier(layout.peerCredentials().archiveSupplier())
+                        .aeron(aeron()).ownsAeronClient(false));
                 closeables.add(archive);
             }
             return archive;
