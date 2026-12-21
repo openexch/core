@@ -446,9 +446,22 @@ final class CoreFrameStory {
                 frame(outcome(o, cmdLow, kind, o.currentLegId, o.currentLegId, 2, 1)); // refused: flag kept
             }
         } else {
-            // an amend REJECTED names the old leg (result <= 1 carries orderId > 0; A6)
-            frame(p < 80 ? outcome(o, cmdLow, kind, o.oldLegId, ++legSeq, 0, 0)
-                    : outcome(o, cmdLow, kind, o.oldLegId, o.oldLegId, 2, 1));
+            // the ME's amend: the old leg's remaining against the expected one. Fills in the window leave it short, and the
+            // ME places the new leg less what they took; nothing left to place cancels the old leg (REJECTED 15 with
+            // oldCancelled); a remaining above the expected one is REJECTED 16. An amend REJECTED names the old leg
+            // (result <= 1 carries orderId > 0; A6)
+            final long expected = o.pendingExpectedOldRemaining;
+            final long actual = o.remainingQty;
+            final long placed = o.pendingLegQty - (expected - actual);
+            if (actual > expected) {
+                frame(outcome(o, cmdLow, kind, o.oldLegId, o.oldLegId, 16, 1));
+            } else if (placed <= 0) {
+                frame(enc.outcome(++egress, o.orderId, cmdLow, o.userId, o.orderId, o.oldLegId, o.price, o.remainingQty, o.budget,
+                        o.marketId, kind, o.orderType, o.side, now, o.oldLegId, 15, 1, js(), true));
+            } else {
+                frame(p < 80 ? outcome(o, cmdLow, kind, o.oldLegId, ++legSeq, 0, 0)
+                        : outcome(o, cmdLow, kind, o.oldLegId, o.oldLegId, 2, 1));
+            }
         }
     }
 

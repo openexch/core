@@ -59,6 +59,8 @@ final class V3CoreFuzzDriver {
     private long nextTrade = 1;
     /** Ids for which the core has applied a resolving journal entry (record 3, or a trade/terminal of a CREATE: G1). */
     private final Set<String> resolvedAtCore = new HashSet<>();
+    /** Every command the ME answered INVALID: INVALID is a function of the command, so a re-offer is INVALID again. */
+    private final Set<String> invalid = new HashSet<>();
     /** Every trading or orphan id the core minted, per order: {idLow, kind}. */
     private final Map<Long, List<long[]>> mintedIds = new HashMap<>();
 
@@ -536,10 +538,15 @@ final class V3CoreFuzzDriver {
         if (recorded(h, low)) {
             return; // B3: an equal-intent duplicate is suppressed, nothing journaled
         }
+        if (invalid.contains(key(h, low))) {
+            outcome(d, ReleaseTestSupport.INVALID, 0L, 0); // the same command is INVALID again; nothing is drawn
+            return;
+        }
         if (faults) {
             final int f = rng.nextInt(100);
             if (f < 4) {
                 invalidInjected++;
+                invalid.add(key(h, low));
                 outcome(d, ReleaseTestSupport.INVALID, 0L, 0);
                 return;
             }

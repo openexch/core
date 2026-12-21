@@ -146,6 +146,24 @@ public class TradeBindingFeedTest {
     }
 
     @Test
+    public void aTerminalJournaledBeforeTheLegsLastTradeIsRefusedAndLatches() {
+        // Out of contract: the ME journals the taker leg's FILLED terminal while one more trade of that leg follows. The
+        // core ends the order on the terminal and releases its hold; the late trade names an order it no longer holds.
+        final V3Rig r = book();
+        assertTrue(r.sellHits(1, ONE));
+        r.terminal(2, 202L, 2, V3Rig.ME_FILLED, 0);
+        assertNull("precondition: the core ended the seller's order", r.order(2));
+        final long sellerBtc = r.total(2, BTC), buyerUsd = r.total(1, USD);
+        r.mark();
+        final long js = r.nextJseq();
+        assertFalse(r.tradeAt(js, EPOCH, r.egress + 1, 2, 2, 202L, 2, 1, 101L, 1, 100 * ONE, ONE, false));
+        assertUnbound(r, 11);
+        r.assertLatch("terminal before the last trade", FeedHaltReason.SETTLE_REFUSED, js, js, js, 2L);
+        assertEquals("the seller keeps its base", sellerBtc, r.total(2, BTC));
+        assertEquals("the buyer keeps its quote", buyerUsd, r.total(1, USD));
+    }
+
+    @Test
     public void aFillOnTheOldLegInsideAReplaceWindowSettlesAndKeepsTheWindow() {
         final V3Rig r = V3Rig.open();
         r.deposit(1, USD, 1_000 * ONE);
