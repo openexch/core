@@ -8,7 +8,8 @@ JVM jar) has goarch "all" and is published once, for every architecture.
 
 Subcommands (all refuse rather than guess; a refusal exits non-zero with the reason on stderr):
   stage      copy dist/<f> to <out>/files/<f>-<goos>-<goarch> and record its entry in <out>/entries/<goarch>.json
-  manifest   merge the staged entries into <pkg>/files/manifest.json with the build's identity and schema pin
+  manifest   merge the staged entries into <pkg>/files/manifest.json (contract 2) with the build's identity, what its
+             jars provide, what interfaces.json requires, the money schema sha256 and the accepted settings
   verify     check a directory against its manifest.json: exactly the listed files, each sha256 and size
   sums       write SHA256SUMS for the artifact files of a package
   push       oras push a package directory as one OCI artifact (to a registry or a local OCI layout)
@@ -25,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from xml.etree import ElementTree
 
 ARTIFACT_TYPE = "application/vnd.openexchange.component.v1+json"
 MANIFEST_MEDIA_TYPE = "application/vnd.openexchange.manifest.v1+json"
@@ -101,7 +103,106 @@ def cmd_stage(a):
     print(f"staged {len(entries)} files for {a.goos}/{a.goarch}")
 
 
-def artifact_support(directory, names, marker, required):
+# Contract 2 of manifest.json: provides, requires, moneySchemaSha256 and settings. The console reads exactly the
+# contract numbers it knows.
+CONTRACT = 2
+# Every interface a manifest may name (lowercase, hyphenated). A name outside this list is refused.
+INTERFACES = frozenset((
+    "money-wire", "order-wire", "me-journal", "order-journal", "cluster-auth", "core-behaviour", "match-behaviour",
+    "aeron-protocol", "config-status", "genesis-input", "genesis-activation", "bridge-cli", "engine-http",
+    "money-read-db", "market-history-db", "projection-db", "gateway-api",
+    "market-catalog", "reserved-position-limit", "nonzero-fill-quote", "ready-edge", "ready-edge-environment",
+    "market-sim-catalog",
+))
+CLUSTER_JAR = "core-cluster.jar-linux-all"
+PROJECTOR_JAR = "core-projector.jar-linux-all"
+BRIDGE_JAR = "core-bridge.jar-linux-all"
+# Each jar describes itself: its entry point prints {"provides": {...}, "settings": [...]} from the code's constants.
+DESCRIBED = (
+    (CLUSTER_JAR, "com.openexchange.core.CoreInterfaces"),
+    (PROJECTOR_JAR, "com.openexchange.core.projector.ProjectorInterfaces"),
+    (BRIDGE_JAR, "com.openexchange.core.bridge.BridgeInterfaces"),
+)
+# Capability markers inside the jars: "<interface>-v<N>" holding "1\n" in every listed jar provides <interface> N.
+MARKERS = {
+    "market-catalog-v1": (CLUSTER_JAR, PROJECTOR_JAR),
+    "reserved-position-limit-v1": (CLUSTER_JAR,),
+}
+MARKER_RE = re.compile(r"^([a-z][a-z0-9-]*)-v([1-9][0-9]*)$")
+# The money schema the cluster jar was built with: its version attribute and the sha256 of its bytes.
+MONEY_SCHEMA = "sbe/money-schema.xml"
+SETTING_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def strict_json(text, what):
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(set(keys)) != len(keys):
+            refuse(f"{what} names a key twice")
+        return dict(items)
+    try:
+        return json.loads(text, object_pairs_hook=pairs)
+    except ValueError as e:
+        refuse(f"{what} is not JSON: {e}")
+
+
+def check_version(value, what):
+    if type(value) is not int or value < 1:
+        refuse(f"{what} must be a positive integer, got {value!r}")
+    return value
+
+
+def check_interface(name, what):
+    if name not in INTERFACES:
+        refuse(f"{what} names unknown interface {name!r}")
+
+
+def load_requires(path):
+    """interfaces.json of the packaged commit: {"requires": {"<interface>": [min, max]}}, nothing else."""
+    with open(path) as f:
+        doc = strict_json(f.read(), path)
+    if not isinstance(doc, dict) or set(doc) != {"requires"} or not isinstance(doc["requires"], dict):
+        refuse(f'{path} must be exactly {{"requires": {{"<interface>": [min, max]}}}}')
+    requires = {}
+    for name, r in sorted(doc["requires"].items()):
+        check_interface(name, path)
+        if not isinstance(r, list) or len(r) != 2:
+            refuse(f"{path}: requires {name} must be [min, max], got {r!r}")
+        lo = check_version(r[0], f"{path}: requires {name} min")
+        hi = check_version(r[1], f"{path}: requires {name} max")
+        if lo > hi:
+            refuse(f"{path}: requires {name} has min {lo} > max {hi}")
+        requires[name] = [lo, hi]
+    return requires
+
+
+def run_describe(jar, main):
+    r = subprocess.run(["java", "-cp", jar, main], capture_output=True, text=True, timeout=120, env={
+        k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "JAVA_HOME", "LANG")})
+    if r.returncode != 0:
+        refuse(f"{main} in {os.path.basename(jar)} exited {r.returncode}: {r.stderr.strip()}")
+    return r.stdout
+
+
+def describe(jar, main, run):
+    what = f"{main} of {os.path.basename(jar)}"
+    lines = run(jar, main).splitlines()
+    if len(lines) != 1:
+        refuse(f"{what} printed {len(lines)} lines, not one")
+    d = strict_json(lines[0], what)
+    if not isinstance(d, dict) or set(d) != {"provides", "settings"} or not isinstance(d["provides"], dict) \
+            or not isinstance(d["settings"], list):
+        refuse(f'{what} must print exactly {{"provides": {{...}}, "settings": [...]}}')
+    for name, v in d["provides"].items():
+        check_interface(name, what)
+        check_version(v, f"{what}: provides {name}")
+    for s in d["settings"]:
+        if not isinstance(s, str) or not SETTING_RE.match(s):
+            refuse(f"{what}: setting {s!r} is not an environment variable name")
+    return d
+
+
+def marker_support(directory, names, marker, required):
     # A dispatch can package an older build with this revision's scripts.
     # Read the capability from the artifacts that were actually staged.
     support = []
@@ -113,6 +214,39 @@ def artifact_support(directory, names, marker, required):
     if any(support) and not all(support):
         refuse(f"{marker} capabilities differ across staged artifacts")
     return all(support)
+
+
+def interfaces(files_dir, names, interfaces_path, run=None):
+    """provides, requires, moneySchemaSha256 and settings of the staged package, read from its jars and interfaces.json."""
+    run = run or run_describe
+    provides, settings = {}, set()
+    for jar, main in DESCRIBED:
+        if jar not in names:
+            refuse(f"{jar} is not staged: it describes the package")
+        d = describe(os.path.join(files_dir, jar), main, run)
+        for name, v in d["provides"].items():
+            if provides.get(name, v) != v:
+                refuse(f"{name} is provided as {provides[name]} and as {v}")
+            provides[name] = v
+        settings.update(d["settings"])
+    for marker, required in MARKERS.items():
+        name, version = MARKER_RE.match(marker).groups()
+        check_interface(name, f"marker {marker}")
+        if marker_support(files_dir, names, marker, required):
+            if name in provides:
+                refuse(f"{name} is provided by a marker and by a jar")
+            provides[name] = int(version)
+    if "money-wire" not in provides:
+        refuse("the package does not provide money-wire")
+    with zipfile.ZipFile(os.path.join(files_dir, CLUSTER_JAR)) as jar:
+        if MONEY_SCHEMA not in jar.namelist():
+            refuse(f"{CLUSTER_JAR} carries no {MONEY_SCHEMA}")
+        schema = jar.read(MONEY_SCHEMA)
+    version = ElementTree.fromstring(schema).get("version")
+    if version != str(provides["money-wire"]):
+        refuse(f"{MONEY_SCHEMA} is version {version!r}, the codecs speak money-wire {provides['money-wire']}")
+    requires = load_requires(interfaces_path)
+    return (dict(sorted(provides.items())), requires, hashlib.sha256(schema).hexdigest(), sorted(settings))
 
 
 def cmd_manifest(a):
@@ -147,7 +281,9 @@ def cmd_manifest(a):
     if len(set(names)) != len(names) or MANIFEST in names:
         refuse("artifact names collide")
 
+    provides, requires, money_sha256, settings = interfaces(files_dir, names, a.interfaces)
     m = {
+        "contract": CONTRACT,
         "repo": a.repo,
         "sha": a.sha,
         "shortSha": a.short_sha,
@@ -157,28 +293,12 @@ def cmd_manifest(a):
         "version": a.version,
         "builtAt": a.built_at,
         "runId": a.run_id,
+        "provides": provides,
+        "requires": requires,
+        "moneySchemaSha256": money_sha256,
+        "settings": settings,
+        "artifacts": artifacts,
     }
-    if a.no_money_schema:
-        if a.money_version is not None or a.money_sha256:
-            refuse("--no-money-schema with a money schema pin")
-    else:
-        if a.money_version is None or a.money_version < 1:
-            refuse("--money-version must be a positive integer")
-        if not re.match(r"^[0-9a-f]{64}$", a.money_sha256 or ""):
-            refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
-        m["moneySchemaVersion"] = a.money_version
-        m["moneySchemaSha256"] = a.money_sha256
-    if a.repo == "core" and not a.no_money_schema:
-        cluster = "core-cluster.jar-linux-all"
-        markers = {
-            "market-catalog-v1": (cluster, "core-projector.jar-linux-all"),
-            "reserved-position-limit-v1": (cluster,),
-        }
-        features = sorted(marker for marker, required in markers.items()
-                          if artifact_support(files_dir, names, marker, required))
-        if features:
-            m["features"] = features
-    m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)
     if os.path.exists(path):
@@ -187,7 +307,8 @@ def cmd_manifest(a):
         json.dump(m, f, indent=2)
         f.write("\n")
     verify_dir(files_dir)
-    print(open(path).read())
+    with open(path) as f:
+        print(f.read())
 
 
 def verify_dir(d, sums=None):
@@ -330,9 +451,7 @@ def main():
     s.add_argument("--version", default="")
     s.add_argument("--built-at", required=True)
     s.add_argument("--run-id", required=True)
-    s.add_argument("--money-version", type=int)
-    s.add_argument("--money-sha256")
-    s.add_argument("--no-money-schema", action="store_true")
+    s.add_argument("--interfaces", required=True, help="interfaces.json of the packaged commit")
     s.set_defaults(fn=cmd_manifest)
 
     s = sub.add_parser("verify")
