@@ -8,6 +8,7 @@ import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.persistence.StatePaths;
 import com.openexchange.cluster.ClusterPorts;
 import com.openexchange.cluster.EngineLifecycle;
+import com.openexchange.cluster.auth.AuthKeyTable;
 import com.openexchange.cluster.auth.ClusterCredentials;
 import com.openexchange.cluster.auth.ClusterSessionClass;
 import com.openexchange.cluster.replica.MismatchDump;
@@ -37,12 +38,13 @@ import java.util.Objects;
  * ({@code REPLICA_MEMBER_BACKUP_WINDOW_MS}, default 11 000 = the members' session timeout + 1 s, {@code CFG:188-189})
  * is a setting: a cool-down or a query interval below {@code window + 1000} is a CRITICAL line, never a refusal.
  * Each setting is read as environment variable first, then system property, else its
- * default; {@code CORE_AUTH_CREDENTIAL} is read from the environment only (the kit's rule: a set
- * {@code -Dcore.auth.credential} is refused).</p>
+ * default; {@code CORE_AUTH_CREDENTIAL} and {@code CORE_AUTH_KEYS} are read from the environment only (the kit's rule: a
+ * set {@code -Dcore.auth.credential} or {@code -Dcore.auth.keys} is refused).</p>
  *
  * <p>Boot guards beyond the ranges: {@code REPLICA_BACKUP_SOURCE=FOLLOWER} with one member (the backup
  * agent would spin on a one-element publication group); {@code CLUSTER_REPLICA_ADDRESS} defaults to {@code localhost}
- * only when every member is local; the credential must claim class REPLICA; a replica port on a member's
+ * only when every member is local; the credential must claim class REPLICA; the key table is
+ * required and must hold a REPLICA key (the replica archive admits only its readers); a replica port on a member's
  * host must not be one of that member's ports, and no replica port may exceed 65535; when
  * {@code REPLICA_MEMBER_CADENCE_MS} is set, {@code REPLICA_READY_SHADOW_AGE_MS} must cover it plus
  * {@code REPLICA_VERIFY_WAIT_MS} (a dropped ALIGNED suspends STANDBY until the next equal compare); the mismatch dump
@@ -98,6 +100,8 @@ public final class ReplicaSettings {
         /** The members' {@code aeron.cluster.id} (CFG never sets one: 0). */
         CLUSTER_ID("aeron.cluster.id"),
         CORE_AUTH_CREDENTIAL(CoreAuth.POLICY.credentialProperty()),
+        /** The members' key table: a member that lists or pulls from the replica archive proves a REPLICA key of it. */
+        CORE_AUTH_KEYS(CoreAuth.POLICY.keysProperty()),
         CORE_NODE_PORT("core.node.port"),
         /** The consensus channel's term, the members' setting and parser (kit {@code ConsensusChannel}, 1m). */
         TRANSPORT_CONSENSUS_TERM_LENGTH(com.openexchange.cluster.ConsensusChannel.PROPERTY),
@@ -204,11 +208,11 @@ public final class ReplicaSettings {
     };
 
     /**
-     * The production source: env (non-empty) then system property; the credential from the environment only (a set
-     * property is refused by {@link #credential()}).
+     * The production source: env (non-empty) then system property; the credential and the key table from the
+     * environment only (a set property is refused by {@link #credential()} and {@link #keyTable()}).
      */
     static final SnapshotModeSettings.Source ENVIRONMENT = (env, prop) -> {
-        if (Key.CORE_AUTH_CREDENTIAL.name().equals(env)) {
+        if (Key.CORE_AUTH_CREDENTIAL.name().equals(env) || Key.CORE_AUTH_KEYS.name().equals(env)) {
             return System.getenv(env);
         }
         if (Key.CLUSTER_PORT_BASE.name().equals(env) || Key.CLUSTER_REPLICA_SLOT.name().equals(env)
@@ -238,6 +242,7 @@ public final class ReplicaSettings {
     private String catchupRcvWnd;
     private String shadowTermLength;
     private ClusterCredentials credentials;
+    private AuthKeyTable archiveKeys;
     private SnapshotModeSettings shared;
     private ReplicaConfig config;
 
@@ -364,6 +369,7 @@ public final class ReplicaSettings {
         baseDir = ClusterMembership.parseBaseDir(raw(Key.BASE_DIR));
 
         credentials = credential();
+        archiveKeys = keyTable();
 
         final long window = integer(Key.REPLICA_MEMBER_BACKUP_WINDOW_MS, ReplicaConfig.DEFAULT_MEMBER_BACKUP_WINDOW_MS,
                 1000, 3_600_000L);
@@ -651,6 +657,17 @@ public final class ReplicaSettings {
                 name -> source.get(name, Key.CORE_AUTH_CREDENTIAL.property()), ClusterSessionClass.REPLICA);
     }
 
+    /**
+     * The members' key table from this source's {@code CORE_AUTH_KEYS}: the environment only, a set
+     * {@code -Dcore.auth.keys} refused, a malformed entry refused by position and never by value. A missing or empty
+     * table, or one without a REPLICA key, is refused by the kit's builder ({@code ReplicaConfig.Builder.build}), which
+     * names the setting.
+     */
+    private AuthKeyTable keyTable() {
+        return AuthKeyTable.fromEnvironment(CoreAuth.POLICY,
+                name -> source.get(name, Key.CORE_AUTH_KEYS.property()));
+    }
+
     // ------------------------------------------------------------------------------------------------ results
 
     /** The value of a numeric or size setting (sizes in bytes). */
@@ -743,8 +760,9 @@ public final class ReplicaSettings {
                 .externalDriverTimeoutMs(numeric(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS))
                 .idleMode(idleMode)
                 .sourceType(sourceType)
-                .credentials(credentials.supplier())
+                .credentials(credentials.backupSupplier())
                 .archiveCredentials(credentials.archiveSupplier())
+                .archiveKeys(archiveKeys)
                 .memberBackupWindowMs(numeric(Key.REPLICA_MEMBER_BACKUP_WINDOW_MS))
                 .backupCooldownMs(numeric(Key.REPLICA_BACKUP_COOLDOWN_MS))
                 .backupResponseTimeoutMs(numeric(Key.REPLICA_BACKUP_RESPONSE_TIMEOUT_MS))

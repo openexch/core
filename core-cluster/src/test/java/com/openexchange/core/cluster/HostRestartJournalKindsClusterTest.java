@@ -7,6 +7,8 @@ import io.aeron.archive.CatalogView;
 import org.junit.Test;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.Map;
 import java.util.TreeMap;
@@ -31,8 +33,46 @@ import static org.junit.Assert.assertTrue;
  */
 public class HostRestartJournalKindsClusterTest {
 
+    /**
+     * Member 2's archive holds the journals of what the member applied. Their writers run on threads of their own, so
+     * a member that applied the whole log can still have an order journal recording without a segment file: every order
+     * event is recorded, and each journal's newest segment has a page to lose.
+     */
+    private static void awaitJournalsRecorded(final ArchiveRestartRig rig) throws Exception {
+        ArchiveRestartRig.await(() -> {
+            final String metrics = rig.victimMetrics();
+            final Long seq = ArchiveFiles.series(metrics, "core_order_journal_seq");
+            return seq != null && seq > 0
+                    && seq.equals(ArchiveFiles.series(metrics, "core_order_journal_recorded_seq"));
+        }, 60_000, "member 2's archive to record every order event");
+        for (final int streamId : new int[] {InfrastructureConstants.ORDER_JOURNAL_STREAM_ID,
+            InfrastructureConstants.MONEY_JOURNAL_STREAM_ID}) {
+            ArchiveRestartRig.await(() -> {
+                final long recording = newestRecordingOrNone(rig.archiveDir(), streamId);
+                final TreeMap<Long, File> segs = ArchiveFiles.segments(rig.archiveDir(), recording);
+                return !segs.isEmpty() && pageToLose(segs.lastEntry().getValue()) > 0;
+            }, 60_000, "member 2's journal on stream " + streamId + " to hold a page before its last one");
+        }
+    }
+
+    /** The page before the last one that holds data in {@code segment}; not above 0 when there is none. */
+    private static int pageToLose(final File segment) {
+        try {
+            return (ArchiveFiles.endOfData(Files.readAllBytes(segment.toPath())) / ArchiveFiles.PAGE - 1)
+                    * ArchiveFiles.PAGE;
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     /** The newest recording of {@code streamId} in the archive. */
     private static long newestRecording(final File archiveDir, final int streamId) {
+        final long newest = newestRecordingOrNone(archiveDir, streamId);
+        assertTrue("a recording of stream " + streamId + " in " + archiveDir, newest >= 0);
+        return newest;
+    }
+
+    private static long newestRecordingOrNone(final File archiveDir, final int streamId) {
         final long[] newest = {-1};
         CatalogView.listRecordings(archiveDir, (controlSessionId, correlationId, recordingId, startTimestamp,
                 stopTimestamp, startPosition, stopPosition, initialTermId, segmentFileLength, termBufferLength,
@@ -41,7 +81,6 @@ public class HostRestartJournalKindsClusterTest {
                 newest[0] = Math.max(newest[0], recordingId);
             }
         });
-        assertTrue("a recording of stream " + streamId + " in " + archiveDir, newest[0] >= 0);
         return newest[0];
     }
 
@@ -49,10 +88,8 @@ public class HostRestartJournalKindsClusterTest {
     private static Object[] losePage(final File archiveDir, final long recordingId) throws Exception {
         final TreeMap<Long, File> segs = ArchiveFiles.segments(archiveDir, recordingId);
         final File segment = segs.lastEntry().getValue();
-        final byte[] bytes = Files.readAllBytes(segment.toPath());
-        final int end = ArchiveFiles.endOfData(bytes);
-        final int page = (end / ArchiveFiles.PAGE - 1) * ArchiveFiles.PAGE;
-        assertTrue("journal recording " + recordingId + " has a page before its last one: end " + end, page > 0);
+        final int page = pageToLose(segment);
+        assertTrue("journal recording " + recordingId + " has a page before its last one: " + page, page > 0);
         final byte[] saved = ArchiveFiles.bytes(segment, page, page + ArchiveFiles.PAGE);
         ArchiveFiles.zero(segment, page, page + ArchiveFiles.PAGE);
         return new Object[]{segment, page, saved};
@@ -87,6 +124,7 @@ public class HostRestartJournalKindsClusterTest {
             rig.load(1_500);
             rig.orders(400); // order events for the order journal
             rig.awaitVictimCaughtUp();
+            awaitJournalsRecorded(rig);
             rig.killVictim();
             ArchiveFiles.rewriteBootId(rig.archiveDir());
 

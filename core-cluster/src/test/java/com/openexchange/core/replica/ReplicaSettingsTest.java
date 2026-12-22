@@ -28,6 +28,7 @@ public class ReplicaSettingsTest {
 
     static final String SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     static final String REPLICA_CREDENTIAL = "9:REPLICA:" + SECRET;
+    static final String KEYS = REPLICA_CREDENTIAL + "::users=*";
 
     /** A distributed baseline: three member hosts, the replica on its own host (no port collision possible). */
     static Map<String, String> base() {
@@ -36,6 +37,7 @@ public class ReplicaSettingsTest {
         m.put("CLUSTER_ADDRESSES", "10.0.0.1,10.0.0.2,10.0.0.3");
         m.put("CLUSTER_REPLICA_ADDRESS", "10.0.0.9");
         m.put("CORE_AUTH_CREDENTIAL", REPLICA_CREDENTIAL);
+        m.put("CORE_AUTH_KEYS", KEYS);
         // required, no default
         m.put("CLUSTER_PORT_BASE", "9300");
         m.put("CLUSTER_REPLICA_SLOT", "3");
@@ -505,6 +507,36 @@ public class ReplicaSettingsTest {
                 assertFalse(refused, refused.contains(SECRET));
             } finally {
                 System.clearProperty("core.auth.credential");
+            }
+        }
+    }
+
+    /**
+     * The replica archive's key table: missing, empty, malformed or without a REPLICA key refuses the start and names
+     * {@code CORE_AUTH_KEYS}; a set {@code -Dcore.auth.keys} is refused beside a valid table. Never the value.
+     */
+    @Test
+    public void theKeyTableIsRequiredWithAReplicaKeyAndComesFromTheEnvironmentOnly() {
+        for (final String none : new String[] {null, "", "  "}) {
+            final String refused = refusal("CORE_AUTH_KEYS", none);
+            assertTrue(refused, refused.startsWith("CORE_AUTH_KEYS is required"));
+        }
+        final String noReplica = refusal("CORE_AUTH_KEYS", "5:GATEWAY:" + SECRET + "::users=*");
+        assertTrue(noReplica, noReplica.startsWith("CORE_AUTH_KEYS has no REPLICA key"));
+        final String malformed = refusal("CORE_AUTH_KEYS", "9:REPLICA:" + SECRET);
+        assertTrue(malformed, malformed.startsWith("CORE_AUTH_KEYS entry 1 (keyId 9)"));
+        for (final String text : List.of(noReplica, malformed, with().toString())) {
+            assertFalse(text, text.contains(SECRET));
+        }
+        for (final String value : new String[] {KEYS, ""}) {
+            System.setProperty("core.auth.keys", value);
+            try {
+                final String refused = refusal();
+                assertTrue(refused, refused.startsWith("-Dcore.auth.keys is set; the core key table is read only from"
+                        + " the environment variable CORE_AUTH_KEYS"));
+                assertFalse(refused, refused.contains(SECRET));
+            } finally {
+                System.clearProperty("core.auth.keys");
             }
         }
     }
