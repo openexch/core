@@ -103,7 +103,9 @@ public class CoreAuthenticatorTest {
         final Proxy wrong = new Proxy(2);
         connect(a, wrong, "1:ADMIN:" + "cd".repeat(32), 0);
         assertNotNull("a known key id is challenged", wrong.challenge);
-        assertTrue(wrong.rejected);
+        assertNull("a wrong proof gives no principal", wrong.principal);
+        assertFalse("the login waits for the right proof, 3 s at most", wrong.rejected);
+        assertEquals(1, a.wrongProofCount());
         final Proxy none = new Proxy(3);
         a.onConnectRequest(3, new byte[0], 0); // Aeron's NullCredentialsSupplier
         a.onConnectedSession(none, 0);
@@ -113,7 +115,7 @@ public class CoreAuthenticatorTest {
         a.onConnectedSession(frame, 0);
         assertTrue("the encoded key itself opens no session", frame.rejected);
         assertNull(frame.challenge);
-        assertEquals(4, a.rejectedCount());
+        assertEquals(3, a.rejectedCount());
         assertEquals(0, a.acceptedCount());
         assertNull(unknown.principal);
         assertNull(wrong.principal);
