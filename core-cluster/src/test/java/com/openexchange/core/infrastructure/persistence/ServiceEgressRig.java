@@ -51,6 +51,14 @@ final class ServiceEgressRig {
         /** A non-zero Publication result every offer returns (NOT_CONNECTED, MAX_POSITION_EXCEEDED, CLOSED). */
         long failWith;
         boolean closed;
+        /** Times the service asked for the close, and the frames delivered before the first of them. */
+        int closes;
+        int deliveredAtClose = -1;
+        /** The consensus module does not take the close request; {@code throwOnClose}: it throws instead. */
+        boolean refuseClose;
+        RuntimeException throwOnClose;
+        /** Non-null: every offer throws it. */
+        RuntimeException throwOnOffer;
 
         RecSession(final long id, final byte[] principal) {
             this.id = id;
@@ -61,9 +69,21 @@ final class ServiceEgressRig {
         public int responseStreamId() { return 0; }
         public String responseChannel() { return "rec:" + id; }
         public byte[] encodedPrincipal() { return principal; }
-        public void close() { closed = true; }
+        public void close() {
+            closes++;
+            if (throwOnClose != null) {
+                throw throwOnClose;
+            }
+            if (!closed && !refuseClose) {
+                closed = true;
+                deliveredAtClose = delivered.size();
+            }
+        }
         public boolean isClosing() { return closed; }
         public long offer(final DirectBuffer buffer, final int offset, final int length) {
+            if (throwOnOffer != null) {
+                throw throwOnOffer;
+            }
             if (failWith != 0) {
                 return failWith;
             }
@@ -141,7 +161,7 @@ final class ServiceEgressRig {
         @SuppressWarnings({"unchecked", "rawtypes"})
         public Collection<ClientSession> clientSessions() { return (Collection) Collections.unmodifiableCollection(sessions.values()); }
         public void forEachClientSession(final Consumer<? super ClientSession> action) { sessions.values().forEach(action); }
-        public boolean closeClientSession(final long id) { sessions.get(id).close(); return true; }
+        public boolean closeClientSession(final long id) { sessions.get(id).close(); return sessions.get(id).closed; }
         public long time() { return now; }
         public TimeUnit timeUnit() { return unit; }
         public boolean scheduleTimer(final long correlationId, final long deadline) { return true; }

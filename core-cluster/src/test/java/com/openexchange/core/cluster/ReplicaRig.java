@@ -367,7 +367,7 @@ final class ReplicaRig implements AutoCloseable {
 
     /**
      * The two registrations the registry refuses: a GATEWAY session asserting BRIDGE ({@code UNAUTHORIZED_CLASS})
-     * and a BRIDGE session registering non-resumable ({@code NOT_RESUMABLE}); both sessions stay open.
+     * and a BRIDGE session registering non-resumable ({@code NOT_RESUMABLE}); the core closes both after the answer.
      */
     void rejectedRegistrations() throws InterruptedException {
         final Client wrongClass = rig.connect(SessionClass.GATEWAY, clientHost);
