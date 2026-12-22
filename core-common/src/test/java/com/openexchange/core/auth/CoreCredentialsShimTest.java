@@ -52,8 +52,11 @@ public class CoreCredentialsShimTest {
         for (String[] r : rows) {
             final CoreCredentials c = CoreCredentials.fromSpec(r[0]);
             assertEquals(r[0], r[1], HexFormat.of().formatHex(c.encode()));
-            assertArrayEquals(c.encode(), c.supplier().encodedCredentials());
-            assertEquals(0, c.supplier().onChallenge(new byte[3]).length);
+            // every supplier presents the six-byte hello (version 2, class, key id), never the secret
+            final String hello = "02" + r[1].substring(2, 12);
+            assertEquals(hello, HexFormat.of().formatHex(c.backupSupplier().encodedCredentials()));
+            assertEquals(hello, HexFormat.of().formatHex(c.archiveSupplier().encodedCredentials()));
+            assertEquals(hello, HexFormat.of().formatHex(c.sessionSupplier().encodedCredentials()));
             assertArrayEquals(ClusterCredentials.fromSpec(r[0]).encode(), c.encode());
         }
         for (String bad : new String[] {"1:TOOL", "1:NOBODY:" + SA, "1:9:" + SA, "1:0:" + SA, "1:UNSET:" + SA,

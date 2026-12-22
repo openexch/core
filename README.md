@@ -199,8 +199,8 @@ The main engine settings:
 | `CORE_LEADER_HEARTBEAT_INTERVAL_MS` | `100` | how often the leader sends a heartbeat |
 | `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval |
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |
-| `CORE_AUTH_KEYS` | unset (every session rejected) | the member's key table, the same on every member: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78). Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
-| `CORE_AUTH_CREDENTIAL` | none, required on a member | this member's own credential `keyId:REPLICA:secretHex`, a key of `CORE_AUTH_KEYS`; each member has a key of its own. The member presents it to its peers' archives (see "Archive access"). Unset, malformed, another class or not in the table refuses the boot (exit 78). The replica and the client tools read the same setting for their own credential. It is read from the environment only (`secrets.env` on a deployed node): it is a secret, and a set `-Dcore.auth.credential` (any value) refuses the start, since a property would put it on the process command line |
+| `CORE_AUTH_KEYS` | unset (a member rejects every session; the replica refuses to start) | the key table, the same on every member and on the replica: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78). Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
+| `CORE_AUTH_CREDENTIAL` | none, required on a member | this member's own credential `keyId:REPLICA:secretHex`, a key of `CORE_AUTH_KEYS`; each member has a key of its own. The member presents it to its peers' archives (see "Archive access"). Unset, malformed, another class or not in the table refuses the boot (exit 78). The replica and the client tools read the same setting for their own credential; the replica's backup queries prove it through a challenge, so members and replica must run the same release. It is read from the environment only (`secrets.env` on a deployed node): it is a secret, and a set `-Dcore.auth.credential` (any value) refuses the start, since a property would put it on the process command line |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + node id x CLUSTER_PORT_STRIDE + 6` | HTTP probe port (`/health`, `/ready`, `/metrics`): the same on every host at stride 0. Optional; a value that disagrees with the computed port refuses the boot |
 
 The log channel's socket buffers are probed at boot in both driver modes: when the kernel grants less than `TRANSPORT_LOG_SO_RCVBUF` / `TRANSPORT_LOG_SO_SNDBUF`, the member exits 1 (the state of the host, not a setting) with `CORE BOOT GUARD:` naming `net.core.rmem_max` / `net.core.wmem_max`, the current and the needed value. Every member host needs `net.core.rmem_max` and `net.core.wmem_max` >= 16777216 with the defaults (`sysctl -w`, persisted in `/etc/sysctl.d`). In external mode the URI's `rcv-wnd`, `so-rcvbuf` and `so-sndbuf` override the aeronmd's own defaults for the log image. A restart within `CORE_DRIVER_DIR_ACTIVE_MS` of a kill of the member's own embedded driver refuses until the bound passes: the process manager's restart delay must cover it.
@@ -488,6 +488,7 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 | `CLUSTER_REPLICA_SLOT` | required | port slot, 0..1000; must not collide with a member on the same host |
 | `CLUSTER_REPLICA_ADDRESS` | `localhost` (only when every member is local) | address the members reach the replica on |
 | `BASE_DIR` | required | the replica's archive: log copy and shadows; an absolute path. Keep it on disk. As for `CLUSTER_PORT_BASE` and `CLUSTER_REPLICA_SLOT`, an environment value and a `-D` property that disagree are refused (78) |
+| `CORE_AUTH_KEYS` | required | the members' key table: the replica's archive admits a remote session only with a proof of a `REPLICA` key of it, and lets it list and replay only. Missing, empty or without a `REPLICA` key refuses the start (78) |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + slot x CLUSTER_PORT_STRIDE + 6` | `/health`, `/ready`, `/metrics`, `/activity`; optional, a disagreeing value refuses the boot |
 | `REPLICA_BACKUP_SOURCE` | `FOLLOWER` | `FOLLOWER`, `LEADER` or `ANY`; `FOLLOWER` needs two or more members |
 | `REPLICA_BACKUP_QUERY_INTERVAL_MS` | `60000` | how often the backup queries a member |
@@ -499,7 +500,6 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 | `REPLICA_READY_TIME_LAG_MS` | `3000` | wall clock minus cluster time of the last applied frame; `0` disables |
 | `REPLICA_SHADOW_BUFFER_MB` | `512` | serialize buffer; an image larger than this fences |
 | `REPLICA_MISMATCH_HOLD_MS` | `0` | an oracle mismatch holds the replica until it is stopped; a value (1..604800000) exits 1 after that long |
-| `REPLICA_MISMATCH_DIR` | `BASE_DIR/mismatch` | where a mismatch dumps both images and `report.txt`; created and checked writable at boot (a directory that cannot be written exits 1) |
 | `REPLICA_MISMATCH_DUMP_MAX_MB` | `2048` | cap per dumped image file (0..16384); `0` writes the report only |
 | `REPLICA_FENCE_PURGE_WAIT_MS` | `30000` | how long a history fence waits for the purge of its suspect shadows before exit 1 (1000..600000) |
 | `REPLICA_MEMBER_CADENCE_MS` | `0` | the members' snapshot cadence; when set, `REPLICA_READY_SHADOW_AGE_MS` must cover it plus `REPLICA_VERIFY_WAIT_MS` |
@@ -520,9 +520,13 @@ When the members pruned their logs past what the replica holds, the replica re-b
 At every ALIGNED position the replica compares its state with the member snapshot its backup retrieved there. A
 difference of the same history holds the replica instead of exiting: nothing is applied or written, `/ready` reads 503
 `recovery=fenced:oracle mismatch at <P>: <detail>`, `/metrics` keeps serving (`shadow_oracle_mismatch_total`,
-`shadow_oracle_mismatch_position`), and both images plus `report.txt` are in `REPLICA_MISMATCH_DIR/<P>/`. Read
-`/metrics`, copy the dump, adjudicate offline, then stop the replica (exit 143) and wipe or keep `BASE_DIR`; a restart
-re-latches at the same position. A member copy of another genesis, or a member snapshot the replica applied past
+`shadow_oracle_mismatch_position`), and both images plus `report.txt` are in `BASE_DIR/mismatch/<P>/`. That
+directory is created and checked writable at boot (one that cannot be written exits 1). Read `/metrics`, copy the dump,
+adjudicate offline, then stop the replica (exit 143) and wipe or keep `BASE_DIR`. The hold survives a restart: `/ready`
+reads 503 `held: oracle mismatch at <P> on record in <dir>` until the replica compared again at P with the disputed copy
+and matched. When that compare cannot run, or only the archive was wiped, it stays held until an operator stops the
+replica and moves `<P>/` out of `BASE_DIR/mismatch`. While `/ready` says the hold is not on record, do not restart the
+replica. A member copy of another genesis, or a member snapshot the replica applied past
 without a SNAPSHOT action, is a history fence: the replica's own shadows above its last equal compare are purged (on a restore start, only those above the restore point), then
 it exits 1; wipe `BASE_DIR`. Switch a member to `SNAPSHOT_MODE=shadow` only when, over the agreed window,
 `shadow_oracle_mismatch_total` and `shadow_oracle_other_genesis_total` did not move, `shadow_oracle_match_total` rose

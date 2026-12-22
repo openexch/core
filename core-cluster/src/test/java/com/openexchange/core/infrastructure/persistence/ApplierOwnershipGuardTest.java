@@ -48,7 +48,11 @@ public class ApplierOwnershipGuardTest {
             "recordedBehaviorVersion", // the capability tokens of /ready (S4)
             "getSettleFaultCount", "getExhaustedHoldsReaped", "getSettleRejectCount",
             "unconfiguredRefusedCount", "adoptOnNonVirginRefusedCount", // refusal counters
-            "getLastLogTime", "sessions().size", "gate().state", "deadlines().size", "deadlines().isEmpty",
+            "getLastLogTime", "sessions().size",
+            // The leader's broadcast scope reads a session's principal and class. SessionAuthority has no public
+            // mutator (register, revoke and restore are package-private), so the service cannot change it.
+            "sessions().get",
+            "gate().state", "deadlines().size", "deadlines().isEmpty",
             "forEachAccountByUserId", "orders().orders", "metricsView", // The read-only metrics view
             "configReport", "configAppliedListenerFailures"); // config-status.json (reads)
     /** Engine members that are sub-component accessors: the access is judged one call deeper. */

@@ -39,6 +39,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -1016,9 +1017,23 @@ final class ShadowClusterRig implements AutoCloseable {
         return out;
     }
 
+    /**
+     * The recording id of {@code m}'s log. A member that has just booted has none until it joins its first term, so
+     * this waits (bounded) for it. It does not go through {@link #await}, whose {@link #duringAwait} steps call this.
+     */
     long logRecordingId(final Member m) {
-        try (RecordingLog log = new RecordingLog(m.clusterDir(), false)) {
-            return log.findLastTermRecordingId();
+        final long deadline = System.currentTimeMillis() + OP_TIMEOUT_MS;
+        while (true) {
+            try (RecordingLog log = new RecordingLog(m.clusterDir(), false)) {
+                final long recordingId = log.findLastTermRecordingId();
+                if (recordingId != Aeron.NULL_VALUE) {
+                    return recordingId;
+                }
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("member " + m.id + " has no log recording after " + OP_TIMEOUT_MS + " ms");
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
         }
     }
 

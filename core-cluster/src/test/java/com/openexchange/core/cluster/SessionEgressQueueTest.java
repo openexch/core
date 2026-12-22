@@ -319,18 +319,51 @@ public class SessionEgressQueueTest {
 
     // ---- step 3: per-session subscription ----
 
-    @Test
-    public void anUnsubscribedSessionWantsEverything() {
+    /** Every class may receive these five; ORDERS and DISPATCH are class-entitled (BroadcastScope). */
+    private static final int COMMON = CoreEventPublisher.CH_ACKS | CoreEventPublisher.CH_BALANCES
+            | CoreEventPublisher.CH_SETTLEMENTS | CoreEventPublisher.CH_SNAPSHOTS | CoreEventPublisher.CH_CONTROL;
+
+    /** A queue bound to an any-user principal whose class may receive the common channels. */
+    private static SessionEgressQueue bound() {
         final SessionEgressQueue q = new SessionEgressQueue(new ScriptedSession(1));
-        assertTrue("default must be the pre-subscription behaviour", q.wants(CoreEventPublisher.CH_ACKS));
-        assertTrue(q.wants(CoreEventPublisher.CH_BALANCES));
-        assertTrue(q.wants(CoreEventPublisher.CH_SETTLEMENTS));
-        assertTrue(q.wants(CoreEventPublisher.CH_SNAPSHOTS));
+        q.bindScope(com.openexchange.cluster.auth.ClusterPrincipal.anyUser(
+                com.openexchange.cluster.auth.ClusterSessionClass.ADMIN, 1), COMMON);
+        return q;
+    }
+
+    @Test
+    public void anUnsubscribedSessionWantsNothing() {
+        final SessionEgressQueue q = bound();
+        assertFalse("no broadcast before the session asks", q.wants(CoreEventPublisher.CH_ACKS));
+        assertFalse(q.wants(CoreEventPublisher.CH_BALANCES));
+        assertFalse(q.wants(CoreEventPublisher.CH_SETTLEMENTS));
+        assertFalse(q.wants(CoreEventPublisher.CH_SNAPSHOTS));
+    }
+
+    @Test
+    public void anUnboundQueueWantsNothingWhateverItAsks() {
+        final SessionEgressQueue q = new SessionEgressQueue(new ScriptedSession(1));
+        q.subscribe(COMMON | CoreEventPublisher.CH_ORDERS | CoreEventPublisher.CH_DISPATCH);
+        assertFalse("no principal bound: no channel", q.wants(CoreEventPublisher.CH_BALANCES));
+        assertFalse(q.anyUser());
+    }
+
+    @Test
+    public void theMaskIsLimitedToTheEntitlementInEitherOrder() {
+        final SessionEgressQueue q = new SessionEgressQueue(new ScriptedSession(1));
+        q.subscribe(CoreEventPublisher.CH_ORDERS | CoreEventPublisher.CH_DISPATCH | CoreEventPublisher.CH_ACKS);
+        q.bindScope(com.openexchange.cluster.auth.ClusterPrincipal.anyUser(
+                com.openexchange.cluster.auth.ClusterSessionClass.GATEWAY, 1), COMMON | CoreEventPublisher.CH_ORDERS);
+        assertTrue(q.wants(CoreEventPublisher.CH_ORDERS));
+        assertTrue(q.wants(CoreEventPublisher.CH_ACKS));
+        assertFalse("not entitled", q.wants(CoreEventPublisher.CH_DISPATCH));
+        q.subscribe(CoreEventPublisher.CH_DISPATCH);
+        assertFalse("asking again does not widen the entitlement", q.wants(CoreEventPublisher.CH_DISPATCH));
     }
 
     @Test
     public void subscribingNarrowsToExactlyWhatWasAskedFor() {
-        final SessionEgressQueue q = new SessionEgressQueue(new ScriptedSession(1));
+        final SessionEgressQueue q = bound();
         q.subscribe(CoreEventPublisher.CH_ACKS | CoreEventPublisher.CH_SETTLEMENTS);
 
         assertTrue(q.wants(CoreEventPublisher.CH_ACKS));
@@ -342,7 +375,7 @@ public class SessionEgressQueueTest {
 
     @Test
     public void snapshotsNoLongerImplyBalancesBecauseRepliesBypassTheMask() {
-        final SessionEgressQueue q = new SessionEgressQueue(new ScriptedSession(1));
+        final SessionEgressQueue q = bound();
         q.subscribe(CoreEventPublisher.CH_SNAPSHOTS);
 
         // SNAPSHOTS used to drag BALANCES in: a snapshot reply streams its entries as BalanceUpdate

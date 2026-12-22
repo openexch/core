@@ -66,16 +66,17 @@ public final class CoreCredentials {
         return kit.encode();
     }
 
-    /** The Aeron client-side supplier: presents these bytes, refuses challenges (v1). */
-    public CredentialsSupplier supplier() {
-        return kit.supplier();
+    /** Backup queries ({@code ClusterBackup}) only: proves the key through the backup challenge. */
+    public CredentialsSupplier backupSupplier() {
+        return kit.backupSupplier();
     }
 
-    /** Normal cluster sessions only. Archive and backup use supplier(). */
+    /** Archive control sessions only: proves the key through the archive challenge. */
     public CredentialsSupplier archiveSupplier() {
         return kit.archiveSupplier();
     }
 
+    /** Normal cluster sessions only: proves the key through the session challenge. */
     public CredentialsSupplier sessionSupplier() {
         return kit.sessionSupplier();
     }
