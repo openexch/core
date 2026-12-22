@@ -7,6 +7,7 @@ import com.match.infrastructure.mejournal.generated.EngineConfigDecoder;
 import com.match.infrastructure.mejournal.generated.TerminalDecoder;
 import com.match.infrastructure.mejournal.generated.TradeDecoder;
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.EntryDigest;
 import com.openexchange.core.application.engine.order.MeOutcomeView;
 import com.openexchange.core.application.engine.order.MeReleaseView;
 import com.openexchange.core.domain.ConfigDecision;
@@ -106,13 +107,15 @@ public final class FeedDigests {
         switch (templateOf(r)) {
             case 1: {
                 final TradeDecoder t = new TradeDecoder().wrapAndApplyHeader(b, 0, h);
-                return CoreEngine.tradeDigest(t.egressSeq(), t.journalSeq(), t.tradeId(), t.marketId(), t.takerOrderId(),
+                return CoreEngine.tradeDigest(new EntryDigest(), t.egressSeq(), t.journalSeq(), t.tradeId(), t.marketId(),
+                        t.takerOrderId(),
                         t.takerUserId(), t.makerOrderId(), t.makerUserId(), t.price(), t.quantity(), t.takerIsBuyRaw() == 1,
                         t.clusterTimeUs(), t.takerOmsOrderId(), t.makerOmsOrderId(), t.meEpoch());
             }
             case 2: {
                 final TerminalDecoder t = new TerminalDecoder().wrapAndApplyHeader(b, 0, h);
-                return CoreEngine.terminalDigest(t.egressSeq(), t.journalSeq(), t.orderId(), t.userId(), t.marketId(),
+                return CoreEngine.terminalDigest(new EntryDigest(), t.egressSeq(), t.journalSeq(), t.orderId(), t.userId(),
+                        t.marketId(),
                         t.statusRaw(), b.getByte(8 + TerminalDecoder.rejectReasonEncodingOffset()) & 0xFF, t.clusterTimeUs(),
                         t.omsOrderId(), t.meEpoch());
             }
@@ -146,7 +149,7 @@ public final class FeedDigests {
                 v.ledgerSize = o.ledgerSize();
                 v.ledgerCapacity = o.ledgerCapacity();
                 v.behaviorVersion = o.behaviorVersion();
-                return CoreEngine.outcomeDigest(v);
+                return CoreEngine.outcomeDigest(new EntryDigest(), v);
             }
             case 4: {
                 final CommandReleaseDecoder d = new CommandReleaseDecoder().wrapAndApplyHeader(b, 0, h);
