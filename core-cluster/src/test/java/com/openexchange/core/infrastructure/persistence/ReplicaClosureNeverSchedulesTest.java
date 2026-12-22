@@ -145,10 +145,13 @@ public class ReplicaClosureNeverSchedulesTest {
 
     /**
      * The replica archive's authenticator: it times pending logins on the monotonic clock and runs on the archive's
-     * agent, set up in {@code ReplicaContexts} before the follower exists. The follower's closure reaches it only
-     * through {@code ArchiveAccess}, from which the replica config draws the archive's owner credential; the test
-     * proves no class of the closure calls anything else there, or the authenticator itself.
+     * agent, set up by {@code ReplicaContexts.archive} before the follower exists. The follower's closure reaches it
+     * only through {@code ArchiveAccess}, from which the replica config draws the archive's owner credential. The test
+     * proves the closure never builds one: only {@code ArchiveAccess} calls it, only {@code ReplicaContexts} calls
+     * more of {@code ArchiveAccess} than the credential, and of {@code ReplicaContexts} the closure calls only an
+     * endpoint text and two idle strategies.
      */
+    static final String REPLICA_CONTEXTS = "com/openexchange/cluster/replica/ReplicaContexts";
     static final String ARCHIVE_ACCESS = "com/openexchange/cluster/auth/ArchiveAccess";
     static final String AUTHENTICATOR = "com/openexchange/cluster/auth/ClusterAuthenticator";
 
@@ -233,8 +236,10 @@ public class ReplicaClosureNeverSchedulesTest {
             noMemberIsCalled(root, all, ARCHIVE_BOOT,
                     Set.of(ARCHIVE_DURABILITY, "com/openexchange/cluster/ArchiveLossAck"));
             noMemberIsCalled(root, all, AUTHENTICATOR, Set.of(ARCHIVE_ACCESS));
-            noMemberIsCalled(root, all, ARCHIVE_ACCESS, Set.of(),
+            noMemberIsCalled(root, all, ARCHIVE_ACCESS, Set.of(REPLICA_CONTEXTS),
                     Map.of("newOwnerCredential", "random bytes: no clock, no authenticator"));
+            noMemberIsCalled(root, all, REPLICA_CONTEXTS, Set.of(), Map.of("replicaEndpoint", "an address text",
+                    "idle", "an idle strategy", "writerIdle", "an idle strategy"));
             assertTrue("the closure from " + root + " reaches the replay container",
                     root.equals(POLICY) || r.classes().contains("com/openexchange/cluster/log/ReplayContainer"));
             assertTrue("the closure from " + root + " does not reach ReplicaProcess (the one launcher)",
