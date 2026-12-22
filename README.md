@@ -265,7 +265,7 @@ connection's session, or on no session) and the control sessions it ended (login
 `core_malformed_client_frames_total` counts the frames of the archive's control stream, the cluster's ingress and its
 consensus stream that could not be read, and the connect requests whose response channel or client name cannot be used;
 with the embedded driver, `core_driver_refused_channels_total` counts the channels the member's own media driver
-refused. Each kind is logged at most every 10 seconds. `core_aeron_errors_total` counts the member's own errors; it
+refused and the streams of the member a receiver refused. Each kind is logged at most every 10 seconds. `core_aeron_errors_total` counts the member's own errors; it
 leaves these out, as does the exit after 200 consecutive identical errors. Text a client sent is logged on one line, cut to
 300 characters, with every character outside printable ASCII replaced.
 

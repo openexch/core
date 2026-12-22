@@ -995,7 +995,7 @@ public final class CoreClusteredService implements ClusteredService {
                                 + " consensus), and connect requests with an invalid response channel",
                         () -> AeronCluster.CLIENT_INPUT_ERRORS.count(ClientInputErrors.Kind.MALFORMED_FRAME))
                 .counter("core_driver_refused_channels_total",
-                        "Channels this member's own media driver refused (embedded driver mode)",
+                        "Channels this member's media driver refused and streams a receiver refused (embedded driver)",
                         () -> AeronCluster.CLIENT_INPUT_ERRORS.count(ClientInputErrors.Kind.REFUSED_CHANNEL))
                 .counter("core_ingress_schema_rejects_total",
                         "Ingress frames dropped for a schemaId/version outside this build's supported set (before any body decode)",
