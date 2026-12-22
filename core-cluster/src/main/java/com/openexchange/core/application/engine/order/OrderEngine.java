@@ -356,7 +356,7 @@ public final class OrderEngine {
             return;
         }
 
-        // 0b. the per-user request cap (the requestId lookup ran first)
+        // 0b. the per-user cap on remembered order requests (the requestId lookup ran first)
         if (requests.countFor(c.userId) >= ledger.limits().requestPerUserCap()) {
             reject(sink, c, CoreRejectReason.TOO_MANY_PENDING_REQUESTS, requests.countFor(c.userId), now, false);
             return;
@@ -3129,7 +3129,8 @@ public final class OrderEngine {
         return h;
     }
 
-    /** Remember an accepted money command under its requestId (no per-user cap for money, TTL applies). */
+    /** Remember an accepted money command under its requestId (no per-user cap for money, and none of
+     * the user's order budget; the TTL applies). */
     public void rememberMoney(final long userId, final long high, final long low, final long fingerprint, final int kind,
                               final long amount, final long now) {
         remember(userId, high, low, fingerprint, now, kind, amount, 0);

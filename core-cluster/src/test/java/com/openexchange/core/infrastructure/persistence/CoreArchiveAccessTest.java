@@ -11,8 +11,9 @@ import static org.junit.Assert.*;
 public class CoreArchiveAccessTest {
     static final String MONEY = CoreAuth.MONEY_READER_ID + ":GATEWAY:" + "bc".repeat(32);
     static final String OTHER = "44:GATEWAY:" + "ac".repeat(32);
-    static final AuthKeyTable KEYS = AuthKeyTable.fromSpec(MONEY + "::users=*;" + OTHER + "::users=*", CoreAuth.POLICY);
-    final CoreArchiveAccess access = new CoreArchiveAccess(KEYS, Integer.toString(CoreAuth.MONEY_READER_ID));
+    static final String TABLE = MONEY + "::users=*;" + OTHER + "::users=*";
+    static final AuthKeyTable KEYS = AuthKeyTable.fromSpec(TABLE, CoreAuth.POLICY);
+    final CoreArchiveAccess access = new CoreArchiveAccess(KEYS, TABLE, Integer.toString(CoreAuth.MONEY_READER_ID));
 
     static class Proxy implements SessionProxy {
         boolean rejected;
@@ -44,5 +45,29 @@ public class CoreArchiveAccessTest {
             access.onConnectedSession(proxy, 1);
             assertTrue(proxy.rejected);
         }
+    }
+
+    private static void assertRefusedLimitedKey(String table, String readers, int keyId, String setting) {
+        try {
+            new CoreArchiveAccess(AuthKeyTable.fromSpec(table, CoreAuth.POLICY), table, readers);
+        } catch (IllegalArgumentException refused) {
+            assertTrue(refused.getMessage(), refused.getMessage().startsWith(setting));
+            assertTrue(refused.getMessage(), refused.getMessage().contains("keyId " + keyId + " "));
+            assertTrue(refused.getMessage(), refused.getMessage().contains("users=*"));
+            return;
+        }
+        fail("a key limited to some users was taken as an archive reader");
+    }
+
+    /** An archive reader replays every user's records: its key has to be written with users=*. */
+    @Test public void aReaderKeyLimitedToSomeUsersIsRefused() {
+        assertRefusedLimitedKey(MONEY + "::users=*;" + OTHER + "::users=1|2", CoreAuth.MONEY_READER_ID + ",44", 44,
+                "CORE_ARCHIVE_READER_KEY_IDS");
+        assertRefusedLimitedKey(TABLE + "; 8 :REPLICA:" + "ad".repeat(32) + "::users=1", "44", 8, "CORE_AUTH_KEYS");
+        // a GATEWAY key that is not a reader may stay limited
+        String limited = MONEY + "::users=*;" + OTHER + "::users=1;8:REPLICA:" + "ad".repeat(32) + "::users=*;";
+        new CoreArchiveAccess(AuthKeyTable.fromSpec(limited, CoreAuth.POLICY), limited,
+                Integer.toString(CoreAuth.MONEY_READER_ID));
+        new CoreArchiveAccess(AuthKeyTable.fromSpec(null, CoreAuth.POLICY), null, null);
     }
 }

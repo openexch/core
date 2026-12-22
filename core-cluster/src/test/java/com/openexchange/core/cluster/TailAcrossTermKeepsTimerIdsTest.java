@@ -37,6 +37,9 @@ import static org.junit.Assert.assertTrue;
  * <p>The class carries the {@code Test} suffix the surefire default pattern needs (the contract names it
  * {@code TailAcrossTermKeepsTimerIds}; without the suffix the default build would never run it).</p>
  *
+ * <p>T+1 stands for the term of the elected leader. A ballot that elects nobody uses up a term number, so that term can
+ * be T+2 or later; the story takes it from the survivor's {@code RecordingLog}.</p>
+ *
  * Expected RED until W2: only the path line ({@code restored path=TAIL}); the G28 assertions
  * ({@code leadershipTermId == stub.leadershipTermId}, the first armed sweep id) are W4.
  */
@@ -93,9 +96,9 @@ public class TailAcrossTermKeepsTimerIdsTest {
             final List<long[]> terms = rig.terms(other);
             assertTrue("two term entries (T and T+1) on the survivor: " + dumpTerms(terms), terms.size() >= 2);
             final long[] last = terms.get(terms.size() - 1);
-            final long[] first = terms.get(terms.size() - 2);
+            final long newTerm = last[0];
             assertOneRecording(terms, termT);
-            assertEquals("the survivor's log recording is that recording", first[2], rig.logRecordingId(other));
+            assertEquals("the survivor's log recording is that recording", last[2], rig.logRecordingId(other));
             RestoreDrillDryRun.nc("dry-11.11-one-recording-oracle", "ONE recording id", () -> {
                 final List<long[]> forged = new java.util.ArrayList<>(terms);
                 final long[] t = forged.get(forged.size() - 1).clone();
@@ -105,7 +108,7 @@ public class TailAcrossTermKeepsTimerIdsTest {
             });
             assertTrue("P_s < termBase(T+1) <= P_cm: " + pS + " < " + last[1] + " <= " + pCm, pS < last[1] && last[1] <= pCm);
             final long snapshotTerm = rig.snapshots(other).get(0)[2];
-            assertEquals("the snapshot entry is in T+1", termT + 1, snapshotTerm);
+            assertEquals("the snapshot entry is in T+1", newTerm, snapshotTerm);
             final RecordedLog log = rig.captureCommitted(other);
             LogFrame action = null;
             for (final LogFrame fr : log.frames()) {
@@ -114,7 +117,7 @@ public class TailAcrossTermKeepsTimerIdsTest {
                 }
             }
             assertTrue("a ClusterAction frame ends at P_cm=" + pCm, action != null);
-            assertEquals("the SNAPSHOT action frame is in T+1", termT + 1, action.leadershipTermId());
+            assertEquals("the SNAPSHOT action frame is in T+1", newTerm, action.leadershipTermId());
             boolean line = false;
             for (final String l : rig.tee.all("[SNAPSHOT] accounts=")) {
                 final Matcher m = LOG_POSITION.matcher(l);
@@ -123,7 +126,7 @@ public class TailAcrossTermKeepsTimerIdsTest {
                 }
             }
             assertTrue("the [SNAPSHOT] line shows the T+1 action frame end " + pCm + ": " + rig.tee.lines, line);
-            System.out.println("[restore-dryrun] T=" + termT + " T+1=" + last[0] + " termBase(T+1)=" + last[1] + " recording " + last[2]
+            System.out.println("[restore-dryrun] T=" + termT + " T+1=" + newTerm + " termBase(T+1)=" + last[1] + " recording " + last[2]
                     + " (one id for both terms), P_cm=" + pCm + " in T+1");
 
             // 5: the old leader rejoins, then a survivor is restarted with quorum intact
@@ -139,7 +142,7 @@ public class TailAcrossTermKeepsTimerIdsTest {
             rig.awaitImagesEqual(r, leader1, 60_000);
             assertTrue(r.halts.toString(), r.halts.isEmpty());
             System.out.println("[restore-dryrun] restarted survivor " + r.id + " readyMs=" + readyMs + " leadershipTermId after the FULL-path restore="
-                    + ServiceProbe.leadershipTermId(r.service) + " (T+1=" + (termT + 1) + "; -1 is the pre-existing hole N2); image "
+                    + ServiceProbe.leadershipTermId(r.service) + " (T+1=" + newTerm + "; -1 is the pre-existing hole N2); image "
                     + ServiceProbe.imageOnServiceThread(r.service, ShadowClusterRig.IMAGE_PROBE_MS).length + " B; lines " + rig.tee.lines);
             assertTrue("ready within the budget, took " + readyMs, readyMs <= RestoreDrillDryRun.READY_BUDGET_MS);
             RestoreDrillDryRun.pathLine(rig.tee, "TAIL", "11.11");
@@ -149,7 +152,7 @@ public class TailAcrossTermKeepsTimerIdsTest {
     // ------------------------------------------------------------------------------------------ W3: the production rows
 
     /** What the G28 story leaves for its assertions. */
-    private record Story(ShadowClusterRig rig, Member leader1, Member r, Client tool, long termT, long pS, long pCm) { }
+    private record Story(ShadowClusterRig rig, Member leader1, Member r, Client tool, long termT, long newTerm, long pS, long pCm) { }
 
     /**
      * The dry run's story in stub mode: a shadow at P_s in term T on both survivors, a leader change, a stub snapshot at
@@ -202,7 +205,7 @@ public class TailAcrossTermKeepsTimerIdsTest {
         rig.tee.clear();
         rig.errTee.clear();
         rig.restart(r);
-        return new Story(rig, leader1, r, tool, termT, pS, pCm);
+        return new Story(rig, leader1, r, tool, termT, last[0], pS, pCm);
     }
 
     @Test
@@ -214,14 +217,14 @@ public class TailAcrossTermKeepsTimerIdsTest {
             assertTrue(st.r().halts.toString(), st.r().halts.isEmpty());
             RestoreDrillDryRun.requirePathLine(rig.tee, "TAIL P_s=" + st.pS() + " P_cm=" + st.pCm(), "11.11");
             final String stubLine = rig.tee.all("[SNAPSHOT] stub P_cm=" + st.pCm()).toString();
-            assertTrue("the stub carries T+1: " + stubLine, stubLine.contains(" term=" + (st.termT() + 1) + " "));
+            assertTrue("the stub carries T+1: " + stubLine, stubLine.contains(" term=" + st.newTerm() + " "));
             final String tailLine = rig.tee.all("[shadow restore] tail (" + st.pS() + "," + st.pCm() + "]").toString();
-            assertTrue("the tail crossed the term event: " + tailLine, tailLine.contains("term -1 -> " + (st.termT() + 1))
-                    || tailLine.contains("term " + st.termT() + " -> " + (st.termT() + 1)));
+            assertTrue("the tail crossed the term event: " + tailLine, tailLine.contains("term -1 -> " + st.newTerm())
+                    || tailLine.contains("term " + st.termT() + " -> " + st.newTerm()));
             final long term = ServiceProbe.leadershipTermId(st.r().service);
             System.out.println("GREEN 11.11: " + tailLine + "; service leadershipTermId after onStart=" + term
                     + " (stub " + stubLine + ")");
-            assertEquals("leadershipTermId == stub.leadershipTermId == T+1 (G28)", st.termT() + 1, term);
+            assertEquals("leadershipTermId == stub.leadershipTermId == T+1 (G28)", st.newTerm(), term);
 
             // the multi-recording control (review F2) on a forged COPY of r's RecordingLog
             final java.io.File forged = new java.io.File(rig.tmp, "forged-recording-log");
@@ -254,18 +257,22 @@ public class TailAcrossTermKeepsTimerIdsTest {
                 }
             });
             final String l = StubStory.line(rig.errTee.lines, "FATAL shadow restore: tail ended at term");
-            assertTrue(l, l.contains(", stub says " + (st.termT() + 1)));
+            assertTrue(l, l.contains(", stub says " + st.newTerm()));
         }
     }
 
-    /** The last two term entries are T and T+1 and name ONE recording id (the extendRecording branch, CMA:2366-2368). */
+    /**
+     * The entries run from T to a later term, and every one from T on names ONE recording id (the extendRecording branch,
+     * CMA:2366-2368).
+     */
     private static void assertOneRecording(final List<long[]> terms, final long termT) {
-        assertTrue("two term entries (T and T+1) on the survivor: " + dumpTerms(terms), terms.size() >= 2);
-        final long[] last = terms.get(terms.size() - 1);
-        final long[] first = terms.get(terms.size() - 2);
-        assertEquals("term T is followed by T+1", termT + 1, last[0]);
-        assertEquals("the extendRecording branch: ONE recording id for T and T+1 (CMA:2366-2368): " + dumpTerms(terms),
-                first[2], last[2]);
+        final List<long[]> fromT = terms.stream().filter(t -> t[0] >= termT).toList();
+        assertTrue("term entries for T=" + termT + " and a later term on the survivor: " + dumpTerms(terms),
+                fromT.size() >= 2 && fromT.get(0)[0] == termT);
+        for (final long[] t : fromT) {
+            assertEquals("the extendRecording branch: ONE recording id for T and T+1 (CMA:2366-2368): " + dumpTerms(terms),
+                    fromT.get(0)[2], t[2]);
+        }
     }
 
     private static String dumpTerms(final List<long[]> terms) {

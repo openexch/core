@@ -91,6 +91,10 @@ public class GenesisIdReplyClusterTest {
         final long end = nextCorrelation++;
         final long report = nextCorrelation++;
         final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+        // each question is offered once: the connection to a leader that died can still accept it, and it is lost
+        admin.awaitOnTheLeader();
+        final String offeredOn = "leader " + admin.session.client.leaderMemberId() + " term "
+                + admin.session.client.leadershipTermId();
         admin.offer(enc.buf, enc.orderEvents(end, 0, 0));
         admin.offer(enc.buf, enc.coreConfigRequest(report));
         rig.await(() -> {
@@ -103,7 +107,9 @@ public class GenesisIdReplyClusterTest {
                 }
             }
             return true;
-        }, 60_000, () -> stage + ": every live member and the client must see both replies; roles " + rig.roles());
+        }, 60_000, () -> stage + ": every live member and the client must see both replies; roles " + rig.roles()
+                + ", the session on leader " + admin.session.client.leaderMemberId() + " term "
+                + admin.session.client.leadershipTermId() + ", offered on " + offeredOn);
         final Map<Integer, long[]> out = new TreeMap<>();
         for (final Member m : rig.live()) {
             out.put(m.id, new long[] {tapped(m.id, end), tapped(m.id, report)});

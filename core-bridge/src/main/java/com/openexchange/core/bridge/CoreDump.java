@@ -11,6 +11,7 @@ import com.openexchange.core.infrastructure.generated.HoldSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
+import com.openexchange.core.infrastructure.generated.OrderRejectDecoder;
 import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
 import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder;
@@ -51,8 +52,9 @@ import java.util.function.Function;
  * </pre>
  *
  * <p>Exit codes: {@code 0} = snapshot printed; {@code 3} = the 30 s overall snapshot deadline
- * elapsed before all three responses arrived (e.g. no core leader); {@code 1} = the start was refused
- * before any request was sent (a missing or invalid {@code COREDUMP_DRIVER_MODE} / {@code AERON_DIR}, or
+ * elapsed before all three responses arrived (e.g. no core leader); {@code 4} = the core refused one of the requests
+ * (e.g. a key limited to some users), reported with the core's reason as soon as it arrives; {@code 1} = the start
+ * was refused before any request was sent (a missing or invalid {@code COREDUMP_DRIVER_MODE} / {@code AERON_DIR}, or
  * no active external media driver at {@code AERON_DIR}). Diagnostics go to stderr only, so stdout is
  * always clean JSON for the consumer to parse.</p>
  *
@@ -66,6 +68,8 @@ public final class CoreDump {
     private static final long OVERALL_TIMEOUT_MS = 30_000;
     private static final int EXIT_OK = 0;
     private static final int EXIT_TIMEOUT = 3;
+    /** The core refused a request: 4, like {@link CoreOrderDump}. */
+    static final int EXIT_CORE_REFUSED = 4;
     /** A refused setting (COREDUMP_DRIVER_MODE, AERON_DIR, the bridge settings): 78, like every engine process. */
     static final int EXIT_SETTING_REFUSED = com.openexchange.core.config.RetiredSettings.EXIT_CONFIG;
     /** The state of the host (no active media driver at AERON_DIR): 1. */
@@ -80,8 +84,8 @@ public final class CoreDump {
     }
 
     /**
-     * @return process exit code (0 ok, 78 a refused setting, 1 no active driver, 3 timeout). Prints the JSON snapshot
-     *         to stdout on success.
+     * @return process exit code (0 ok, 78 a refused setting, 1 no active driver, 3 timeout, 4 the core refused). Prints
+     *         the JSON snapshot to stdout on success.
      */
     public static int run(final String[] args) {
         final CoreDumpDriver driverChoice;
@@ -158,6 +162,10 @@ public final class CoreDump {
 
             final IdleStrategy idle = new BackoffIdleStrategy();
             while (!collector.complete()) {
+                if (collector.refusal() != null) {
+                    System.err.println("CoreDump: " + collector.refusal());
+                    return EXIT_CORE_REFUSED;
+                }
                 if (System.currentTimeMillis() > giveUpWallMs) {
                     System.err.println("CoreDump: snapshot incomplete after " + OVERALL_TIMEOUT_MS + "ms "
                             + collector.progress());
@@ -235,6 +243,7 @@ public final class CoreDump {
         private final HoldSnapshotBatchDecoder holdBatchDec = new HoldSnapshotBatchDecoder();
         private final HoldSnapshotEndDecoder holdEndDec = new HoldSnapshotEndDecoder();
         private final FeedPositionReportDecoder posDec = new FeedPositionReportDecoder();
+        private final OrderRejectDecoder rejectDec = new OrderRejectDecoder();
 
         // BalanceUpdate carries no correlationId, so a live settle's update is indistinguishable
         // from a snapshot entry; dedup last-write-wins per (user,asset), insertion-ordered.
@@ -246,6 +255,7 @@ public final class CoreDump {
         private boolean positionSeen;
         private long consumePosition;
         private long lastAppliedTradeId;
+        private String refusal;
 
         private static long balanceKey(final long userId, final int assetId) {
             return (userId << 20) ^ (assetId & 0xFFFFFFFFL); // deterministic dedup key
@@ -328,9 +338,25 @@ public final class CoreDump {
                     }
                     break;
                 }
+                case OrderRejectDecoder.TEMPLATE_ID: {
+                    rejectDec.wrapAndApplyHeader(buffer, offset, header);
+                    final long corr = rejectDec.correlationId();
+                    final String request = corr == balanceCorr ? "balance snapshot" : corr == holdCorr ? "hold snapshot"
+                            : corr == posCorr ? "feed position" : null;
+                    if (request != null && refusal == null) {
+                        refusal = "the core refused the " + request + ": reason " + rejectDec.reason()
+                                + " (the dump needs a TOOL or ADMIN key with users=*)";
+                    }
+                    break;
+                }
                 default:
                     break;
             }
+        }
+
+        /** The first refusal of one of this dump's requests, or null. */
+        String refusal() {
+            return refusal;
         }
 
         boolean complete() {
