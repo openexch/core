@@ -23,16 +23,15 @@ import static org.junit.Assert.assertTrue;
  *
  * <ul>
  *   <li>with the default cool-down (12 000) the backup re-attaches within 3 x cool-down after the release, and
- *       {@code backup_auth_rejected_total} stays 0 (one query per member per backup window);</li>
+ *       {@code backup_auth_rejected_total} stays 0;</li>
  *   <li>no replay storm on the replica's own archive while the backup cycles: the follower opens no replay of L
  *       while L's counter is dead and L's stop equals what it consumed ({@code replica_attach_attempts_total}
  *       bounded);</li>
  *   <li>the storm is visible: {@code backup_replay_failures_total} grows (a re-bootstrap detector's input).</li>
  * </ul>
  *
- * <p>Control: cool-down 1 000 -> {@code backup locked out: <n> AUTHENTICATION_REJECTED, no response in 60 s} (proves
- * the window rule on a real rig: the per-member window answers one {@code -1} request per 11 s, a fast reset loop
- * renews it).</p>
+ * <p>The same storm with a 1 000 cool-down, which queries each member many times inside its session timeout: the members
+ * answer every query, so the replica catches up as well and {@code backup_auth_rejected_total} stays 0.</p>
  */
 public class ReplicaBackupWindowTest {
 
@@ -72,16 +71,19 @@ public class ReplicaBackupWindowTest {
                     + " attachAttemptsDuringStorm=" + storm.attachAttempts + " reattachTotal="
                     + r.replica.follower().reattachTotal());
 
-            // control: a 1 s cool-down re-queries members inside their backup window and locks itself out
+            // a 1 s cool-down queries the members again inside their session timeout, and is answered
             r.stopReplica();
             r.windowGap();
-            r.startReplica(r.builder(ReplicaRig.SLOT + 1, "replica-nc").backupCooldownMs(1_000).build());
+            r.startReplica(r.builder(ReplicaRig.SLOT + 1, "replica-fast").backupCooldownMs(1_000).build());
             r.awaitBootstrapped(ReplicaRig.WAIT_MS);
             r.awaitCaughtUp(60_000);
-            final Storm ncStorm = storm(r);
-            System.out.println("[window] window control: " + ncStorm);
-            final long ncLift = System.currentTimeMillis();
-            RestoreDrillDryRun.nc("COOLDOWN_1000", "backup locked out", () -> awaitReattach(r, ncLift));
+            final Storm fast = storm(r);
+            System.out.println("[window] cool-down 1000: " + fast);
+            assertTrue("the backup queried only " + fast.queries + " times during the storm", fast.queries > storm.queries);
+            r.traffic(20, 4);
+            r.awaitCaughtUp(60_000);
+            assertEquals("backup_auth_rejected_total", 0, r.metric("shadow_replica_backup_auth_rejected_total"));
+            assertTrue("no fatal: " + r.fatals, r.fatals.isEmpty());
         }
     }
 
