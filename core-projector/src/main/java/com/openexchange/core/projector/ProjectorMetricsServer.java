@@ -109,7 +109,7 @@ public final class ProjectorMetricsServer {
                 "Journal records at or below the high-water: not inserted, each compared with its stored rows",
                 state.duplicateRecords);
         counter(sb, "projector_payload_conflicts_total",
-                "Duplicates that differed from their stored rows (a determinism fault) - MUST stay 0",
+                "Journal records that differ from their stored rows (each one parks the projector) - MUST stay 0",
                 state.payloadConflicts);
         counter(sb, "projector_pruned_records_total",
                 "Duplicates with no stored row because age-based retention deleted it (at or below its mark): accepted",

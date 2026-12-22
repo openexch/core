@@ -18,7 +18,7 @@ import static org.junit.Assume.assumeTrue;
 
 /**
  * Real-Postgres round-trip for {@link PostgresMoneyJournalStore}: header + leg insert and the
- * idempotent ON CONFLICT re-projection. GATED like the OMS marketdata_test integration tests: it
+ * re-projection of equal rows, which changes nothing. GATED like the OMS marketdata_test integration tests: it
  * runs only when {@code PROJECTOR_PG_TEST_URL} is set (pointing at a database that already has the
  * V001 money_journal schema and V004 applied by hand), and is otherwise skipped, so the default
  * {@code mvn test} on a box without Postgres stays green.
@@ -57,6 +57,7 @@ public class PostgresMoneyJournalStoreIntegrationTest {
                 exec(c, "DELETE FROM money_journal_leg WHERE journal_seq BETWEEN ? AND ?");
                 exec(c, "DELETE FROM money_journal WHERE journal_seq BETWEEN ? AND ?");
             } finally {
+                store.close();
                 dataSource.close();
             }
         }
@@ -77,7 +78,7 @@ public class PostgresMoneyJournalStoreIntegrationTest {
         assertEquals("two headers", 2, headerCount());
         assertTrue("high-water reflects the projected max", store.highWater() >= settleSeq);
 
-        // Re-project the identical batch: ON CONFLICT DO NOTHING -> nothing new.
+        // Re-project the identical batch: equal rows pass, nothing new.
         store.project(batch);
         assertEquals(1, legCount(depositSeq));
         assertEquals(4, legCount(settleSeq));

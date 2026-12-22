@@ -109,6 +109,7 @@ final class InProcessProjector implements AutoCloseable {
             thread.join(5_000);
         }
         CloseHelper.quietClose(driver);
+        store.close();
         dataSource.close();
     }
 }

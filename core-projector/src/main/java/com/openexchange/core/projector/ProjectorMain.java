@@ -21,9 +21,10 @@ import java.io.IOException;
  * {@link ProjectorAgent} thread and the metrics server. A setting it cannot use exits 78, no active external driver
  * within the driver wait exits 1, both before anything starts. Then the money schema ({@link ProjectorSchema}): the packaged
  * migrations the database does not record yet are applied; a database that disagrees with this jar refuses the start
- * (exit 78). Resumable purely from the Postgres high-water: safe to kill and
- * restart at any time (idempotent ON CONFLICT), and a duplicate instance is safe too (both converge
- * on the same rows), just wasteful.
+ * (exit 78). Resumable purely from the Postgres high-water: safe to kill and restart at any time. One projector writes
+ * one database: before the schema it takes the database's writer lock, and a second one waits for it at most
+ * {@link PostgresMoneyJournalStore#WRITER_WAIT_MS}, then exits 1 naming the holder. Exit 1 is restarted by the units, so a
+ * second projector is a standby that takes over when the first is gone.
  */
 public final class ProjectorMain {
 
@@ -51,6 +52,11 @@ public final class ProjectorMain {
             } else if (t instanceof SettingRefused refused) {
                 // an invalid setting: exit 78 with its one line, never restarted
                 lifecycle.fatal(refused.exitCode(), "[PROJECTOR] " + refused.getMessage());
+            } else if (t instanceof PostgresMoneyJournalStore.AnotherWriter) {
+                // another projector writes this database: exit 1 with its one line; the units start it again
+                lifecycle.fatal(EngineLifecycle.EXIT_FATAL, "[PROJECTOR] " + t.getMessage());
+                lifecycle.finish();
+                return;
             }
             // No active external driver within the wait, an unreachable Postgres: exit 1.
             lifecycle.startupFailed(t);
@@ -86,16 +92,29 @@ public final class ProjectorMain {
         hikariConfig.setConnectionTimeout(5000);
         hikariConfig.setPoolName("projector-pg");
         final HikariDataSource dataSource = new HikariDataSource(hikariConfig);
+        final PostgresMoneyJournalStore store = new PostgresMoneyJournalStore(dataSource);
+        // The writer lock before the schema: a second projector changes nothing in a database the first one writes.
         // The money schema before anything reads or writes it: the packaged migrations the database does not record
         // yet, under the appliers' advisory lock (ProjectorSchema). A disagreement refuses the start (exit 78).
+        try {
+            store.awaitWriter(lifecycle::stopRequested);
+        } catch (final java.sql.SQLException e) {
+            dataSource.close();
+            throw new IllegalStateException("writer lock: no connection to " + config.postgresUrl + ": " + e, e);
+        } catch (final RuntimeException e) {
+            dataSource.close();
+            throw e;
+        }
         try (java.sql.Connection connection = dataSource.getConnection()) {
             ProjectorSchema.migrate(connection, ProjectorSchema.packaged(), System.out::println);
             catalog.bind(connection);
             state.genesisId = catalog.genesisId();
         } catch (final java.sql.SQLException e) {
+            store.close();
             dataSource.close();
             throw new IllegalStateException("money schema: no connection to " + config.postgresUrl + ": " + e, e);
         } catch (final RuntimeException e) {
+            store.close();
             dataSource.close();
             throw e;
         }
@@ -104,8 +123,6 @@ public final class ProjectorMain {
         Thread thread = null;
         ProjectorAgent agent = null;
         try {
-            final PostgresMoneyJournalStore store = new PostgresMoneyJournalStore(dataSource);
-
             // Embedded: the projector's own driver, closed below. External: none; the aeronmd is not ours to close,
             // and each epoch's archive client connects to it at AERON_DIR.
             driver = external ? null : MediaDriver.launch(ProjectorIdle.applyTo(new MediaDriver.Context()
@@ -123,7 +140,8 @@ public final class ProjectorMain {
                 System.err.println("[PROJECTOR] Aeron error: " + t);
                 lifecycle.onError(t, external);
             };
-            agent = new ProjectorAgent(config, aeronDirectoryName, state, store, aeronErrors, idleMode);
+            agent = new ProjectorAgent(config, aeronDirectoryName, state, store, aeronErrors, idleMode)
+                    .onAnotherWriter(reason -> lifecycle.fatal(EngineLifecycle.EXIT_FATAL, "[PROJECTOR] " + reason));
             thread = new Thread(agent, "money-projector");
             thread.setDaemon(false);
             thread.start();
@@ -141,19 +159,20 @@ public final class ProjectorMain {
             // waited for a close() nobody called, docker killed the JVM at 10 s, 137).
             lifecycle.awaitStop();
         } finally {
-            close(agent, thread, metricsServer, driver, dataSource);
+            close(agent, thread, metricsServer, driver, store, dataSource);
         }
         // SIGTERM: returns, and the JVM exits with the signal's status (143). A fatal fault: halts with its status.
         lifecycle.finish();
     }
 
     private static void close(final ProjectorAgent agent, final Thread thread, final ProjectorMetricsServer metricsServer,
-                              final MediaDriver driver, final HikariDataSource dataSource) {
+                              final MediaDriver driver, final PostgresMoneyJournalStore store,
+                              final HikariDataSource dataSource) {
         if (agent != null) {
             agent.stop();
             // Wakes the agent out of a blocking archive connect (AeronArchive.connect waits up to its message
             // timeout per endpoint and honours only an interrupt) or a backoff sleep. A flush cut short rolls
-            // back; the projector resumes from the Postgres high-water (idempotent ON CONFLICT).
+            // back; the projector resumes from the Postgres high-water.
             thread.interrupt();
             try {
                 thread.join(AGENT_JOIN_MS);
@@ -165,6 +184,7 @@ public final class ProjectorMain {
             metricsServer.stop();
         }
         CloseHelper.quietClose(driver);
+        store.close();
         dataSource.close();
     }
 

@@ -89,6 +89,40 @@ public class MoneyCheckReaderTest {
         }
     }
 
+    /** Without a market list the genesis is stored and checked all the same. */
+    @Test
+    public void theGenesisIsStoredAndCheckedWithTheCompiledMarkets() throws Exception {
+        try (Connection db = DriverManager.getConnection(procs.jdbcUrl("core"), "core", "")) {
+            ProjectorCatalog.parse("71", null).bind(db);
+            ProjectorCatalog.parse("71", null).bind(db);
+            assertEquals("71|6", procs.query("SELECT genesis_id, asset_count FROM money_catalog"));
+            assertEquals("5", procs.query("SELECT count(*) FROM money_market_asset"));
+            final ProjectorSchema.Refused other = org.junit.Assert.assertThrows(ProjectorSchema.Refused.class,
+                    () -> ProjectorCatalog.parse("72", null).bind(db));
+            assertEquals("money schema refused: money history belongs to a different catalog: the database holds genesis "
+                    + "71 with 6 assets, this projector is set to genesis 72 with 6", other.getMessage());
+        }
+    }
+
+    @Test
+    public void aHistoryWithoutAGenesisIsRefused() throws Exception {
+        procs.query("INSERT INTO money_journal (journal_seq, log_position, movement_type, user_id, asset_id, amount) "
+                + "VALUES (1, 64, 1, 7, 0, 5)");
+        try (Connection db = DriverManager.getConnection(procs.jdbcUrl("core"), "core", "")) {
+            org.junit.Assert.assertThrows(ProjectorSchema.Refused.class,
+                    () -> ProjectorCatalog.parse("71", null).bind(db));
+            assertEquals("0", procs.query("SELECT count(*) FROM money_catalog"));
+        }
+    }
+
+    @Test
+    public void aMissingOrZeroGenesisIsRefused() {
+        for (final String id : new String[] {null, "", "0", "-1", "x"}) {
+            org.junit.Assert.assertThrows(String.valueOf(id), IllegalArgumentException.class,
+                    () -> ProjectorCatalog.parse(id, null));
+        }
+    }
+
     private static void assertRefused(final Connection c, final String sql) {
         try {
             c.createStatement().execute(sql);

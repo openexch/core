@@ -25,6 +25,7 @@ public class ProjectorSettingRefusalProcessTest {
         final java.util.Map<String, String> e = new java.util.HashMap<>(ProjectorProcesses.KIT);
         e.put("PROJECTOR_CORE_JOURNAL_ARCHIVES", "localhost:1");
         e.put("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "10");
+        e.put("PROJECTOR_CORE_GENESIS_ID", "71");
         e.put("PROJECTOR_POSTGRES_URL", "jdbc:postgresql://127.0.0.1:1/core");
         e.put("PROJECTOR_POSTGRES_USER", "core");
         e.put("CORE_AUTH_CREDENTIAL", "2147483647:GATEWAY:" + "ab".repeat(32));
@@ -63,7 +64,8 @@ public class ProjectorSettingRefusalProcessTest {
     /** The connection settings that had a default have none: each one unset exits 78 naming it. */
     @Test(timeout = 240_000)
     public void anUnsetConnectionSettingExits78BeforeAnythingStarts() throws Exception {
-        for (final String key : List.of("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "PROJECTOR_POSTGRES_URL",
+        for (final String key : List.of("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "PROJECTOR_CORE_GENESIS_ID",
+                "PROJECTOR_POSTGRES_URL",
                 "PROJECTOR_POSTGRES_USER", "PROJECTOR_METRICS_PORT")) {
             assertRefused(run(with(key, null)), key + " is required");
         }

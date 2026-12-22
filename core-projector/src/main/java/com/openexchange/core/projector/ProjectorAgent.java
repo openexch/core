@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * The money projector's engine: core money journal -> filter -> Postgres.
@@ -52,6 +53,10 @@ import java.util.Set;
  * column this build writes (SCHEMA: a migration not applied), checked at the start of every epoch.
  * A parked projector keeps serving /health and /metrics; a human decides, then restarts it.
  *
+ * One projector writes one database: every epoch starts by taking, or proving it still holds, the writer lock
+ * ({@link PostgresMoneyJournalStore#awaitWriter}), before it reads the high-water. A broken connection ends the epoch and
+ * with it the right to write. When another projector holds the lock past the wait, this one ends the process.
+ *
  * Source death is detected the same three ways as the settlement bridge, because a dead source
  * otherwise looks exactly like a quiet market: (1) a replay image that existed and vanished; (2) a
  * replay that never connects within {@link #CONNECT_TIMEOUT_MS}; (3) a periodic archive probe (the
@@ -63,6 +68,8 @@ public final class ProjectorAgent implements Runnable {
     private static final int POLL_LIMIT = 32;
     private static final long ERROR_BACKOFF_MS = 1_000;
     private static final long STATUS_LOG_INTERVAL_MS = 10_000;
+    /** While no record arrives: how often the agent checks that it still holds the writer lock. */
+    private static final long WRITER_CHECK_INTERVAL_MS = 10_000;
     /** Cadence of the live-follow source-progress probe (also an archive liveness check). */
     private static final long SOURCE_CHECK_INTERVAL_MS = 10_000;
     /** A replay whose image never arrives is a dead source, not a slow start, past this. */
@@ -120,6 +127,10 @@ public final class ProjectorAgent implements Runnable {
     /** True in production; a test control turns it off to show the retention mark is what accepts a deleted row. */
     private boolean acceptPruned = true;
 
+    /** Told why this projector stopped: another one is the writer. The process ends on it. */
+    private Consumer<String> onAnotherWriter = reason -> { };
+    private long nextWriterCheckMs;
+
     private volatile boolean running = true;
     private ProjectorFilter filter;
     private String currentSource = "";
@@ -175,6 +186,12 @@ public final class ProjectorAgent implements Runnable {
         return this;
     }
 
+    /** What to do when another projector is this database's writer. Call before the start. */
+    ProjectorAgent onAnotherWriter(final Consumer<String> action) {
+        onAnotherWriter = action;
+        return this;
+    }
+
     /** The idle strategy of the agent's follow loop (tests). */
     IdleStrategy idleStrategy() {
         return idle;
@@ -198,6 +215,11 @@ public final class ProjectorAgent implements Runnable {
             }
             try {
                 runEpoch();
+            } catch (PostgresMoneyJournalStore.AnotherWriter e) {
+                state.errors++;
+                running = false;
+                System.err.println("[PROJECTOR] *** STOPPED *** " + e.getMessage());
+                onAnotherWriter.accept(e.getMessage());
             } catch (Exception e) {
                 state.errors++;
                 state.connectedToPg = false;
@@ -210,6 +232,10 @@ public final class ProjectorAgent implements Runnable {
     }
 
     private void runEpoch() throws SQLException {
+        // First: the previous writer's last transaction is over once the lock is ours, so the high-water read below
+        // is final, also after a commit whose answer was lost.
+        store.awaitWriter(() -> !running);
+        nextWriterCheckMs = System.currentTimeMillis() + WRITER_CHECK_INTERVAL_MS;
         final List<String> missing = store.missingColumns();
         state.connectedToPg = true;
         if (!missing.isEmpty()) {
@@ -218,7 +244,7 @@ public final class ProjectorAgent implements Runnable {
                     + "(ProjectorSchema), so the schema changed under it; restart it. Nothing is projected.");
             return;
         }
-        final long hwm = store.highWater();
+        final long hwm = store.resume();
         if (hwm != gapHighWater) {
             clearGap(); // the high-water moved: an earlier gap was filled
         }
@@ -295,6 +321,7 @@ public final class ProjectorAgent implements Runnable {
                         if (state.halted || parkIfGapUnfilled()) {
                             break;
                         }
+                        requireWriter();
                         if (!liveFollow && replayDrained(replay, recording)) {
                             break; // stopped recording fully consumed -> next in chain
                         }
@@ -362,6 +389,18 @@ public final class ProjectorAgent implements Runnable {
         // Chain exhausted without a live-follow in progress (source down or mid-restart):
         // pause before the next epoch so we don't hot-loop re-reading the whole chain.
         sleep(ERROR_BACKOFF_MS);
+    }
+
+    /** A quiet projector notices a lost writer lock too, not only at its next batch. */
+    private void requireWriter() {
+        final long now = System.currentTimeMillis();
+        if (now < nextWriterCheckMs) {
+            return;
+        }
+        nextWriterCheckMs = now + WRITER_CHECK_INTERVAL_MS;
+        if (!store.holdsWriter()) {
+            throw new IllegalStateException("the writer lock's connection is lost");
+        }
     }
 
     private void sourceStall(final String reason) {
@@ -661,17 +700,25 @@ public final class ProjectorAgent implements Runnable {
             }
             if (!r.equals(s)) {
                 duplicates.clear();
-                state.payloadConflicts++;
-                park("PAYLOAD_CONFLICT", "*** HALTED - PAYLOAD_CONFLICT *** money journal record journalSeq="
-                        + r.journalSeq() + " from source " + currentSource + " differs from what Postgres holds: "
-                        + "journal=" + r + " stored=" + (s == null ? "none (no row below the high-water, and not one "
-                        + "retention deleted: retention mark " + mark + ")" : s)
-                        + " | a changed duplicate is a determinism fault: nothing is projected past it. Compare the "
-                        + "members' money journals at this journalSeq, then restart the projector.");
+                parkConflict(r, s == null ? "none (no row below the high-water, and not one retention deleted: "
+                        + "retention mark " + mark + ")" : s.toString());
                 return;
             }
         }
         duplicates.clear();
+    }
+
+    /** Nothing of the conflicting batch is committed and no row is changed; only a repair of one side ends it. */
+    private void parkConflict(final MoneyJournalRecord r, final String stored) {
+        state.payloadConflicts++;
+        park("PAYLOAD_CONFLICT", "*** HALTED - PAYLOAD_CONFLICT *** money journal record journalSeq="
+                + r.journalSeq() + " from source " + currentSource + " differs from what Postgres holds: "
+                + "journal=" + r + " stored=" + stored + " | nothing is projected past it and no stored row was "
+                + "changed; a restart alone parks here again. Compare every member's money journal at this journalSeq. "
+                + "One member differs from the others: take it out of PROJECTOR_CORE_JOURNAL_ARCHIVES until it is rebuilt, "
+                + "and restart. The members agree and the stored row differs: keep this database as evidence, and "
+                + "restart the projector on an empty one if the journal still holds every record from the first, else on "
+                + "a backup from before the difference.");
     }
 
     /**
@@ -708,8 +755,8 @@ public final class ProjectorAgent implements Runnable {
      * progress. On failure count it, drop the PG-connected flag and THROW: the batch rolled back, the
      * epoch tears down and retries from the unchanged Postgres high-water (never skip). Preserves
      * journalSeq order: the batch was built in order and committed atomically, so the high-water only
-     * ever advances over committed records. A conflict found by the comparison parks the projector and
-     * commits nothing.
+     * ever advances over committed records. A conflict found by the comparison, or by the insert itself,
+     * parks the projector and commits nothing.
      */
     private void flush() {
         compareQueuedDuplicates();
@@ -725,6 +772,8 @@ public final class ProjectorAgent implements Runnable {
             if (state.lastJournalSeq > gapHighWater) {
                 clearGap(); // another source filled the gap
             }
+        } catch (PostgresMoneyJournalStore.RowConflict e) {
+            parkConflict(e.record, e.stored.toString());
         } catch (SQLException e) {
             state.pgFlushFailures++;
             state.connectedToPg = false;
