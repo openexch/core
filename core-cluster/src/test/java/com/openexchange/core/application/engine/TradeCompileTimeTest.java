@@ -23,18 +23,25 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The trade apply and the create apply compile in bounded time. A child JVM applies orders, outcomes, trades and
- * terminals until the JIT compiles both paths, and no compile may run longer than {@link #BOUND_SECONDS}. A compile
- * that does not end keeps one core busy, blocks its
- * compiler thread and leaves the method in slower code, while every result stays correct: only a clock can see it.
- * Takes about 30 seconds; runs with {@code -Dcore.compile.time=true}.
+ * The feed applies (trade, terminal, outcome) and the create apply compile in bounded time. A child JVM applies all four
+ * until the JIT compiles them, then waits for the compiles still running, and no compile may run longer than
+ * {@link #BOUND_SECONDS}. A compile that does not end keeps one core busy, blocks its compiler thread and leaves the
+ * method in slower code, while every result stays correct: only a clock can see it.
+ *
+ * <p>What it does not prove: the former nested form of {@code CreateOrderCommand.fingerprint()} does not hang in the
+ * real create apply, so this test passes with it. It hangs only where nothing is written between the market lookup and
+ * the fingerprint; the loop form there is a precaution, and CreateOrderFingerprintTest covers its values only.</p>
+ *
+ * <p>Takes about 30 seconds; runs with {@code -Dcore.compile.time=true}.</p>
  */
 public class TradeCompileTimeTest {
 
     static final int BOUND_SECONDS = 10;
     private static final int RUN_SECONDS = 25;
     private static final int TRADES_PER_ENGINE = 50;
-    private static final int CREATES_PER_ENGINE = 100;
+    private static final int ORDERS_PER_ENGINE = 100;
+    /** After the load: how long the compiler may take to have nothing running and nothing queued. */
+    private static final int SETTLE_SECONDS = 60;
 
     @Rule
     public final TemporaryFolder tmp = new TemporaryFolder();
@@ -49,16 +56,18 @@ public class TradeCompileTimeTest {
                 "-cp", System.getProperty("java.class.path"), Child.class.getName())
                 .redirectErrorStream(true).redirectOutput(out.toFile()).start();
         try {
-            assertTrue("the child JVM did not end", p.waitFor(RUN_SECONDS + 60, TimeUnit.SECONDS));
+            assertTrue("the child JVM did not end", p.waitFor(RUN_SECONDS + SETTLE_SECONDS + 30, TimeUnit.SECONDS));
         } finally {
             p.destroyForcibly();
         }
         final List<String> lines = Files.readAllLines(out);
         final String report = String.join("\n", lines.stream().filter(l -> l.startsWith("TRADES ") || l.startsWith("STUCK ")
-                || l.startsWith("Exception ") || l.startsWith("java.")).limit(20).toList());
+                || l.startsWith("NOT SETTLED") || l.startsWith("Exception ") || l.startsWith("java.")).limit(20).toList());
         assertEquals("a compile ran longer than " + BOUND_SECONDS + " s, or the child failed:\n" + report, 0, p.exitValue());
-        // the run proves something only when the optimising compiler really took the trade apply and the create apply
+        // the run proves something only when the optimising compiler really took every apply
         assertCompiled(lines, CoreEngine.class, "onMeTrade");
+        assertCompiled(lines, CoreEngine.class, "onMeTerminal");
+        assertCompiled(lines, CoreEngine.class, "onMeOutcome");
         assertCompiled(lines, OrderEngine.class, "createBody");
     }
 
@@ -72,6 +81,11 @@ public class TradeCompileTimeTest {
     public static final class Child {
 
         private static final Pattern CURRENT = Pattern.compile("^(C[12] CompilerThread\\d+)\\s+(\\d+)\\s.*?(\\S+::\\S+.*)$");
+
+        private static final long QUIET_NANOS = TimeUnit.MILLISECONDS.toNanos(600);
+        /** When the clock last looked, and when it last saw a compile running or queued (written in the other order). */
+        private static volatile long lastPoll = System.nanoTime();
+        private static volatile long lastBusy = lastPoll;
 
         public static void main(final String[] args) throws Exception {
             final Thread clock = new Thread(Child::watch, "compile-clock");
@@ -91,11 +105,31 @@ public class TradeCompileTimeTest {
                 if (!r.terminal(1, 101, 1, V3Rig.ME_CANCELLED, 0) || !r.terminal(2, 202, 2, V3Rig.ME_CANCELLED, 0)) {
                     throw new AssertionError("terminal refused");
                 }
-                for (int c = 0; c < CREATES_PER_ENGINE; c++) {
-                    r.create(r.limit(1 + (c & 1), c & 1, 100 * V3Rig.ONE, V3Rig.ONE / 10)); // throws when not admitted
+                for (int c = 0; c < ORDERS_PER_ENGINE; c++) {
+                    final long user = 1 + (c & 1);
+                    final long leg = 1_000 + c;
+                    final long order = r.create(r.limit(user, c & 1, 100 * V3Rig.ONE, V3Rig.ONE / 10)); // throws when not admitted
+                    if (!r.apply(r.outcomeView(order, 0, V3Rig.KIND_CREATE, 0, leg, 0))
+                            || !r.terminal(order, leg, user, V3Rig.ME_CANCELLED, 0)) {
+                        throw new AssertionError("order " + order + " refused");
+                    }
                 }
             }
             System.out.println("TRADES " + applied);
+            // A compile that started late must end too, or the clock reports it at the bound.
+            final long loadEnd = System.nanoTime();
+            while (true) {
+                final long poll = lastPoll;
+                if (poll - loadEnd >= QUIET_NANOS && poll - lastBusy >= QUIET_NANOS) {
+                    break;
+                }
+                if (System.nanoTime() - loadEnd > TimeUnit.SECONDS.toNanos(SETTLE_SECONDS)) {
+                    System.out.println("NOT SETTLED: the compiler was still busy " + SETTLE_SECONDS + " s after the load");
+                    System.out.flush();
+                    Runtime.getRuntime().halt(5);
+                }
+                Thread.sleep(100);
+            }
             System.out.flush();
             Runtime.getRuntime().halt(0);
         }
@@ -122,6 +156,11 @@ public class TradeCompileTimeTest {
                             }
                         }
                     }
+                    final long emptyQueues = queue.lines().filter(l -> l.strip().equals("Empty")).count();
+                    if (!running.isEmpty() || emptyQueues != 2) {
+                        lastBusy = now;
+                    }
+                    lastPoll = now;
                     since.clear();
                     since.putAll(running);
                     Thread.sleep(200);
