@@ -2,6 +2,7 @@
 package com.openexchange.core.application.engine;
 
 import com.openexchange.core.application.engine.feed.V3Rig;
+import com.openexchange.core.application.engine.order.OrderEngine;
 import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
@@ -22,9 +23,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The trade apply compiles in bounded time. A child JVM applies orders, outcomes, trades and terminals until
- * the JIT compiles the apply path, and no
- * compile may run longer than {@link #BOUND_SECONDS}. A compile that does not end keeps one core busy, blocks its
+ * The trade apply and the create apply compile in bounded time. A child JVM applies orders, outcomes, trades and
+ * terminals until the JIT compiles both paths, and no compile may run longer than {@link #BOUND_SECONDS}. A compile
+ * that does not end keeps one core busy, blocks its
  * compiler thread and leaves the method in slower code, while every result stays correct: only a clock can see it.
  * Takes about 30 seconds; runs with {@code -Dcore.compile.time=true}.
  */
@@ -33,6 +34,7 @@ public class TradeCompileTimeTest {
     static final int BOUND_SECONDS = 10;
     private static final int RUN_SECONDS = 25;
     private static final int TRADES_PER_ENGINE = 50;
+    private static final int CREATES_PER_ENGINE = 100;
 
     @Rule
     public final TemporaryFolder tmp = new TemporaryFolder();
@@ -55,9 +57,15 @@ public class TradeCompileTimeTest {
         final String report = String.join("\n", lines.stream().filter(l -> l.startsWith("TRADES ") || l.startsWith("STUCK ")
                 || l.startsWith("Exception ") || l.startsWith("java.")).limit(20).toList());
         assertEquals("a compile ran longer than " + BOUND_SECONDS + " s, or the child failed:\n" + report, 0, p.exitValue());
-        // the run proves something only when the optimising compiler really took the trade apply
-        assertTrue("onMeTrade was never compiled at tier 4", lines.stream().anyMatch(
-                l -> l.matches("\\s*\\d+\\s+\\d+\\s.{5}\\s+4\\s+" + Pattern.quote(CoreEngine.class.getName()) + "::onMeTrade \\(.*")));
+        // the run proves something only when the optimising compiler really took the trade apply and the create apply
+        assertCompiled(lines, CoreEngine.class, "onMeTrade");
+        assertCompiled(lines, OrderEngine.class, "createBody");
+    }
+
+    private static void assertCompiled(final List<String> lines, final Class<?> type, final String method) {
+        final Pattern tier4 = Pattern.compile(
+                "\\s*\\d+\\s+\\d+\\s.{5}\\s+4\\s+" + Pattern.quote(type.getName() + "::" + method) + " \\(.*");
+        assertTrue(method + " was never compiled at tier 4", lines.stream().anyMatch(l -> tier4.matcher(l).matches()));
     }
 
     /** The workload and the clock on the compiler threads. */
@@ -82,6 +90,9 @@ public class TradeCompileTimeTest {
                 }
                 if (!r.terminal(1, 101, 1, V3Rig.ME_CANCELLED, 0) || !r.terminal(2, 202, 2, V3Rig.ME_CANCELLED, 0)) {
                     throw new AssertionError("terminal refused");
+                }
+                for (int c = 0; c < CREATES_PER_ENGINE; c++) {
+                    r.create(r.limit(1 + (c & 1), c & 1, 100 * V3Rig.ONE, V3Rig.ONE / 10)); // throws when not admitted
                 }
             }
             System.out.println("TRADES " + applied);
