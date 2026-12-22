@@ -9,6 +9,7 @@ import com.openexchange.core.infrastructure.generated.MeDispatchDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.OrderEventDecoder;
 import com.openexchange.core.infrastructure.generated.OrderFaultDecoder;
+import com.openexchange.core.infrastructure.generated.OrderFaultKind;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SettleFaultDecoder;
 import com.openexchange.core.infrastructure.generated.SettlementAppliedDecoder;
@@ -26,7 +27,8 @@ import org.agrona.DirectBuffer;
  *   <li><b>User scope.</b> A frame about a user is offered to a session only if the session's principal may act for
  *       that user. A principal for any user sees everything its mask selects (one flag test on the egress path); a
  *       scoped principal sees a one-user frame only for its own users, and a two-party frame (SettlementApplied: buyer
- *       and seller) only when it may act for BOTH parties, because the frame names the counterparty. A frame of a
+ *       and seller) only when it may act for BOTH parties, because the frame names the counterparty. A
+ *       status about no user (gate, configuration, feed halt) goes to every session on its channel. A frame of a
  *       template this class does not know is never offered to a scoped principal.</li>
  * </ol>
  *
@@ -97,7 +99,12 @@ public final class BroadcastScope {
                 one(meDispatch.wrapAndApplyHeader(buffer, offset, header).userId());
                 break;
             case OrderFaultDecoder.TEMPLATE_ID:
-                one(orderFault.wrapAndApplyHeader(buffer, offset, header).userId());
+                orderFault.wrapAndApplyHeader(buffer, offset, header);
+                if (orderFault.kindRaw() == OrderFaultKind.FEED_HALT.value()) {
+                    kind = NO_USER; // a control status; every other kind is about its order's user
+                } else {
+                    one(orderFault.userId());
+                }
                 break;
             case SettlementAppliedDecoder.TEMPLATE_ID:
                 settlementApplied.wrapAndApplyHeader(buffer, offset, header);

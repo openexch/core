@@ -125,9 +125,22 @@ public final class TransportConfig {
         return value;
     }
 
-    public static String networkInterface() {
-        final String value = envOrProp("TRANSPORT_INTERFACE", "transport.interface", "");
-        return value.isEmpty() ? null : value;
+    /**
+     * Refuses {@code TRANSPORT_INTERFACE} and {@code transport.interface} when set at all, an empty value included.
+     * The consensus module writes the parameters of its egress channel into each client session's response channel,
+     * and the session carries that channel to every later leader: an address of one member there makes the next leader
+     * send from an address it does not hold, and no client keeps its session. The host's routes choose the address.
+     *
+     * @throws IllegalArgumentException naming the setting
+     */
+    public static void refuseRemovedSettings() {
+        final String set = System.getenv("TRANSPORT_INTERFACE") != null ? "TRANSPORT_INTERFACE"
+                : System.getProperty("transport.interface") != null ? "transport.interface" : null;
+        if (set != null) {
+            throw new IllegalArgumentException(set + " is no longer read: a client session would keep this member's"
+                    + " address after a leader change and the next leader could not send from it; unset it, the host's"
+                    + " routes choose the send address");
+        }
     }
 
     public static int mtuLength() {
@@ -463,16 +476,12 @@ public final class TransportConfig {
         return v == null || v.isEmpty() ? null : v;
     }
 
-    /** Build a UDP channel URI with the configured term-length, MTU and optional interface applied. */
+    /** Build a UDP channel URI with the configured term-length and MTU applied. */
     public static String udpChannel(final String base) {
         final StringBuilder sb = new StringBuilder(base);
         sb.append(base.indexOf('?') >= 0 ? '|' : '?');
         sb.append("term-length=").append(termLength());
         sb.append("|mtu=").append(mtuLength());
-        final String iface = networkInterface();
-        if (iface != null) {
-            sb.append("|interface=").append(iface);
-        }
         return sb.toString();
     }
 
