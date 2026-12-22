@@ -6,6 +6,7 @@ import com.openexchange.cluster.NodeReadiness;
 import com.openexchange.cluster.log.LogCursor;
 import com.openexchange.cluster.shadow.ProducerDesignation;
 import com.openexchange.cluster.shadow.ProducerWindowGuard;
+import com.openexchange.cluster.shadow.ShadowHousekeeping;
 import com.openexchange.cluster.shadow.ShadowImageBuffer;
 import com.openexchange.cluster.shadow.ShadowKind;
 import com.openexchange.cluster.shadow.ShadowProducerSettings;
@@ -496,5 +497,10 @@ final class MemberShadowProducer {
                 + " named different leaders", leaderMismatch::get);
         body.counter("shadow_producer_serialize_failed_total", "ALIGNED serializes that threw (not a snapshot failure)",
                 serializeFailed::get);
+        body.text(() -> {
+            final MemberShadowHousekeeping hk = host.housekeeping().get();
+            return hk == null ? "" : ShadowImageMetrics.render(hk.floor().scan(),
+                    hk.counters().get(ShadowHousekeeping.Counter.ATTESTED_ANCHOR_POSITION), hk.origins());
+        });
     }
 }
