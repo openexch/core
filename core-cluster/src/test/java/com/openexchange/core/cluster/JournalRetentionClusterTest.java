@@ -59,11 +59,10 @@ public class JournalRetentionClusterTest {
                 final long head = s.orderHead();
                 final int r = round;
                 s.pump(List.of(reader), List.of(pusher), 1_000, () -> reader.applied == head
-                        && s.rig.members.stream().allMatch(m -> {
-                            final Rec rec = s.active(m, order());
-                            return rec.end() == orderEnd(head) && rec.start() == expectedStart(rec.end(), SEG);
-                        }), 120_000, () -> "round " + r + ": the order journal start position did not reach two"
-                        + " segments below the head " + head + " on every member (reader at " + reader.applied
+                        && s.rig.members.stream().allMatch(m -> s.activeIs(m, order(),
+                                rec -> rec.end() == orderEnd(head) && rec.start() == expectedStart(rec.end(), SEG))),
+                        120_000, () -> "round " + r + ": the order journal start position did not reach two segments"
+                        + " below the head " + head + " on every member (reader at " + reader.applied
                         + "): " + s.describe(order()));
                 for (final ShadowClusterRig.Member m : s.rig.members) {
                     final Rec rec = s.active(m, order());
@@ -135,10 +134,9 @@ public class JournalRetentionClusterTest {
             final long head = s.moneyHead();
             assertTrue("the money journal journaled the deposits: " + head, head >= deposits);
             s.pump(List.of(reader), List.of(pusher), 1_000, () -> reader.applied == head
-                    && s.rig.members.stream().allMatch(m -> {
-                        final Rec rec = s.active(m, money());
-                        return rec.start() > 0 && rec.start() == expectedStart(rec.end(), MONEY_SEG);
-                    }), 180_000, () -> "the money journal start position did not rise on every member (head " + head
+                    && s.rig.members.stream().allMatch(m -> s.activeIs(m, money(),
+                            rec -> rec.start() > 0 && rec.start() == expectedStart(rec.end(), MONEY_SEG))),
+                    180_000, () -> "the money journal start position did not rise on every member (head " + head
                     + ", reader at " + reader.applied + "): " + s.describe(money()));
             for (final ShadowClusterRig.Member m : s.rig.members) {
                 final Rec rec = s.active(m, money());
@@ -230,7 +228,7 @@ public class JournalRetentionClusterTest {
             final long released = orderBaseAtOrBelow(3_001, SEG);
             assertEquals(13L * SEG, released);
             s.pump(List.of(live), List.of(pusher), 1_000, () -> s.rig.members.stream().allMatch(
-                    m -> s.active(m, order()).start() == released), 60_000,
+                    m -> s.activeIs(m, order(), r -> r.start() == released)), 60_000,
                     () -> "the start after the release: " + s.describe(order()));
             final String releaseLine = "CRITICAL: hold of reader audit of the order journal released by operator up to"
                     + " journalSeq 3000 (applied 0)";
@@ -256,8 +254,9 @@ public class JournalRetentionClusterTest {
             final long cleared = orderBaseAtOrBelow(3_501, SEG);
             assertEquals(15L * SEG, cleared);
             s.pump(List.of(live), List.of(pusher), 1_000, () -> s.rig.members.stream().allMatch(
-                    m -> s.active(m, order()).start() == cleared && s.metric(m, order(), "safe_seq") == 3_500),
-                    60_000, () -> "the start after the late set: " + s.describe(order()));
+                    m -> s.activeIs(m, order(), r -> r.start() == cleared)
+                            && s.metric(m, order(), "safe_seq") == 3_500), 60_000,
+                    () -> "the start after the late set: " + s.describe(order()));
             System.out.println("GREEN T13 dead reader: held at 0, released to 3000, cleared by a set at 3500: "
                     + s.describe(order()));
         }
@@ -274,8 +273,8 @@ public class JournalRetentionClusterTest {
                 "journal.retention.poll.ms", "1000").boot(300)) {
             s.orders(2_600);
             final long head = s.orderHead();
-            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).end() == orderEnd(head)),
-                    60_000, () -> "every member records " + head);
+            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.activeIs(m, order(),
+                    r -> r.end() == orderEnd(head))), 60_000, () -> "every member records " + head);
             // a reader of member f that started at the recording's start and does not poll
             final String channel = "aeron:ipc?term-length=64k";
             final Subscription slow = s.rig.aeron(s.f).addSubscription(channel, 4_911);
@@ -284,8 +283,8 @@ public class JournalRetentionClusterTest {
             s.rig.await(() -> slow.imageCount() > 0, 10_000, "the slow replay connects");
             s.setAll(order(), "oe-projector", head);
             final long expected = expectedStart(orderEnd(head), SEG);
-            s.rig.await(() -> s.active(s.leader, order()).start() == expected
-                    && s.active(s.g, order()).start() == expected
+            s.rig.await(() -> s.activeIs(s.leader, order(), r -> r.start() == expected)
+                    && s.activeIs(s.g, order(), r -> r.start() == expected)
                     && s.status(s.f, order()).purgeFailuresTotal >= 2, 60_000,
                     () -> "the other members purge, member f counts refusals: " + s.describe(order()));
             assertEquals("nothing changed under the replay", 0, s.active(s.f, order()).start());
@@ -299,7 +298,7 @@ public class JournalRetentionClusterTest {
             // the replay ends: a later pass purges
             s.rig.archive(s.f).stopReplay(session);
             slow.close();
-            s.rig.await(() -> s.active(s.f, order()).start() == expected
+            s.rig.await(() -> s.activeIs(s.f, order(), r -> r.start() == expected)
                     && s.metric(s.f, order(), "purged_bytes_total") == expected, 60_000,
                     () -> "member f purges after the replay ended: " + s.describe(order()));
             System.out.println("GREEN T14 slow replay: refused " + s.metric(s.f, order(), "purge_failures_total")
@@ -331,8 +330,8 @@ public class JournalRetentionClusterTest {
                 "journal.retention.poll.ms", "1000", "retention.offbox", "required").boot(300)) {
             s.orders(2_600);
             final long head = s.orderHead();
-            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).end() == orderEnd(head)),
-                    60_000, () -> "every member records " + head);
+            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.activeIs(m, order(),
+                    r -> r.end() == orderEnd(head))), 60_000, () -> "every member records " + head);
             s.setAll(order(), "oe-projector", head);
             // no watermark: a hold, named on /health, although the reader is at the head
             s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.status(m, order()).report != null
@@ -353,7 +352,8 @@ public class JournalRetentionClusterTest {
             for (final ShadowClusterRig.Member m : s.rig.members) {
                 OffBoxTool.set(m.clusterDir(), RetentionStory.GENESIS, x);
             }
-            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).start() == bound), 60_000,
+            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.activeIs(m, order(),
+                    r -> r.start() == bound)), 60_000,
                     () -> "the start at the off-box bound: " + s.describe(order()));
             s.rig.pumpMs(2_500); // two more passes: nothing above the watermark goes
             for (final ShadowClusterRig.Member m : s.rig.members) {
@@ -370,7 +370,8 @@ public class JournalRetentionClusterTest {
                 OffBoxTool.set(m.clusterDir(), RetentionStory.GENESIS, y);
             }
             final long expected = expectedStart(orderEnd(head), SEG);
-            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.active(m, order()).start() == expected), 60_000,
+            s.rig.await(() -> s.rig.members.stream().allMatch(m -> s.activeIs(m, order(),
+                    r -> r.start() == expected)), 60_000,
                     () -> "the start after the watermark reached the head: " + s.describe(order()));
             System.out.println("GREEN T9 off-box required: held at 0, then " + bound + " at watermark " + x
                     + ", then " + expected + " at " + y);
