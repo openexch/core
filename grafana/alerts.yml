@@ -64,6 +64,13 @@ groups:
         annotations:
           summary: "A release backlog entry is PARKED: a leg may rest at the ME for an order the core ended (operator exit)"
 
+      - alert: OrderQuarantined
+        expr: max(core_order_quarantined) > 0
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "An order is quarantined: its hold stays locked until an operator exits it (core-bridge.jar quarantine-exit)"
+
       - alert: DispatchStuck
         # Replaces the forwarder spec's nonexistent core pending-age alarm (rc2-forwarder.md:600)
         expr: changes(core_pending_oldest_seq[2m]) == 0 and core_pending_commands > 0 and core_me_capacity_parked == 0

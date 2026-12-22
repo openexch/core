@@ -32,8 +32,14 @@ public final class CoreOrder implements CoreOrderView {
      * to the core: its backlog entry was abandoned and no release is minted for it while set (3.1 rule 2).
      */
     public static final int F_ME_RELEASED = 1 << 8;
+    /**
+     * A quarantine exit was accepted while a CREATE or AMEND was in flight: its cancel goes out when that command is
+     * answered. Only on a quarantined order with F_CANCEL_PENDING; cleared when the cancel is sent, when the order is
+     * quarantined again by a CONFLICT, and by the end of the order.
+     */
+    public static final int F_EXIT_WAITING = 1 << 9;
     /** Every state flag this build defines (a restored record carries no other bit). */
-    public static final int KNOWN_STATE_FLAGS = (1 << 9) - 1;
+    public static final int KNOWN_STATE_FLAGS = (1 << 10) - 1;
 
     // pending command kinds (byte)
     public static final int PK_NONE = 0;

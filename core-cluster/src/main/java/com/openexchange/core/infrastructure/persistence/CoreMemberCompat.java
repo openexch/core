@@ -21,7 +21,8 @@ public final class CoreMemberCompat {
      * order's hold, is refused and latches the feed, where a g7 member settled it first. A settle debit no longer draws
      * on the payer's available balance. It also refuses a deposit to a user id that is not positive and a balance
      * snapshot, a hold snapshot or a pending dispatch replay asked for by a user-scoped key, and it counts only order
-     * requests against the per-user request cap. A g7 member and a g8 member would apply the same log
+     * requests against the per-user request cap. A CancelOrder from an ADMIN session cancels a quarantined order at the
+     * ME, where a g7 member refuses the frame. A g7 member and a g8 member would apply the same log
      * differently, so g8 requires a clean genesis and cannot share a cluster, log or snapshot with g7.
      * g7.0 enforces the schema-declared 64-entry MeJournalTradeBatch cap at the replicated ingress fence. A g6 member
      * would apply entries above the cap while a g7 member refuses the same logged frame, so g7 requires a clean

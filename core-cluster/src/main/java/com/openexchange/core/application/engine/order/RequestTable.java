@@ -11,8 +11,8 @@ import java.util.function.Consumer;
 /**
  * The replicated requestId table (lifecycle B6, critic D5): (userId, requestId) → the decision the core
  * took, kept for a TTL on the single deadline index (from the replicated limits record). Order decisions (create, cancel,
- * amend) are capped per user, by the same record; money decisions (deposit, withdraw) are kept for the TTL too, but take
- * nothing from that budget. A replay with an equal payload
+ * amend) are capped per user, by the same record; money decisions (deposit, withdraw) and an operator's quarantine exits
+ * are kept for the TTL too, but take nothing from that budget. A replay with an equal payload
  * fingerprint returns the stored decision; a different fingerprint is REQUEST_ID_PAYLOAD_MISMATCH. Layout
  * section 6, ascending (userId, high, low).
  */
@@ -33,6 +33,8 @@ public final class RequestTable {
     public static final int KIND_AMEND = 3;
     public static final int KIND_DEPOSIT = 4;
     public static final int KIND_WITHDRAW = 5;
+    /** An operator's quarantine exit, keyed by the order's owner; never the owner's own cancel. */
+    public static final int KIND_QUARANTINE_EXIT = 6;
 
     public static final class Entry {
         public long userId;
@@ -55,7 +57,7 @@ public final class RequestTable {
 
     private final Map<Key, Entry> entries = new HashMap<>();
     private final Map<Long, Entry> bySeq = new HashMap<>();
-    /** Remembered ORDER decisions per user; derived from the rows, so a restore rebuilds it. */
+    /** Remembered decisions of the user's own order commands; derived from the rows, so a restore rebuilds it. */
     private final Map<Long, Integer> orderRequestsPerUser = new HashMap<>();
     private long nextRequestSeq = 1L;
     private final ArrayList<Entry> scratch = new ArrayList<>();
@@ -64,7 +66,7 @@ public final class RequestTable {
         return entries.get(new Key(userId, high, low));
     }
 
-    /** The user's remembered order decisions: what the per-user cap counts. Money decisions are not in it. */
+    /** The user's remembered order decisions: what the per-user cap counts. Money decisions and quarantine exits are not in it. */
     public int countFor(final long userId) {
         return orderRequestsPerUser.getOrDefault(userId, 0);
     }
@@ -100,13 +102,14 @@ public final class RequestTable {
     private void insert(final Entry e) {
         entries.put(new Key(e.userId, e.high, e.low), e);
         bySeq.put(e.requestSeq, e);
-        if (!isMoney(e.kind)) {
+        if (capped(e.kind)) {
             orderRequestsPerUser.merge(e.userId, 1, Integer::sum);
         }
     }
 
-    private static boolean isMoney(final int kind) {
-        return kind == KIND_DEPOSIT || kind == KIND_WITHDRAW;
+    /** Whether a decision takes from its user's request budget: the user's own order commands only. */
+    private static boolean capped(final int kind) {
+        return kind != KIND_DEPOSIT && kind != KIND_WITHDRAW && kind != KIND_QUARANTINE_EXIT;
     }
 
     /** The TTL fired for {@code requestSeq}: drop the entry. Returns the removed entry or null. */
@@ -116,7 +119,7 @@ public final class RequestTable {
             return null;
         }
         entries.remove(new Key(e.userId, e.high, e.low));
-        if (!isMoney(e.kind)) {
+        if (capped(e.kind)) {
             orderRequestsPerUser.merge(e.userId, -1, Integer::sum);
             if (orderRequestsPerUser.get(e.userId) <= 0) {
                 orderRequestsPerUser.remove(e.userId);

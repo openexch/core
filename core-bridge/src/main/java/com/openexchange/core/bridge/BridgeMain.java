@@ -4,14 +4,16 @@ package com.openexchange.core.bridge;
 import java.util.Arrays;
 
 /**
- * Entry point of the core client tools jar ({@code core-bridge.jar}). Three subcommands:
+ * Entry point of the core client tools jar ({@code core-bridge.jar}). The subcommands:
  * <ul>
  *   <li>{@code dump}: read-only ledger snapshot for the money check ({@link CoreDump}: 0 = JSON
  *       printed, 3 = snapshot timeout);</li>
  *   <li>{@code order-dump}: read-only snapshot of every order, the money check's order side, with an ADMIN key
  *       ({@link CoreOrderDump}: 0 = JSON printed, 3 = snapshot timeout, 4 = the core refused it);</li>
  *   <li>{@code set-money-journal on|off}: arm or disarm the money journal through the cluster log
- *       ({@link CoreSetMoneyJournal}).</li>
+ *       ({@link CoreSetMoneyJournal});</li>
+ *   <li>{@code quarantine-order <orderId>} and {@code quarantine-exit <userId> <orderId>}: stop an order and later cancel
+ *       it at the matching engine, with an ADMIN key ({@link CoreQuarantine}).</li>
  * </ul>
  * The settlement bridge itself is the C++ {@code ct-bridge} (cluster-tools); this jar no longer
  * runs one. A start without a known subcommand prints the usage and exits 64.
@@ -19,7 +21,8 @@ import java.util.Arrays;
 public final class BridgeMain {
 
     static final int EXIT_USAGE = 64;
-    static final String USAGE = "usage: java -jar core-bridge.jar dump | order-dump | set-money-journal on|off";
+    static final String USAGE = "usage: java -jar core-bridge.jar dump | order-dump | set-money-journal on|off"
+            + " | quarantine-order <orderId> | quarantine-exit <userId> <orderId> [<requestIdHigh>:<requestIdLow>]";
 
     public static void main(final String[] args) {
         // First, for every subcommand: a deployment written for the retired names refuses before any setting is read.
@@ -34,10 +37,16 @@ public final class BridgeMain {
         if (args.length > 0 && "order-dump".equals(args[0])) {
             return CoreOrderDump.run(Arrays.copyOfRange(args, 1, args.length));
         }
-        // The one WRITE tool here, and the only way to change that setting: it is replicated state,
+        // The only way to change that setting: it is replicated state,
         // so it travels through the log rather than through a node's environment.
         if (args.length > 0 && "set-money-journal".equals(args[0])) {
             return CoreSetMoneyJournal.run(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "quarantine-order".equals(args[0])) {
+            return CoreQuarantine.runOrder(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "quarantine-exit".equals(args[0])) {
+            return CoreQuarantine.runExit(Arrays.copyOfRange(args, 1, args.length));
         }
         System.err.println(USAGE);
         return EXIT_USAGE;
