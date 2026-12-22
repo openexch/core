@@ -16,6 +16,9 @@ import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderEventBatchDecoder;
 import com.openexchange.core.infrastructure.generated.OrderEventDecoder;
 import com.openexchange.core.infrastructure.generated.OrderEventEncoder;
+import com.openexchange.core.infrastructure.generated.OrderFaultDecoder;
+import com.openexchange.core.infrastructure.generated.OrderFaultEncoder;
+import com.openexchange.core.infrastructure.generated.OrderFaultKind;
 import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SettleFaultDecoder;
@@ -41,7 +44,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * Who receives a BROADCAST frame, through the leader's real egress path ({@code enqueueEgress}, the per-session queues
  * and their drain): a key scoped to some users receives only frames about those users (a settlement only when it may
- * act for both parties); an any-user key receives every frame its mask selects; the order and dispatch streams reach
+ * act for both parties); the feed halt status is about no user and reaches every session on its channel; an any-user key receives every frame its mask selects; the order and dispatch streams reach
  * only the classes entitled to them; a session that has not registered receives no broadcast, and neither does a new
  * leader's queue until the session registers again.
  */
@@ -128,6 +131,13 @@ public class BroadcastScopeEgressTest {
         broadcast(r, b, len, CoreEventPublisher.CH_SETTLEMENTS);
     }
 
+    private static void orderFault(final ServiceEgressRig r, final OrderFaultKind kind, final long user) {
+        final UnsafeBuffer b = new UnsafeBuffer(new byte[256]);
+        final int len = MessageHeaderEncoder.ENCODED_LENGTH + new OrderFaultEncoder().wrapAndApplyHeader(b, 0, HEADER)
+                .kind(kind).orderId(user * 10).userId(user).marketId(1).tradeId(1).amount(1).logPosition(1).encodedLength();
+        broadcast(r, b, len, CoreEventPublisher.CH_CONTROL);
+    }
+
     private static void admission(final ServiceEgressRig r) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[256]);
         final AdmissionStateEncoder e = new AdmissionStateEncoder().wrapAndApplyHeader(b, 0, HEADER).marketId(1).atUs(1).logPosition(1);
@@ -135,7 +145,7 @@ public class BroadcastScopeEgressTest {
         broadcast(r, b, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), CoreEventPublisher.CH_CONTROL);
     }
 
-    /** The broadcast subjects a session received, batches flattened: B&lt;user&gt;, O, D, S&lt;buyer&gt;/&lt;seller&gt;, F, A. */
+    /** The broadcast subjects a session received, batches flattened: B&lt;user&gt;, O, D, S&lt;buyer&gt;/&lt;seller&gt;, F, &lt;fault kind&gt;:&lt;user&gt;, A. */
     private static List<String> seen(final ServiceEgressRig.RecSession s) {
         final List<String> out = new ArrayList<>();
         final MessageHeaderDecoder h = new MessageHeaderDecoder();
@@ -172,6 +182,10 @@ public class BroadcastScopeEgressTest {
                     }
                 }
                 case SettleFaultDecoder.TEMPLATE_ID -> out.add("F" + new SettleFaultDecoder().wrapAndApplyHeader(b, 0, h).userId());
+                case OrderFaultDecoder.TEMPLATE_ID -> {
+                    final OrderFaultDecoder d = new OrderFaultDecoder().wrapAndApplyHeader(b, 0, h);
+                    out.add(d.kind() + ":" + d.userId());
+                }
                 case com.openexchange.core.infrastructure.generated.AdmissionStateDecoder.TEMPLATE_ID -> out.add("A");
                 default -> { } // acks and other origin replies
             }
@@ -220,6 +234,43 @@ public class BroadcastScopeEgressTest {
         everyBroadcast(r);
         assertEquals("every frame its mask and class select",
                 List.of("B1", "B2", "O1", "O2", "S1/3", "S1/2", "F1", "F2", "A"), seen(any));
+    }
+
+    /** The feed halt (and its clear) names no order and no user: a control status for every session on the channel. */
+    @Test
+    public void theFeedHaltReachesAScopedSession() {
+        final ServiceEgressRig r = rig();
+        final ServiceEgressRig.RecSession scoped = openScoped(r, 16, SessionClass.GATEWAY, 1, 3);
+        final ServiceEgressRig.RecSession offChannel = openScoped(r, 17, SessionClass.GATEWAY, 1, 3);
+        r.send(scoped, register(r.nextCorr(), SessionClass.GATEWAY, ALL_CHANNELS));
+        r.send(offChannel, register(r.nextCorr(), SessionClass.GATEWAY, ALL_CHANNELS & ~CoreEventPublisher.CH_CONTROL));
+        scoped.delivered.clear();
+        offChannel.delivered.clear();
+        orderFault(r, OrderFaultKind.FEED_HALT, 0);
+        assertEquals(List.of("FEED_HALT:0"), seen(scoped));
+        assertTrue("the channel mask still decides", seen(offChannel).isEmpty());
+    }
+
+    /** Every other fault kind is about its order's user, and stays withheld when that user is not the key's (or is 0). */
+    @Test
+    public void everyOtherOrderFaultReachesOnlyItsUser() {
+        for (final OrderFaultKind kind : OrderFaultKind.values()) {
+            if (kind == OrderFaultKind.FEED_HALT || kind == OrderFaultKind.NULL_VAL) {
+                continue;
+            }
+            final ServiceEgressRig r = rig();
+            final ServiceEgressRig.RecSession scoped = openScoped(r, 18, SessionClass.GATEWAY, 1, 3);
+            final ServiceEgressRig.RecSession any = r.open(19, SessionClass.GATEWAY);
+            r.send(scoped, register(r.nextCorr(), SessionClass.GATEWAY, ALL_CHANNELS));
+            r.send(any, register(r.nextCorr(), SessionClass.GATEWAY, ALL_CHANNELS));
+            scoped.delivered.clear();
+            any.delivered.clear();
+            for (final long user : new long[] {1, 2, 3, 0}) {
+                orderFault(r, kind, user);
+            }
+            assertEquals(List.of(kind + ":1", kind + ":3"), seen(scoped));
+            assertEquals(List.of(kind + ":1", kind + ":2", kind + ":3", kind + ":0"), seen(any));
+        }
     }
 
     @Test
