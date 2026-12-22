@@ -977,6 +977,20 @@ public final class CoreClusteredService implements ClusteredService {
                 .gauge("core_application_callback_failed",
                         "1 once a cluster callback threw on this node (apply latched, /ready 503, process stopped), else 0",
                         () -> applicationCallbackFailed ? 1 : 0)
+                .counter("core_aeron_errors_total",
+                        "Aeron error handler invocations, without what clients sent and the member refused or could"
+                                + " not read", AeronCluster.AERON_ERROR_COUNT::get)
+                .counter("core_archive_refused_requests_total",
+                        "Requests this member's archive refused and reported: not authorised, on another connection's"
+                                + " session, or on no session; and the control sessions it ended",
+                        () -> AeronCluster.CLIENT_INPUT_ERRORS.count(ClientInputErrors.Kind.REFUSED_REQUEST))
+                .counter("core_malformed_client_frames_total",
+                        "Frames of remote clients this member could not read (archive control, cluster ingress,"
+                                + " consensus), and connect requests with an invalid response channel",
+                        () -> AeronCluster.CLIENT_INPUT_ERRORS.count(ClientInputErrors.Kind.MALFORMED_FRAME))
+                .counter("core_driver_refused_channels_total",
+                        "Channels this member's own media driver refused (embedded driver mode)",
+                        () -> AeronCluster.CLIENT_INPUT_ERRORS.count(ClientInputErrors.Kind.REFUSED_CHANNEL))
                 .counter("core_ingress_schema_rejects_total",
                         "Ingress frames dropped for a schemaId/version outside this build's supported set (before any body decode)",
                         demuxer::schemaRejectCount)

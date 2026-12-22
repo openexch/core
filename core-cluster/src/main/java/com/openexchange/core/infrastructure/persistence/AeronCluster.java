@@ -32,6 +32,8 @@ public final class AeronCluster {
 
     private static final Logger log = Logger.getLogger(AeronCluster.class);
     public static final AtomicLong AERON_ERROR_COUNT = new AtomicLong();
+    /** What clients sent and this member refused or could not read: never an error of the member. */
+    static final ClientInputErrors CLIENT_INPUT_ERRORS = new ClientInputErrors(line -> log.info("%s", line));
     /** Exit status of the hot-loop fail-fast (distinct from the lifecycle's fatal 1). */
     static final int EXIT_HOT_LOOP = 2;
     /** See {@link IdenticalErrorStreak}: the hot-loop fail-fast the ME has had since match#35. */
@@ -87,6 +89,31 @@ public final class AeronCluster {
             return;
         }
         lifecycle.finish();
+    }
+
+    /** What every Aeron component of this member reports its errors to. */
+    static ErrorHandler errorHandler(final EngineLifecycle lifecycle, final DriverMode driverMode) {
+        return (Throwable t) -> {
+            // first, so that a client repeating what it sent neither ends the member nor hides a real loop by breaking
+            // its streak
+            if (CLIENT_INPUT_ERRORS.onError(t)) {
+                return;
+            }
+            AERON_ERROR_COUNT.incrementAndGet();
+            final StringWriter sw = new StringWriter();
+            t.printStackTrace(new PrintWriter(sw));
+            log.error("Aeron error #%d: %s", AERON_ERROR_COUNT.get(), sw.toString());
+            // Hot-loop fail-fast: a deterministic apply fault or a broken replay throws the IDENTICAL
+            // error on every poll. Exit loudly (the lifecycle closes, then halts with 2) instead of
+            // spinning with /ready 503 forever; local state likely needs restore + replay.
+            if (IDENTICAL_ERRORS.record(String.valueOf(t))) {
+                lifecycle.fatal(EXIT_HOT_LOOP, "FAIL-FAST: " + IDENTICAL_ERROR_EXIT_THRESHOLD
+                        + " consecutive identical Aeron errors (hot-loop): " + t);
+            }
+            // A dead external media driver (FATAL AeronException) or an agent that terminated unexpectedly: the
+            // lifecycle closes the node and exits 1, never 0, so the process manager restarts a clean node.
+            lifecycle.onError(t, driverMode == DriverMode.EXTERNAL);
+        };
     }
 
     private static void run(final EngineLifecycle lifecycle) {
@@ -153,23 +180,7 @@ public final class AeronCluster {
             log.warn(TMPFS_STATE_WARNING);
         }
 
-        final ErrorHandler errorHandler = (Throwable t) -> {
-            AERON_ERROR_COUNT.incrementAndGet();
-            final StringWriter sw = new StringWriter();
-            t.printStackTrace(new PrintWriter(sw));
-            log.error("Aeron error #%d: %s", AERON_ERROR_COUNT.get(), sw.toString());
-            // Hot-loop fail-fast: a deterministic apply fault or a broken replay throws the IDENTICAL
-            // error on every poll. Exit loudly (the lifecycle closes, then halts with 2) instead of
-            // spinning with /ready 503 forever; local state likely needs restore + replay.
-            if (IDENTICAL_ERRORS.record(String.valueOf(t))) {
-                lifecycle.fatal(EXIT_HOT_LOOP, "FAIL-FAST: " + IDENTICAL_ERROR_EXIT_THRESHOLD
-                        + " consecutive identical Aeron errors (hot-loop): " + t);
-            }
-            // A dead external media driver (FATAL AeronException) or an agent that terminated unexpectedly: the
-            // lifecycle closes the node and exits 1, never 0, so the process manager restarts a clean node.
-            lifecycle.onError(t, driverMode == DriverMode.EXTERNAL);
-        };
-        clusterConfig.errorHandler(errorHandler);
+        clusterConfig.errorHandler(errorHandler(lifecycle, driverMode));
 
         // Idle strategies for all agents: BACKOFF by default (never busy-spin on a shared box).
         clusterConfig.idleStrategySupplier(idleStrategies);
