@@ -40,7 +40,7 @@ import static org.junit.Assert.assertTrue;
  *
  * <p>Negative controls, each on its own rig (one rule switched off, the row's oracle fails with its text): the
  * re-bootstrap decided without a pull, {@code cluster/} moved before the backup closed, the loop guard off. The
- * replay-refusal storm (MAX_REPLAYS held on every member, the backup window shape): with the production rules no
+ * replay-refusal storm (MAX_REPLAYS held on every member): with the production rules no
  * re-bootstrap and a re-attach after the release; with the pull precondition switched off alone, still none (the
  * replay-below-start rule alone holds); with every supplier replay refusal counted as well, the storm re-bootstraps
  * the replica.</p>
@@ -449,7 +449,7 @@ public class ReplicaReBootstrapTest {
     }
 
     /**
-     * Every member's replays held (the backup window storm), the supplier's live replay stopped: runs until the
+     * Every member's replays held, the supplier's live replay stopped: runs until the
      * backup counted {@code failures} more replay refusals, a restart or a refusal, or {@code maxMs}; a few seconds
      * more for the follower's detector; then releases. Returns the refusals counted.
      */

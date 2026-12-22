@@ -75,7 +75,8 @@ final class AutoReopenScenarios {
     /** The next {@code n} feed entries (dense journalSeq and tradeId): a seller hit of 1/16 BTC each. */
     static void fill(final V3Rig r, final int n) {
         for (int i = 0; i < n; i++) {
-            assertTrue("entry " + (r.jseq + 1) + " applies", r.sellHits(r.engine.getLastAppliedTradeId() + 1, ONE / 16));
+            // ONE / 32: the 2 BTC book of twoParty carries 64 such fills, every one inside both orders' remaining
+            assertTrue("entry " + (r.jseq + 1) + " applies", r.sellHits(r.engine.getLastAppliedTradeId() + 1, ONE / 32));
         }
     }
 

@@ -54,6 +54,7 @@ public class MoneyHistoryRetentionTest {
     @After
     public void tearDown() throws Exception {
         if (core != null) {
+            store.close();
             core.close();
         }
         if (procs != null) {
@@ -63,6 +64,7 @@ public class MoneyHistoryRetentionTest {
 
     /** Two openings, then timed movements: 3..5 old (1000..1200), 6 and 7 recent (5000, 5100). */
     private void seedHistory() throws Exception {
+        store.resume(); // some tests empty the history and seed it again: a new epoch each time
         store.project(List.of(
                 MoneyJournalRecord.opening(1, A, 0, 1_000L, 100L),
                 MoneyJournalRecord.opening(2, B, 1, 9L, 100L),
@@ -209,6 +211,7 @@ public class MoneyHistoryRetentionTest {
         // a second deposit of an asset adds to its row, exactly, beyond what a BIGINT sum holds
         exec("TRUNCATE money_journal_leg, money_journal");
         assertEquals("a rebuild starts with no totals", "", totals());
+        store.resume(); // the history was emptied: a new epoch
         store.project(List.of(
                 MoneyJournalRecord.deposit(1, A, 0, Long.MAX_VALUE, Long.MAX_VALUE, 1_000L, 100L, 0x5EEDL, 1),
                 MoneyJournalRecord.deposit(2, B, 0, Long.MAX_VALUE, Long.MAX_VALUE, 1_001L, 200L, 0x5EEDL, 2),

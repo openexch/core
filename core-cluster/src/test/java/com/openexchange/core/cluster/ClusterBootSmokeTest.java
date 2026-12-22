@@ -156,6 +156,8 @@ public class ClusterBootSmokeTest {
                             hosts, PORT_BASE, ClusterConfig.CLIENT_FACING_PORT_OFFSET))
                     .messageTimeoutNs(TimeUnit.SECONDS.toNanos(10)));
 
+            // The live BalanceUpdate is a broadcast: a session receives it only once registered for it.
+            TestAuth.register(client, SessionClass.TOOL);
             // DEPOSIT 1000 USD, then WITHDRAW 600 USD (carrying a correlationId to echo).
             offer(client, encodeDeposit(USER, Asset.USD.id(), FixedPoint.fromDouble(1000.0)));
             offer(client, encodeWithdraw(WITHDRAW_CORR, USER, Asset.USD.id(), FixedPoint.fromDouble(600.0)));

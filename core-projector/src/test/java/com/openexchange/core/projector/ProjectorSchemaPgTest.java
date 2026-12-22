@@ -252,22 +252,30 @@ public class ProjectorSchemaPgTest {
     }
 
     @Test
-    public void twoProjectorProcessesStartingAtOnceOnAnEmptyDatabaseApplyItOnce() throws Exception {
+    public void ofTwoProjectorProcessesStartingAtOnceOneAppliesTheSchemaAndTheOtherExits() throws Exception {
         emptyDatabase();
         final Path base = procs.dir("projector-schema-race-");
         final ProjectorProcesses.Projector a = procs.projectorOnDatabase(base, Map.of(), "core");
         final ProjectorProcesses.Projector b = procs.projectorOnDatabase(base, Map.of(), "core");
         final String done = "[PROJECTOR] money schema: V001 to V007 recorded in " + ProjectorSchema.RECORD;
-        ProjectorProcesses.awaitLine(a.process(), a.log(), done, 60_000);
-        ProjectorProcesses.awaitLine(b.process(), b.log(), done, 60_000);
-        final String both = a.out() + b.out();
-        for (final String name : ProjectorProcesses.PROJECTOR_MIGRATIONS) {
-            assertEquals(name + " applied by one of the two", 1, count(both, "money schema: applied " + name));
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+        while (a.process().isAlive() && b.process().isAlive()) {
+            assertTrue("both keep running: " + a.out() + b.out(), System.nanoTime() < deadline);
+            Thread.sleep(200);
         }
-        assertEquals("the other applied none", 1, count(both, "; applied none"));
+        final ProjectorProcesses.Projector writer = a.process().isAlive() ? a : b;
+        final ProjectorProcesses.Projector second = writer == a ? b : a;
+        assertEquals(second.out(), 1, ProjectorProcesses.awaitExit(second.process(), 10_000));
+        assertTrue(second.out(), second.out().contains("money-projector FATAL (exit 1): [PROJECTOR] another money "
+                + "projector writes this database: PostgreSQL session pid "));
+        assertFalse("the second one never touched the schema: " + second.out(),
+                second.out().contains("[PROJECTOR] money schema"));
+        ProjectorProcesses.awaitLine(writer.process(), writer.log(), done, 60_000);
+        for (final String name : ProjectorProcesses.PROJECTOR_MIGRATIONS) {
+            assertEquals(name + " applied by the writer", 1, count(writer.out(), "money schema: applied " + name));
+        }
         assertEquals(expectedRecord(ProjectorSchema.packaged()), procs.query(RECORD_ROWS));
-        assertEquals(143, ProjectorProcesses.sigterm(a));
-        assertEquals(143, ProjectorProcesses.sigterm(b));
+        assertEquals(143, ProjectorProcesses.sigterm(writer));
     }
 
     @Test

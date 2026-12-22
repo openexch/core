@@ -345,6 +345,7 @@ com.openexchange.core.projector.ProjectorPruneConcurrencyTest	4.92
 com.openexchange.core.projector.ProjectorPrunedReplayTest	17.06
 com.openexchange.core.projector.ProjectorRestartProcessTest	46.35
 com.openexchange.core.projector.ProjectorSigtermProcessTest	1.65
+com.openexchange.core.projector.ProjectorSingleWriterTest	50.00
 com.openexchange.core.projector.ProjectorSourceSwitchTest	18.42
 com.openexchange.core.replica.ApplierSelfCheckTest	0.07
 com.openexchange.core.replica.CoreReplicaBindingTest	0.06

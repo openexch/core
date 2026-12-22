@@ -356,7 +356,7 @@ public class CoreReleaseTest {
 
     @Test
     public void noPathTerminalizesWithAPendingCreate() {
-        // (a) through the engine API: a 63 and a 61 naming leg 0 are refused by the engine guard
+        // (a) through the engine API: a 63 naming leg 0 is refused by the engine guard, a 61 naming leg 0 is not bound (B6)
         V3Rig r = funded();
         long h = r.create(r.limit(1, 0, PX, ONE));
         final long stale = r.engine.orders().staleTerminalCount();
@@ -367,12 +367,13 @@ public class CoreReleaseTest {
         final long sell = r.create(r.limit(2, 1, PX, ONE));
         r.ack(sell, 0, 202);
         r.mark();
-        assertTrue(r.trade(1, sell, 202, 2, h, 0, 1, PX, ONE / 4, false));
-        assertStillPending(r, "61 maker leg 0 (engine API)", h, PX - 25 * ONE); // the settle drew the hold
-        assertEquals(2L, r.engine.orders().legZeroRefusedCount());
-        final CoreEngineEvent.OrderFault f = r.first(CoreEngineEvent.OrderFault.class);
-        assertEquals("the trade's money stands with a SETTLE fault", OrderFaultKind.SETTLE, f.kind());
-        assertEquals(ONE / 4, f.amount());
+        assertFalse("refused before any money moves", r.trade(1, sell, 202, 2, h, 0, 1, PX, ONE / 4, false));
+        assertStillPending(r, "61 maker leg 0 (engine API)", h, PX); // nothing drawn from the hold
+        final CoreEngineEvent.SettleRejected rej = r.first(CoreEngineEvent.SettleRejected.class);
+        assertEquals(OrderEngine.TRADE_NOT_BOUND, rej.reason());
+        assertEquals("B6, maker", 62L, rej.detail());
+        assertEquals(FeedHaltReason.SETTLE_REFUSED, r.feed().latchReason());
+        assertEquals("the leg-0 guard counts terminals only", 1L, r.engine.orders().legZeroRefusedCount());
         assertEquals(0L, r.engine.orders().terminalWithPendingCreateCount());
 
         // (b) through the demuxer: the 3.9 decode rule latches SOURCE_SCHEMA before the engine sees leg 0

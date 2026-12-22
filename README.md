@@ -6,9 +6,30 @@ Status: nightly prerelease. Not for production use.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
+## Trade binding compatibility
+
+This build requires member generation **g8.0** and a fresh genesis ID, cluster directory and archive.
+Every trade is now bound to the core's own orders before any money moves: each side must name a live
+order of that party on the trade's market and side, on a leg the core accepts, within that leg's
+remaining quantity, the order's limit price and the order's hold. A trade that fails any of these is
+refused with nothing moved and the feed halts on it, where an earlier member settled it first. A settle
+debit draws only on the order's hold, never on the available balance. Members of generation g7 cannot
+replay a log written by g8 (or the reverse) and the generations cannot share a cluster. Keep earlier data
+with a compatible build. The wire schemas and snapshot layouts are unchanged.
+
+The same generation also changes these rules, each decided when the log is applied:
+
+- A deposit to a user id that is not positive is refused with `OrderReject` reason `INVALID` naming the Deposit
+  template; no account, remembered request or journal record is written.
+- Deposits and withdrawals no longer use up `requestPerUserCap`. The cap counts a user's create, cancel and amend
+  requests. Money requests are still remembered for the request TTL and have no cap of their own.
+- `RequestBalanceSnapshot` and `RequestHoldSnapshot` need an ADMIN or TOOL key with `users=*`, and
+  `RequestPendingDispatch` a FORWARDER key with `users=*`. A key limited to listed users gets `NOT_OWNER`.
+  The key a genesis or a tool uses to read the snapshots therefore has to be written with `users=*`.
+
 ## Trade batch ingress compatibility
 
-This build requires member generation **g7.0** and a fresh genesis ID, cluster directory and archive.
+Member generation **g7.0** introduced a fresh genesis ID, cluster directory and archive.
 MeJournalTradeBatch now enforces its schema-declared 64-entry cap at the replicated ingress fence. A g6 member
 would apply entries above the cap while a g7 member refuses the same logged frame, so the generations cannot share
 a cluster or replay one another's logs. Keep earlier data with a compatible build. The wire schemas and snapshot
@@ -176,7 +197,7 @@ The main engine settings:
 | `AERON_DIR` | required (members and the replica) | media driver directory in both driver modes: the host `aeronmd`'s with `external`, the engine's own driver with `embedded`; transport state only, never the money record. The deploy units pass an embedded engine's directory as `core-launch`'s argument, which refuses a different `AERON_DIR` from an env file (deploy/README.md) |
 | `TRANSPORT_DRIVER_THREADING` | `dedicated` (members only) | `shared` runs the embedded driver and archive on one thread each. `shared_network` shares sender and receiver and uses a shared archive. External drivers keep their own threading. JVM property `transport.driver.threading`. |
 | `TRANSPORT_IDLE_MODE` | required (members and the replica) | `backoff` (a shared host), `busy_spin` (dedicated cores) or `sleep` (a small host, 1 ms sleeps) |
-| `TRANSPORT_INTERFACE`, `TRANSPORT_MTU` (`8192`), `TRANSPORT_TERM_LENGTH` (`16m`), `TRANSPORT_LOG_TERM_LENGTH` (`64m`), `TRANSPORT_SNAPSHOT_TERM_LENGTH` (`64m`) | | transport tuning |
+| `TRANSPORT_MTU` (`8192`), `TRANSPORT_TERM_LENGTH` (`16m`), `TRANSPORT_LOG_TERM_LENGTH` (`64m`), `TRANSPORT_SNAPSHOT_TERM_LENGTH` (`64m`) | | transport tuning |
 | `TRANSPORT_LOG_RCV_WINDOW` | min(16m, term/2), logged at boot | the log channel's receiver window (`rcv-wnd`), 64k..`TRANSPORT_LOG_TERM_LENGTH`/2. Unset, it derives min(16m, `TRANSPORT_LOG_TERM_LENGTH`/2) (a 16m term gets 8m, the fixture's 1m term 512k, 32m and 64m terms 16m) and the boot guard's line names it: `[BOOT-GUARD] log channel <uri> rcv-wnd 8m derived (min(16m, term/2) of 16m): ...`; a term below 128k cannot derive a legal window and refuses. An explicit value is taken as given (`rcv-wnd <w> set`); above half the term it refuses the boot |
 | `TRANSPORT_LOG_SO_RCVBUF`, `TRANSPORT_LOG_SO_SNDBUF` | `16m` | the log channel's socket buffers (64k..1g); `SO_RCVBUF` below the window refuses the boot |
 | `TRANSPORT_CONSENSUS_TERM_LENGTH` | `1m`, logged at boot | the consensus channel's term (members and the replica). Without it the channel took the driver's term (16m): two publications and two images of 48 MB per member of three. A power of two in [64k, 1g]; anything else refuses the boot (`[BOOT-GUARD] consensus term 1m default (aeron:udp?term-length=1m)`). Consensus messages are under 300 B, so even 64k carries them |
@@ -190,8 +211,8 @@ The main engine settings:
 | `CORE_LEADER_HEARTBEAT_INTERVAL_MS` | `100` | how often the leader sends a heartbeat |
 | `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval |
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |
-| `CORE_AUTH_KEYS` | unset (every session rejected) | the member's key table, the same on every member: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78). Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
-| `CORE_AUTH_CREDENTIAL` | none, required on a member | this member's own credential `keyId:REPLICA:secretHex`, a key of `CORE_AUTH_KEYS`; each member has a key of its own. The member presents it to its peers' archives (see "Archive access"). Unset, malformed, another class or not in the table refuses the boot (exit 78). The replica and the client tools read the same setting for their own credential. It is read from the environment only (`secrets.env` on a deployed node): it is a secret, and a set `-Dcore.auth.credential` (any value) refuses the start, since a property would put it on the process command line |
+| `CORE_AUTH_KEYS` | unset (a member rejects every session; the replica refuses to start) | the key table, the same on every member and on the replica: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78). Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
+| `CORE_AUTH_CREDENTIAL` | none, required on a member | this member's own credential `keyId:REPLICA:secretHex`, a key of `CORE_AUTH_KEYS`; each member has a key of its own. The member presents it to its peers' archives (see "Archive access"). Unset, malformed, another class or not in the table refuses the boot (exit 78). The replica and the client tools read the same setting for their own credential; the replica's backup queries prove it through a challenge, so members and replica must run the same release. It is read from the environment only (`secrets.env` on a deployed node): it is a secret, and a set `-Dcore.auth.credential` (any value) refuses the start, since a property would put it on the process command line |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + node id x CLUSTER_PORT_STRIDE + 6` | HTTP probe port (`/health`, `/ready`, `/metrics`): the same on every host at stride 0. Optional; a value that disagrees with the computed port refuses the boot |
 
 The log channel's socket buffers are probed at boot in both driver modes: when the kernel grants less than `TRANSPORT_LOG_SO_RCVBUF` / `TRANSPORT_LOG_SO_SNDBUF`, the member exits 1 (the state of the host, not a setting) with `CORE BOOT GUARD:` naming `net.core.rmem_max` / `net.core.wmem_max`, the current and the needed value. Every member host needs `net.core.rmem_max` and `net.core.wmem_max` >= 16777216 with the defaults (`sysctl -w`, persisted in `/etc/sysctl.d`). In external mode the URI's `rcv-wnd`, `so-rcvbuf` and `so-sndbuf` override the aeronmd's own defaults for the log image. A restart within `CORE_DRIVER_DIR_ACTIVE_MS` of a kill of the member's own embedded driver refuses until the bound passes: the process manager's restart delay must cover it.
@@ -230,10 +251,19 @@ shadow puller (startup and running) and the leader's remote floor. The bundle ca
 (`com.openexchange.core.infrastructure.persistence.BundleCaptureMain`) presents the same setting from its staging
 archive to the member's archive; unset, malformed or of another class, it exits 78 before anything is opened.
 
-The member archive does not check credentials yet: it still admits any session, so the credential is presented but
-not verified. The archive's own authentication and authorisation (owner, `REPLICA` readers, everything else refused)
-is a separate change; once it lands, a peer whose credential is missing or not in the table is refused, and the
-reads above name that as a configuration error rather than an unreachable peer.
+The member archive authenticates every session by challenge and proof against `CORE_AUTH_KEYS`. `REPLICA` keys, and the
+`GATEWAY` keys listed in `CORE_ARCHIVE_READER_KEY_IDS`, may list and replay recordings and nothing else. A recording
+holds every user's records, so each of these keys needs `users=*`: a member refuses the boot (exit 78) on one limited to
+listed users and names its key id. Only the member's own process owns the archive, with a credential drawn at each
+start. Any other session is refused, and a peer whose credential is missing or not in the table fails with a
+configuration error, not as an unreachable peer.
+
+### Network trust
+
+Authentication is per session. Traffic between members, replicas, archives and clients is neither encrypted nor signed
+per message, so the cluster network and every host that can reach an ingress, consensus, log or archive port are
+trusted. Run the members on a private network, open each port only to the hosts that need it, and keep each media
+driver directory private to its service. Untrusted clients connect to a gateway, never to a member.
 
 ### Log retention and catch-up
 
@@ -260,6 +290,8 @@ The pruner and the cluster watchdogs come from cluster-kit; the core arms them o
 | `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS`, `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` | none, required (profiles `4000`, `5000`, `30000`) | every process (members, the replica and the money projector, `EngineLifecycle.install`): the SIGTERM close bound, the grace before a fatal exit, the wait for an external driver's `cnc.dat` |
 
 A `CORE_*` environment variable or `core.*` system property that `core-cluster.jar` does not read (a misspelt name, another process's setting) refuses the boot with exit 78, one line naming every such name and the names the jar reads, never a value. The list is `core-cluster/src/main/java/com/openexchange/core/CoreSettingNames.java`; `core-launch` unsets its own `CORE_JAR` before the JVM starts. A process manager that passes its whole environment to the engine must leave its own `CORE_*` names out.
+
+`TRANSPORT_INTERFACE` (`transport.interface`) is no longer read: set at all, it refuses the member and the replica with exit 78. A client session keeps the send address of the leader that opened it, so a member's own address there left the next leader unable to reach any client after a leader change. The host's routes choose the send address; on a host with several addresses the members still listen only on their `CLUSTER_ADDRESSES` entry.
 
 Settings renamed from earlier releases (for example `ASSETS_ROLE` to `CORE_ROLE`, `AE_AUTH_CREDENTIAL` to `CORE_AUTH_CREDENTIAL`, `BRIDGE_AE_PORT_BASE` to `BRIDGE_CORE_PORT_BASE`, `RCS_MODE` to `SNAPSHOT_MODE`) are refused: a process that still sees an old name, as a variable, property or flag, exits 78 and names the new one. The table is `core-common/src/main/java/com/openexchange/core/config/RetiredSettings.java`.
 
@@ -382,6 +414,25 @@ Restore: a SKIP whose image event sequence the local journal does not hold is ab
 
 ### Money projector
 
+#### One writer
+
+One projector writes one database. The writer holds a PostgreSQL session advisory lock on the connection it writes with, so the lock and the right to write end together: PostgreSQL rolls back an open transaction before it frees the lock. A projector that finds the lock taken waits up to 30 seconds, writing nothing, then exits 1 with one line that names the holder:
+
+`money-projector FATAL (exit 1): [PROJECTOR] another money projector writes this database: PostgreSQL session pid <pid> (money-projector writer, process <pid>, from <address>, since <time>) still holds the writer lock after 30000 ms. ...`
+
+The units restart exit 1, so a second projector acts as a standby and takes over once the holder is gone. If it is not meant to be one, stop it or give it its own database. The connection must reach PostgreSQL directly, or through a pooler in session mode.
+
+#### Parked, and how to recover
+
+A stored row is never overwritten, skipped or deleted by the projector, and no setting changes that. When the journal and the database disagree it parks: the process stays up and projects nothing, `/health` answers 503, `projector_halted` is 1, and one `*** HALTED - <reason> ***` line says what it found. A restart alone parks again at the same record. PAYLOAD_CONFLICT prints the journal record, its source and the stored row. Compare every member's money journal at that `journalSeq`; there are two recoveries:
+
+- One member differs from the others: take it out of `PROJECTOR_CORE_JOURNAL_ARCHIVES` until it is rebuilt, and restart the projector.
+- The members agree and the stored row differs: keep the database as evidence, and restart the projector on an empty database if the journal still holds every record from the first, else on a backup from before the difference.
+
+MISSING_ROWS means that a row below the high-water is gone, retention did not delete it, and the source no longer holds its record. It has the second recovery only. Rows an owner deleted on purpose at the start of the history are recorded with `money_history_adopt_v2` (below).
+
+GAP means that a record is missing from every source it could read: bring back a member whose journal holds the record, then restart.
+
 #### The schema
 
 The projector applies its own schema at start, before it reads a journal: the migrations packaged in `core-projector.jar` (`db/migration/V001__...sql` to `V005__...sql`), in order, each in its own transaction together with its row in `core_money_schema_migrations` (version, file name, sha256 of the file). Two projectors, or a projector and another applier of the same record, starting at once take turns on one PostgreSQL advisory lock; the second finds the work done. A restart with nothing new applies nothing.
@@ -413,13 +464,15 @@ Migration `V005__cluster_time_us.sql` (applied by the projector after V004, in o
 
 Migration `V006__money_check_reader.sql` creates the money check's read role `oe_money_check_reader` (NOLOGIN; create it first where the projector's login has no CREATEROLE) with SELECT on `money_journal`, `money_journal_pruned` and `money_journal_pruned_totals` and nothing else. The money check's login is made a member (`GRANT oe_money_check_reader TO <role>`); it can read those three tables and write none of them.
 
-A record at or below the PostgreSQL high-water is never inserted. It is compared field by field (legs and log position included) with its stored rows, and a difference or a missing row parks the projector with PAYLOAD_CONFLICT. A dense gap on one source commits everything below it, and the next epoch reads the next configured source; only a gap that every source shows at the same high-water parks the projector (GAP). While no source has filled a gap, `projector_gap_pending` is 1 and `projector_gap_high_water` is the committed high-water below it; if no other source delivers anything within `PROJECTOR_GAP_UNFILLED_PARK_MS` (default 60000) the projector parks with reason GAP. `PROJECTOR_HALT_ON_GAP=false` projects past a gap and leaves a hole below the high-water: a source that later delivers the skipped record parks it with PAYLOAD_CONFLICT, so use it only with a manual repair.
+A record at or below the PostgreSQL high-water is never inserted. It is compared field by field (legs and log position included) with its stored rows, and a difference or a missing row parks the projector with PAYLOAD_CONFLICT. A dense gap on one source commits everything below it, and the next epoch reads the next configured source; only a gap that every source shows at the same high-water parks the projector (GAP). While no source has filled a gap, `projector_gap_pending` is 1 and `projector_gap_high_water` is the committed high-water below it; if no other source delivers anything within `PROJECTOR_GAP_UNFILLED_PARK_MS` (default 60000) the projector parks with reason GAP. `PROJECTOR_HALT_ON_GAP` is no longer a setting: set to anything, it refuses the start with exit 78.
 
-Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas), `PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID` (the members' archive control request stream id, `10` unless they set another), `PROJECTOR_POSTGRES_URL` (no credential in it), `PROJECTOR_POSTGRES_USER`, `PROJECTOR_METRICS_PORT` (`/metrics` and `/health` on `127.0.0.1`, 0..65535, 0 for an ephemeral port) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. A number that does not parse refuses as `<NAME>=<value>: not an integer`. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1. cluster-kit's lifecycle settings are required too, before any other: `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS` and `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` (unset or invalid: `[money-projector] REFUSED (exit 78): [LIFECYCLE] REFUSED ...`).
+Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas), `PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID` (the members' archive control request stream id, `10` unless they set another), `PROJECTOR_CORE_GENESIS_ID` (the positive genesis of the core journal it follows; stored in the database before the first movement and checked at every start, so a database of another genesis, or one with a history but no stored genesis, refuses the start with exit 78), `PROJECTOR_POSTGRES_URL` (no credential in it), `PROJECTOR_POSTGRES_USER`, `PROJECTOR_METRICS_PORT` (`/metrics` and `/health` on `127.0.0.1`, 0..65535, 0 for an ephemeral port) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. A number that does not parse refuses as `<NAME>=<value>: not an integer`. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1. cluster-kit's lifecycle settings are required too, before any other: `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS` and `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` (unset or invalid: `[money-projector] REFUSED (exit 78): [LIFECYCLE] REFUSED ...`).
 
 Idle mode: `PROJECTOR_IDLE_MODE=busy_spin|backoff|sleep` (default `backoff`; an unknown value refuses the start, exit 78), the stack profile's idle setting as the core members read it from `TRANSPORT_IDLE_MODE`. It sets the agent's idle, the archive clients' idle and, with `PROJECTOR_DRIVER_MODE=embedded`, every idle strategy of the projector's own media driver (an external driver is not the projector's to set). `sleep` is a 1 ms sleep: up to 1 ms of wake-up latency, nothing of the process spins or yields. The start log prints the effective mode (`[PROJECTOR] idle mode ...`, and `idleMode=` in the `starting` line).
 
 The canonical dump (`PostgresMoneyJournalStore.CANONICAL_DUMP`) lists every column except `ingested_at`; two projections of one journal dump equal. Metrics: `projector_duplicate_records_total`, `projector_payload_conflicts_total`, `projector_pruned_records_total`, `projector_source_switches_total`, `projector_version_refusals_total`, `projector_gap_pending`, `projector_gap_high_water`.
+
+A reader that purges the money journal takes `max(projector_epoch_high_water, projector_last_journal_seq)` as the projector's cursor, only while both are present, `projector_halted` is 0 and `projector_journal_genesis_id` is the core's genesis. `projector_epoch_high_water` is absent from the start of every epoch until the source's records up to the stored high-water, without a hole and with the last stored one among them, were compared with their rows and every row between the retention mark and the high-water was counted; absent means no cursor, never zero. A source that lacks one of those records keeps it absent for that epoch, and the log names the record. Records that the source no longer holds before its first one cannot be compared; their rows are only counted. `projector_last_journal_seq` goes back when the database loses rows.
 
 Age-based retention of the money history (migration `V003__money_history_retention.sql`, applied by the projector as its own login: the functions run as their owner and the projector reads the mark as the owner). The core's state and the money journal are the authority for every balance, and the gateway's movements view is display only; two kinds of reader still compute from the history, and the schema's own delete keeps both right:
 
@@ -479,6 +532,7 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 | `CLUSTER_REPLICA_SLOT` | required | port slot, 0..1000; must not collide with a member on the same host |
 | `CLUSTER_REPLICA_ADDRESS` | `localhost` (only when every member is local) | address the members reach the replica on |
 | `BASE_DIR` | required | the replica's archive: log copy and shadows; an absolute path. Keep it on disk. As for `CLUSTER_PORT_BASE` and `CLUSTER_REPLICA_SLOT`, an environment value and a `-D` property that disagree are refused (78) |
+| `CORE_AUTH_KEYS` | required | the members' key table: the replica's archive admits a remote session only with a proof of a `REPLICA` key of it, and lets it list and replay only. Missing, empty or without a `REPLICA` key refuses the start (78) |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + slot x CLUSTER_PORT_STRIDE + 6` | `/health`, `/ready`, `/metrics`, `/activity`; optional, a disagreeing value refuses the boot |
 | `REPLICA_BACKUP_SOURCE` | `FOLLOWER` | `FOLLOWER`, `LEADER` or `ANY`; `FOLLOWER` needs two or more members |
 | `REPLICA_BACKUP_QUERY_INTERVAL_MS` | `60000` | how often the backup queries a member |
@@ -490,7 +544,6 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 | `REPLICA_READY_TIME_LAG_MS` | `3000` | wall clock minus cluster time of the last applied frame; `0` disables |
 | `REPLICA_SHADOW_BUFFER_MB` | `512` | serialize buffer; an image larger than this fences |
 | `REPLICA_MISMATCH_HOLD_MS` | `0` | an oracle mismatch holds the replica until it is stopped; a value (1..604800000) exits 1 after that long |
-| `REPLICA_MISMATCH_DIR` | `BASE_DIR/mismatch` | where a mismatch dumps both images and `report.txt`; created and checked writable at boot (a directory that cannot be written exits 1) |
 | `REPLICA_MISMATCH_DUMP_MAX_MB` | `2048` | cap per dumped image file (0..16384); `0` writes the report only |
 | `REPLICA_FENCE_PURGE_WAIT_MS` | `30000` | how long a history fence waits for the purge of its suspect shadows before exit 1 (1000..600000) |
 | `REPLICA_MEMBER_CADENCE_MS` | `0` | the members' snapshot cadence; when set, `REPLICA_READY_SHADOW_AGE_MS` must cover it plus `REPLICA_VERIFY_WAIT_MS` |
@@ -511,9 +564,13 @@ When the members pruned their logs past what the replica holds, the replica re-b
 At every ALIGNED position the replica compares its state with the member snapshot its backup retrieved there. A
 difference of the same history holds the replica instead of exiting: nothing is applied or written, `/ready` reads 503
 `recovery=fenced:oracle mismatch at <P>: <detail>`, `/metrics` keeps serving (`shadow_oracle_mismatch_total`,
-`shadow_oracle_mismatch_position`), and both images plus `report.txt` are in `REPLICA_MISMATCH_DIR/<P>/`. Read
-`/metrics`, copy the dump, adjudicate offline, then stop the replica (exit 143) and wipe or keep `BASE_DIR`; a restart
-re-latches at the same position. A member copy of another genesis, or a member snapshot the replica applied past
+`shadow_oracle_mismatch_position`), and both images plus `report.txt` are in `BASE_DIR/mismatch/<P>/`. That
+directory is created and checked writable at boot (one that cannot be written exits 1). Read `/metrics`, copy the dump,
+adjudicate offline, then stop the replica (exit 143) and wipe or keep `BASE_DIR`. The hold survives a restart: `/ready`
+reads 503 `held: oracle mismatch at <P> on record in <dir>` until the replica compared again at P with the disputed copy
+and matched. When that compare cannot run, or only the archive was wiped, it stays held until an operator stops the
+replica and moves `<P>/` out of `BASE_DIR/mismatch`. While `/ready` says the hold is not on record, do not restart the
+replica. A member copy of another genesis, or a member snapshot the replica applied past
 without a SNAPSHOT action, is a history fence: the replica's own shadows above its last equal compare are purged (on a restore start, only those above the restore point), then
 it exits 1; wipe `BASE_DIR`. Switch a member to `SNAPSHOT_MODE=shadow` only when, over the agreed window,
 `shadow_oracle_mismatch_total` and `shadow_oracle_other_genesis_total` did not move, `shadow_oracle_match_total` rose
@@ -533,7 +590,7 @@ java -jar core-loadgen/target/core-loadgen.jar \
 
 - Identity: every CreateOrder, CancelOrder and Deposit carries a fresh 128-bit requestId (the core rejects a create without one); the clientOrderId is the requestId; the correlationId is the slot number.
 - Elections: on a NewLeader event, or when an answer is older than `--reoffer-after-ms` (default 2000, the heartbeat timeout plus one election), the unanswered commands are offered once more with the same ids. The core answers a command it already applied with its stored decision (`duplicate` set) and applies nothing; such answers are counted as `replayed`. A command still unanswered when the run drains is `unanswered` and the run exits 1.
-- The user-count rule: the core keeps 256 requestId decisions per user for 15 minutes, and the ramp's creates and the two `--prefund` deposits per user take requestIds from the same cap, so the run needs `--users` >= ceil((2 x rate x 900 + open orders) / (256 - deposits)), deposits 2 with `--prefund` and 0 without (7032 at 1000 slots/s with no ramp and no prefunding, 7481 with the default 100000 open orders and `--prefund`); below it the generator refuses to start rather than measure `TOO_MANY_PENDING_REQUESTS`.
+- The user-count rule: the core keeps 256 order requestId decisions per user for 15 minutes, and the ramp's creates count against it. The generator also reserves two decisions per user for the `--prefund` deposits, which the core no longer counts, so its minimum is slightly high with `--prefund`: the run needs `--users` >= ceil((2 x rate x 900 + open orders) / (256 - deposits)), deposits 2 with `--prefund` and 0 without (7032 at 1000 slots/s with no ramp and no prefunding, 7481 with the default 100000 open orders and `--prefund`); below it the generator refuses to start rather than measure `TOO_MANY_PENDING_REQUESTS`.
 - Measurement: create and cancel to their OrderAck from the slot's scheduled time (a stall is never hidden), the warm-up (`--warmup`) excluded; `summary.json` (build sha, settings, counts, rejects by reason, percentiles, the leader's `core_log_position` growth when `--metrics-url` is given) and `seconds.tsv` (per-second maxima) under `--out`.
 - Optional: `--prefund` deposits to every user through a TOOL session (`CORE_TOOL_AUTH_CREDENTIAL`), `--gate-open` opens the global gate through an ADMIN session (`CORE_ADMIN_AUTH_CREDENTIAL`). `--aeron-dir` attaches to an external aeronmd, otherwise an embedded driver runs with `--idle busy_spin|backoff`. A bad setting exits 2 with one line naming the flag; `--help` lists them.
 - In a test JVM the same `CoreOrderLoadGenerator.Session` runs against a rig's sessions (`tick` on the polling thread, the session as the egress listener).
@@ -548,7 +605,7 @@ Apache License 2.0.
 
 ### Recorded market history
 
-For a recorded catalog, set PROJECTOR_CORE_GENESIS_ID to the positive journal genesis and
+PROJECTOR_CORE_GENESIS_ID is always required. For a recorded catalog, also set
 PROJECTOR_MARKET_ASSETS to the ordered base and quote asset IDs, starting with market 1.
 For example, 1:0,2:1 maps market 2 to base 2 and quote 1. Generate both values from the
 same immutable plan used for the core. Fixed-market installations omit the mapping.

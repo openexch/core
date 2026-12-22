@@ -5,7 +5,6 @@ import com.openexchange.core.application.engine.time.DeadlineIndex;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.EventKind;
-import com.openexchange.core.domain.OrderFaultKind;
 import com.openexchange.core.domain.OrderStatus;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.commands.AmendOrderCommand;
@@ -29,10 +28,10 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Contract 3.1 (MeJournalTrade; lifecycle C5, C6..c, shape): money settles first
- * from the order's hold for the FULL trade quantity, then the order accounting follows the leg; a fill that
- * reaches remaining 0 is the terminal in the same apply; duplicates are byte-level no-ops, gaps are refused,
- * overfills and leg mismatches are loud faults, never a throw and never a silent drop. The terminal half of
+ * Contract 3.1 (MeJournalTrade; lifecycle C5, C6..c, shape): a trade is bound to its two orders first, then money
+ * settles from the order's hold for the FULL trade quantity and the order accounting follows the leg; a fill that
+ * reaches remaining 0 is the terminal in the same apply; duplicates are byte-level no-ops, gaps are refused, and
+ * overfills, leg mismatches and unknown orders are refused before anything moves, never a throw and never a silent drop. The terminal half of
  * the group (3.2) and the invariants are in {@link TerminalAndInvariantsTest}.
  */
 public class FillAndTerminalTest {
@@ -125,42 +124,28 @@ public class FillAndTerminalTest {
         assertEquals("both refusals counted", gaps + 2, r.orders.tradeGapCount());
     }
 
-    /** Qty 11 on remaining 10 fills 10, ORDERFAULT OVERFILL 1; money settled the full 11; FILLED in the same apply. */
+    /**
+     * Qty 11 on remaining 10 is not bound (B7, the buy is the taker): refused before any money moves, one SettleRejected
+     * and nothing else; the state image is unchanged and the tradeId is not consumed.
+     */
     @Test
-    public void rC5c_overfillFillsToRemainingAndEmitsTheExcessAsAnOrderFault() {
+    public void rC5c_anOverfillIsRefusedAndMovesNothing() {
         final FeedRig f = FeedRig.pair(1_000 * ONE, 20 * ONE, 100 * ONE, 10 * ONE, 90 * ONE, 20 * ONE);
         final OrderRig r = f.r;
+        final byte[] before = f.image();
         r.markNow();
         f.buyHits(1, 90 * ONE, 11 * ONE);
-        assertEquals("an ME overfill is never silent: ORDERFAULT OVERFILL with the excess (3.1 step 3)",
-                1, r.count(CoreEngineEvent.OrderFault.class));
-        final CoreEngineEvent.OrderFault fault = r.first(CoreEngineEvent.OrderFault.class);
-        assertEquals("ORDERFAULT kind=OVERFILL order=1 u=1 market=1 trade=1 amount=" + ONE, fault.render());
-        assertEquals(OrderFaultKind.OVERFILL, fault.kind());
-        assertEquals(1, r.orders.orderFaultCount());
-        // money settled the full 11 @ 90 = 990 out of order 1's hold of 1000: no SettleFault
-        assertEquals(0, r.count(CoreEngineEvent.SettleFault.class));
+        assertOnlyUnbound(r, 71);
+        assertArrayEquals("the state image is unchanged", before, f.image());
+        assertEquals(1_000 * ONE, r.engine.account(1).locked(USD));
+        assertEquals(20 * ONE, r.engine.account(2).locked(BTC));
+        assertEquals(0, r.engine.account(2).available(USD));
+        assertEquals("counted on row B7", 1L, r.orders.tradeUnboundCount(7));
+        // the same tradeId within the order's remaining applies
+        r.markNow();
+        f.buyHits(1, 90 * ONE, 10 * ONE);
         assertEquals(1, r.count(CoreEngineEvent.Settled.class));
-        assertEquals(11 * ONE, r.engine.account(1).available(BTC));
-        assertEquals(990 * ONE, r.engine.account(2).available(USD));
-        assertEquals(9 * ONE, r.engine.account(2).locked(BTC));
-        // the order filled to its remaining and went terminal in the same apply; the residual 10 came back
-        final List<CoreEngineEvent.OrderEvent> e1 = f.orderEvents(1);
-        assertEquals("one FILL event for the overfilled order", 1, e1.size());
-        assertEquals(EventKind.FILL, e1.get(0).kind());
-        assertEquals(OrderStatus.FILLED, e1.get(0).status());
-        assertEquals(10 * ONE, e1.get(0).filledQty());
-        assertEquals(0, e1.get(0).remainingQty());
-        assertNull("terminal record removed from the store", r.orders.orders().get(1));
-        assertEquals(0, r.engine.account(1).locked(USD));
-        assertEquals(10 * ONE, r.engine.account(1).available(USD));
-        assertFalse(r.engine.account(1).hasHold(1));
-        // the counterparty's accounting took the real 11
-        final CoreOrder o2 = r.orders.orders().get(2);
-        assertNotNull(o2);
-        assertEquals(11 * ONE, o2.filledQty);
-        assertEquals(9 * ONE, o2.remainingQty);
-        assertEquals(OrderStatus.PARTIALLY_FILLED.code(), o2.status);
+        assertNull("the buy filled to zero", r.orders.orders().get(1));
     }
 
     /** 3.1 step 3: a trade on an order whose create outcome has not arrived is the implicit ack: leg learned, ACK_NEW then FILL. */
@@ -203,34 +188,20 @@ public class FillAndTerminalTest {
         assertEquals("the late outcome is counted, not applied", 1, r.orders.redundantOutcomeCount() + r.orders.staleOutcomeCount());
     }
 
-    /** 3.1 step 3: a trade naming a leg that is not the order's current leg: money stands, ORDERFAULT SETTLE, order accounting skipped. */
+    /** 3.1 step 3 with the binding (B6): a trade naming a leg that is not the order's current leg is refused; nothing moves. */
     @Test
-    public void legMismatchFaultsAndSkipsTheOrderAccountingWhileMoneySettles() {
+    public void legMismatchIsRefusedAndMovesNothing() {
         final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 10 * ONE, 100 * ONE, 10 * ONE);
         final OrderRig r = f.r;
+        final byte[] before = f.image();
         r.markNow();
         f.trade(1, 2, LEG2, 2, 1, 999L, 1, 100 * ONE, 6 * ONE, false); // maker leg 999 is not order 1's leg 101
-        assertEquals("a leg mismatch is loud: ORDERFAULT SETTLE (3.1 step 3)", 1, r.count(CoreEngineEvent.OrderFault.class));
-        assertEquals("ORDERFAULT kind=SETTLE order=1 u=1 market=1 trade=1 amount=" + 6 * ONE,
-                r.first(CoreEngineEvent.OrderFault.class).render());
-        assertEquals(1, r.orders.orderFaultCount());
-        // money stood: the settle ran for the full quantity against the hold keys
-        assertEquals(4, r.count(CoreEngineEvent.Balance.class));
-        assertEquals(1, r.count(CoreEngineEvent.Settled.class));
-        assertEquals(400 * ONE, r.engine.account(1).locked(USD));
-        assertEquals(6 * ONE, r.engine.account(1).available(BTC));
-        assertEquals(600 * ONE, r.engine.account(2).available(USD));
-        assertEquals(1, r.engine.getLastAppliedTradeId());
-        // order 1's accounting was skipped; order 2 (correct leg) filled
-        final CoreOrder o1 = r.orders.orders().get(1);
-        assertNotNull(o1);
-        assertEquals(0, o1.filledQty);
-        assertEquals(10 * ONE, o1.remainingQty);
-        assertEquals(0, o1.cumQuoteQty);
-        assertEquals(OrderStatus.NEW.code(), o1.status);
-        assertTrue("no OrderEvent for the mismatched side", f.orderEvents(1).isEmpty());
-        assertEquals(1, f.orderEvents(2).size());
-        assertEquals(6 * ONE, r.orders.orders().get(2).filledQty);
+        assertOnlyUnbound(r, 62);
+        assertArrayEquals("the state image is unchanged", before, f.image());
+        assertEquals(0, r.orders.orderFaultCount());
+        assertEquals("counted on row B6", 1L, r.orders.tradeUnboundCount(6));
+        assertEquals(0, r.orders.orders().get(1).filledQty);
+        assertEquals(0, r.orders.orders().get(2).filledQty);
     }
 
     /** 3.1 step 1: tradeId lastApplied + 2 is refused with SETTLEREJECTED TRADE_GAP and nothing moves. */
@@ -351,62 +322,51 @@ public class FillAndTerminalTest {
         assertEquals("no replace deadline survives the record", 0, f.deadlines(DeadlineIndex.KIND_REPLACE, -1));
     }
     /**
-     * A trade naming an order the core does not hold (here: ended by an ME CANCELLED, then traded again) is not a
-     * legitimate ME stream: the ME journal orders a leg's terminal after its last trade. The money of the trade stands
-     * (settle is unchanged), the known side fills, and the unknown side is a counted, logged fault on the metrics
-     * surface instead of a silent return.
+     * A trade naming an order the core does not hold (here: ended by an ME CANCELLED, then traded again) is not bound
+     * (B1, maker): refused before any money moves, and counted on the metrics surface per binding row.
      */
     @Test
-    public void aFillNamingAnUnknownOrderIsCountedOnTheMetricsSurface() {
+    public void aTradeNamingAnUnknownOrderIsRefusedAndCountedOnTheMetricsSurface() {
         final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 10 * ONE, 100 * ONE, 10 * ONE);
         final OrderRig r = f.r;
         f.sellHits(1, 100 * ONE, 5 * ONE);
         f.terminal(1, 1, LEG1, FeedRig.ME_CANCELLED);
         assertNull("precondition: order 1 has ended", r.orders.orders().get(1));
-        assertEquals(0L, fillUnknownOrderSeries(r));
+        assertEquals(0L, unboundSeries(r, "B1"));
+        final byte[] before = f.image();
         r.markNow();
         f.sellHits(2, 100 * ONE, ONE); // order 2 takes against the ended order 1
-        assertEquals("the money of the trade stands", 2L, r.engine.getLastAppliedTradeId());
-        assertEquals(1, r.count(CoreEngineEvent.Settled.class));
-        assertTrue("no event for the unknown order", f.orderEvents(1).isEmpty());
-        assertEquals("the known side fills", 1, f.orderEvents(2).size());
-        assertEquals("the unknown side is counted", 1L, fillUnknownOrderSeries(r));
+        assertOnlyUnbound(r, 12);
+        assertArrayEquals("the state image is unchanged", before, f.image());
+        assertEquals("the trade is not applied", 1L, r.engine.getLastAppliedTradeId());
+        assertEquals("the unknown side is counted on B1", 1L, unboundSeries(r, "B1"));
+        assertEquals(0L, unboundSeries(r, "B7"));
+        // a taker naming no order is B1 too (detail 11), counted on the same row
+        r.markNow();
+        f.trade(2, 98, LEG2, 2, 2, LEG2, 2, 100 * ONE, ONE, false);
+        assertOnlyUnbound(r, 11);
+        assertEquals(2L, unboundSeries(r, "B1"));
     }
 
-    /** The counter is exact; the line is sampled like the demuxer's per-frame drops: the first, then one in a thousand. */
-    @Test
-    public void theUnknownOrderFillIsCountedExactlyAndLoggedFirstThenOneInAThousand() {
-        final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 10 * ONE, 100 * ONE, 10 * ONE);
-        final OrderRig r = f.r;
-        final java.io.PrintStream err = System.err;
-        final java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
-        System.setErr(new java.io.PrintStream(captured, true));
-        try {
-            for (long t = 1; t <= 501; t++) { // two unknown sides per trade: 1,002 occurrences
-                f.trade(t, 98, LEG1, 1, 99, LEG2, 2, 100 * ONE, ONE / 1_000, false);
-            }
-        } finally {
-            System.setErr(err);
-        }
-        assertEquals("every trade settled", 501L, r.engine.getLastAppliedTradeId());
-        assertEquals("the counter is exact", 1_002L, fillUnknownOrderSeries(r));
-        final String log = captured.toString();
-        assertTrue(log, log.contains("FILL ON UNKNOWN ORDER: tradeId=1 omsOrderId=98 legId=" + LEG1));
-        assertTrue(log, log.contains("fillUnknownOrders=1\n") || log.contains("fillUnknownOrders=1" + System.lineSeparator()));
-        assertTrue(log, log.contains("tradeId=500 omsOrderId=99"));
-        assertEquals("first, then one in every thousand", 2, log.split("FILL ON UNKNOWN ORDER", -1).length - 1);
+    /** Exactly one SettleRejected, unbound with {@code detail}, and nothing else. */
+    private static void assertOnlyUnbound(final OrderRig r, final long detail) {
+        assertEquals("one event, got " + r.events(), 1, r.events().size());
+        final CoreEngineEvent.SettleRejected rej = r.first(CoreEngineEvent.SettleRejected.class);
+        assertEquals(OrderEngine.TRADE_NOT_BOUND, rej.reason());
+        assertEquals(detail, rej.detail());
     }
 
-    private static long fillUnknownOrderSeries(final OrderRig r) {
+    private static long unboundSeries(final OrderRig r, final String row) {
         final String body = new com.openexchange.core.infrastructure.metrics.CoreMetricsBody(
                 new com.openexchange.core.infrastructure.metrics.CoreNodeMetrics())
                 .include(com.openexchange.core.infrastructure.metrics.OrderEngineMetrics.of(r.engine.metricsView()))
                 .render();
+        final String key = "core_trade_unbound_total{row=\"" + row + "\"} ";
         for (final String line : body.split("\n")) {
-            if (line.startsWith("core_fill_unknown_order_total ")) {
-                return Long.parseLong(line.substring(line.indexOf(' ') + 1).trim());
+            if (line.startsWith(key)) {
+                return Long.parseLong(line.substring(key.length()).trim());
             }
         }
-        throw new AssertionError("core_fill_unknown_order_total is not registered");
+        throw new AssertionError(key + "is not registered");
     }
 }

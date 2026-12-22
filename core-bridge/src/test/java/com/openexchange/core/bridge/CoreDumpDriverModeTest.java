@@ -85,6 +85,7 @@ public class CoreDumpDriverModeTest {
     private static final String GATEWAY_SECRET = "77".repeat(32);
     /** The member's own REPLICA key: what it presents to its peers' archives. */
     private static final String MEMBER_SECRET = "88".repeat(32);
+    private static final String LIMITED_TOOL_SECRET = "99".repeat(32);
     /** The genesis id the genesis CoreConfig records and the ME bind names. */
     private static final long GENESIS_ID = 0x5EEDL;
     private static final int CORE_PORT_BASE = 24600;
@@ -102,7 +103,7 @@ public class CoreDumpDriverModeTest {
     private static final java.util.Map<String, String> MEMBER_ENV = java.util.Map.of(
             "CORE_AUTH_KEYS", "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*;3:BRIDGE:"
                     + BRIDGE_SECRET + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*;5:REPLICA:" + MEMBER_SECRET
-                    + "::users=*",
+                    + "::users=*;6:TOOL:" + LIMITED_TOOL_SECRET + "::users=" + USER_A,
             "CORE_AUTH_CREDENTIAL", "5:REPLICA:" + MEMBER_SECRET);
 
     private static File tmp;
@@ -140,6 +141,9 @@ public class CoreDumpDriverModeTest {
             admin.awaitAtLeast(admin.adopted, 1, "the genesis CoreConfig ADOPTED");
         }
         try (FundingClient funding = new FundingClient(clusterDriverDir, SessionClass.TOOL, 2, TOOL_SECRET)) {
+            // The live BalanceUpdate is a broadcast: a session receives it only once registered for it.
+            funding.register(SessionClass.TOOL);
+            funding.awaitAtLeast(funding.registered, 1, "the TOOL RegisterSession accepted");
             funding.deposit(USER_A, Asset.BTC.id(), FixedPoint.fromDouble(1.5));
             funding.deposit(USER_B, Asset.USD.id(), FixedPoint.fromDouble(50000.0));
             funding.awaitAtLeast(funding.balanceUpdates, 2, "deposit balance updates");
@@ -213,6 +217,28 @@ public class CoreDumpDriverModeTest {
         assertTrue("USER_B's order holds 400 USD: " + embedded, embedded.contains("{\"orderId\":1,\"userId\":" + USER_B
                 + ",\"assetId\":" + Asset.USD.id() + ",\"remaining\":" + FixedPoint.fromDouble(400.0) + "}"));
         assertEquals("the same snapshot in both driver modes", embedded, external);
+    }
+
+    /** A key the core refuses ends the dump with the core's reason at once, not at the 30 s deadline. */
+    @Test(timeout = 25_000)
+    public void aRefusedKeyEndsTheDumpAtOnceWithTheReason() {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        final ByteArrayOutputStream err = new ByteArrayOutputStream();
+        final PrintStream stderr = System.err;
+        final int exit;
+        System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
+        try {
+            exit = CoreDump.run(CoreDumpDriver.parse("external", clusterDriverDir), dumpConfig(),
+                    java.util.Map.of("CORE_AUTH_CREDENTIAL", "6:TOOL:" + LIMITED_TOOL_SECRET)::get, ctx -> {
+                        throw new AssertionError(EMBEDDED_IN_EXTERNAL);
+                    }, new PrintStream(out, true, StandardCharsets.UTF_8));
+        } finally {
+            System.setErr(stderr);
+        }
+        final String text = err.toString(StandardCharsets.UTF_8);
+        assertEquals(text, 4, exit);
+        assertTrue(text, text.contains("CoreDump: the core refused the balance snapshot: reason NOT_OWNER"));
+        assertEquals("nothing on stdout", "", out.toString(StandardCharsets.UTF_8));
     }
 
     @Test
@@ -306,13 +332,13 @@ public class CoreDumpDriverModeTest {
             offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 
-        /** RegisterSession as {@code cls}, acks and control only. */
+        /** RegisterSession as {@code cls}: acks and control, and the balance stream for the TOOL that funds. */
         void register(final SessionClass cls) {
             final RegisterSessionEncoder e = new RegisterSessionEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
                     .correlationId(0x80).sessionClass(cls).readerKind((short) 0)
                     .resumable(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE).identity(0).sourceEpoch(0);
             final EgressChannelsEncoder ch = e.channels().clear();
-            ch.acks(true).control(true);
+            ch.acks(true).control(true).balances(cls == SessionClass.TOOL);
             offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 

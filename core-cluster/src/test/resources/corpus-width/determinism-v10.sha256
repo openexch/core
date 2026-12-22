@@ -23,7 +23,7 @@
 # they were re-recorded) through withoutAppendedFields and then withoutBehaviour4Additions, which a same-story
 # re-recorded golden must equal through the same two functions (CorpusWidthOnlyTest.BEHAVIOUR_4_SAME_STORY).
 # order_ioc_rest_cancel (behaviour 4 ends an IOC at the ME) and core_lifecycle_production_shape (a regenerated stream,
-# seed 9) have neither pin.
+# LifecycleTrafficGenerator.SEED) have neither pin.
 core_limits_set 40 9368deac80687740257dadde0f67b75873c2b126663bd4e6801df01a3d9bfb7e
 create_retry_after_gate_closed_v4 25 fede019f88fca805f7d5c77a2455f444274e8cc5a6c3767fd2ff12c896a44d08
 create_retry_after_gtd_deadline_v4 15 b9336d531dda8341b13a183dc019253a09ecfea7291a3189c06e902294feef72

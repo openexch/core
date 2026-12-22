@@ -21,13 +21,13 @@ import static org.junit.Assert.assertTrue;
  * Every replica setting: one row per numeric setting at min-1, min, max, max+1 and a non-integer, each refused with
  * its refusal text behind {@value ReplicaSettings#PREFIX}; the enumerated settings; the derived defaults; the boot
  * guards (the one-member FOLLOWER source, the {@code CLUSTER_REPLICA_ADDRESS} precondition, the REPLICA credential,
- * the port collision); the cool-down and query-interval CRITICAL lines below the members' backup window (warnings,
- * never refusals).
+ * the port collision).
  */
 public class ReplicaSettingsTest {
 
     static final String SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     static final String REPLICA_CREDENTIAL = "9:REPLICA:" + SECRET;
+    static final String KEYS = REPLICA_CREDENTIAL + "::users=*";
 
     /** A distributed baseline: three member hosts, the replica on its own host (no port collision possible). */
     static Map<String, String> base() {
@@ -36,6 +36,7 @@ public class ReplicaSettingsTest {
         m.put("CLUSTER_ADDRESSES", "10.0.0.1,10.0.0.2,10.0.0.3");
         m.put("CLUSTER_REPLICA_ADDRESS", "10.0.0.9");
         m.put("CORE_AUTH_CREDENTIAL", REPLICA_CREDENTIAL);
+        m.put("CORE_AUTH_KEYS", KEYS);
         // required, no default
         m.put("CLUSTER_PORT_BASE", "9300");
         m.put("CLUSTER_REPLICA_SLOT", "3");
@@ -80,8 +81,6 @@ public class ReplicaSettingsTest {
     private static final Range[] RANGES = {
             new Range("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", 1, 86_400_000L),
             new Range("CLUSTER_ID", 0, Integer.MAX_VALUE),
-            new Range("REPLICA_MEMBER_BACKUP_WINDOW_MS", 1000, 3_600_000L,
-                    new String[] {"REPLICA_VERIFY_WAIT_MS", Long.toString(ReplicaSettings.MAX_VERIFY_WAIT_MS)}),
             new Range("REPLICA_BACKUP_COOLDOWN_MS", 100, 3_600_000L,
                     new String[] {"REPLICA_VERIFY_WAIT_MS", Long.toString(ReplicaSettings.MAX_VERIFY_WAIT_MS)}),
             new Range("REPLICA_BACKUP_RESPONSE_TIMEOUT_MS", 100, 600_000L),
@@ -197,8 +196,7 @@ public class ReplicaSettingsTest {
         assertEquals("node port: base + slot x stride 0 + 6, the members' port", 9306, s.nodePort());
         assertEquals("consensus term 1m default", s.config().consensusChannel().line());
         assertEquals(ClusterBackup.SourceType.FOLLOWER, s.sourceType());
-        assertEquals(11_000, s.numeric(ReplicaSettings.Key.REPLICA_MEMBER_BACKUP_WINDOW_MS));
-        assertEquals("cool-down = window + 1000", 12_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_COOLDOWN_MS));
+        assertEquals(12_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_COOLDOWN_MS));
         assertEquals(2_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_RESPONSE_TIMEOUT_MS));
         assertEquals(60_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_QUERY_INTERVAL_MS));
         assertEquals(10_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_PROGRESS_TIMEOUT_MS));
@@ -296,11 +294,10 @@ public class ReplicaSettingsTest {
 
     @Test
     public void derivedDefaultsFollowTheirSources() {
-        final ReplicaSettings s = with("SNAPSHOT_STANDBY_INTERVAL_MINUTES", "20", "REPLICA_MEMBER_BACKUP_WINDOW_MS",
-                "21000", "TRANSPORT_LOG_TERM_LENGTH", "16m", "CLUSTER_REPLICA_SLOT", "7");
+        final ReplicaSettings s = with("SNAPSHOT_STANDBY_INTERVAL_MINUTES", "20",
+                "TRANSPORT_LOG_TERM_LENGTH", "16m", "CLUSTER_REPLICA_SLOT", "7");
         assertEquals(40, s.numeric(ReplicaSettings.Key.SHADOW_STANDBY_FALLBACK_MINUTES));
         assertEquals(40L * 60_000, s.numeric(ReplicaSettings.Key.REPLICA_READY_SHADOW_AGE_MS));
-        assertEquals(22_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_COOLDOWN_MS));
         assertEquals(16L * 1024 * 1024, s.numeric(ReplicaSettings.Key.REPLICA_READY_MAX_LAG_BYTES));
         assertEquals("stride 0: the slot moves no port", 9306, s.nodePort());
         // a derived value is capped at its setting's maximum, never refused for a value the operator did not write
@@ -509,6 +506,36 @@ public class ReplicaSettingsTest {
         }
     }
 
+    /**
+     * The replica archive's key table: missing, empty, malformed or without a REPLICA key refuses the start and names
+     * {@code CORE_AUTH_KEYS}; a set {@code -Dcore.auth.keys} is refused beside a valid table. Never the value.
+     */
+    @Test
+    public void theKeyTableIsRequiredWithAReplicaKeyAndComesFromTheEnvironmentOnly() {
+        for (final String none : new String[] {null, "", "  "}) {
+            final String refused = refusal("CORE_AUTH_KEYS", none);
+            assertTrue(refused, refused.startsWith("CORE_AUTH_KEYS is required"));
+        }
+        final String noReplica = refusal("CORE_AUTH_KEYS", "5:GATEWAY:" + SECRET + "::users=*");
+        assertTrue(noReplica, noReplica.startsWith("CORE_AUTH_KEYS has no REPLICA key"));
+        final String malformed = refusal("CORE_AUTH_KEYS", "9:REPLICA:" + SECRET);
+        assertTrue(malformed, malformed.startsWith("CORE_AUTH_KEYS entry 1 (keyId 9)"));
+        for (final String text : List.of(noReplica, malformed, with().toString())) {
+            assertFalse(text, text.contains(SECRET));
+        }
+        for (final String value : new String[] {KEYS, ""}) {
+            System.setProperty("core.auth.keys", value);
+            try {
+                final String refused = refusal();
+                assertTrue(refused, refused.startsWith("-Dcore.auth.keys is set; the core key table is read only from"
+                        + " the environment variable CORE_AUTH_KEYS"));
+                assertFalse(refused, refused.contains(SECRET));
+            } finally {
+                System.clearProperty("core.auth.keys");
+            }
+        }
+    }
+
     @Test
     public void clusterAddressesAreRequiredAndNonEmpty() {
         assertEquals("CLUSTER_ADDRESSES is required (one host per member)", refusal("CLUSTER_ADDRESSES", null));
@@ -530,23 +557,11 @@ public class ReplicaSettingsTest {
         assertEquals(5, with("SHADOW_RETAIN_N", "5").shared().retainN());
     }
 
+    /** A member answers every backup query: a short cool-down or query interval is a choice, not a hazard. */
     @Test
-    public void coolDownAndQueryIntervalBelowTheWindowAreCriticalNotRefused() {
-        final ReplicaSettings s = with("REPLICA_BACKUP_COOLDOWN_MS", "1000");
-        assertEquals(1000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_COOLDOWN_MS));
-        assertEquals(1, s.warnings().size());
-        assertTrue(s.warnings().get(0), s.warnings().get(0).startsWith("CRITICAL: REPLICA_BACKUP_COOLDOWN_MS=1000"));
-        assertTrue(s.warnings().get(0), s.warnings().get(0).contains("below the members' backup window"));
-        System.out.println("CRITICAL line: " + s.warnings().get(0));
-        final ReplicaSettings q = with("REPLICA_BACKUP_QUERY_INTERVAL_MS", "5000");
-        assertEquals(1, q.warnings().size());
-        assertTrue(q.warnings().get(0), q.warnings().get(0).startsWith("CRITICAL: REPLICA_BACKUP_QUERY_INTERVAL_MS=5000"));
-        // the window is a setting: a member running a 60 s session timeout moves the line
-        final ReplicaSettings wide = with("REPLICA_MEMBER_BACKUP_WINDOW_MS", "61000", "REPLICA_BACKUP_COOLDOWN_MS",
-                "12000");
-        assertEquals(2, wide.warnings().size());
-        assertTrue(wide.warnings().get(0).contains("REPLICA_BACKUP_COOLDOWN_MS=12000"));
-        assertTrue(wide.warnings().get(1).contains("REPLICA_BACKUP_QUERY_INTERVAL_MS=60000"));
+    public void aShortCoolDownOrQueryIntervalIsNoWarning() {
+        assertEquals(List.of(), with("REPLICA_BACKUP_COOLDOWN_MS", "1000", "REPLICA_BACKUP_QUERY_INTERVAL_MS", "5000")
+                .warnings());
     }
 
     @Test
@@ -567,7 +582,6 @@ public class ReplicaSettingsTest {
         assertEquals(9306, cfg.nodePort());
         assertEquals(15_000, cfg.backupCooldownMs());
         assertEquals(30_000, cfg.backupQueryIntervalMs());
-        assertEquals(11_000, cfg.memberBackupWindowMs());
         assertEquals(ReplicaConfig.DriverMode.EXTERNAL, cfg.driverMode());
         assertEquals("/dev/shm/aeron-ext", cfg.aeronDir());
         assertEquals(new File("/var/lib/core-replica"), cfg.baseDir());
@@ -725,12 +739,11 @@ public class ReplicaSettingsTest {
         assertEquals(2048, d.numeric(ReplicaSettings.Key.REPLICA_MISMATCH_DUMP_MAX_MB));
         assertEquals(30_000, d.numeric(ReplicaSettings.Key.REPLICA_FENCE_PURGE_WAIT_MS));
         assertEquals("cadence not checked", 0, d.numeric(ReplicaSettings.Key.REPLICA_MEMBER_CADENCE_MS));
-        assertEquals("dump dir default", new File(d.baseDir(), "mismatch"), d.mismatchDir());
-        final ReplicaConfig cfg = with("REPLICA_MISMATCH_HOLD_MS", "5000", "REPLICA_MISMATCH_DIR", "/var/lib/dump",
+        assertEquals("dump dir", new File(d.baseDir(), "mismatch"), d.mismatchDir());
+        final ReplicaConfig cfg = with("REPLICA_MISMATCH_HOLD_MS", "5000",
                 "REPLICA_MISMATCH_DUMP_MAX_MB", "7", "REPLICA_FENCE_PURGE_WAIT_MS", "4000",
                 "REPLICA_MEMBER_CADENCE_MS", "300000").config();
         assertEquals(5_000, cfg.mismatchHoldMs());
-        assertEquals(new File("/var/lib/dump"), cfg.mismatchDir());
         assertEquals(7, cfg.mismatchDumpMaxMb());
         assertEquals(4_000, cfg.fencePurgeWaitMs());
         assertEquals(300_000, cfg.memberCadenceMs());
@@ -749,16 +762,15 @@ public class ReplicaSettingsTest {
         // the dump dir boot check: created when missing; a path under a regular file is refused with the prefix
         final java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("replica-settings-dump");
         try {
-            final File dir = tmp.resolve("a/b/mismatch").toFile();
-            with("REPLICA_MISMATCH_DIR", dir.getPath()).requireMismatchDirWritable();
-            assertTrue("created at boot", dir.isDirectory());
+            final File base = tmp.resolve("a/b").toFile();
+            with("BASE_DIR", base.getPath()).requireMismatchDirWritable();
+            assertTrue("created at boot", new File(base, "mismatch").isDirectory());
             final File file = tmp.resolve("plain-file").toFile();
             assertTrue(file.createNewFile());
-            final File under = new File(file, "mismatch");
-            final ReplicaSettings bad = with("REPLICA_MISMATCH_DIR", under.getPath());
+            final ReplicaSettings bad = with("BASE_DIR", file.getPath());
             final IllegalStateException e = assertThrows(IllegalStateException.class, bad::requireMismatchDirWritable);
-            assertEquals(ReplicaSettings.PREFIX + "REPLICA_MISMATCH_DIR is not writable: " + under.getAbsolutePath(),
-                    e.getMessage());
+            assertEquals(ReplicaSettings.PREFIX + "the mismatch directory is not writable: "
+                    + new File(file, "mismatch").getAbsolutePath(), e.getMessage());
         } finally {
             org.agrona.IoUtil.delete(tmp.toFile(), true);
         }

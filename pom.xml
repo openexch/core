@@ -37,13 +37,13 @@
         <!-- cluster-kit, Aeron and Agrona are pinned identical to the match engine so the two
              Aeron clusters share a substrate and one aeronmd can drive both. SBE is pinned
              independently of match. -->
-        <cluster-kit.version>0.1.61-runtime.20261221.archivecapture</cluster-kit.version>
+        <cluster-kit.version>0.1.67-runtime.20261222.closewithoutpeers</cluster-kit.version>
         <aeron.version>1.54.3</aeron.version>
         <agrona.version>2.7.2</agrona.version>
         <sbe.version>1.40.1</sbe.version>
         <disruptor.version>4.0.0</disruptor.version>
         <!-- Postgres + pool for the money projector (versions match the OMS repo). -->
-        <postgresql.version>42.7.13</postgresql.version>
+        <postgresql.version>42.7.15</postgresql.version>
         <hikari.version>7.1.0</hikari.version>
         <slf4j.version>2.0.18</slf4j.version>
         <!-- match repo (ME cluster wire codecs consumed by core-loadgen): an IMMUTABLE

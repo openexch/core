@@ -8,7 +8,7 @@ package com.openexchange.core.domain;
  * construction: <b>each leg credits the counterparty exactly what the payer actually paid</b>.
  *
  * <ul>
- *   <li><b>quote leg:</b> buyer pays quoteAmt (hold first, available if the hold is short),
+ *   <li><b>quote leg:</b> buyer pays quoteAmt from the order's hold only,
  *       seller receives the paid amount ⇒ Σ(available+locked) for the quote asset is unchanged.</li>
  *   <li><b>base leg:</b> seller delivers baseAmt the same way, buyer receives the delivered
  *       amount ⇒ Σ(available+locked) for the base asset is unchanged.</li>
@@ -16,12 +16,11 @@ package com.openexchange.core.domain;
  *
  * <p>The NORMAL path draws each side from the specific order's hold (sized ≥ the execution by the
  * hold-gate), so no floor-guard is needed and a buy that fills better than its hold price leaves a
- * residual released on the order's terminal. The EXCEPTIONAL path (hold short/missing — e.g. an
- * early orphan-release raced an in-flight fill) NEVER throws: throwing would poison the replicated
- * log. It draws the shortfall from available, clamps the credit to what was actually debited, and
- * exposes the discrepancy via {@link #buyerLeg()}/{@link #sellerLeg()} for the engine to emit as a
- * loud {@code SettleFault}. Stateless apart from the two reusable result holders (single engine
- * thread).</p>
+ * residual released on the order's terminal. The trade apply binds each trade to its orders first, so a hold that
+ * is short or missing here is an invariant breach inside core: it NEVER throws (throwing would poison the replicated
+ * log) and never touches the payer's available balance. It moves what the hold has, clamps the credit to what was
+ * actually debited, and exposes the shortfall via {@link #buyerLeg()}/{@link #sellerLeg()} for the engine to emit as
+ * a loud {@code SettleFault}. Stateless apart from the two reusable result holders (single engine thread).</p>
  */
 public final class SettlementService {
 

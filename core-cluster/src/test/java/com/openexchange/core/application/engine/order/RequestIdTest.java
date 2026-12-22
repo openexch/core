@@ -141,4 +141,72 @@ public class RequestIdTest {
         assertEquals(RejectReason.INVALID_AMOUNT, r.only(CoreEngineEvent.DepositReject.class).reason());
         assertNull("still no account on a reject", r.engine.account(4));
     }
+
+    private static DepositCommand deposit(final long user, final long amount, final long requestLow) {
+        final DepositCommand d = new DepositCommand();
+        d.reset();
+        d.setCorrelationId(requestLow);
+        d.setUserId(user);
+        d.setAssetId(USD);
+        d.setAmount(amount);
+        d.setRequestIdHigh(1);
+        d.setRequestIdLow(requestLow);
+        return d;
+    }
+
+    /** Deposits and withdrawals are remembered for the TTL, but only orders use up the per-user order cap. */
+    @Test
+    public void moneyRequestsTakeNothingFromTheOrderCap() {
+        final OrderRig r = OrderRig.open();
+        final int cap = RequestTable.DEFAULT_PER_USER_CAP;
+        for (int i = 1; i <= cap; i++) {
+            r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, deposit(1, 10 * ONE, i), r.now);
+        }
+        final var w = new com.openexchange.core.domain.commands.WithdrawCommand();
+        w.reset();
+        w.setUserId(1);
+        w.setAssetId(USD);
+        w.setAmount(ONE);
+        w.setRequestIdHigh(1);
+        w.setRequestIdLow(cap + 1);
+        r.engine.applyCommand(CoreEngine.CMD_WITHDRAW, w, r.now);
+        assertEquals("every money decision is remembered", cap + 1, r.orders.requests().size());
+        r.markNow();
+        r.create(r.limit(1, 1, 0, ONE, ONE));
+        assertEquals("the order is accepted: " + r.events(), 1, r.count(CoreEngineEvent.OrderAck.class));
+        assertEquals("one order request counted", 1, r.orders.requests().countFor(1));
+        // the count is derived from the rows, so a restored engine counts the same
+        assertEquals(1, RecordedCatalogTest.restore(RecordedCatalogTest.image(r.engine)).orders().requests().countFor(1));
+        // a money request is still replayed, not applied twice
+        final long before = r.engine.account(1).available(USD);
+        r.markNow();
+        r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, deposit(1, 10 * ONE, 1), r.now);
+        assertTrue(r.only(CoreEngineEvent.DepositAck.class).duplicate());
+        assertEquals(before, r.engine.account(1).available(USD));
+        // the TTL drops both kinds and the count ends at zero
+        r.advanceMs(RequestTable.DEFAULT_TTL_MS);
+        r.sweep();
+        assertEquals(0, r.orders.requests().size());
+        assertEquals(0, r.orders.requests().countFor(1));
+    }
+
+    /** Users are positive: a deposit to any other id is answered and leaves the whole state as it was. */
+    @Test
+    public void aDepositToAUserIdThatIsNotPositiveChangesNothing() {
+        final OrderRig r = OrderRig.open();
+        r.deposit(1, USD, ONE);
+        final byte[] before = RecordedCatalogTest.image(r.engine);
+        for (final long user : new long[] {0L, -1L, Long.MIN_VALUE}) {
+            r.markNow();
+            r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, deposit(user, 10 * ONE, 77), r.now);
+            final CoreEngineEvent.OrderReject reject = r.only(CoreEngineEvent.OrderReject.class);
+            assertEquals("the refusal is the only event", 1, r.events().size());
+            assertEquals(CoreRejectReason.INVALID, reject.reason());
+            assertEquals("it names the Deposit template", 1, reject.refTemplateId());
+            assertEquals(77L, reject.correlationId());
+            assertNull("no account for user " + user, r.engine.account(user));
+            org.junit.Assert.assertArrayEquals("no state for user " + user, before, RecordedCatalogTest.image(r.engine));
+        }
+        assertEquals("each refusal is counted", 3L, r.engine.getUnauthorisedCount());
+    }
 }

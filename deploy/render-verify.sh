@@ -110,7 +110,8 @@ render_host() { # root kind(member|replica) id stride
             "$id" > "$root/etc/openexchange/core-replica/replica.env"
         [ "$stride" = 0 ] || printf 'CORE_NODE_PORT=%s\n' "$port" >> "$root/etc/openexchange/core-replica/replica.env"
         printf 'JAVA_HEAP=2g\n' > "$root/etc/openexchange/core-replica/host.env"
-        printf 'CORE_AUTH_CREDENTIAL=%s\n' "$(member_key "$id")" > "$root/etc/openexchange/core-replica/secrets.env"
+        printf 'CORE_AUTH_KEYS=%s\nCORE_AUTH_CREDENTIAL=%s\n' "$(key_table)" "$(member_key "$id")" \
+            > "$root/etc/openexchange/core-replica/secrets.env"
     fi
 }
 
@@ -206,9 +207,9 @@ check_secrets() { # dir
             env=$dir/core-replica/etc/openexchange/core-replica/secrets.env
         else
             env=$dir/core-$i/etc/openexchange/core/secrets.env
-            keys=$(envval "$env" CORE_AUTH_KEYS)
-            [ "$keys" = "$keys0" ] || { fail secrets "core-$i CORE_AUTH_KEYS differs from core-0's"; ok=0; }
         fi
+        keys=$(envval "$env" CORE_AUTH_KEYS)
+        [ "$keys" = "$keys0" ] || { fail secrets "core-$i CORE_AUTH_KEYS differs from core-0's"; ok=0; }
         cred=$(envval "$env" CORE_AUTH_CREDENTIAL)
         case "$cred" in
             *:REPLICA:*) ;;
@@ -224,7 +225,7 @@ check_secrets() { # dir
         esac
         seen="$seen$id "
     done
-    [ $ok = 1 ] && pass secrets "one key table on every member; each member and the replica present a REPLICA key of it of their own"
+    [ $ok = 1 ] && pass secrets "one key table on every member and the replica; each member and the replica present a REPLICA key of it of their own"
     return 0
 }
 
@@ -474,6 +475,9 @@ if [ $SELF_TEST = 1 ]; then
     render "$neg" 0
     sed -i 's/^CORE_AUTH_KEYS=.*/CORE_AUTH_KEYS=/' "$neg/core-2/etc/openexchange/core/secrets.env"
     expect_fail "a member with another key table" "core-2 CORE_AUTH_KEYS differs from core-0's" check_secrets "$neg"
+    render "$neg" 0
+    sed -i '/^CORE_AUTH_KEYS=/d' "$neg/core-replica/etc/openexchange/core-replica/secrets.env"
+    expect_fail "a replica without the key table" "core-replica CORE_AUTH_KEYS differs from core-0's" check_secrets "$neg"
     if command -v systemd-analyze >/dev/null 2>&1; then
         render "$neg" 0
         sed -i 's/^Restart=on-failure$/Restart=sometimes/' "$neg/core-2/etc/systemd/system/core-member-embedded.service"

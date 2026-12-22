@@ -290,6 +290,13 @@ public final class CoreEngine {
         if (!coreConfig.validAsset(c.getAssetId())) {
             return; // the demuxer already counted and refused this; defensive only
         }
+        if (c.getUserId() <= 0) {
+            // Users are positive everywhere else in the core (orders, trades): a balance here could never be used.
+            // RejectReason has no value for a bad user, so the refusal is the ORIGIN OrderReject naming the template.
+            rejectUnauthorised(com.openexchange.core.infrastructure.generated.DepositDecoder.TEMPLATE_ID, c.getCorrelationId(),
+                    c.getUserId(), CoreRejectReason.INVALID, c.getUserId());
+            return; // no account, no remembered request, no journal record
+        }
         final long fingerprint = OrderEngine.moneyFingerprint(c.getUserId(), c.getAssetId(), c.getAmount());
         if (c.hasRequestId()) {
             final var seen = orders.requests().get(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
@@ -389,15 +396,14 @@ public final class CoreEngine {
     }
 
     /**
-     * Apply a trade. Returns {@code false} when the trade was REFUSED before any mutation (unknown market,
-     * non-positive price or quantity, notional overflow, bad party): a {@code SettleRejected} is emitted,
-     * nothing moves, and the caller must NOT advance the journal cursor past it. Every one of these
-     * used to be a throw out of the apply path, which would have latched this replica and, on replay,
-     * every replica. Reached only from the order engine's trade apply, which admits exactly
-     * {@code lastAppliedTradeId + 1} (a duplicate or a gap is refused there, TRADE_GAP), so the tradeId is
-     * always new here. Refused with no reply before the genesis CoreConfig.
+     * Judge a trade's own fields, mutating nothing. Returns {@code false} when the trade is REFUSED (unknown market,
+     * non-positive price or quantity, notional overflow, bad party): a {@code SettleRejected} is emitted, nothing moves,
+     * and the caller must NOT advance the journal cursor past it. Every one of these used to be a throw out of the apply
+     * path, which would have latched this replica and, on replay, every replica. Refused with no reply before the genesis
+     * CoreConfig. The order engine's trade apply runs this, then the binding of the trade to its orders, and only then
+     * {@link #applySettle}: one judging step before the first mutation.
      */
-    public boolean settle(SettleCommand c, long timestamp) {
+    public boolean admitSettle(SettleCommand c, long timestamp) {
         if (refuseUnconfigured()) {
             return false;
         }
@@ -419,6 +425,17 @@ public final class CoreEngine {
         if (!FixedPoint.multiplyFits(c.getPrice(), c.getQuantity())) {
             return refuseSettle(c, SettleRejectReason.NOTIONAL_OVERFLOW, c.getPrice());
         }
+        return true;
+    }
+
+    /**
+     * Move the money of a trade the judging step accepted ({@link #admitSettle} and the order engine's binding: each side
+     * names a live order of its party whose hold covers its debit). Reached only from the order engine's trade apply,
+     * which admits exactly {@code lastAppliedTradeId + 1} (a duplicate or a gap is refused there, TRADE_GAP), so the
+     * tradeId is always new here. Never throws.
+     */
+    public void applySettle(SettleCommand c, long timestamp) {
+        final MarketDef m = coreConfig.market(c.getMarketId());
         captureOpeningEpochIfArmed();
         int base = m.baseAssetId();
         int quote = m.quoteAssetId();
@@ -449,18 +466,17 @@ public final class CoreEngine {
             exhaustedHoldsReaped++;
         }
 
-        // Exceptional path: a leg that could not draw fully from its order hold. Emitted BEFORE the
-        // balance lines (the fault explains them). Deterministic, loud, never a throw — a throw here
-        // would re-crash the service on every log replay.
+        // Invariant breach only: the binding judged that each hold covers its debit, so a leg that could not draw fully
+        // from its order hold is a fault inside core. Nothing is taken from available; the shortfall is reported as
+        // uncovered (drawnFromAvailable is always 0). Emitted BEFORE the balance lines (the fault explains them).
+        // Deterministic, loud, never a throw — a throw here would re-crash the service on every log replay.
         if (settlement.buyerLeg().debitFaulted()) {
             settleFaultCount++;
-            sink.onSettleFault(c.getTradeId(), buyerOrder, buyerUser, quote,
-                    settlement.buyerLeg().drawnFromAvailable, settlement.buyerLeg().uncovered);
+            sink.onSettleFault(c.getTradeId(), buyerOrder, buyerUser, quote, 0L, settlement.buyerLeg().uncovered);
         }
         if (settlement.sellerLeg().debitFaulted()) {
             settleFaultCount++;
-            sink.onSettleFault(c.getTradeId(), sellerOrder, sellerUser, base,
-                    settlement.sellerLeg().drawnFromAvailable, settlement.sellerLeg().uncovered);
+            sink.onSettleFault(c.getTradeId(), sellerOrder, sellerUser, base, 0L, settlement.sellerLeg().uncovered);
         }
         // The other half of a conservation breach: the PAYEE could not receive, because that asset's
         // total for their account has reached Long.MAX_VALUE (assets#18). Attributed to the party who
@@ -492,10 +508,10 @@ public final class CoreEngine {
                     seller.available(base) + seller.locked(base), seller.available(quote) + seller.locked(quote),
                     timestamp, logPosition);
         }
-        return true;
     }
 
-    private boolean refuseSettle(SettleCommand c, SettleRejectReason reason, long detail) {
+    /** Refuse a trade before any mutation: SettleRejected with {@code reason} and {@code detail}, counted; returns false. */
+    public boolean refuseSettle(SettleCommand c, SettleRejectReason reason, long detail) {
         settleRejectCount++;
         sink.onSettleRejected(c.getTradeId(), c.getMarketId(), c.getJournalPosition(), reason, detail);
         return false;
@@ -1223,7 +1239,8 @@ public final class CoreEngine {
 
     /**
      * A command refused before any mutation for a session-authority reason (class mismatch, foreign user,
-     * unregistered session): a deterministic ORIGIN reject naming the template, never a fence event.
+     * unregistered session), or a deposit to a user id that is not positive: a deterministic ORIGIN
+     * reject naming the template, never a fence event.
      */
     public void rejectUnauthorised(int refTemplateId, long correlationId, long userId, CoreRejectReason reason, long detail) {
         unauthorisedCount++;
@@ -1273,6 +1290,7 @@ public final class CoreEngine {
     // ---- the ME feed ----
 
     private final FeedState feed = new FeedState();
+    private final EntryDigest entryDigest = new EntryDigest();
 
     private static final int V_APPLY = 0;
     private static final int V_DUPLICATE = 1;
@@ -1353,8 +1371,8 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
-        final long digest = tradeDigest(egressSeq, journalSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId,
-                price, quantity, takerIsBuy, meTimestamp, takerOmsOrderId, makerOmsOrderId, meEpoch);
+        final long digest = tradeDigest(entryDigest, egressSeq, journalSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId,
+                makerUserId, price, quantity, takerIsBuy, meTimestamp, takerOmsOrderId, makerOmsOrderId, meEpoch);
         final int verdict = admit(templateId, journalSeq, meEpoch, egressSeq, tradeId, marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
@@ -1390,8 +1408,8 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
-        final long digest = terminalDigest(egressSeq, journalSeq, legId, userId, marketId, statusCode, meRejectReason, meTimestamp,
-                omsOrderId, meEpoch);
+        final long digest = terminalDigest(entryDigest, egressSeq, journalSeq, legId, userId, marketId, statusCode, meRejectReason,
+                meTimestamp, omsOrderId, meEpoch);
         final int verdict = admit(63, journalSeq, meEpoch, egressSeq, 0L, marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
@@ -1448,7 +1466,7 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
-        final long digest = outcomeDigest(v);
+        final long digest = outcomeDigest(entryDigest, v);
         final int verdict = admit(64, v.journalSeq, v.meEpoch, v.egressSeq, 0L, v.marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
@@ -1941,53 +1959,32 @@ public final class CoreEngine {
     // 3.10 item 5) and may change only under a new behaviour version from then on.
 
     /** 3.8 digest of a 61 or of one 62 entry. */
-    public static long tradeDigest(long egressSeq, long journalSeq, long tradeId, int marketId, long takerLegId, long takerUserId,
-                                   long makerLegId, long makerUserId, long price, long quantity, boolean takerIsBuy,
-                                   long meTimestamp, long takerOmsOrderId, long makerOmsOrderId, long meEpoch) {
-        return digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(
-                digest(K_TRADE, egressSeq), journalSeq), tradeId), marketId), takerLegId), takerUserId), makerLegId), makerUserId),
-                price), quantity), takerIsBuy ? 1 : 0), meTimestamp), takerOmsOrderId), makerOmsOrderId), meEpoch);
+    public static long tradeDigest(EntryDigest d, long egressSeq, long journalSeq, long tradeId, int marketId, long takerLegId,
+                                   long takerUserId, long makerLegId, long makerUserId, long price, long quantity,
+                                   boolean takerIsBuy, long meTimestamp, long takerOmsOrderId, long makerOmsOrderId, long meEpoch) {
+        return d.begin().add(egressSeq).add(journalSeq).add(tradeId).add(marketId).add(takerLegId).add(takerUserId)
+                .add(makerLegId).add(makerUserId).add(price).add(quantity).add(takerIsBuy ? 1 : 0).add(meTimestamp)
+                .add(takerOmsOrderId).add(makerOmsOrderId).add(meEpoch).over(K_TRADE);
     }
 
     /** 3.8 digest of a 63. */
-    public static long terminalDigest(long egressSeq, long journalSeq, long legId, long userId, int marketId, int statusCode,
-                                      int meRejectReason, long meTimestamp, long omsOrderId, long meEpoch) {
-        return digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(K_TERMINAL, egressSeq),
-                journalSeq), legId), userId), marketId), statusCode), meRejectReason), meTimestamp), omsOrderId), meEpoch), 0);
+    public static long terminalDigest(EntryDigest d, long egressSeq, long journalSeq, long legId, long userId, int marketId,
+                                      int statusCode, int meRejectReason, long meTimestamp, long omsOrderId, long meEpoch) {
+        return d.begin().add(egressSeq).add(journalSeq).add(legId).add(userId).add(marketId).add(statusCode)
+                .add(meRejectReason).add(meTimestamp).add(omsOrderId).add(meEpoch).add(0).over(K_TERMINAL);
     }
 
     /**
      * 3.8 digest of a 64, widened: the fields, then orderType, orderSide, appliedPosition, status,
      * timeInForce, expectedOldRemaining, ledgerSize, ledgerCapacity, behaviorVersion.
      */
-    public static long outcomeDigest(final MeOutcomeView v) {
-        long h = digest(K_OUTCOME, v.egressSeq);
-        h = digest(h, v.journalSeq);
-        h = digest(h, v.commandIdHigh);
-        h = digest(h, v.commandIdLow);
-        h = digest(h, v.userId);
-        h = digest(h, v.omsOrderId);
-        h = digest(h, v.oldOrderId);
-        h = digest(h, v.price);
-        h = digest(h, v.quantity);
-        h = digest(h, v.budget);
-        h = digest(h, v.marketId);
-        h = digest(h, v.commandKind);
-        h = digest(h, v.result);
-        h = digest(h, v.orderId);
-        h = digest(h, v.reason);
-        h = digest(h, v.oldCancelled ? 1 : 0);
-        h = digest(h, v.meTimestamp);
-        h = digest(h, v.meEpoch);
-        h = digest(h, v.orderType);
-        h = digest(h, v.orderSide);
-        h = digest(h, v.appliedPosition);
-        h = digest(h, v.status);
-        h = digest(h, v.timeInForce);
-        h = digest(h, v.expectedOldRemaining);
-        h = digest(h, v.ledgerSize);
-        h = digest(h, v.ledgerCapacity);
-        return digest(h, v.behaviorVersion);
+    public static long outcomeDigest(final EntryDigest d, final MeOutcomeView v) {
+        return d.begin().add(v.egressSeq).add(v.journalSeq).add(v.commandIdHigh).add(v.commandIdLow).add(v.userId)
+                .add(v.omsOrderId).add(v.oldOrderId).add(v.price).add(v.quantity).add(v.budget)
+                .add(v.marketId).add(v.commandKind).add(v.result).add(v.orderId).add(v.reason)
+                .add(v.oldCancelled ? 1 : 0).add(v.meTimestamp).add(v.meEpoch).add(v.orderType).add(v.orderSide)
+                .add(v.appliedPosition).add(v.status).add(v.timeInForce).add(v.expectedOldRemaining).add(v.ledgerSize)
+                .add(v.ledgerCapacity).add(v.behaviorVersion).over(K_OUTCOME);
     }
 
     /**

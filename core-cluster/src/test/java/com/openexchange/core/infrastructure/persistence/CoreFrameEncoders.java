@@ -131,6 +131,18 @@ final class CoreFrameEncoders {
         return out(e.encodedLength());
     }
 
+    byte[] balanceSnapshot(long corr) {
+        zero();
+        return out(new com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder()
+                .wrapAndApplyHeader(buf, 0, header).correlationId(corr).encodedLength());
+    }
+
+    byte[] holdSnapshot(long corr) {
+        zero();
+        return out(new com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder()
+                .wrapAndApplyHeader(buf, 0, header).correlationId(corr).encodedLength());
+    }
+
     byte[] userBalances(long corr, long user) {
         zero();
         final com.openexchange.core.infrastructure.generated.RequestUserBalancesEncoder e =
@@ -212,6 +224,14 @@ final class CoreFrameEncoders {
 
     byte[] outcome(long egress, long cmdHigh, long cmdLow, long user, long oms, long old, long price, long qty, long budget,
                    int market, int kind, int type, int side, long meTs, long leg, int reason, int result, long journalSeq) {
+        return outcome(egress, cmdHigh, cmdLow, user, oms, old, price, qty, budget, market, kind, type, side, meTs, leg, reason,
+                result, journalSeq, false);
+    }
+
+    /** {@link #outcome} with the AMEND's {@code oldCancelled} flag (the ME cancelled the old leg and placed nothing). */
+    byte[] outcome(long egress, long cmdHigh, long cmdLow, long user, long oms, long old, long price, long qty, long budget,
+                   int market, int kind, int type, int side, long meTs, long leg, int reason, int result, long journalSeq,
+                   boolean oldCancelled) {
         zero();
         // The shape a correct ME journals: status 0 / 4 / -1 by result and leg 0 above result 1
         // (3.9), the ME type of the command (0..2), ledgerCapacity and behaviorVersion as the bound FRESH, ledgerSize equal to
@@ -223,7 +243,7 @@ final class CoreFrameEncoders {
                 .commandIdLow(cmdLow).userId(user).omsOrderId(oms).oldOrderId(old).price(price).quantity(qty).budget(budget)
                 .marketId(market).commandKind((short) kind).orderType((short) meType).orderSide((short) side)
                 .appliedPosition(egress).meTimestampUs(meTs).orderId(result <= 1 ? leg : 0L).status(status).reason(reason)
-                .oldCancelled((short) 0).result(result).meEpoch(meEpoch).journalSeq(journalSeq).timeInForce((short) 0)
+                .oldCancelled((short) (oldCancelled ? 1 : 0)).result(result).meEpoch(meEpoch).journalSeq(journalSeq).timeInForce((short) 0)
                 .expectedOldRemaining(0L).ledgerSize(result == 3 ? capacity : 0).ledgerCapacity(capacity)
                 .behaviorVersion(com.openexchange.core.determinism.V3Genesis.ME_BEHAVIOR).encodedLength());
     }

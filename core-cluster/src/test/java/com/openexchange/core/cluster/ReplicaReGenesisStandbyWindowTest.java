@@ -26,11 +26,12 @@ import static com.openexchange.core.cluster.ReplicaReGenesisMatrixTest.untilWind
  * the genesis check fires first), the STANDBY shadow of the window is purged BEFORE the exit
  * ({@code shadow_poisoned_purged_total >= 1} when the fatal is seen), and it is gone from the archive. Controls:
  * {@code GENESIS_CHECK_OFF} -> {@code a kept re-genesis was latched as a byte mismatch hold};
- * {@code SUSPECT_PURGE_OFF} -> {@code poisoned shadow at <Q> kept after a history fence}. Window A depends on
- * timing: a backup reset while the backup extends L into the new history can stop L where the archive refuses to
- * resume ({@code replayPosition=<P> ... does not point to a valid frame}), so window A is tried up to {@code WINDOW_A_ATTEMPTS} times
- * ({@link ReplicaReGenesisMatrixTest#untilWindowA}). Window A not reached in every attempt, by the row or by a
- * control, is a failure with the last attempt's positions and probe, never a skip.</p>
+ * {@code SUSPECT_PURGE_OFF} -> {@code poisoned shadow at <Q> kept after a history fence}. Window A needs a
+ * frame of the new history to end where the replica's copy of the old log stopped: the archive refuses to resume at any
+ * other position ({@code replayPosition=<P> ... does not point to a valid frame}). The rig grows the new history to
+ * such a frame end ({@link ReplicaRig#frameEndAtTheReplicasLogStop}), and window A is tried up to
+ * {@code WINDOW_A_ATTEMPTS} times ({@link ReplicaReGenesisMatrixTest#untilWindowA}). Window A not reached in every
+ * attempt, by the row or by a control, is a failure with the last attempt's positions and probe, never a skip.</p>
  *
  * <p>A class of its own because each attempt at window A is a fresh rig of up to about two and a half minutes on a CI
  * runner, and the row and its two controls take up to {@code 3 x WINDOW_A_ATTEMPTS} of them: in one class with the

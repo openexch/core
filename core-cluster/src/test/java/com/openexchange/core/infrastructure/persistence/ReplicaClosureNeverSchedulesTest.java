@@ -143,8 +143,21 @@ public class ReplicaClosureNeverSchedulesTest {
     static final String ARCHIVE_DURABILITY = "com/openexchange/cluster/ArchiveDurability";
     static final String ARCHIVE_BOOT = "com/openexchange/cluster/ArchiveBoot";
 
+    /**
+     * The replica archive's authenticator: it times pending logins on the monotonic clock and runs on the archive's
+     * agent, set up by {@code ReplicaContexts.archive} before the follower exists. The follower's closure reaches it
+     * only through {@code ArchiveAccess}, from which the replica config draws the archive's owner credential. The test
+     * proves the closure never builds one: only {@code ArchiveAccess} calls it, only {@code ReplicaContexts} calls
+     * more of {@code ArchiveAccess} than the credential, and of {@code ReplicaContexts} the closure calls only an
+     * endpoint text and two idle strategies.
+     */
+    static final String REPLICA_CONTEXTS = "com/openexchange/cluster/replica/ReplicaContexts";
+    static final String ARCHIVE_ACCESS = "com/openexchange/cluster/auth/ArchiveAccess";
+    static final String AUTHENTICATOR = "com/openexchange/cluster/auth/ClusterAuthenticator";
+
     static boolean throughSettingsValue(final NeverSchedulesScan.Finding f) {
-        return through(f, TIME_UNIT_SETTING) || through(f, ARCHIVE_DURABILITY);
+        return through(f, TIME_UNIT_SETTING) || through(f, ARCHIVE_DURABILITY)
+                || through(f, AUTHENTICATOR);
     }
 
     private static boolean through(final NeverSchedulesScan.Finding f, final String type) {
@@ -168,8 +181,14 @@ public class ReplicaClosureNeverSchedulesTest {
     /** As above; the classes {@code skip} (and their nested types) may call {@code owner}. */
     static void noMemberIsCalled(final String root, final NeverSchedulesScan.Report closure, final String owner,
                                  final Set<String> skip) {
+        noMemberIsCalled(root, closure, owner, skip, Map.of());
+    }
+
+    /** As above; the members {@code allowed}, each with its reason, may be called by every class. */
+    static void noMemberIsCalled(final String root, final NeverSchedulesScan.Report closure, final String owner,
+                                 final Set<String> skip, final Map<String, String> allowed) {
         final NeverSchedulesScan.Rules noCalls = new NeverSchedulesScan.Rules(Set.of(), List.of(), Set.of(), Map.of(),
-                Map.of(), Map.of(owner, Map.of()));
+                Map.of(), Map.of(owner, allowed));
         final List<NeverSchedulesScan.Finding> calls = new ArrayList<>();
         for (final String c : closure.classes()) {
             if (c.equals(owner) || c.startsWith(owner + "$")
@@ -206,9 +225,9 @@ public class ReplicaClosureNeverSchedulesTest {
                     List.copyOf(own));
             System.out.println("GREEN scan: closure from " + root + " = " + r.classesScanned() + " kit classes, findings "
                     + own.size() + " (" + viaProbe + " inside " + NODE_READINESS + ", reached as the Probe record's"
-                    + " outer class, never called; " + viaSetting + " inside " + TIME_UNIT_SETTING + " or "
-                    + ARCHIVE_DURABILITY
-                    + ", settings values the follower never calls into),"
+                    + " outer class, never called; " + viaSetting + " inside " + TIME_UNIT_SETTING + ", "
+                    + ARCHIVE_DURABILITY + " or " + AUTHENTICATOR
+                    + ", which the follower never calls into),"
                     + " root " + kitRoot().toUri());
             assertClean(root, r);
             noMemberOfTheMemberReadinessIsCalled(root, all);
@@ -216,6 +235,11 @@ public class ReplicaClosureNeverSchedulesTest {
             // the boot's own family (the settings, the loss flag reader) aside: nothing in the closure calls the boot
             noMemberIsCalled(root, all, ARCHIVE_BOOT,
                     Set.of(ARCHIVE_DURABILITY, "com/openexchange/cluster/ArchiveLossAck"));
+            noMemberIsCalled(root, all, AUTHENTICATOR, Set.of(ARCHIVE_ACCESS));
+            noMemberIsCalled(root, all, ARCHIVE_ACCESS, Set.of(REPLICA_CONTEXTS),
+                    Map.of("newOwnerCredential", "random bytes: no clock, no authenticator"));
+            noMemberIsCalled(root, all, REPLICA_CONTEXTS, Set.of(), Map.of("replicaEndpoint", "an address text",
+                    "idle", "an idle strategy", "writerIdle", "an idle strategy"));
             assertTrue("the closure from " + root + " reaches the replay container",
                     root.equals(POLICY) || r.classes().contains("com/openexchange/cluster/log/ReplayContainer"));
             assertTrue("the closure from " + root + " does not reach ReplicaProcess (the one launcher)",

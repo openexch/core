@@ -10,7 +10,9 @@ import java.util.function.Consumer;
 
 /**
  * The replicated requestId table (lifecycle B6, critic D5): (userId, requestId) → the decision the core
- * took, kept for a TTL on the single deadline index and capped per user (both from the replicated limits record). A replay with an equal payload
+ * took, kept for a TTL on the single deadline index (from the replicated limits record). Order decisions (create, cancel,
+ * amend) are capped per user, by the same record; money decisions (deposit, withdraw) are kept for the TTL too, but take
+ * nothing from that budget. A replay with an equal payload
  * fingerprint returns the stored decision; a different fingerprint is REQUEST_ID_PAYLOAD_MISMATCH. Layout
  * section 6, ascending (userId, high, low).
  */
@@ -53,7 +55,8 @@ public final class RequestTable {
 
     private final Map<Key, Entry> entries = new HashMap<>();
     private final Map<Long, Entry> bySeq = new HashMap<>();
-    private final Map<Long, Integer> perUser = new HashMap<>();
+    /** Remembered ORDER decisions per user; derived from the rows, so a restore rebuilds it. */
+    private final Map<Long, Integer> orderRequestsPerUser = new HashMap<>();
     private long nextRequestSeq = 1L;
     private final ArrayList<Entry> scratch = new ArrayList<>();
 
@@ -61,8 +64,9 @@ public final class RequestTable {
         return entries.get(new Key(userId, high, low));
     }
 
+    /** The user's remembered order decisions: what the per-user cap counts. Money decisions are not in it. */
     public int countFor(final long userId) {
-        return perUser.getOrDefault(userId, 0);
+        return orderRequestsPerUser.getOrDefault(userId, 0);
     }
 
     public int size() {
@@ -96,7 +100,13 @@ public final class RequestTable {
     private void insert(final Entry e) {
         entries.put(new Key(e.userId, e.high, e.low), e);
         bySeq.put(e.requestSeq, e);
-        perUser.merge(e.userId, 1, Integer::sum);
+        if (!isMoney(e.kind)) {
+            orderRequestsPerUser.merge(e.userId, 1, Integer::sum);
+        }
+    }
+
+    private static boolean isMoney(final int kind) {
+        return kind == KIND_DEPOSIT || kind == KIND_WITHDRAW;
     }
 
     /** The TTL fired for {@code requestSeq}: drop the entry. Returns the removed entry or null. */
@@ -106,9 +116,11 @@ public final class RequestTable {
             return null;
         }
         entries.remove(new Key(e.userId, e.high, e.low));
-        perUser.merge(e.userId, -1, Integer::sum);
-        if (perUser.get(e.userId) <= 0) {
-            perUser.remove(e.userId);
+        if (!isMoney(e.kind)) {
+            orderRequestsPerUser.merge(e.userId, -1, Integer::sum);
+            if (orderRequestsPerUser.get(e.userId) <= 0) {
+                orderRequestsPerUser.remove(e.userId);
+            }
         }
         return e;
     }

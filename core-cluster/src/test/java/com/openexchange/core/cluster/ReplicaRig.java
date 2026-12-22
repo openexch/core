@@ -431,6 +431,46 @@ final class ReplicaRig implements AutoCloseable {
         }
     }
 
+    /**
+     * Grows a new history so that one of its frames ends exactly where the running replica's copy of the old log
+     * stopped. The backup resumes that recording at its stop, and the members' archive replays only from a frame
+     * boundary: at any other stop the replica never receives the new history. Call it while the new history is still
+     * below the stop.
+     */
+    void frameEndAtTheReplicasLogStop(final String what) {
+        rig.await(() -> probe().detail().contains(" liveRecording=none "), 30_000,
+                () -> what + ": the replica's log recording never stopped: " + probe().detail());
+        final long stop = replica.follower().recordedPosition();
+        long at = quietCommit();
+        while (stop - at > ALIGN_WITHIN) {
+            tool.deposits((int)((stop - at - ALIGN_WITHIN) / DEPOSIT_FRAME) + 1);
+            at = quietCommit();
+        }
+        // right after a frame, so the burst below ends before the next liveness tick (every 500 ms)
+        final long gap = stop - at;
+        int requests = 0;
+        while (requests < 4 && (gap - requests * REQUEST_FRAME) % DEPOSIT_FRAME != 0) {
+            requests++;
+        }
+        final long deposits = (gap - requests * REQUEST_FRAME) / DEPOSIT_FRAME;
+        if (requests == 4 || deposits < 1) {
+            throw new AssertionError(what + " precondition: no frames fill " + at + " to the log stop " + stop);
+        }
+        for (int i = 0; i < requests; i++) {
+            CoreRestoreRig.offer(gw.session, enc.buf, enc.orderEvents(0xA11L + i, 0, 1), rig.sessions());
+        }
+        tool.deposits((int)deposits);
+        rig.await(() -> commit() >= stop, 30_000, () -> what + ": the new history never reached " + stop);
+        System.out.println("[rig] " + what + ": the new history filled " + at + " to the replica's log stop " + stop
+                + " (" + requests + " requests, " + deposits + " deposits); a frame ends there: "
+                + Arrays.stream(rig.captureCommitted(rig.live().get(0)).positions()).anyMatch(p -> p == stop));
+    }
+
+    /** The log frames of one deposit and of one order events request, and the distance filled exactly with them. */
+    private static final int DEPOSIT_FRAME = 128;
+    private static final int REQUEST_FRAME = 96;
+    private static final int ALIGN_WITHIN = 1_024;
+
     // ---------------------------------------------------------------------------------------------- replica
 
     /** A replica child's probe port: what {@code ReplicaSettings} computes for slot 3 at stride 100 on {@code portBase}. */
@@ -465,8 +505,10 @@ final class ReplicaRig implements AutoCloseable {
                 .aeronDir(new File(rig.tmp, name + "-driver").getAbsolutePath())
                 .engineId(CoreLogApplier.ENGINE_ID_CORE)
                 .nodePort(freeTcp())
-                .credentials(TestAuth.credentialsOf(SessionClass.REPLICA).supplier())
+                .credentials(TestAuth.credentialsOf(SessionClass.REPLICA).backupSupplier())
                 .archiveCredentials(TestAuth.credentialsOf(SessionClass.REPLICA).archiveSupplier())
+                .archiveKeys(com.openexchange.cluster.auth.AuthKeyTable.fromSpec(TestAuth.KEYS,
+                        com.openexchange.core.auth.CoreAuth.POLICY))
                 .backupQueryIntervalMs(12_000)
                 .shadowBufferMb(16)
                 .shadowTermLength("1m")
@@ -532,9 +574,9 @@ final class ReplicaRig implements AutoCloseable {
         replica = null;
     }
 
-    /** Waits a full member backup window so the next backup query is not inside a window of the previous one. */
+    /** A pause past the members' session timeout (10 s): what an earlier replica left open there has ended. */
     void windowGap() {
-        rig.pumpMs(ReplicaConfig.DEFAULT_MEMBER_BACKUP_WINDOW_MS + 1_500);
+        rig.pumpMs(12_500);
     }
 
     void awaitBootstrapped(final long timeoutMs) {

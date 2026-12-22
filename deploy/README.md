@@ -29,13 +29,14 @@ The external media driver unit, `aeronmd@.service`, ships with cluster-tools (`d
    | `cluster.env` | the same on every host (members and replica) | `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `TRANSPORT_IDLE_MODE` (all three required), the four archive durability settings (`ARCHIVE_FILE_SYNC_LEVEL`, `ARCHIVE_HOST_RESTART_VERIFY`, `ARCHIVE_HOST_RESTART_MIN_SEGMENTS`, `ARCHIVE_EVIDENCE_MAX_BYTES`, required), `CLUSTER_TIME_UNIT` (required by the members and the replica), the cluster-kit settings (required, no default: the lifecycle bounds `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS`, `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` and the driver client timeouts for every process; the member watchdogs `ENGINE_*`, the retention floor `RETENTION_*` and the journal retention `JOURNAL_RETENTION_*` for the members; see `env/cluster.env.example`), transport settings |
    | `member.env` | this host | `CLUSTER_NODE` (and `CORE_NODE_PORT` only as an optional override) |
    | `host.env` | this host | `JAVA_HEAP`, `CPU_SET`, `JAVA_OPTS` |
-   | `secrets.env` | root:root 0600 | `CORE_AUTH_KEYS` (the same table on every member) and `CORE_AUTH_CREDENTIAL`, this member's own `keyId:REPLICA:secretHex`, a REPLICA key of that table that no other member uses (required: the member presents it to its peers' archives; unset, another class or not in the table refuses the boot with 78). systemd reads it before dropping privileges |
+   | `secrets.env` | root:root 0600 | `CORE_AUTH_KEYS` (the same table on every member and on the replica) and `CORE_AUTH_CREDENTIAL`, this member's own `keyId:REPLICA:secretHex`, a REPLICA key of that table that no other member uses (required: the member presents it to its peers' archives; unset, another class or not in the table refuses the boot with 78). systemd reads it before dropping privileges |
 
 5. `systemctl enable --now core-member.service` (or `core-member-embedded.service`; the two conflict).
    Enabling the external unit also links it into `aeronmd@core.service.wants/`.
 
 The replica host carries the same `cluster.env` plus `/etc/openexchange/core-replica/{replica.env,host.env,secrets.env}`
-(`CLUSTER_REPLICA_SLOT`, `CLUSTER_REPLICA_ADDRESS`, optionally `CORE_NODE_PORT`; `CORE_AUTH_CREDENTIAL` of class REPLICA).
+(`CLUSTER_REPLICA_SLOT`, `CLUSTER_REPLICA_ADDRESS`, optionally `CORE_NODE_PORT`; in `secrets.env` the members' `CORE_AUTH_KEYS`, required, and the replica's own
+`CORE_AUTH_CREDENTIAL` of class REPLICA).
 
 ## Ports
 
@@ -121,7 +122,7 @@ gh attestation verify oci://ghcr.io/openexch/core:<sha> -R openexch/core
 
 Upgrade members, replica, projectors, bundle tools and Console configuration together. Generate a new key set before starting the upgraded services. Do not load it on earlier members.
 
-* Member replication and archive listings use the member or replica REPLICA key. The backup consensus query protocol is unchanged.
-* Set CORE_ARCHIVE_READER_KEY_IDS on each member to the comma-separated GATEWAY key IDs of the Money Projector and each history projector. An empty list admits no journal readers. Archive read access covers the shared catalog and replay, including both journals.
+* Member replication and archive listings use the member or replica REPLICA key. The replica's backup queries prove its key through a challenge, and its own archive admits only REPLICA keys of `CORE_AUTH_KEYS`, which the replica needs too. A member and a replica of different releases cannot complete a backup query with each other: replace them together.
+* Set CORE_ARCHIVE_READER_KEY_IDS on each member to the comma-separated GATEWAY key IDs of the Money Projector and each history projector. An empty list admits no journal readers. Each listed key and each REPLICA key needs `users=*`; a member refuses to start (exit 78) on one limited to listed users. Archive read access covers the shared catalog and replay, including both journals.
 * Reserve GATEWAY key ID 2147483647 for the Money Projector. Supply its own CORE_AUTH_CREDENTIAL to that process. Core excludes this key from consensus ingress. History projectors keep their individual cluster keys.
 * Use a private network and isolate each media driver directory. Archive challenge authentication does not encrypt recordings or traffic. Only local clients get the per-process owner credential.

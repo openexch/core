@@ -129,6 +129,39 @@ public class AccountTest {
         assertEquals(400, a.available(USD)); // settle debits locked only; available untouched
     }
 
+    /** A hold smaller than the debit: the hold is drawn, the payer's available balance is untouched, the rest is uncovered. */
+    @Test
+    public void aShortHoldNeverDrawsOnAvailableAndReportsTheShortfallUncovered() {
+        Account a = new Account(1);
+        a.deposit(USD, 1000);
+        a.hold(1L, USD, 300); // avail=700, locked=300
+        Account.SettleDebitResult out = new Account.SettleDebitResult();
+        assertEquals("only the hold is debited", 300, a.settleDebit(1L, USD, 500, out));
+        assertEquals("the shortfall is reported", 200, out.uncovered);
+        assertTrue(out.debitFaulted());
+        assertEquals("available untouched", 700, a.available(USD));
+        assertEquals(0, a.locked(USD));
+        assertFalse(a.hasHold(1L));
+    }
+
+    /** No hold for the order, or a hold in another asset: nothing is debited, available is untouched, all uncovered. */
+    @Test
+    public void aMissingOrForeignAssetHoldDebitsNothing() {
+        Account a = new Account(1);
+        a.deposit(USD, 1000);
+        a.deposit(BTC, 1000);
+        a.hold(2L, BTC, 400);
+        Account.SettleDebitResult out = new Account.SettleDebitResult();
+        assertEquals("no hold: nothing debited", 0, a.settleDebit(1L, USD, 500, out));
+        assertEquals(500, out.uncovered);
+        assertEquals(1000, a.available(USD));
+        assertEquals("a hold in another asset: nothing debited", 0, a.settleDebit(2L, USD, 500, out));
+        assertEquals(500, out.uncovered);
+        assertEquals(1000, a.available(USD));
+        assertEquals("the foreign-asset hold is untouched", 400, a.holdRemaining(2L));
+        assertEquals(600, a.available(BTC));
+    }
+
     @Test
     public void releaseAfterExhaustionReapIsAnIdempotentNoOp() {
         Account a = new Account(1);

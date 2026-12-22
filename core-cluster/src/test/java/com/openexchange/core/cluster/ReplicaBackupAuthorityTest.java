@@ -33,8 +33,8 @@ import static org.junit.Assert.assertTrue;
 /**
  * Who may BackupQuery the core. Three members with the production {@code ClusterConfig} (the
  * kit authenticator and, with the replica, the core class table) and an in-JVM {@code ClusterBackup} built by
- * {@link ReplicaContexts} on its own embedded driver, one credential per leg, a full member backup window between
- * legs (MBAT's {@code WINDOW_GAP_MS} pattern) and a query interval above the window:
+ * {@link ReplicaContexts} on its own embedded driver, one credential per leg, a pause past the members'
+ * session timeout between legs:
  *
  * <pre>
  * (a) no credential   no onBackupResponse in 10 s; the authenticators' rejectedCount grows
@@ -87,7 +87,7 @@ public class ReplicaBackupAuthorityTest {
             // (b) GATEWAY: authenticated, then denied by the class table
             final long acceptedBefore = sum(auth, ClusterAuthenticator::acceptedCount);
             final long[] deniedBefore = denied(r);
-            try (Backup b = new Backup(r, ReplicaRig.SLOT + 1, "gateway", TestAuth.credentialsOf(SessionClass.GATEWAY).supplier())) {
+            try (Backup b = new Backup(r, ReplicaRig.SLOT + 1, "gateway", TestAuth.credentialsOf(SessionClass.GATEWAY).backupSupplier())) {
                 final long deadline = System.currentTimeMillis() + 15_000;
                 r.rig.await(() -> b.events.responses() > 0 || anyDenied(r, deniedBefore)
                         || System.currentTimeMillis() > deadline, 20_000, "pump");
@@ -112,7 +112,7 @@ public class ReplicaBackupAuthorityTest {
             r.windowGap();
 
             // (c) REPLICA: a response and live-log progress
-            try (Backup b = new Backup(r, ReplicaRig.SLOT + 2, "replica", TestAuth.credentialsOf(SessionClass.REPLICA).supplier())) {
+            try (Backup b = new Backup(r, ReplicaRig.SLOT + 2, "replica", TestAuth.credentialsOf(SessionClass.REPLICA).backupSupplier())) {
                 r.rig.await(() -> b.events.responses() > 0 && b.events.liveLogPosition() > 0, 60_000,
                         () -> "the REPLICA backup got no response and live log: responses=" + b.events.responses()
                                 + " live=" + b.events.liveLogPosition() + " lastFailure=" + b.events.lastFailure());

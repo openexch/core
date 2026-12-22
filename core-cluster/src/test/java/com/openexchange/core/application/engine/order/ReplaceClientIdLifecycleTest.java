@@ -104,8 +104,13 @@ public class ReplaceClientIdLifecycleTest {
 
         void trade(final long takerOrder, final long takerLeg, final long takerUser, final long makerOrder,
                    final long makerLeg, final long makerUser, final long qty, final boolean takerIsBuy) {
+            trade(takerOrder, takerLeg, takerUser, makerOrder, makerLeg, makerUser, 100 * ONE, qty, takerIsBuy);
+        }
+
+        void trade(final long takerOrder, final long takerLeg, final long takerUser, final long makerOrder,
+                   final long makerLeg, final long makerUser, final long px, final long qty, final boolean takerIsBuy) {
             assertTrue("trade applied", e.onMeTrade(++egress, js(), tradeId++, MKT, takerLeg, takerUser, makerLeg, makerUser,
-                    100 * ONE, qty, takerIsBuy, now, takerOrder, makerOrder, epoch(), now));
+                    px, qty, takerIsBuy, now, takerOrder, makerOrder, epoch(), now));
         }
 
         void terminal(final long orderId, final long leg, final long user, final int status) {
@@ -155,13 +160,16 @@ public class ReplaceClientIdLifecycleTest {
         }
     }
 
-    /** User 1 BUY 100 x 2 (cid A, or none) on leg 101; user 2 SELL 100 x 4 on leg 202; the buy amended to 99 naming B. */
+    /**
+     * User 1 BUY 100 x 2 (cid A, or none) on leg 101; user 2 SELL 99 x 4 on leg 202 (so it can meet the buy's new limit);
+     * the buy amended to 99 naming B.
+     */
     private D window(final boolean buyHasId) {
         final V3Rig r = ReleaseTestSupport.funded();
         final D d = new D(r.engine, r.sink, r.now, r.jseq, r.egress);
         assertEquals("behaviour", 4L, d.e.coreConfig().behaviorVersion());
         d.buy = d.create(1, 0, 100 * ONE, 2 * ONE, buyHasId ? A : 0);
-        d.sell = d.create(2, 1, 100 * ONE, 4 * ONE, 0);
+        d.sell = d.create(2, 1, 99 * ONE, 4 * ONE, 0);
         d.outcome(d.buy, 0, KIND_CREATE, APPLIED, OLD_LEG, 0L);
         d.outcome(d.sell, 0, KIND_CREATE, APPLIED, SELL_LEG, 0L);
         d.amend(d.buy, 99 * ONE, B);
@@ -224,7 +232,7 @@ public class ReplaceClientIdLifecycleTest {
     @Test
     public void resolvedByATradeOnTheNewLeg() {
         final D d = window(true);
-        d.sellHits(NEW_LEG, ONE / 2);
+        d.trade(d.sell, SELL_LEG, 2, d.buy, NEW_LEG, 1, 99 * ONE, ONE / 2, false); // inside the new leg's limit 99
         final CoreOrder o = d.e.orders().orders().get(d.buy);
         assertEquals("the trade resolved the window", NEW_LEG, o.currentLegId);
         assertFalse(o.has(CoreOrder.F_REPLACE_PENDING));

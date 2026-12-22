@@ -178,7 +178,8 @@ public final class ClusterConfig {
                 .controlResponseChannel("aeron:udp?endpoint=" + hostname + ":0")
                 .credentialsSupplier(peerCredentials.archiveSupplier());
 
-        final CoreArchiveAccess access = new CoreArchiveAccess(authKeys, env.apply("CORE_ARCHIVE_READER_KEY_IDS"));
+        final CoreArchiveAccess access = new CoreArchiveAccess(authKeys,
+                env.apply(com.openexchange.core.auth.CoreAuth.POLICY.keysEnv()), env.apply("CORE_ARCHIVE_READER_KEY_IDS"));
         final Archive.Context archiveContext = new Archive.Context()
                 .authenticatorSupplier(() -> access)
                 .authorisationServiceSupplier(() -> access::allowed)
@@ -238,8 +239,8 @@ public final class ClusterConfig {
                 .clusterClock(timeUnit.newClock());
         // Every session authenticates against the node-local key table (CORE_AUTH_KEYS); the minted principal rides
         // the SessionOpen log event to every member. An unset table rejects every session, loudly, by design. The one
-        // kit copy of the authenticator with the core policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a fail-closed window
-        // for Aeron's shared backup session id (-1) that outlives the session timeout (review DEFECT-1).
+        // kit copy of the authenticator with the core policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a bound on
+        // a pending login that outlives the session timeout.
         // The table and the member credential were parsed above, before any context.
         final var ingressKeys = authKeys.withoutKey(com.openexchange.core.auth.CoreAuth.MONEY_READER_ID);
         consensusModuleContext.authenticatorSupplier(() -> com.openexchange.cluster.auth.ClusterAuthenticator.forSessions(

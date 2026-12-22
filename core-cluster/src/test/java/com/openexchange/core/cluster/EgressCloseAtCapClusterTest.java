@@ -157,6 +157,8 @@ public class EgressCloseAtCapClusterTest {
             // After this offer it never polls egress again — the metal-drill wedge, in miniature.
             // The resumable mark is now the replicated RegisterSession, not a QueryFeedPosition side effect.
             TestAuth.register(wedged, SessionClass.BRIDGE);
+            // The healthy session watches the deposits' live BalanceUpdates: a broadcast reaches only a registered session.
+            TestAuth.register(healthy, SessionClass.TOOL);
             offer(wedged, encodeQueryFeedPosition(0xFEEDL));
 
             // Pump: every deposit's egress fans out to BOTH sessions' queues. The healthy session

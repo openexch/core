@@ -483,7 +483,9 @@ public class SyntheticRiskAndTriggerGapTest {
     public void G9_journalFilledAfterATradeThatNamedTheUnlearnedLeg() {
         final TriggerRig t = triggeredSellStop(2 * ONE, false);
         t.r.create(t.r.limit(1, MKT, BUY, 99 * ONE, 2 * ONE));
-        final long buyer = t.r.lastAcceptedOrderId();
+        final long buyer = t.r.engine.getNextOrderId() - 1; // the BUY just created, not the stop
+        assertTrue("precondition: the maker is a resting BUY of user 1, not the stop", buyer != 1L
+                && t.order(buyer).userId == 1 && t.order(buyer).side == BUY);
         OutcomeFeed.ack(t.r, buyer, MAKER_LEG);
         fire(t, 1L);
         final long stale = t.r.orders.staleOutcomeCount();
@@ -492,7 +494,7 @@ public class SyntheticRiskAndTriggerGapTest {
         t.r.markNow();
         OutcomeFeed.trade(t.r, 1, MKT, 1L, CHILD_LEG, 2, buyer, MAKER_LEG, 1, 99 * ONE, ONE, false);
         final List<CoreEngineEvent.OrderEvent> ev = orderEvents(t, 1L);
-        assertEquals("implicit ack by trade then FILL, got " + ev, 2, ev.size());
+        assertEquals("implicit ack by trade then FILL", 2, ev.size());
         assertEquals("ACK_NEW first", EventKind.ACK_NEW, ev.get(0).kind());
         assertEquals("then FILL", EventKind.FILL, ev.get(1).kind());
         assertEquals("partially filled", OrderStatus.PARTIALLY_FILLED, ev.get(1).status());
@@ -521,7 +523,9 @@ public class SyntheticRiskAndTriggerGapTest {
     public void G9_tradeFillingTheUnlearnedChildFullyMakesTheJournalFilledAndTheOutcomeNoOps() {
         final TriggerRig t = triggeredSellStop(ONE, false);
         t.r.create(t.r.limit(1, MKT, BUY, 99 * ONE, ONE));
-        final long buyer = t.r.lastAcceptedOrderId();
+        final long buyer = t.r.engine.getNextOrderId() - 1; // the BUY just created, not the stop
+        assertTrue("precondition: the maker is a resting BUY of user 1, not the stop", buyer != 1L
+                && t.order(buyer).userId == 1 && t.order(buyer).side == BUY);
         OutcomeFeed.ack(t.r, buyer, MAKER_LEG);
         fire(t, 1L);
         final long staleTerm = t.r.orders.staleTerminalCount();
