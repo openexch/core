@@ -19,6 +19,14 @@ public final class TestOrigins {
         require(origins, copy);
     }
 
+    /** As the puller handles a copy it fetched from {@code source}, which is not its producer's own archive. */
+    public static void relayed(final ShadowOrigins origins, final ShadowEntry copy, final String source) {
+        origins.pulled(copy.recordingId(), copy.alias(), source);
+        if (origins.of(copy) != null) {
+            throw new IllegalArgumentException("its producer's own archive: " + copy);
+        }
+    }
+
     private static void require(final ShadowOrigins origins, final ShadowEntry copy) {
         if (origins.of(copy) == null) {
             throw new IllegalArgumentException("not its producer's own archive: " + copy);

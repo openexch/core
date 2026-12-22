@@ -500,7 +500,7 @@ final class MemberShadowProducer {
         body.text(() -> {
             final MemberShadowHousekeeping hk = host.housekeeping().get();
             return hk == null ? "" : ShadowImageMetrics.render(hk.floor().scan(),
-                    hk.counters().get(ShadowHousekeeping.Counter.ATTESTED_ANCHOR_POSITION));
+                    hk.counters().get(ShadowHousekeeping.Counter.ATTESTED_ANCHOR_POSITION), hk.origins());
         });
     }
 }

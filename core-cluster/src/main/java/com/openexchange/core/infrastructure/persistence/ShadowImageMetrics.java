@@ -5,9 +5,10 @@ import com.openexchange.cluster.shadow.LogicalShadow;
 import com.openexchange.cluster.shadow.ShadowCatalog;
 import com.openexchange.cluster.shadow.ShadowEntry;
 import com.openexchange.cluster.shadow.ShadowKind;
+import com.openexchange.cluster.shadow.ShadowOrigins;
+import com.openexchange.cluster.shadow.WitnessAlarm;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,8 +30,9 @@ import java.util.TreeMap;
  * their term, cluster time or journal position differ.</p>
  *
  * <p>The position is the newest of two: the one this member attests (two producers, every copy read in full here, the
- * floor's own witness rule), and the newest one whose copies disagree. A position with one producer is neither, so a
- * stub or a single image never shows as an agreement. The digest is the image's payload digest as an unsigned decimal:
+ * floor's own witness rule), and the newest one whose copies disagree. A producer counts only on a copy that came from
+ * its own archive, so a copy another archive relayed is no second producer; a disagreement names every copy, whatever
+ * its way here. A position with one producer is neither, so a stub or a single image never shows as an agreement. The digest is the image's payload digest as an unsigned decimal:
  * compare the text, a float loses digits. Telemetry only; reads one immutable scan, on the scraper's thread.</p>
  */
 final class ShadowImageMetrics {
@@ -41,17 +43,18 @@ final class ShadowImageMetrics {
     /**
      * @param scan     the housekeeping's latest scan, or null before the first
      * @param attested the position this member attests, -1 for none
+     * @param origins  where this member's copies came from, or null: then no copy counts, as in the floor
      */
-    static String render(final ShadowCatalog.Scan scan, final long attested) {
+    static String render(final ShadowCatalog.Scan scan, final long attested, final ShadowOrigins origins) {
         LogicalShadow newest = null;
         List<ShadowEntry> images = List.of();
         if (scan != null) {
             for (final LogicalShadow v : scan.verified()) {
                 if (attested >= 0 && v.logPosition() == attested) {
-                    final List<ShadowEntry> aligned = verifiedAligned(v);
-                    if (producers(aligned) >= 2) { // under any-verified one producer is attested too
+                    final Set<String> witnesses = witnesses(v, origins);
+                    if (witnesses.size() >= 2) { // under any-verified one producer is attested too
                         newest = v;
-                        images = aligned;
+                        images = verifiedAligned(v, witnesses);
                     }
                 }
             }
@@ -89,22 +92,19 @@ final class ShadowImageMetrics {
         return sb.toString();
     }
 
-    private static List<ShadowEntry> verifiedAligned(final LogicalShadow v) {
+    private static List<ShadowEntry> verifiedAligned(final LogicalShadow v, final Set<String> producers) {
         final List<ShadowEntry> out = new ArrayList<>();
         for (final ShadowEntry e : v.copies()) {
             if (e.state() == ShadowEntry.State.VERIFIED && e.header() != null
-                    && e.header().kind() == ShadowKind.ALIGNED.code()) {
+                    && e.header().kind() == ShadowKind.ALIGNED.code() && producers.contains(e.producer())) {
                 out.add(e);
             }
         }
         return out;
     }
 
-    private static int producers(final List<ShadowEntry> images) {
-        final Set<String> out = new HashSet<>();
-        for (final ShadowEntry e : images) {
-            out.add(e.producer());
-        }
-        return out.size();
+    /** The producers the kit's witness rule counts at {@code v}: one evaluation of an alarm that is not kept. */
+    private static Set<String> witnesses(final LogicalShadow v, final ShadowOrigins origins) {
+        return origins == null ? Set.of() : new WitnessAlarm(Long.MAX_VALUE, origins).observe(0, v).producers();
     }
 }
