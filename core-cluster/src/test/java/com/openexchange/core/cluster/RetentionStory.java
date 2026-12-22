@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -270,6 +271,23 @@ final class RetentionStory implements AutoCloseable {
 
     /** The one active recording of the journal on {@code m}; fails when there is none or more than one. */
     Rec active(final ShadowClusterRig.Member m, final JournalProfile profile) {
+        final Rec found = activeOrNull(m, profile);
+        if (found == null) {
+            throw new AssertionError("member " + m.id + ": no active " + profile.journal() + " recording");
+        }
+        return found;
+    }
+
+    /**
+     * For a wait: whether {@code m} has an active recording of the journal and {@code holds} is true of it. False while
+     * there is none (a member's writer connects on its own time); fails when there is more than one.
+     */
+    boolean activeIs(final ShadowClusterRig.Member m, final JournalProfile profile, final Predicate<Rec> holds) {
+        final Rec found = activeOrNull(m, profile);
+        return found != null && holds.test(found);
+    }
+
+    private Rec activeOrNull(final ShadowClusterRig.Member m, final JournalProfile profile) {
         Rec found = null;
         for (final Rec r : recordings(m, profile)) {
             if (r.active()) {
@@ -278,9 +296,6 @@ final class RetentionStory implements AutoCloseable {
                 }
                 found = r;
             }
-        }
-        if (found == null) {
-            throw new AssertionError("member " + m.id + ": no active " + profile.journal() + " recording");
         }
         return found;
     }
