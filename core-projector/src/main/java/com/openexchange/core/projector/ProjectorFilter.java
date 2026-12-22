@@ -19,27 +19,20 @@ package com.openexchange.core.projector;
  *  2. {@code journalSeq <= highWater} was already projected (startup overlap, replay overlap across
  *     recordings, restart-duplicate) -> DUPLICATE: never inserted, always compared with what was
  *     stored (a difference is a determinism fault, never skipped silently).
- *  3. A projected record must be EXACTLY {@code highWater + 1}. Anything greater is a GAP
- *     (or, with haltOnGap=false, PROJECT anyway after counting -> an explicit operator override).
+ *  3. A projected record must be EXACTLY {@code highWater + 1}. Anything greater is a GAP.
  */
 public final class ProjectorFilter {
 
     public enum Action { PROJECT, DUPLICATE, GAP }
-
-    private final boolean haltOnGap;
 
     private long highWater;
     private boolean gapped;
     private long duplicates;
     private long gapsDetected;
 
-    /**
-     * @param highWater the Postgres MAX(journal_seq) at epoch start (0 on an empty ledger)
-     * @param haltOnGap latch GAP on a dense journalSeq gap (production default true)
-     */
-    public ProjectorFilter(final long highWater, final boolean haltOnGap) {
+    /** @param highWater the Postgres MAX(journal_seq) at epoch start (0 on an empty ledger) */
+    public ProjectorFilter(final long highWater) {
         this.highWater = highWater;
-        this.haltOnGap = haltOnGap;
     }
 
     public Action onRecord(final long journalSeq) {
@@ -52,11 +45,8 @@ public final class ProjectorFilter {
         }
         if (journalSeq != highWater + 1) {
             gapsDetected++;
-            if (haltOnGap) {
-                gapped = true;
-                return Action.GAP;
-            }
-            // Operator override: project past the gap, loudly counted.
+            gapped = true;
+            return Action.GAP;
         }
         highWater = journalSeq;
         return Action.PROJECT;
