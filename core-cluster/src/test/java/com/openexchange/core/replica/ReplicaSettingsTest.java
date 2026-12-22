@@ -757,12 +757,11 @@ public class ReplicaSettingsTest {
         assertEquals(2048, d.numeric(ReplicaSettings.Key.REPLICA_MISMATCH_DUMP_MAX_MB));
         assertEquals(30_000, d.numeric(ReplicaSettings.Key.REPLICA_FENCE_PURGE_WAIT_MS));
         assertEquals("cadence not checked", 0, d.numeric(ReplicaSettings.Key.REPLICA_MEMBER_CADENCE_MS));
-        assertEquals("dump dir default", new File(d.baseDir(), "mismatch"), d.mismatchDir());
-        final ReplicaConfig cfg = with("REPLICA_MISMATCH_HOLD_MS", "5000", "REPLICA_MISMATCH_DIR", "/var/lib/dump",
+        assertEquals("dump dir", new File(d.baseDir(), "mismatch"), d.mismatchDir());
+        final ReplicaConfig cfg = with("REPLICA_MISMATCH_HOLD_MS", "5000",
                 "REPLICA_MISMATCH_DUMP_MAX_MB", "7", "REPLICA_FENCE_PURGE_WAIT_MS", "4000",
                 "REPLICA_MEMBER_CADENCE_MS", "300000").config();
         assertEquals(5_000, cfg.mismatchHoldMs());
-        assertEquals(new File("/var/lib/dump"), cfg.mismatchDir());
         assertEquals(7, cfg.mismatchDumpMaxMb());
         assertEquals(4_000, cfg.fencePurgeWaitMs());
         assertEquals(300_000, cfg.memberCadenceMs());
@@ -781,16 +780,15 @@ public class ReplicaSettingsTest {
         // the dump dir boot check: created when missing; a path under a regular file is refused with the prefix
         final java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("replica-settings-dump");
         try {
-            final File dir = tmp.resolve("a/b/mismatch").toFile();
-            with("REPLICA_MISMATCH_DIR", dir.getPath()).requireMismatchDirWritable();
-            assertTrue("created at boot", dir.isDirectory());
+            final File base = tmp.resolve("a/b").toFile();
+            with("BASE_DIR", base.getPath()).requireMismatchDirWritable();
+            assertTrue("created at boot", new File(base, "mismatch").isDirectory());
             final File file = tmp.resolve("plain-file").toFile();
             assertTrue(file.createNewFile());
-            final File under = new File(file, "mismatch");
-            final ReplicaSettings bad = with("REPLICA_MISMATCH_DIR", under.getPath());
+            final ReplicaSettings bad = with("BASE_DIR", file.getPath());
             final IllegalStateException e = assertThrows(IllegalStateException.class, bad::requireMismatchDirWritable);
-            assertEquals(ReplicaSettings.PREFIX + "REPLICA_MISMATCH_DIR is not writable: " + under.getAbsolutePath(),
-                    e.getMessage());
+            assertEquals(ReplicaSettings.PREFIX + "the mismatch directory is not writable: "
+                    + new File(file, "mismatch").getAbsolutePath(), e.getMessage());
         } finally {
             org.agrona.IoUtil.delete(tmp.toFile(), true);
         }

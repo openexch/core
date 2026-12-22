@@ -489,7 +489,6 @@ The leader's archive is never a pull source while it leads (`shadow_pull_source_
 | `REPLICA_READY_TIME_LAG_MS` | `3000` | wall clock minus cluster time of the last applied frame; `0` disables |
 | `REPLICA_SHADOW_BUFFER_MB` | `512` | serialize buffer; an image larger than this fences |
 | `REPLICA_MISMATCH_HOLD_MS` | `0` | an oracle mismatch holds the replica until it is stopped; a value (1..604800000) exits 1 after that long |
-| `REPLICA_MISMATCH_DIR` | `BASE_DIR/mismatch` | where a mismatch dumps both images and `report.txt`; created and checked writable at boot (a directory that cannot be written exits 1) |
 | `REPLICA_MISMATCH_DUMP_MAX_MB` | `2048` | cap per dumped image file (0..16384); `0` writes the report only |
 | `REPLICA_FENCE_PURGE_WAIT_MS` | `30000` | how long a history fence waits for the purge of its suspect shadows before exit 1 (1000..600000) |
 | `REPLICA_MEMBER_CADENCE_MS` | `0` | the members' snapshot cadence; when set, `REPLICA_READY_SHADOW_AGE_MS` must cover it plus `REPLICA_VERIFY_WAIT_MS` |
@@ -510,9 +509,13 @@ When the members pruned their logs past what the replica holds, the replica re-b
 At every ALIGNED position the replica compares its state with the member snapshot its backup retrieved there. A
 difference of the same history holds the replica instead of exiting: nothing is applied or written, `/ready` reads 503
 `recovery=fenced:oracle mismatch at <P>: <detail>`, `/metrics` keeps serving (`shadow_oracle_mismatch_total`,
-`shadow_oracle_mismatch_position`), and both images plus `report.txt` are in `REPLICA_MISMATCH_DIR/<P>/`. Read
-`/metrics`, copy the dump, adjudicate offline, then stop the replica (exit 143) and wipe or keep `BASE_DIR`; a restart
-re-latches at the same position. A member copy of another genesis, or a member snapshot the replica applied past
+`shadow_oracle_mismatch_position`), and both images plus `report.txt` are in `BASE_DIR/mismatch/<P>/`. That
+directory is created and checked writable at boot (one that cannot be written exits 1). Read `/metrics`, copy the dump,
+adjudicate offline, then stop the replica (exit 143) and wipe or keep `BASE_DIR`. The hold survives a restart: `/ready`
+reads 503 `held: oracle mismatch at <P> on record in <dir>` until the replica compared again at P with the disputed copy
+and matched. When that compare cannot run, or only the archive was wiped, it stays held until an operator stops the
+replica and moves `<P>/` out of `BASE_DIR/mismatch`. While `/ready` says the hold is not on record, do not restart the
+replica. A member copy of another genesis, or a member snapshot the replica applied past
 without a SNAPSHOT action, is a history fence: the replica's own shadows above its last equal compare are purged (on a restore start, only those above the restore point), then
 it exits 1; wipe `BASE_DIR`. Switch a member to `SNAPSHOT_MODE=shadow` only when, over the agreed window,
 `shadow_oracle_mismatch_total` and `shadow_oracle_other_genesis_total` did not move, `shadow_oracle_match_total` rose
