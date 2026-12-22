@@ -24,9 +24,10 @@ import static org.junit.Assert.assertEquals;
 public class DigestVectorTest {
 
     static final long[] VECTORS = {
-        CoreEngine.tradeDigest(1_001, 7, 42, 1, 101, 2, 202, 3, 100_00000000L, 25_000000L, true, 1_700_000_000_123L, 11, 12, 0x5EED),
-        CoreEngine.terminalDigest(1_002, 8, 101, 2, 1, 3, 17, 1_700_000_000_124L, 11, 0x5EED),
-        CoreEngine.outcomeDigest(outcome()),
+        CoreEngine.tradeDigest(new EntryDigest(), 1_001, 7, 42, 1, 101, 2, 202, 3, 100_00000000L, 25_000000L, true,
+                1_700_000_000_123L, 11, 12, 0x5EED),
+        CoreEngine.terminalDigest(new EntryDigest(), 1_002, 8, 101, 2, 1, 3, 17, 1_700_000_000_124L, 11, 0x5EED),
+        CoreEngine.outcomeDigest(new EntryDigest(), outcome()),
         CoreEngine.releaseDigest(release()),
         CoreEngine.configDigest(1_005, 1, 0x5EED, 1, 2, 4096, 12, ConfigDecision.FRESH),
     };

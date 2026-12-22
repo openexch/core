@@ -1282,6 +1282,7 @@ public final class CoreEngine {
     // ---- the ME feed ----
 
     private final FeedState feed = new FeedState();
+    private final EntryDigest entryDigest = new EntryDigest();
 
     private static final int V_APPLY = 0;
     private static final int V_DUPLICATE = 1;
@@ -1362,8 +1363,8 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
-        final long digest = tradeDigest(egressSeq, journalSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId,
-                price, quantity, takerIsBuy, meTimestamp, takerOmsOrderId, makerOmsOrderId, meEpoch);
+        final long digest = tradeDigest(entryDigest, egressSeq, journalSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId,
+                makerUserId, price, quantity, takerIsBuy, meTimestamp, takerOmsOrderId, makerOmsOrderId, meEpoch);
         final int verdict = admit(templateId, journalSeq, meEpoch, egressSeq, tradeId, marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
@@ -1399,8 +1400,8 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
-        final long digest = terminalDigest(egressSeq, journalSeq, legId, userId, marketId, statusCode, meRejectReason, meTimestamp,
-                omsOrderId, meEpoch);
+        final long digest = terminalDigest(entryDigest, egressSeq, journalSeq, legId, userId, marketId, statusCode, meRejectReason,
+                meTimestamp, omsOrderId, meEpoch);
         final int verdict = admit(63, journalSeq, meEpoch, egressSeq, 0L, marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
@@ -1457,7 +1458,7 @@ public final class CoreEngine {
             return false;
         }
         observeLogTime(timestamp);
-        final long digest = outcomeDigest(v);
+        final long digest = outcomeDigest(entryDigest, v);
         final int verdict = admit(64, v.journalSeq, v.meEpoch, v.egressSeq, 0L, v.marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
@@ -1950,53 +1951,32 @@ public final class CoreEngine {
     // 3.10 item 5) and may change only under a new behaviour version from then on.
 
     /** 3.8 digest of a 61 or of one 62 entry. */
-    public static long tradeDigest(long egressSeq, long journalSeq, long tradeId, int marketId, long takerLegId, long takerUserId,
-                                   long makerLegId, long makerUserId, long price, long quantity, boolean takerIsBuy,
-                                   long meTimestamp, long takerOmsOrderId, long makerOmsOrderId, long meEpoch) {
-        return digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(
-                digest(K_TRADE, egressSeq), journalSeq), tradeId), marketId), takerLegId), takerUserId), makerLegId), makerUserId),
-                price), quantity), takerIsBuy ? 1 : 0), meTimestamp), takerOmsOrderId), makerOmsOrderId), meEpoch);
+    public static long tradeDigest(EntryDigest d, long egressSeq, long journalSeq, long tradeId, int marketId, long takerLegId,
+                                   long takerUserId, long makerLegId, long makerUserId, long price, long quantity,
+                                   boolean takerIsBuy, long meTimestamp, long takerOmsOrderId, long makerOmsOrderId, long meEpoch) {
+        return d.begin().add(egressSeq).add(journalSeq).add(tradeId).add(marketId).add(takerLegId).add(takerUserId)
+                .add(makerLegId).add(makerUserId).add(price).add(quantity).add(takerIsBuy ? 1 : 0).add(meTimestamp)
+                .add(takerOmsOrderId).add(makerOmsOrderId).add(meEpoch).over(K_TRADE);
     }
 
     /** 3.8 digest of a 63. */
-    public static long terminalDigest(long egressSeq, long journalSeq, long legId, long userId, int marketId, int statusCode,
-                                      int meRejectReason, long meTimestamp, long omsOrderId, long meEpoch) {
-        return digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(digest(K_TERMINAL, egressSeq),
-                journalSeq), legId), userId), marketId), statusCode), meRejectReason), meTimestamp), omsOrderId), meEpoch), 0);
+    public static long terminalDigest(EntryDigest d, long egressSeq, long journalSeq, long legId, long userId, int marketId,
+                                      int statusCode, int meRejectReason, long meTimestamp, long omsOrderId, long meEpoch) {
+        return d.begin().add(egressSeq).add(journalSeq).add(legId).add(userId).add(marketId).add(statusCode)
+                .add(meRejectReason).add(meTimestamp).add(omsOrderId).add(meEpoch).add(0).over(K_TERMINAL);
     }
 
     /**
      * 3.8 digest of a 64, widened: the fields, then orderType, orderSide, appliedPosition, status,
      * timeInForce, expectedOldRemaining, ledgerSize, ledgerCapacity, behaviorVersion.
      */
-    public static long outcomeDigest(final MeOutcomeView v) {
-        long h = digest(K_OUTCOME, v.egressSeq);
-        h = digest(h, v.journalSeq);
-        h = digest(h, v.commandIdHigh);
-        h = digest(h, v.commandIdLow);
-        h = digest(h, v.userId);
-        h = digest(h, v.omsOrderId);
-        h = digest(h, v.oldOrderId);
-        h = digest(h, v.price);
-        h = digest(h, v.quantity);
-        h = digest(h, v.budget);
-        h = digest(h, v.marketId);
-        h = digest(h, v.commandKind);
-        h = digest(h, v.result);
-        h = digest(h, v.orderId);
-        h = digest(h, v.reason);
-        h = digest(h, v.oldCancelled ? 1 : 0);
-        h = digest(h, v.meTimestamp);
-        h = digest(h, v.meEpoch);
-        h = digest(h, v.orderType);
-        h = digest(h, v.orderSide);
-        h = digest(h, v.appliedPosition);
-        h = digest(h, v.status);
-        h = digest(h, v.timeInForce);
-        h = digest(h, v.expectedOldRemaining);
-        h = digest(h, v.ledgerSize);
-        h = digest(h, v.ledgerCapacity);
-        return digest(h, v.behaviorVersion);
+    public static long outcomeDigest(final EntryDigest d, final MeOutcomeView v) {
+        return d.begin().add(v.egressSeq).add(v.journalSeq).add(v.commandIdHigh).add(v.commandIdLow).add(v.userId)
+                .add(v.omsOrderId).add(v.oldOrderId).add(v.price).add(v.quantity).add(v.budget)
+                .add(v.marketId).add(v.commandKind).add(v.result).add(v.orderId).add(v.reason)
+                .add(v.oldCancelled ? 1 : 0).add(v.meTimestamp).add(v.meEpoch).add(v.orderType).add(v.orderSide)
+                .add(v.appliedPosition).add(v.status).add(v.timeInForce).add(v.expectedOldRemaining).add(v.ledgerSize)
+                .add(v.ledgerCapacity).add(v.behaviorVersion).over(K_OUTCOME);
     }
 
     /**
