@@ -2,6 +2,7 @@
 package com.openexchange.core.cluster;
 
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
+import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.cluster.replica.ReplicaContexts;
 import com.openexchange.cluster.shadow.LogicalShadow;
 import com.openexchange.cluster.shadow.ShadowCatalog;
@@ -601,6 +602,7 @@ public class ReplicaExternalDriverProcessTest {
         env.put("CLUSTER_REPLICA_ADDRESS", "localhost");
         env.put("BASE_DIR", state.toString());
         env.put("CORE_AUTH_CREDENTIAL", CREDENTIAL);
+        env.put("CORE_AUTH_KEYS", TestAuth.KEYS);
         env.put("CORE_NODE_PORT", Integer.toString(nodePort));
         env.put("REPLICA_BACKUP_QUERY_INTERVAL_MS", "12000");
         env.put("REPLICA_SHADOW_BUFFER_MB", "16");
@@ -752,7 +754,9 @@ public class ReplicaExternalDriverProcessTest {
                     .errorHandler(t -> System.out.println("[external-driver] test-JVM Aeron client: " + t)));
             archive = AeronArchive.connect(new AeronArchive.Context().aeron(aeron).ownsAeronClient(false)
                     .controlRequestChannel(ReplicaContexts.LOCAL_CONTROL_CHANNEL)
-                    .controlResponseChannel(ReplicaContexts.LOCAL_CONTROL_CHANNEL));
+                    .controlResponseChannel(ReplicaContexts.LOCAL_CONTROL_CHANNEL)
+                    // not the replica's own process: a REPLICA reader of its archive (list and replay)
+                    .credentialsSupplier(TestAuth.credentialsOf(SessionClass.REPLICA).archiveSupplier()));
         }
 
         /**
