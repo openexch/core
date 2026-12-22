@@ -7,7 +7,6 @@ import com.openexchange.cluster.replica.ReplicaEngine;
 import com.openexchange.cluster.replica.ReplicaFaults;
 import com.openexchange.cluster.replica.ReplicaNegativeControl;
 import com.openexchange.cluster.replica.ShadowTriggerPolicy;
-import com.openexchange.cluster.shadow.ShadowHeader;
 import com.openexchange.cluster.shadow.ShadowIdentitySource;
 import com.openexchange.cluster.shadow.ShadowImageBuffer;
 import com.openexchange.cluster.shadow.ShadowWriterThread;
@@ -99,7 +98,7 @@ public class ReplicaBufferOverflowFenceTest {
         final int room = full / 2;
         assertTrue("a genesis image has bytes: " + full, room > 8);
 
-        final ShadowImageBuffer image = new ShadowImageBuffer(new UnsafeBuffer(new byte[ShadowHeader.LENGTH + room]));
+        final ShadowImageBuffer image = new ShadowImageBuffer(new UnsafeBuffer(new byte[ShadowImageBuffer.OVERHEAD + room]));
         assertEquals(room, image.payloadCapacity());
         final ShadowTriggerPolicy policy = new ShadowTriggerPolicy(image, binding.engineId(),
                 () -> container[0].cursor(), identity(), dst -> container[0].serialize(dst), SystemNanoClock.INSTANCE,

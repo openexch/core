@@ -56,7 +56,11 @@ public final class SnapshotModeCounters {
     /** {@code core_restore_candidates_refused_total{reason}}. */
     public enum Refusal {
         GENESIS_MISMATCH, GENESIS_UNVERIFIED, HISTORY_MISMATCH, HISTORY_UNVERIFIED, ENGINE_MISMATCH, CLUSTER_MISMATCH,
-        UNIDENTIFIED, CORRUPT, SCAN_ERROR, REFUSED, TOO_LARGE, MULTI_RECORDING
+        UNIDENTIFIED, CORRUPT,
+        /** The image inside the digest is not the one the header names. */
+        LABEL_MISMATCH,
+        /** A shadow recording of another format version. */
+        VERSION_UNSUPPORTED, SCAN_ERROR, REFUSED, TOO_LARGE, MULTI_RECORDING
     }
 
     /** {@code core_restore_conflict_total{path}}. */

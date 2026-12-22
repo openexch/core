@@ -6,7 +6,6 @@ import com.openexchange.core.cluster.ShadowClusterRig.Member;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Who;
-import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Written;
 import com.openexchange.cluster.shadow.ProducerKind;
 import com.openexchange.cluster.testkit.RecordedLog;
 import io.aeron.cluster.service.Cluster;
@@ -28,7 +27,7 @@ import static org.junit.Assert.assertTrue;
  *   <li>Two snapshots, ONE producer's ALIGNED at each on a follower's archive (pulled by the other follower): no
  *       member attests, and the leader's log start stays 0 for several periods (one producer never anchors the
  *       leader either).</li>
- *   <li>A second producer's ALIGNED arrives at both positions (later): the followers attest
+ *   <li>Other names in that archive change nothing; the other follower's own ALIGNED at both positions (later): the followers attest
  *       ({@code shadow_attested_anchor_position}), the leader's listing sees it, and the leader's log start moves
  *       past 0 while it still leads, with {@code shadow_pull_total 0} and {@code shadow_pull_started_total 0} on it
  *       (D15: it listed, it never pulled) and no shadow recording in its archive.</li>
@@ -44,7 +43,6 @@ public class LeaderRemoteFloorClusterTest {
 
     private static final int PORT_BASE = 13000;
     private static final long PERIOD_MS = 1000;
-    private static int nextProducerId = 800;
 
     private static String settingsText(final ShadowClusterRig rig, final Member m) {
         final List<Member> others = new ArrayList<>(rig.members);
@@ -81,12 +79,9 @@ public class LeaderRemoteFloorClusterTest {
 
             // 1. one producer at both positions: pulled by the other follower, attested by nobody
             final RecordedLog log = rig.captureCommitted(f);
-            final Who first = new Who(ProducerKind.FOLLOWER, nextProducerId++);
-            final Who second = new Who(ProducerKind.FOLLOWER, nextProducerId++);
             int produced = 0;
             for (final long p : new long[] {p1, p2}) {
-                final Written w = rig.producer(f).produce(first, log, p);
-                assertTrue(w.toString(), w.ok());
+                rig.ownShadow(f, log, p);
                 // one at a time: a steady-state pull takes only positions above the newest VERIFIED local one
                 final int want = ++produced;
                 rig.await(() -> ServiceProbe.pull(g.service, "shadow_pull_total") >= want, 60_000,
@@ -103,10 +98,19 @@ public class LeaderRemoteFloorClusterTest {
             assertTrue("the leader listed the followers' archives", ServiceProbe.housekeeping(leader.service,
                     "shadow_leader_remote_listings_total") >= 1);
 
-            // 2. the second producer, seconds later: two witnesses on the followers, the leader purges behind them
+            // two more names in f's archive are no producer's own copies: still one witness on each follower
+            assertTrue(rig.producer(f).produce(new Who(ProducerKind.REPLICA, 0), log, p2).ok());
+            assertTrue(rig.producer(f).produce(new Who(ProducerKind.REPLICA, 1), log, p2).ok());
+            rig.pumpMs(8 * PERIOD_MS);
+            for (final Member m : new Member[] {f, g}) {
+                assertEquals("member " + m.id + ": names in one archive are one witness", -1,
+                        ServiceProbe.housekeeping(m.service, "shadow_attested_anchor_position"));
+            }
+            assertEquals("the leader's log stays whole behind one archive", 0, rig.logStart(leader));
+
+            // 2. the other follower's own copies, seconds later: two witnesses, the leader purges behind them
             for (final long p : new long[] {p1, p2}) {
-                final Written w = rig.producer(f).produce(second, log, p);
-                assertTrue(w.toString(), w.ok());
+                rig.ownShadow(g, log, p);
             }
             for (final Member m : new Member[] {f, g}) {
                 rig.await(() -> ServiceProbe.housekeeping(m.service, "shadow_attested_anchor_position") == p2, 90_000,

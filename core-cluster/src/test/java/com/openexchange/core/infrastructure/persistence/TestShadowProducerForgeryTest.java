@@ -223,6 +223,7 @@ public class TestShadowProducerForgeryTest {
         System.out.println("GREEN backward shift (same ms): W1 silent, frame level differs, " + w);
     }
 
+    /** Known limit: the writer was handed the wrong position, so header, block and digest agree with each other. */
     @Test
     public void forwardShiftIsInvisibleToEveryS4CheckAndOnlyTheFrameLevelOracleSeesIt() {
         final ShiftPair p = forward;
@@ -237,6 +238,31 @@ public class TestShadowProducerForgeryTest {
         assertNull("W1 cannot see header-after-content", r.witness());
         assertFinalDiffers(r.finalImage(), "forward shift"); // [W2-REASSERT] 11.1 final image differs from baseline
         System.out.println("GREEN forward shift: loader, identity, matches and W1 silent; frame level differs, " + w);
+    }
+
+    /** The sealed payload of {@code S(x)} under {@code y}'s header never reaches an engine, whichever way it moved. */
+    @Test
+    public void aSealedImageUnderAnotherPositionIsRefusedByName() {
+        final ShiftPair p = forward;
+        for (final long[] xy : new long[][] {{p.x(), p.y()}, {p.y(), p.x()}}) {
+            final Written w = producer.produceRelabelled(fresh(), log.frames(), xy[0], xy[1]);
+            final ShadowEntry e = entryOf(w);
+            assertEquals("the cheap scan reads the header alone", ShadowEntry.State.COMPLETE, e.state());
+            assertEquals(ShadowIdentity.Outcome.OK, ShadowIdentity.check(e.header(), CoreShadowRig.member(GENESIS, log.terms())));
+            final Restored r = restoreAndFinish(e);
+            assertEquals("LABEL_MISMATCH", r.load().kind().name());
+            assertEquals("IMAGE_LABEL_MISMATCH(logPosition): header " + xy[1] + ", image " + xy[0], r.load().reason());
+            assertNull("no engine was built from it", r.arm());
+            fixture.archive().purgeRecording(w.recordingId()); // the forward row uses the same positions
+        }
+    }
+
+    @Test
+    public void aCopyOfAnotherFormatVersionIsRefusedByName() {
+        final Written w = producer.produceOldFormat(fresh(), log.frames(), control.x());
+        final ShadowEntry e = entryOf(w);
+        assertTrue(e.toString(), e.versionUnsupported());
+        assertEquals("REFUSED", restoreAndFinish(e).load().kind().name());
     }
 
     @Test

@@ -1138,6 +1138,19 @@ final class ShadowClusterRig implements AutoCloseable {
         return new TestShadowProducer(a.aeron(), a.archive(), m.cfg.consensusModuleContext().clusterId(), m.archiveDir());
     }
 
+    /** {@code m}'s own ALIGNED copy at {@code p}, recorded as its writer records one (it runs no producer here). */
+    TestShadowProducer.Written ownShadow(final Member m, final RecordedLog log, final long p) {
+        final TestShadowProducer.Written w = producer(m).produce(new TestShadowProducer.Who(
+                com.openexchange.cluster.shadow.ProducerKind.FOLLOWER, m.id), log, p);
+        if (!w.ok()) {
+            throw new AssertionError(w.toString());
+        }
+        com.openexchange.cluster.shadow.TestOrigins.written(
+                com.openexchange.core.infrastructure.persistence.ServiceProbe.shadowOrigins(m.service),
+                scan(m).entry(w.recordingId()));
+        return w;
+    }
+
     private TestShadowProducer.MemberArchive memberArchive(final Member m) {
         if (m.producerAeron == null) {
             m.producerAeron = Aeron.connect(new Aeron.Context().aeronDirectoryName(m.driverDir));

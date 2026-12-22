@@ -184,6 +184,7 @@
                                 <exclude>**/ShadowProducerCrashSweepTest.java</exclude>
                                 <exclude>**/FollowerShadowWindowClusterTest.java</exclude>
                                 <exclude>**/DualProducerLiveTest.java</exclude>
+                                <exclude>**/ShadowWitnessStatesTest.java</exclude>
                                 <exclude>**/DesignatedFollowerLateLeaderDetectionTest.java</exclude>
                                 <exclude>**/EmbeddedDriverDirProcessTest.java</exclude>
                                 <exclude>**/ReplicaLagUnderLoadTest.java</exclude>
