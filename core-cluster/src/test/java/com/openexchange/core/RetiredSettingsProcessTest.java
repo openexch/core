@@ -63,6 +63,29 @@ public class RetiredSettingsProcessTest {
         assertEquals("nothing started: stdout=" + r.out, "", r.out.strip());
     }
 
+    /**
+     * The send address of client sessions is no setting: a session carries it to the next leader, which does not hold
+     * the old leader's address. Set at all, an empty value included, it refuses the member and the replica.
+     */
+    @Test
+    public void aSendAddressSettingRefusesTheMemberAndTheReplica() throws Exception {
+        for (final String role : List.of("member", "replica")) {
+            for (final String value : List.of("10.0.0.1", "")) {
+                assertRemoved("TRANSPORT_INTERFACE", run(Map.of("CORE_ROLE", role, "TRANSPORT_INTERFACE", value),
+                        List.of()));
+            }
+            assertRemoved("transport.interface", run(Map.of("CORE_ROLE", role),
+                    List.of("-Dtransport.interface=10.0.0.1")));
+        }
+    }
+
+    private static void assertRemoved(final String name, final Run r) {
+        assertEquals("exit code; stderr=" + r.err, 78, r.exit);
+        assertTrue("stderr: " + r.err, r.err.strip().matches(TIME + Pattern.quote("FATAL: core-cluster.jar refused to"
+                + " start: " + name + " is no longer read: ") + ".*unset it.*"));
+        assertEquals("nothing started: stdout=" + r.out, "", r.out.strip());
+    }
+
     @Test
     public void everyProcessEntryPointCallsTheGuardFirst() throws IOException {
         final Path root = reactorRoot();

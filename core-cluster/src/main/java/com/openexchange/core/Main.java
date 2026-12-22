@@ -42,6 +42,8 @@ public final class Main {
                 CoreSettingNames.PROPERTY_PREFIXES, CoreSettingNames.accepted());
         final Role role;
         try {
+            // a setting this jar no longer reads, whichever role: the two share one settings file
+            com.openexchange.core.infrastructure.TransportConfig.refuseRemovedSettings();
             // the members' check: CORE_ROLE and -Dcore.role both set and different is refused
             role = role(args, ClusterMembership.agreed(ROLE_ENV, System.getenv(ROLE_ENV), ROLE_PROPERTY,
                     System.getProperty(ROLE_PROPERTY)));
