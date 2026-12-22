@@ -48,7 +48,7 @@ import java.util.Objects;
  * host must not be one of that member's ports, and no replica port may exceed 65535; when
  * {@code REPLICA_MEMBER_CADENCE_MS} is set, {@code REPLICA_READY_SHADOW_AGE_MS} must cover it plus
  * {@code REPLICA_VERIFY_WAIT_MS} (a dropped ALIGNED suspends STANDBY until the next equal compare); the mismatch dump
- * dir ({@code REPLICA_MISMATCH_DIR}) must be writable at boot.</p>
+ * dir ({@code BASE_DIR/mismatch}) must be writable at boot.</p>
  */
 public final class ReplicaSettings {
 
@@ -153,8 +153,6 @@ public final class ReplicaSettings {
         REPLICA_VERIFY_WAIT_MS("replica.verify.wait.ms"),
         /** How long an oracle mismatch holds before exit 1; 0 holds until the operator stops the process. */
         REPLICA_MISMATCH_HOLD_MS("replica.mismatch.hold.ms"),
-        /** Where an oracle mismatch dumps both images and its report (default {@code BASE_DIR/mismatch}). */
-        REPLICA_MISMATCH_DIR("replica.mismatch.dir"),
         /** The cap per dumped image file in MiB; 0 writes the report only. */
         REPLICA_MISMATCH_DUMP_MAX_MB("replica.mismatch.dump.max.mb"),
         /** How long a history fence waits for the purge of its suspect shadows before exit 1. */
@@ -236,7 +234,6 @@ public final class ReplicaSettings {
     private com.openexchange.cluster.ConsensusChannel consensusChannel;
     private String aeronDir;
     private File baseDir;
-    private File mismatchDir;
     private String catchupRcvbuf;
     private String catchupSndbuf;
     private String catchupRcvWnd;
@@ -275,23 +272,23 @@ public final class ReplicaSettings {
     }
 
     /**
-     * The boot check of {@code REPLICA_MISMATCH_DIR}: created and a probe file written and removed, so a mismatch
+     * The boot check of {@code BASE_DIR/mismatch}: created and a probe file written and removed, so a mismatch
      * dump never meets a missing or read-only dir at the worst moment. Separate from {@link #parse} (which has no side
      * effect on the file system); {@link #enforce} runs it before any Aeron component. The check is the kit's
      * ({@link MismatchDump#requireWritable}); this adds the {@value #PREFIX} prefix.
      *
-     * @throws Refused {@code REPLICA_MISMATCH_DIR is not writable: <path>}
+     * @throws Refused {@code the mismatch directory is not writable: <path>}
      */
     public void requireMismatchDirWritable() {
         try {
             MismatchDump.requireWritable(config.mismatchDir());
         } catch (final IllegalArgumentException notWritable) {
-            // the state of the host: exit 1 (a malformed path is refused by parse, exit 78)
+            // the state of the host: exit 1 (a malformed BASE_DIR is refused by parse, exit 78)
             throw Refused.hostState(notWritable.getMessage(), notWritable.getCause());
         }
     }
 
-    /** {@code REPLICA_MISMATCH_DIR} as the kit resolves it ({@code BASE_DIR/mismatch} when unset). */
+    /** {@code BASE_DIR/mismatch}: the dumps of oracle mismatches, which are also the record a restart holds on. */
     public File mismatchDir() {
         return config.mismatchDir();
     }
@@ -440,8 +437,6 @@ public final class ReplicaSettings {
         // the live oracle's settings: the kit's refusal texts, one source for both layers
         checked(Key.REPLICA_MISMATCH_HOLD_MS, ReplicaConfig.DEFAULT_MISMATCH_HOLD_MS,
                 ReplicaConfig::mismatchHoldRefusal);
-        final String md = raw(Key.REPLICA_MISMATCH_DIR);
-        mismatchDir = md != null ? new File(md) : null;
         checked(Key.REPLICA_MISMATCH_DUMP_MAX_MB, ReplicaConfig.DEFAULT_MISMATCH_DUMP_MAX_MB,
                 ReplicaConfig::mismatchDumpMaxMbRefusal);
         checked(Key.REPLICA_FENCE_PURGE_WAIT_MS, ReplicaConfig.DEFAULT_FENCE_PURGE_WAIT_MS,
@@ -792,7 +787,6 @@ public final class ReplicaSettings {
                 .bootstrapWaitMs(numeric(Key.REPLICA_BOOTSTRAP_WAIT_MS))
                 .verifyWaitMs(numeric(Key.REPLICA_VERIFY_WAIT_MS))
                 .mismatchHoldMs(numeric(Key.REPLICA_MISMATCH_HOLD_MS))
-                .mismatchDir(mismatchDir)
                 .mismatchDumpMaxMb(intOf(Key.REPLICA_MISMATCH_DUMP_MAX_MB))
                 .fencePurgeWaitMs(numeric(Key.REPLICA_FENCE_PURGE_WAIT_MS))
                 .memberCadenceMs(numeric(Key.REPLICA_MEMBER_CADENCE_MS))
