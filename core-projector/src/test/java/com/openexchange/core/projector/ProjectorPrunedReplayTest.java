@@ -53,7 +53,7 @@ public class ProjectorPrunedReplayTest {
             }
             // and again: the same journal, the same answer
             try (InProcessProjector p = projector(source).start()) {
-                InProcessProjector.await(() -> p.state.halted || p.state.duplicateRecords >= 9, 60_000,
+                InProcessProjector.await(() -> p.state.halted || p.state.duplicateRecords >= 9 && p.state.prunedRecords >= 5, 60_000,
                         () -> "the second restart neither replayed the journal nor parked: " + p.state.render());
                 assertNotParked(p);
                 assertEquals(5, p.state.prunedRecords);
