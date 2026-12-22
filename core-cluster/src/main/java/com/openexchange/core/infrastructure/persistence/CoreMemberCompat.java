@@ -20,7 +20,8 @@ public final class CoreMemberCompat {
      * their parties, on that market and side, on a leg core accepts, within the leg's quantity, the order's limit and the
      * order's hold, is refused and latches the feed, where a g7 member settled it first. A settle debit no longer draws
      * on the payer's available balance. It also refuses a deposit to a user id that is not positive and a balance or
-     * hold snapshot asked for by a user-scoped key, and counts only order requests against the per-user request cap.
+     * hold snapshot asked for by a user-scoped key, counts only order requests against the per-user request cap, and
+     * lowers a market's stored book version and last trade id to what the feed applied when a FORWARDER registers.
      * A g7 member and a g8 member would apply the same log differently, so g8 requires
      * a clean genesis and cannot share a cluster, log or snapshot with g7.
      * g7.0 enforces the schema-declared 64-entry MeJournalTradeBatch cap at the replicated ingress fence. A g6 member

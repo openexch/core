@@ -1281,6 +1281,10 @@ public final class CoreEngine {
                 readerKind, identity, sourceEpoch);
         sink.onAdminAck(correlationId, 80, r.result(), r.reason().code(), 0L);
         if (r.result() != AdminResult.REJECTED) {
+            final SessionAuthority registered = sessions.get(sessionId);
+            if (registered != null && registered.sessionClass() == SessionClass.FORWARDER) {
+                orders.lowerTickMarks(consumePosition, lastAppliedTradeId);
+            }
             emitAdmission(OrderEntryGate.GLOBAL, true);
         }
         return r;
