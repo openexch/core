@@ -383,8 +383,8 @@ public class MarketHaltTest {
         assertEnded(ice, EventKind.CANCELLED);
     }
 
-    @Test
-    public void waitingIcebergsOfTwoMarketsAreRefilledInAscendingOrderId() {
+    /** Four icebergs of market 2, 1, 2, 1 whose slices were used up while GLOBAL was closed; ascending ids. */
+    private long[] fourWaitInTwoMarkets() {
         r.deposit(2, 2, 100 * ONE); // market 2's base
         final long[] ids = new long[4];
         final long[] sells = new long[4];
@@ -404,9 +404,29 @@ public class MarketHaltTest {
             OutcomeFeed.trade(r, ++trade, i % 2 == 0 ? 2 : 1, sells[i], 1_000 + sells[i], 2, ids[i], 1_000 + ids[i], 1, 100 * ONE, ONE, false);
         }
         assertEquals(4, r.orders.waitingIcebergCount());
+        return ids;
+    }
+
+    @Test
+    public void waitingIcebergsOfTwoMarketsAreRefilledInAscendingOrderId() {
+        final long[] ids = fourWaitInTwoMarkets();
         r.markNow();
         set(Closer.GLOBAL_GATE, false);
         assertEquals(List.of(ids[0], ids[1], ids[2], ids[3]), sent());
+    }
+
+    @Test
+    public void aReopeningRefillsOnlyTheMarketsItOpened() {
+        final long[] ids = fourWaitInTwoMarkets();
+        r.orders.applyCircuitBreaker(corr++, 2, true, r.now);
+        r.markNow();
+        set(Closer.GLOBAL_GATE, false);
+        assertEquals("market 2 is still held by its breaker", List.of(ids[1], ids[3]), sent());
+        assertEquals(2, r.orders.waitingIcebergCount());
+        r.markNow();
+        r.orders.applyCircuitBreaker(corr++, 2, false, r.now);
+        assertEquals(List.of(ids[0], ids[2]), sent());
+        assertEquals(0, r.orders.waitingIcebergCount());
     }
 
     // ---------------------------------------------------------------- snapshots
