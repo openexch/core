@@ -19,13 +19,13 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The replica's disk lost under order load (nightly): three members in {@code shadow} mode with 1 MiB log segments, the
- * real replica and the designated follower write their ALIGNED at two P_cm, the followers' floors purge their logs
- * past 0 (read from the members' archives: the floor purges behind two VERIFIED ALIGNED, so a log that still starts at 0
- * after them is a failure with each follower's log start, witnesses and floor), then the replica's
- * {@code BASE_DIR} is lost: a replica on a fresh directory with the members as its pull sources bootstraps
- * {@code restore_path=PULLED_SHADOW}, reads {@code /ready} 200 and its next ALIGNED is VERIFIED and equal to the
- * members' image. The row records which copy served the restore (producer kind and id) and the replica's
- * {@code shadow_pull_source_skipped_leader_total}.
+ * real replica and the designated follower write their ALIGNED at two P_cm, the second taken once every follower holds
+ * the first VERIFIED, the followers' floors purge their logs past 0 (read from the members' archives: the floor purges
+ * behind two VERIFIED ALIGNED, so a log that still starts at 0 after them is a failure with each follower's log start,
+ * witnesses and floor), then the replica's {@code BASE_DIR} is lost: a replica on a fresh directory with
+ * the members as its pull sources bootstraps {@code restore_path=PULLED_SHADOW}, reads {@code /ready} 200 and its next
+ * ALIGNED is VERIFIED and equal to the members' image. The row records which copy served the restore (producer kind
+ * and id) and the replica's {@code shadow_pull_source_skipped_leader_total}.
  *
  * <p>Control in the row (no pull sources, a fresh directory): {@code no local shadow and the cluster log starts at}
  * (the kit's bootstrap refusal).</p>
@@ -46,6 +46,27 @@ public class ReplicaWipePullBootstrapUnderLoadTest {
         return f == null ? "none" : String.valueOf(f.lastEvaluation());
     }
 
+    /** The positions of the shadows {@code m} holds VERIFIED, as its own floor reads them. */
+    private static List<Long> verifiedOf(final Member m) {
+        final com.openexchange.cluster.shadow.ShadowFloor f =
+                com.openexchange.core.infrastructure.persistence.ServiceProbe.shadowFloor(m.service);
+        final com.openexchange.cluster.shadow.ShadowCatalog.Scan s = f == null ? null : f.scan();
+        return s == null ? List.of() : s.verified().stream().map(LogicalShadow::logPosition).toList();
+    }
+
+    /**
+     * Every follower holds the shadow at {@code p} VERIFIED. The puller takes only positions above the newest one it
+     * holds, so a follower that meets the second shadow first never fetches this one, and without a shadow below the
+     * newest its floor stays 0 until a third snapshot.
+     */
+    private static void awaitEveryFollowerHolds(final ReplicaLoadRig x, final long p) {
+        x.rig.await(() -> x.rig.live().stream().allMatch(m -> m.role() == Cluster.Role.LEADER
+                        || verifiedOf(m).contains(p)), 120_000,
+                () -> "not every follower holds the first shadow at " + p + " VERIFIED before the second snapshot ("
+                        + x.rig.live().stream().map(m -> "member " + m.id + " " + m.role() + " holds " + verifiedOf(m))
+                                .toList() + ")");
+    }
+
     @Test(timeout = 1_800_000)
     public void aReplicaWithoutItsDiskBootstrapsFromAMembersShadow() throws Exception {
         try (ReplicaLoadRig x = new ReplicaLoadRig(PORT_BASE, "replica-wipe", 3, "1m", SEGMENT)) {
@@ -53,10 +74,10 @@ public class ReplicaWipePullBootstrapUnderLoadTest {
             x.startReplica(x.builder(ReplicaRig.SLOT, "replica").build());
             x.startLoad();
             x.rig.pumpMs(3_000);
-            for (int i = 0; i < 2; i++) {
-                final long p = x.snapshot();
-                x.assertAlignedEqual(p);
-            }
+            final long first = x.snapshot();
+            x.assertAlignedEqual(first);
+            awaitEveryFollowerHolds(x, first);
+            x.assertAlignedEqual(x.snapshot());
             final Member leader = x.rig.awaitLeader(null);
             final List<Member> followers = new ArrayList<>();
             for (final Member m : x.rig.live()) {
