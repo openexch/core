@@ -393,11 +393,11 @@ public final class ProjectorAgent implements Runnable {
 
     /** A quiet projector notices a lost writer lock too, not only at its next batch. */
     private void requireWriter() {
-        final long now = System.currentTimeMillis();
-        if (now < nextWriterCheckMs) {
+        final long wallMs = System.currentTimeMillis();
+        if (wallMs < nextWriterCheckMs) {
             return;
         }
-        nextWriterCheckMs = now + WRITER_CHECK_INTERVAL_MS;
+        nextWriterCheckMs = wallMs + WRITER_CHECK_INTERVAL_MS;
         if (!store.holdsWriter()) {
             throw new IllegalStateException("the writer lock's connection is lost");
         }
