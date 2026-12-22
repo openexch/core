@@ -139,8 +139,15 @@ public final class CoreNodeMetrics {
     // Written on the service thread, read by the scraper without acquire(): the pair is one reference.
     private volatile SnapshotIdentity snapshotIdentity = SnapshotIdentity.NONE;
 
+    /**
+     * The role this node holds and the wall clock (epoch ms) at which it took it, as one pair. Every election ends the
+     * log session, and the service returns to FOLLOWER with it, so on the leader the time is the start of its current
+     * leadership, a leader elected again included.
+     */
+    private record RoleStamp(int role, long sinceMs) { }
+
     // Rare writes (role change / startup): volatile is fine here.
-    private volatile int role = -1;
+    private volatile RoleStamp role = new RoleStamp(-1, -1L);
     private volatile int memberId = -1;
 
     private volatile long published;
@@ -238,8 +245,15 @@ public final class CoreNodeMetrics {
                 feedCursor < 0 ? UNKNOWN_FEED_CURSOR : feedCursor, feedEpoch <= 0 ? UNKNOWN_FEED_EPOCH : feedEpoch);
     }
 
+    /** Service thread, at start and on each role change; a repeated role keeps its time. */
     public void setRole(final int roleCode) {
-        this.role = roleCode;
+        setRole(roleCode, System.currentTimeMillis());
+    }
+
+    void setRole(final int roleCode, final long nowMs) {
+        if (roleCode != role.role()) {
+            role = new RoleStamp(roleCode, nowMs);
+        }
     }
 
     public void setMemberId(final int memberId) {
@@ -324,7 +338,12 @@ public final class CoreNodeMetrics {
     }
 
     public int role() {
-        return role;
+        return role.role();
+    }
+
+    /** Wall clock (epoch ms) at which this node took its present role; -1 before the first. */
+    public long roleSinceMs() {
+        return role.sinceMs();
     }
 
     public int memberId() {

@@ -9,6 +9,7 @@ import com.openexchange.cluster.shadow.ShadowEntry;
 import com.openexchange.cluster.shadow.ShadowKind;
 import com.openexchange.cluster.shadow.ShadowPullSettings;
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
+import com.openexchange.core.infrastructure.persistence.ImagesPage;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import org.junit.Test;
 
@@ -105,6 +106,21 @@ public class DualProducerLiveTest {
                         ServiceProbe.pull(m.service, "shadow_pull_source_skipped_leader_total") >= 1);
             }
             assertEquals("the leader pulls nothing", 0, ServiceProbe.pull(leader.service, "shadow_pull_total"));
+            // the metrics page of the two that hold both images names them; the leader holds none and claims nothing
+            if (!anchorRuleIgnored) {
+                final String digest = Long.toUnsignedString(
+                        ShadowProducerRoleTest.written(r.rig, d, p2).header().payloadDigest());
+                for (final Member m : List.of(d, o)) {
+                    r.rig.await(() -> {
+                        final String page = ImagesPage.of(m.service);
+                        return page.contains("core_snapshot_images_position " + p2 + "\n")
+                                && page.contains("{producer=\"F" + d.id + "\",copy=\"0\"} " + digest + "\n")
+                                && page.contains("{producer=\"R" + ReplicaRig.SLOT + "\",copy=\"0\"} " + digest + "\n");
+                    }, 60_000, () -> "the images of " + p2 + " on member " + m.id + "'s page: " + ImagesPage.of(m.service));
+                }
+                assertTrue(ImagesPage.of(leader.service),
+                        ImagesPage.of(leader.service).contains("core_snapshot_images_position -1\n"));
+            }
             System.out.println("GREEN dual: P_cm1=" + p1 + " (the floor; SEGMENT " + SEGMENT + ") R and F one digest;"
                     + " P_cm2=" + p2 + " two witnesses on"
                     + " members " + d.id + " and " + o.id + ", log starts " + r.rig.logStart(d) + "/"

@@ -109,6 +109,9 @@ public final class CoreMetricsBody {
 
         appendSeries(sb, "core_cluster_role Cluster role code (0 follower, 1 candidate, 2 leader)",
                 "gauge", metrics.role());
+        appendSeries(sb, "core_cluster_role_since_ms Wall clock, epoch milliseconds, at which this node took its "
+                + "present cluster role; on the leader, when it was elected (-1 = no role yet)",
+                "gauge", metrics.roleSinceMs());
         appendSeries(sb, "core_member_id Cluster member id", "gauge", metrics.memberId());
         appendSeries(sb, "core_log_position Cluster log position of the last ingress message this node applied "
                 + "(-1 = none since start)", "gauge", metrics.lastLogPosition());
