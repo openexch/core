@@ -37,8 +37,6 @@ public final class ProjectorConfig {
     public final String postgresUrl;
     public final String postgresUser;
     public final String postgresPassword;
-    /** Latch HALT on a dense journalSeq gap (production default true; false = operator override). */
-    public final boolean haltOnGap;
     /** Port for the /metrics + /health HTTP endpoint (0 = ephemeral, for tests). */
     public final int metricsPort;
     /**
@@ -62,10 +60,9 @@ public final class ProjectorConfig {
             final String postgresUrl,
             final String postgresUser,
             final String postgresPassword,
-            final boolean haltOnGap,
             final int metricsPort,
             final String localHost) {
-        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword, haltOnGap,
+        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword,
                 metricsPort, localHost, DEFAULT_GAP_UNFILLED_PARK_MS);
     }
 
@@ -75,11 +72,10 @@ public final class ProjectorConfig {
             final String postgresUrl,
             final String postgresUser,
             final String postgresPassword,
-            final boolean haltOnGap,
             final int metricsPort,
             final String localHost,
             final long gapUnfilledParkMs) {
-        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword, haltOnGap,
+        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword,
                 metricsPort, localHost, gapUnfilledParkMs, new io.aeron.security.NullCredentialsSupplier());
     }
 
@@ -91,7 +87,6 @@ public final class ProjectorConfig {
             final String postgresUrl,
             final String postgresUser,
             final String postgresPassword,
-            final boolean haltOnGap,
             final int metricsPort,
             final String localHost,
             final long gapUnfilledParkMs,
@@ -106,13 +101,16 @@ public final class ProjectorConfig {
         this.postgresUrl = postgresUrl;
         this.postgresUser = postgresUser;
         this.postgresPassword = postgresPassword;
-        this.haltOnGap = haltOnGap;
         this.metricsPort = metricsPort;
         this.localHost = localHost;
         this.gapUnfilledParkMs = gapUnfilledParkMs;
     }
 
     public static ProjectorConfig fromEnv() {
+        if (System.getenv("PROJECTOR_HALT_ON_GAP") != null) {
+            throw new IllegalArgumentException("PROJECTOR_HALT_ON_GAP is no longer a setting: a gap in the money "
+                    + "journal always parks the projector; remove it");
+        }
         return new ProjectorConfig(
                 List.of(required("PROJECTOR_CORE_JOURNAL_ARCHIVES",
                         "the core members' archive control endpoints, host:port separated by commas").split(",")),
@@ -123,7 +121,6 @@ public final class ProjectorConfig {
                 // No default password: unset means Postgres auth fails loudly rather than shipping
                 // a baked-in credential. Also accepts PROJECTOR_POSTGRES_PASSWORD_FILE (secret mount).
                 secretOr("PROJECTOR_POSTGRES_PASSWORD", ""),
-                !"false".equalsIgnoreCase(envOr("PROJECTOR_HALT_ON_GAP", "true")),
                 port("PROJECTOR_METRICS_PORT", required("PROJECTOR_METRICS_PORT",
                         "the /metrics and /health port, 0 for an ephemeral one")),
                 required("PROJECTOR_LOCAL_HOST", "the host the members' archives reply to"),

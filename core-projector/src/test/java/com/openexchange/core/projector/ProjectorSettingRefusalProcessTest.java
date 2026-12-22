@@ -57,6 +57,13 @@ public class ProjectorSettingRefusalProcessTest {
     }
 
     @Test(timeout = 120_000)
+    public void aGapCannotBeSetToBeSkipped() throws Exception {
+        for (final String value : List.of("false", "true", "")) {
+            assertRefused(run(with("PROJECTOR_HALT_ON_GAP", value)), "PROJECTOR_HALT_ON_GAP is no longer a setting");
+        }
+    }
+
+    @Test(timeout = 120_000)
     public void anUnsetLocalHostExits78BeforeAnythingStarts() throws Exception {
         assertRefused(run(with("PROJECTOR_LOCAL_HOST", null)), "PROJECTOR_LOCAL_HOST is required");
     }

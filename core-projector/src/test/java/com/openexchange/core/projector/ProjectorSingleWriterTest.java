@@ -33,6 +33,8 @@ public class ProjectorSingleWriterTest {
             + "(5, 20480, 2, 1700000000005, 1005, 1, %1$d, 1000000000, 24301, 5); INSERT INTO money_journal_leg "
             + "(journal_seq, leg_no, user_id, asset_id, balance_after, delta) VALUES (5, 0, 1005, 1, 1000000000, %1$d)";
 
+    private static final long NO_CURSOR = -1;
+
     private final ProjectorProcesses procs = new ProjectorProcesses();
 
     @Before
@@ -207,6 +209,121 @@ public class ProjectorSingleWriterTest {
         }
     }
 
+    /** What a reader of the metrics may purge the journal up to: nothing until the stored rows were compared. */
+    @Test
+    public void theCursorAfterARestartIsPublishedOnlyOnceTheStoredRowsWereCompared() throws Exception {
+        write(4);
+        try (InProcessJournalSource source = new InProcessJournalSource(procs); InProcessProjector p = projector(source)) {
+            p.start(); // the source holds no record yet: the stored rows are read, not compared
+            InProcessProjector.await(() -> p.state.epochs >= 2, 60_000, () -> "no epoch: " + p.state.render());
+            assertEquals("published before anything was compared", NO_CURSOR, cursor(p));
+            source.newRecording().publish(JournalRecords.range(1, 3));
+            InProcessProjector.await(() -> p.state.duplicateRecords >= 3, 60_000, () -> "re-read: " + p.state.render());
+            Thread.sleep(300);
+            assertEquals("published before the last stored row was compared", NO_CURSOR, cursor(p));
+            source.publish(JournalRecords.range(4, 4));
+            InProcessProjector.await(() -> cursor(p) == 4, 30_000, () -> "never published: " + p.state.render());
+            source.publish(JournalRecords.range(5, 6));
+            InProcessProjector.await(() -> cursor(p) == 6, 30_000, () -> "does not advance: " + p.state.render());
+        }
+    }
+
+    @Test
+    public void aStoredRowTheJournalLacksOrContradictsIsNeverInThePublishedCursor() throws Exception {
+        write(4);
+        try (InProcessJournalSource source = new InProcessJournalSource(procs); InProcessProjector p = projector(source)) {
+            source.newRecording().publish(JournalRecords.range(1, 2)).publish(JournalRecords.range(4, 6));
+            p.start();
+            InProcessProjector.await(() -> p.hasRows(6), 60_000, () -> "no progress: " + p.state.render());
+            Thread.sleep(300);
+            assertFalse(p.state.render(), p.state.halted);
+            assertEquals("record 3 was compared with nothing", NO_CURSOR, cursor(p));
+        }
+        procs.query("UPDATE money_journal SET balance_after = balance_after + 1 WHERE journal_seq = 5");
+        try (InProcessJournalSource source = new InProcessJournalSource(procs); InProcessProjector p = projector(source)) {
+            source.newRecording().publish(JournalRecords.range(1, 6));
+            p.start();
+            InProcessProjector.await(() -> p.state.halted, 60_000, () -> "not parked: " + p.state.render());
+            assertEquals("PAYLOAD_CONFLICT", p.state.haltReason);
+            assertEquals("a row that differs was published", NO_CURSOR, cursor(p));
+        }
+    }
+
+    /** Rows that disappeared leave the cursor too: it never names what the database no longer holds. */
+    @Test
+    public void theCursorGoesBackWithRowsThatDisappeared() throws Exception {
+        try (InProcessJournalSource source = new InProcessJournalSource(procs); InProcessProjector p = projector(source)) {
+            source.newRecording().publish(JournalRecords.range(1, 4));
+            p.start();
+            InProcessProjector.await(() -> cursor(p) == 4, 60_000, () -> "first records: " + p.state.render());
+            procs.query("TRUNCATE money_journal, money_journal_leg");
+            try (Connection hold = holdLegs()) {
+                source.publish(JournalRecords.range(5, 7));
+                awaitOpenBatch(); // the history is being written again and none of it is committed
+                assertEquals("names rows that are gone", 0, cursor(p));
+                hold.rollback();
+            }
+            InProcessProjector.await(() -> cursor(p) == 7, 60_000, () -> "resume: " + p.state.render());
+            dense(7);
+        }
+    }
+
+    /** Rows that disappear while stored rows are compared are written again too, as they are before a write. */
+    @Test
+    public void rowsThatDisappearDuringTheComparisonAreWrittenAgain() throws Exception {
+        write(4);
+        try (InProcessJournalSource source = new InProcessJournalSource(procs); InProcessProjector p = projector(source)) {
+            source.newRecording().publish(JournalRecords.range(1, 2));
+            p.start();
+            InProcessProjector.await(() -> p.state.duplicateRecords == 2, 60_000, () -> "re-read: " + p.state.render());
+            procs.query("TRUNCATE money_journal, money_journal_leg");
+            source.publish(JournalRecords.range(3, 6));
+            InProcessProjector.await(() -> p.state.halted || p.hasRows(6), 60_000, () -> "no answer: " + p.state.render());
+            assertFalse(p.state.render(), p.state.halted);
+            dense(6);
+        }
+    }
+
+    /** A hole below what the journal still holds: no source can show it, so the table is asked. */
+    @Test
+    public void aMissingRowTheJournalNoLongerHoldsParksBeforeTheCursorCoversIt() throws Exception {
+        write(6);
+        procs.query("DELETE FROM money_journal_leg WHERE journal_seq = 2; DELETE FROM money_journal WHERE journal_seq = 2");
+        try (InProcessJournalSource source = new InProcessJournalSource(procs); InProcessProjector p = projector(source)) {
+            source.newRecording().publish(JournalRecords.range(4, 7));
+            p.start();
+            InProcessProjector.await(() -> p.state.halted || cursor(p) != NO_CURSOR, 60_000,
+                    () -> "no answer: " + p.state.render());
+            assertEquals("a cursor over a missing row", NO_CURSOR, cursor(p));
+            assertEquals("MISSING_ROWS", p.state.haltReason);
+            assertEquals("1,3,4,5,6", procs.query("SELECT string_agg(journal_seq::text, ',' ORDER BY journal_seq) "
+                    + "FROM money_journal"));
+        }
+    }
+
+    /** Retention keeps the newest movement whatever the cutoff, so the high-water never falls. */
+    @Test
+    public void retentionOfAWholeQuietHistoryLeavesTheHighWaterAndTheCursor() throws Exception {
+        try (InProcessJournalSource source = new InProcessJournalSource(procs); InProcessProjector p = projector(source)) {
+            source.newRecording().publish(JournalRecords.range(1, 6));
+            p.start();
+            InProcessProjector.await(() -> cursor(p) == 6, 60_000, () -> "first records: " + p.state.render());
+            assertEquals("5|6", procs.query("SELECT journal_deleted, newest_seq FROM money_history_prune_v2("
+                    + "(extract(epoch FROM now()) * 1000000)::bigint - 1000000, 1000)"));
+            source.publish(JournalRecords.range(7, 8));
+            InProcessProjector.await(() -> p.state.halted || cursor(p) == 8, 60_000, () -> "goes on: " + p.state.render());
+            assertFalse(p.state.render(), p.state.halted);
+            assertEquals("no epoch was lost to it", 1, p.state.epochs);
+        }
+        try (InProcessJournalSource source = new InProcessJournalSource(procs); InProcessProjector p = projector(source)) {
+            source.newRecording().publish(JournalRecords.range(1, 8));
+            p.start();
+            InProcessProjector.await(() -> p.state.halted || cursor(p) == 8, 60_000, () -> "restart: " + p.state.render());
+            assertFalse(p.state.render(), p.state.halted);
+            assertEquals(5, p.state.prunedRecords);
+        }
+    }
+
     /**
      * The process: a second projector exits 1 naming the first; the first is killed with a batch open, whose session
      * PostgreSQL still runs; a restart waits for that session to end, then continues without a hole.
@@ -243,6 +360,29 @@ public class ProjectorSingleWriterTest {
         final InProcessProjector p = new InProcessProjector(procs, "core", List.of(source.endpoint()));
         p.store.writerWaitMs = 1_500;
         return p;
+    }
+
+    /** Records 1..n projected by a projector that then stops. */
+    private void write(final int n) throws Exception {
+        try (InProcessJournalSource source = new InProcessJournalSource(procs); InProcessProjector p = projector(source)) {
+            source.newRecording().publish(JournalRecords.range(1, n));
+            p.start();
+            InProcessProjector.await(() -> p.hasRows(n), 60_000, () -> "first records: " + p.state.render());
+        }
+    }
+
+    /** The cursor as a metrics reader computes it: the greater of the two series, none unless both are there. */
+    private static long cursor(final InProcessProjector p) {
+        final String body = new ProjectorMetricsServer(p.state).render();
+        final java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "(?m)^projector_(?:epoch_high_water|last_journal_seq)(?:\\{\\})? (-?\\d+)$").matcher(body);
+        long max = NO_CURSOR;
+        int series = 0;
+        while (m.find()) {
+            series++;
+            max = Math.max(max, Long.parseLong(m.group(1)));
+        }
+        return series == 2 ? max : NO_CURSOR;
     }
 
     private static MoneyJournalRecord deposit(final long seq) {

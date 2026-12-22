@@ -81,16 +81,23 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
             "money_journal", List.of("ingested_at"),
             "money_journal_leg", List.of());
 
-    private static final String LOAD_HEADERS = """
-            SELECT journal_seq, log_position, movement_type, cluster_time_us, user_id, asset_id, amount, balance_after,
-                   trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy,
-                   request_id_high, request_id_low
-            FROM money_journal WHERE journal_seq = ANY (?)
+    /** One statement, so one snapshot: a row another session commits meanwhile is never read without its legs. */
+    private static final String LOAD = """
+            SELECT j.journal_seq, j.log_position, j.movement_type, j.cluster_time_us, j.user_id, j.asset_id, j.amount,
+                   j.balance_after, j.trade_id, j.market_id, j.price, j.quantity, j.buyer_user_id, j.seller_user_id,
+                   j.taker_is_buy, j.request_id_high, j.request_id_low,
+                   l.leg_no, l.user_id, l.asset_id, l.asset_role, l.balance_after, l.delta
+            FROM money_journal j LEFT JOIN money_journal_leg l ON l.journal_seq = j.journal_seq
+            WHERE j.journal_seq = ANY (?) ORDER BY j.journal_seq, l.leg_no
             """;
 
-    private static final String LOAD_LEGS = """
-            SELECT journal_seq, leg_no, user_id, asset_id, asset_role, balance_after, delta
-            FROM money_journal_leg WHERE journal_seq = ANY (?) ORDER BY journal_seq, leg_no
+    private static final String COUNT_ROWS =
+            "SELECT count(*) FROM money_journal WHERE journal_seq > ? AND journal_seq <= ?";
+    /** The first journalSeq after the first parameter, up to the second, that has no row. */
+    private static final String FIRST_MISSING = """
+            SELECT min(s.seq) FROM (SELECT ?::bigint + 1 AS seq UNION ALL
+                SELECT journal_seq + 1 FROM money_journal WHERE journal_seq > ? AND journal_seq < ?) s
+            WHERE NOT EXISTS (SELECT FROM money_journal j WHERE j.journal_seq = s.seq)
             """;
 
     /**
@@ -162,6 +169,10 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
     long writerWaitMs = WRITER_WAIT_MS;
     /** The greatest journalSeq this store knows to be committed: a lower MAX(journal_seq) means rows disappeared. */
     private long committedThrough;
+    /** The writer session that found no missing row; every row since then was written by it, in order. */
+    private WriterSession completeFor;
+    /** Rows counted by one statement, far below the statement timeout however long the history is; tests shorten it. */
+    long countChunk = 1_000_000;
 
     public PostgresMoneyJournalStore(final HikariDataSource dataSource) {
         this.dataSource = dataSource;
@@ -270,6 +281,63 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
     }
 
     /**
+     * The first journalSeq at or below {@code through} that has no row although retention did not delete it, zero when
+     * every one is there. Counts the table once per writer session: afterwards only this writer adds rows, in order.
+     */
+    long firstMissing(final long through) throws SQLException {
+        if (writer != null && writer == completeFor) {
+            return 0;
+        }
+        try (Connection conn = dataSource.getConnection()) {
+            while (true) {
+                final long pruned = prunedMark(conn).throughSeq();
+                final long missing = firstMissing(conn, pruned, through);
+                // retention that deleted meanwhile moved its mark with the rows: count again above it
+                if (missing == 0 || prunedMark(conn).throughSeq() == pruned) {
+                    if (missing == 0) {
+                        completeFor = writer;
+                    }
+                    return missing;
+                }
+            }
+        }
+    }
+
+    private long firstMissing(final Connection conn, final long from, final long through) throws SQLException {
+        for (long at = from; at < through; at += countChunk) {
+            final long to = Math.min(through, at + countChunk);
+            if (query(conn, COUNT_ROWS, at, to) != to - at) {
+                return query(conn, FIRST_MISSING, at, at, to);
+            }
+        }
+        return 0;
+    }
+
+    private static long query(final Connection conn, final String sql, final long... args) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) {
+                ps.setLong(i + 1, args[i]);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        }
+    }
+
+    /** Throws when the database no longer holds what this store knows to be committed; the epoch starts again. */
+    void requireCommitted() throws SQLException {
+        requireCommitted(highWater());
+    }
+
+    private void requireCommitted(final long max) throws SQLException {
+        if (max < committedThrough) {
+            throw new SQLException("the database holds journalSeq up to " + max + ", below " + committedThrough
+                    + " which was committed: rows disappeared (a restore, a failover to a standby that was behind, "
+                    + "or a TRUNCATE); nothing written, reading the high-water again");
+        }
+    }
+
+    /**
      * Project a run of records in journalSeq order in one transaction of the writer session: all headers, then all legs
      * (headers first so the leg foreign key resolves). Either the whole batch commits or it rolls back and the caller
      * retries; the high-water never advances past an uncommitted record.
@@ -310,11 +378,7 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
                 throw new SQLException("this session no longer holds the writer lock; nothing written");
             }
             final long max = maxSeq(conn);
-            if (max < committedThrough) {
-                throw new SQLException("the database holds journalSeq up to " + max + ", below " + committedThrough
-                        + " which was committed: rows disappeared (a restore, a failover to a standby that was behind, "
-                        + "or a TRUNCATE); nothing written, reading the high-water again");
-            }
+            requireCommitted(max);
             List<MoneyJournalRecord> fresh = records;
             if (max >= records.get(0).journalSeq()) {
                 fresh = withoutStored(conn, records);
@@ -400,30 +464,41 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
     private static Map<Long, MoneyJournalRecord> load(final Connection conn, final List<Long> journalSeqs)
             throws SQLException {
         final Map<Long, MoneyJournalRecord> out = new HashMap<>();
-        final java.sql.Array seqs = conn.createArrayOf("bigint", journalSeqs.toArray());
-        final Map<Long, List<MoneyJournalRecord.Leg>> legs = new HashMap<>();
-        try (PreparedStatement ps = conn.prepareStatement(LOAD_LEGS)) {
-            ps.setArray(1, seqs);
+        try (PreparedStatement ps = conn.prepareStatement(LOAD)) {
+            ps.setArray(1, conn.createArrayOf("bigint", journalSeqs.toArray()));
             try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    legs.computeIfAbsent(rs.getLong(1), k -> new ArrayList<>()).add(new MoneyJournalRecord.Leg(
-                            rs.getShort(2), rs.getLong(3), nullableInt(rs, 4), nullableShort(rs, 5), rs.getLong(6),
-                            nullableLong(rs, 7)));
-                }
-            }
-        }
-        try (PreparedStatement ps = conn.prepareStatement(LOAD_HEADERS)) {
-            ps.setArray(1, seqs);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
+                boolean row = rs.next();
+                while (row) {
                     final long seq = rs.getLong(1);
+                    final long logPosition = rs.getLong(2);
+                    final short movementType = rs.getShort(3);
+                    final Long clusterTimeUs = nullableLong(rs, 4);
+                    final Long userId = nullableLong(rs, 5);
+                    final Integer assetId = nullableInt(rs, 6);
+                    final Long amount = nullableLong(rs, 7);
+                    final Long balanceAfter = nullableLong(rs, 8);
+                    final Long tradeId = nullableLong(rs, 9);
+                    final Integer marketId = nullableInt(rs, 10);
+                    final Long price = nullableLong(rs, 11);
+                    final Long quantity = nullableLong(rs, 12);
+                    final Long buyer = nullableLong(rs, 13);
+                    final Long seller = nullableLong(rs, 14);
                     final boolean taker = rs.getBoolean(15);
                     final Boolean takerIsBuy = rs.wasNull() ? null : taker;
-                    out.put(seq, MoneyJournalRecord.stored(seq, rs.getLong(2), rs.getShort(3), nullableLong(rs, 4),
-                            nullableLong(rs, 5), nullableInt(rs, 6), nullableLong(rs, 7), nullableLong(rs, 8),
-                            nullableLong(rs, 9), nullableInt(rs, 10), nullableLong(rs, 11), nullableLong(rs, 12),
-                            nullableLong(rs, 13), nullableLong(rs, 14), takerIsBuy, nullableLong(rs, 16),
-                            nullableLong(rs, 17), legs.getOrDefault(seq, List.of())));
+                    final Long requestIdHigh = nullableLong(rs, 16);
+                    final Long requestIdLow = nullableLong(rs, 17);
+                    final List<MoneyJournalRecord.Leg> legs = new ArrayList<>(4);
+                    do {
+                        final short legNo = rs.getShort(18);
+                        if (!rs.wasNull()) {
+                            legs.add(new MoneyJournalRecord.Leg(legNo, rs.getLong(19), nullableInt(rs, 20),
+                                    nullableShort(rs, 21), rs.getLong(22), nullableLong(rs, 23)));
+                        }
+                        row = rs.next();
+                    } while (row && rs.getLong(1) == seq);
+                    out.put(seq, MoneyJournalRecord.stored(seq, logPosition, movementType, clusterTimeUs, userId,
+                            assetId, amount, balanceAfter, tradeId, marketId, price, quantity, buyer, seller, takerIsBuy,
+                            requestIdHigh, requestIdLow, legs));
                 }
             }
         }
@@ -437,9 +512,13 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
      * mark this login may not read throws ({@link #INSUFFICIENT_PRIVILEGE}), which the agent parks on.
      */
     public PrunedMark prunedMark() throws SQLException {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(PRUNED_MARK);
-             ResultSet rs = ps.executeQuery()) {
+        try (Connection conn = dataSource.getConnection()) {
+            return prunedMark(conn);
+        }
+    }
+
+    private static PrunedMark prunedMark(final Connection conn) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(PRUNED_MARK); ResultSet rs = ps.executeQuery()) {
             return rs.next() ? new PrunedMark(rs.getLong(1), rs.getLong(2)) : PrunedMark.NONE;
         } catch (SQLException e) {
             if (UNDEFINED_TABLE.equals(e.getSQLState())) {

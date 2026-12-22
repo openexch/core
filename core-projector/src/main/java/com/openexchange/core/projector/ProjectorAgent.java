@@ -137,6 +137,12 @@ public final class ProjectorAgent implements Runnable {
     /** Set by a gap on the current source: the epoch ends and the next one reads another source. */
     private boolean epochOver;
     private long lastStatusLogMs;
+    /** The high-water this epoch started from. */
+    private long resumedFrom;
+    /** The run without a hole that this epoch compared with the stored rows; zero before the first one. */
+    private long comparedFrom;
+    private long comparedThrough;
+    private boolean comparedHoleLogged;
 
     public ProjectorAgent(final ProjectorConfig config, final String aeronDirectoryName,
                           final ProjectorState state, final PostgresMoneyJournalStore store) {
@@ -204,7 +210,7 @@ public final class ProjectorAgent implements Runnable {
     @Override
     public void run() {
         System.out.println("[PROJECTOR] starting: aeJournalArchives=" + config.journalArchiveEndpoints
-                + " pg=" + config.postgresUrl + " haltOnGap=" + config.haltOnGap
+                + " pg=" + config.postgresUrl
                 + " idleMode=" + idleMode.name().toLowerCase(java.util.Locale.ROOT));
         while (running) {
             if (state.halted) {
@@ -223,6 +229,7 @@ public final class ProjectorAgent implements Runnable {
             } catch (Exception e) {
                 state.errors++;
                 state.connectedToPg = false;
+                state.epochHighWater = ProjectorState.NOT_COMPARED; // what the database holds now is unknown
                 System.err.println("[PROJECTOR] epoch failed (" + e.getClass().getSimpleName() + ": "
                         + e.getMessage() + ") - resyncing" + (running ? "" : " (stopping)"));
                 sleep(ERROR_BACKOFF_MS);
@@ -244,6 +251,7 @@ public final class ProjectorAgent implements Runnable {
                     + "(ProjectorSchema), so the schema changed under it; restart it. Nothing is projected.");
             return;
         }
+        state.epochHighWater = ProjectorState.NOT_COMPARED; // withdrawn first: see ProjectorMetricsServer#render
         final long hwm = store.resume();
         if (hwm != gapHighWater) {
             clearGap(); // the high-water moved: an earlier gap was filled
@@ -251,11 +259,20 @@ public final class ProjectorAgent implements Runnable {
         if (parkIfGapUnfilled()) {
             return;
         }
-        filter = new ProjectorFilter(hwm, config.haltOnGap);
+        filter = new ProjectorFilter(hwm);
         pending.clear();
         duplicates.clear();
         epochOver = false;
-        state.epochHighWater = hwm;
+        resumedFrom = hwm;
+        comparedFrom = 0;
+        comparedThrough = 0;
+        comparedHoleLogged = false;
+        if (state.lastJournalSeq > hwm) {
+            state.lastJournalSeq = hwm; // the database lost rows
+        }
+        if (hwm == 0) {
+            state.epochHighWater = 0; // nothing stored, nothing to compare
+        }
         state.sourceBacklogBytes = 0;
         state.epochs++;
         System.out.println("[PROJECTOR] epoch " + state.epochs + ": Postgres high-water journalSeq=" + hwm);
@@ -391,7 +408,7 @@ public final class ProjectorAgent implements Runnable {
         sleep(ERROR_BACKOFF_MS);
     }
 
-    /** A quiet projector notices a lost writer lock too, not only at its next batch. */
+    /** A quiet projector notices a lost writer lock and lost rows too, not only at its next batch. */
     private void requireWriter() {
         final long wallMs = System.currentTimeMillis();
         if (wallMs < nextWriterCheckMs) {
@@ -400,6 +417,11 @@ public final class ProjectorAgent implements Runnable {
         nextWriterCheckMs = wallMs + WRITER_CHECK_INTERVAL_MS;
         if (!store.holdsWriter()) {
             throw new IllegalStateException("the writer lock's connection is lost");
+        }
+        try {
+            store.requireCommitted();
+        } catch (final SQLException e) {
+            throw new IllegalStateException(e.getMessage(), e);
         }
     }
 
@@ -514,7 +536,6 @@ public final class ProjectorAgent implements Runnable {
             case DUPLICATE -> onDuplicate(r);
             case GAP -> onGap(kind, r.journalSeq());
         }
-        // Surface the gap counter live in both halt and haltOnGap=false override modes.
         state.gapsDetected = filter.gapsDetected();
     }
 
@@ -679,6 +700,7 @@ public final class ProjectorAgent implements Runnable {
             stored = store.load(seqs);
             for (final MoneyJournalRecord r : duplicates) {
                 if (!stored.containsKey(r.journalSeq())) {
+                    store.requireCommitted(); // not one row, but the end of the history: the epoch starts again
                     mark = readPrunedMark(r); // after the load: see PostgresMoneyJournalStore#prunedMark
                     if (mark == null) {
                         return; // parked
@@ -705,7 +727,67 @@ public final class ProjectorAgent implements Runnable {
                 return;
             }
         }
+        for (final MoneyJournalRecord r : duplicates) {
+            onCompared(r.journalSeq());
+            if (state.halted) {
+                break;
+            }
+        }
         duplicates.clear();
+    }
+
+    /**
+     * The stored row of {@code seq} matches the journal. The high-water is published once the compared run reaches it,
+     * so a stored row the source has no record for is never below a published one.
+     */
+    private void onCompared(final long seq) {
+        if (seq > resumedFrom) {
+            return; // a record this epoch wrote, delivered again
+        }
+        if (comparedFrom == 0 || seq < comparedFrom) {
+            comparedFrom = seq;
+            comparedThrough = seq;
+        } else if (seq == comparedThrough + 1) {
+            comparedThrough = seq;
+        } else if (seq > comparedThrough) {
+            if (!comparedHoleLogged) {
+                comparedHoleLogged = true;
+                System.err.println("[PROJECTOR] source " + currentSource + " holds no record journalSeq="
+                        + (comparedThrough + 1) + " (next is " + seq + "), so its stored row is not compared; "
+                        + "projector_epoch_high_water stays unpublished in this epoch and the money journal is not "
+                        + "purged past what was published before. Compare the members' money journals");
+            }
+            return;
+        }
+        if (comparedThrough == resumedFrom) {
+            publishHighWater();
+        }
+    }
+
+    /** The last check before the high-water is published: rows below the source's first record can be missing too. */
+    private void publishHighWater() {
+        final long missing;
+        try {
+            missing = store.firstMissing(resumedFrom);
+        } catch (final SQLException e) {
+            if (PostgresMoneyJournalStore.INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+                parkUnreadableMark("the rows up to journalSeq=" + resumedFrom + " cannot be counted", e);
+                return;
+            }
+            state.pgFlushFailures++;
+            throw new IllegalStateException("postgres count failed (the epoch counts again): " + e.getMessage(), e);
+        }
+        if (missing == 0) {
+            state.epochHighWater = resumedFrom;
+            return;
+        }
+        park("MISSING_ROWS", "*** HALTED - MONEY HISTORY INCOMPLETE *** no row is stored for money journal record "
+                + "journalSeq=" + missing + ", below the high-water " + resumedFrom + ", and retention did not delete it; "
+                + "source " + currentSource + " no longer holds the record. Nothing is projected and the money journal is "
+                + "not purged; a restart alone parks here again. Keep this database as evidence, and restart the "
+                + "projector on an empty one if a member's journal still holds every record from the first, else on a "
+                + "backup from before the row went missing. If the oldest rows were deleted on purpose, the owner "
+                + "records that with money_history_adopt_v2.");
     }
 
     /** Nothing of the conflicting batch is committed and no row is changed; only a repair of one side ends it. */
@@ -733,14 +815,17 @@ public final class ProjectorAgent implements Runnable {
                 throw e;
             }
             duplicates.clear();
-            park("RETENTION_MARK", "*** HALTED - RETENTION MARK UNREADABLE *** money journal record journalSeq="
-                    + missing.journalSeq() + " from source " + currentSource + " has no stored row, and this login may "
-                    + "not read money_journal_pruned (" + e.getMessage() + "), so it cannot be told whether retention "
-                    + "deleted it. The retention migration must be applied as the projector's own login (the owner of "
-                    + "money_journal); fix the ownership or grant SELECT on money_journal_pruned, then restart the "
-                    + "projector.");
+            parkUnreadableMark("money journal record journalSeq=" + missing.journalSeq() + " from source "
+                    + currentSource + " has no stored row", e);
             return null;
         }
+    }
+
+    private void parkUnreadableMark(final String what, final SQLException e) {
+        park("RETENTION_MARK", "*** HALTED - RETENTION MARK UNREADABLE *** " + what + ", and this login may not read "
+                + "money_journal_pruned (" + e.getMessage() + "), so it cannot be told what retention deleted. The "
+                + "retention migration must be applied as the projector's own login (the owner of money_journal); fix "
+                + "the ownership or grant SELECT on money_journal_pruned, then restart the projector.");
     }
 
     private void park(final String reason, final String text) {

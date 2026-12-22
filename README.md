@@ -380,6 +380,25 @@ Restore: a SKIP whose image event sequence the local journal does not hold is ab
 
 ### Money projector
 
+#### One writer
+
+One projector writes one database. The writer holds a PostgreSQL session advisory lock on the connection it writes with, so the lock and the right to write end together: PostgreSQL rolls back an open transaction before it frees the lock. A projector that finds the lock taken waits up to 30 seconds, writing nothing, then exits 1 with one line that names the holder:
+
+`money-projector FATAL (exit 1): [PROJECTOR] another money projector writes this database: PostgreSQL session pid <pid> (money-projector writer, process <pid>, from <address>, since <time>) still holds the writer lock after 30000 ms. ...`
+
+The units restart exit 1, so a second projector acts as a standby and takes over once the holder is gone. If it is not meant to be one, stop it or give it its own database. The connection must reach PostgreSQL directly, or through a pooler in session mode.
+
+#### Parked, and how to recover
+
+A stored row is never overwritten, skipped or deleted by the projector, and no setting changes that. When the journal and the database disagree it parks: the process stays up and projects nothing, `/health` answers 503, `projector_halted` is 1, and one `*** HALTED - <reason> ***` line says what it found. A restart alone parks again at the same record. PAYLOAD_CONFLICT prints the journal record, its source and the stored row. Compare every member's money journal at that `journalSeq`; there are two recoveries:
+
+- One member differs from the others: take it out of `PROJECTOR_CORE_JOURNAL_ARCHIVES` until it is rebuilt, and restart the projector.
+- The members agree and the stored row differs: keep the database as evidence, and restart the projector on an empty database if the journal still holds every record from the first, else on a backup from before the difference.
+
+MISSING_ROWS means that a row below the high-water is gone, retention did not delete it, and the source no longer holds its record. It has the second recovery only. Rows an owner deleted on purpose at the start of the history are recorded with `money_history_adopt_v2` (below).
+
+GAP means that a record is missing from every source it could read: bring back a member whose journal holds the record, then restart.
+
 #### The schema
 
 The projector applies its own schema at start, before it reads a journal: the migrations packaged in `core-projector.jar` (`db/migration/V001__...sql` to `V005__...sql`), in order, each in its own transaction together with its row in `core_money_schema_migrations` (version, file name, sha256 of the file). Two projectors, or a projector and another applier of the same record, starting at once take turns on one PostgreSQL advisory lock; the second finds the work done. A restart with nothing new applies nothing.
@@ -411,13 +430,15 @@ Migration `V005__cluster_time_us.sql` (applied by the projector after V004, in o
 
 Migration `V006__money_check_reader.sql` creates the money check's read role `oe_money_check_reader` (NOLOGIN; create it first where the projector's login has no CREATEROLE) with SELECT on `money_journal`, `money_journal_pruned` and `money_journal_pruned_totals` and nothing else. The money check's login is made a member (`GRANT oe_money_check_reader TO <role>`); it can read those three tables and write none of them.
 
-A record at or below the PostgreSQL high-water is never inserted. It is compared field by field (legs and log position included) with its stored rows, and a difference or a missing row parks the projector with PAYLOAD_CONFLICT. A dense gap on one source commits everything below it, and the next epoch reads the next configured source; only a gap that every source shows at the same high-water parks the projector (GAP). While no source has filled a gap, `projector_gap_pending` is 1 and `projector_gap_high_water` is the committed high-water below it; if no other source delivers anything within `PROJECTOR_GAP_UNFILLED_PARK_MS` (default 60000) the projector parks with reason GAP. `PROJECTOR_HALT_ON_GAP=false` projects past a gap and leaves a hole below the high-water: a source that later delivers the skipped record parks it with PAYLOAD_CONFLICT, so use it only with a manual repair.
+A record at or below the PostgreSQL high-water is never inserted. It is compared field by field (legs and log position included) with its stored rows, and a difference or a missing row parks the projector with PAYLOAD_CONFLICT. A dense gap on one source commits everything below it, and the next epoch reads the next configured source; only a gap that every source shows at the same high-water parks the projector (GAP). While no source has filled a gap, `projector_gap_pending` is 1 and `projector_gap_high_water` is the committed high-water below it; if no other source delivers anything within `PROJECTOR_GAP_UNFILLED_PARK_MS` (default 60000) the projector parks with reason GAP. `PROJECTOR_HALT_ON_GAP` is no longer a setting: set to anything, it refuses the start with exit 78.
 
-Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas), `PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID` (the members' archive control request stream id, `10` unless they set another), `PROJECTOR_POSTGRES_URL` (no credential in it), `PROJECTOR_POSTGRES_USER`, `PROJECTOR_METRICS_PORT` (`/metrics` and `/health` on `127.0.0.1`, 0..65535, 0 for an ephemeral port) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. A number that does not parse refuses as `<NAME>=<value>: not an integer`. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1. cluster-kit's lifecycle settings are required too, before any other: `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS` and `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` (unset or invalid: `[money-projector] REFUSED (exit 78): [LIFECYCLE] REFUSED ...`).
+Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas), `PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID` (the members' archive control request stream id, `10` unless they set another), `PROJECTOR_CORE_GENESIS_ID` (the positive genesis of the core journal it follows; stored in the database before the first movement and checked at every start, so a database of another genesis, or one with a history but no stored genesis, refuses the start with exit 78), `PROJECTOR_POSTGRES_URL` (no credential in it), `PROJECTOR_POSTGRES_USER`, `PROJECTOR_METRICS_PORT` (`/metrics` and `/health` on `127.0.0.1`, 0..65535, 0 for an ephemeral port) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. A number that does not parse refuses as `<NAME>=<value>: not an integer`. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1. cluster-kit's lifecycle settings are required too, before any other: `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS` and `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` (unset or invalid: `[money-projector] REFUSED (exit 78): [LIFECYCLE] REFUSED ...`).
 
 Idle mode: `PROJECTOR_IDLE_MODE=busy_spin|backoff|sleep` (default `backoff`; an unknown value refuses the start, exit 78), the stack profile's idle setting as the core members read it from `TRANSPORT_IDLE_MODE`. It sets the agent's idle, the archive clients' idle and, with `PROJECTOR_DRIVER_MODE=embedded`, every idle strategy of the projector's own media driver (an external driver is not the projector's to set). `sleep` is a 1 ms sleep: up to 1 ms of wake-up latency, nothing of the process spins or yields. The start log prints the effective mode (`[PROJECTOR] idle mode ...`, and `idleMode=` in the `starting` line).
 
 The canonical dump (`PostgresMoneyJournalStore.CANONICAL_DUMP`) lists every column except `ingested_at`; two projections of one journal dump equal. Metrics: `projector_duplicate_records_total`, `projector_payload_conflicts_total`, `projector_pruned_records_total`, `projector_source_switches_total`, `projector_version_refusals_total`, `projector_gap_pending`, `projector_gap_high_water`.
+
+A reader that purges the money journal takes `max(projector_epoch_high_water, projector_last_journal_seq)` as the projector's cursor, only while both are present, `projector_halted` is 0 and `projector_journal_genesis_id` is the core's genesis. `projector_epoch_high_water` is absent from the start of every epoch until the source's records up to the stored high-water, without a hole and with the last stored one among them, were compared with their rows and every row between the retention mark and the high-water was counted; absent means no cursor, never zero. A source that lacks one of those records keeps it absent for that epoch, and the log names the record. Records that the source no longer holds before its first one cannot be compared; their rows are only counted. `projector_last_journal_seq` goes back when the database loses rows.
 
 Age-based retention of the money history (migration `V003__money_history_retention.sql`, applied by the projector as its own login: the functions run as their owner and the projector reads the mark as the owner). The core's state and the money journal are the authority for every balance, and the gateway's movements view is display only; two kinds of reader still compute from the history, and the schema's own delete keeps both right:
 
@@ -550,7 +571,7 @@ Apache License 2.0.
 
 ### Recorded market history
 
-For a recorded catalog, set PROJECTOR_CORE_GENESIS_ID to the positive journal genesis and
+PROJECTOR_CORE_GENESIS_ID is always required. For a recorded catalog, also set
 PROJECTOR_MARKET_ASSETS to the ordered base and quote asset IDs, starting with market 1.
 For example, 1:0,2:1 maps market 2 to base 2 and quote 1. Generate both values from the
 same immutable plan used for the core. Fixed-market installations omit the mapping.

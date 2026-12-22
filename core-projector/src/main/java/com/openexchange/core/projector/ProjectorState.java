@@ -13,15 +13,21 @@ public final class ProjectorState {
     public volatile boolean halted;
     /**
      * Why the projector parked (empty while it runs): a gap on every source, a payload conflict, a refused version, a
-     * retention mark its login may not read, a projection schema without a column this build writes (SCHEMA).
+     * retention mark its login may not read, a projection schema without a column this build writes (SCHEMA), a
+     * row missing below the high-water (MISSING_ROWS).
      */
     public volatile String haltReason = "";
     /** True while a Postgres connection is usable (flips false on a flush failure / connect error). */
     public volatile boolean connectedToPg;
     public volatile String journalSource = "";
-    /** Postgres high-water (MAX(journal_seq)) as read at the start of the current epoch. */
-    public volatile long epochHighWater;
-    /** journalSeq of the last record durably committed to Postgres. */
+    /** No stored high-water of this epoch is compared with the journal yet. */
+    public static final long NOT_COMPARED = -1;
+    /**
+     * Postgres high-water (MAX(journal_seq)) of the current epoch, {@link #NOT_COMPARED} until the stored rows up to
+     * it were compared with the journal: a reader purges journal records at or below it.
+     */
+    public volatile long epochHighWater = NOT_COMPARED;
+    /** journalSeq of the last record durably committed to Postgres; lower again when the database lost rows. */
     public volatile long lastJournalSeq;
     public volatile long rowsProjected;
     /** Records at or below the high-water: never inserted, each compared with its stored rows. */
@@ -51,7 +57,7 @@ public final class ProjectorState {
     public String render() {
         return "projector{halted=" + halted + (halted ? " reason=" + haltReason : "") + " pgConnected=" + connectedToPg
                 + " source=" + journalSource
-                + " epochHwm=" + epochHighWater
+                + " epochHwm=" + (epochHighWater == NOT_COMPARED ? "not-compared" : epochHighWater)
                 + " lastJournalSeq=" + lastJournalSeq
                 + " rowsProjected=" + rowsProjected + " duplicates=" + duplicateRecords
                 + " conflicts=" + payloadConflicts + " pruned=" + prunedRecords + " switches=" + sourceSwitches

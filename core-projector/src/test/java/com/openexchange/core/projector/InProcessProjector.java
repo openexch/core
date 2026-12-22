@@ -55,7 +55,7 @@ final class InProcessProjector implements AutoCloseable {
                 .aeronDirectoryName(procs.shmName("projector-inproc-").toString())
                 .threadingMode(ThreadingMode.SHARED).termBufferSparseFile(true)
                 .dirDeleteOnStart(true).dirDeleteOnShutdown(true));
-        final ProjectorConfig config = new ProjectorConfig(endpoints, 10, procs.jdbcUrl(database), user, "", true, 0,
+        final ProjectorConfig config = new ProjectorConfig(endpoints, 10, procs.jdbcUrl(database), user, "", 0,
                 "localhost", gapUnfilledParkMs);
         agent = new ProjectorAgent(config, driver.aeronDirectoryName(), state, store, null, compareDuplicates,
                 switchSourceOnGap);

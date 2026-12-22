@@ -44,23 +44,34 @@ final class WriterSession implements AutoCloseable {
     record Attempt(WriterSession session, String holder) {
     }
 
+    /** The server ends a statement of the agent after this. */
+    static final String STATEMENT_TIMEOUT = "SET statement_timeout = '30s'";
+
+    /**
+     * The driver's limits for every connection the agent waits on. The socket timeout is above the statement timeout: a
+     * server that answers ends a blocked statement itself, a network that does not answer ends here instead of holding
+     * the agent for ever.
+     */
+    static Properties limits() {
+        final Properties p = new Properties();
+        p.setProperty("connectTimeout", "5");
+        p.setProperty("tcpKeepAlive", "true");
+        p.setProperty("socketTimeout", "60");
+        return p;
+    }
+
     /** One attempt to become the writer; never waits for the lock. */
     static Attempt open(final String url, final String user, final String password) throws SQLException {
-        final Properties p = new Properties();
+        final Properties p = limits();
         p.setProperty("user", user);
         if (password != null) {
             p.setProperty("password", password);
         }
         p.setProperty("ApplicationName", "money-projector writer, process " + ProcessHandle.current().pid());
-        p.setProperty("connectTimeout", "5");
-        p.setProperty("tcpKeepAlive", "true");
-        // Above the statement timeout below: a server that answers ends a blocked statement itself, a network that
-        // does not answer ends here instead of holding the agent for ever.
-        p.setProperty("socketTimeout", "60");
         final Connection c = DriverManager.getConnection(url, p);
         try {
             try (Statement s = c.createStatement()) {
-                s.execute("SET statement_timeout = '30s'");
+                s.execute(STATEMENT_TIMEOUT);
                 // The server drops the session, and with it the lock, about 25 s after this host vanished without
                 // closing the connection; its own default is two hours.
                 s.execute("SET tcp_keepalives_idle = 10");

@@ -96,6 +96,9 @@ public final class ProjectorMetricsServer {
 
     String render() {
         final StringBuilder sb = new StringBuilder(1024);
+        // Read before lastJournalSeq: an epoch withdraws this one first, so a pair never mixes an old last with a new
+        // high-water.
+        final long epochHighWater = state.epochHighWater;
         gauge(sb, "projector_halted",
                 "1 if the projector is parked (a gap on every source, a payload conflict, a refused record), else 0",
                 state.halted ? 1 : 0);
@@ -144,9 +147,11 @@ public final class ProjectorMetricsServer {
         gauge(sb, "projector_journal_genesis_id", "Core genesis bound to this cursor", state.genesisId);
         gauge(sb, "projector_last_journal_seq",
                 "journalSeq of the last record durably committed to Postgres", state.lastJournalSeq);
-        gauge(sb, "projector_epoch_high_water",
-                "Postgres high-water (MAX(journal_seq)) as of the start of the current epoch",
-                state.epochHighWater);
+        if (epochHighWater != ProjectorState.NOT_COMPARED) {
+            gauge(sb, "projector_epoch_high_water",
+                    "Postgres high-water (MAX(journal_seq)) as of the start of the current epoch; absent until the "
+                            + "stored rows up to it were compared with the journal", epochHighWater);
+        }
         return sb.toString();
     }
 

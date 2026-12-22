@@ -83,15 +83,7 @@ public final class ProjectorMain {
 
         // Balances are money: Postgres being reachable is a hard boot dependency (the pool itself is
         // lazy, but a bad URL/credential should fail loudly rather than idle-park pretending health).
-        final HikariConfig hikariConfig = new HikariConfig();
-        hikariConfig.setJdbcUrl(config.postgresUrl);
-        hikariConfig.setUsername(config.postgresUser);
-        hikariConfig.setPassword(config.postgresPassword);
-        hikariConfig.setMaximumPoolSize(5);
-        hikariConfig.setMinimumIdle(1);
-        hikariConfig.setConnectionTimeout(5000);
-        hikariConfig.setPoolName("projector-pg");
-        final HikariDataSource dataSource = new HikariDataSource(hikariConfig);
+        final HikariDataSource dataSource = new HikariDataSource(poolConfig(config));
         final PostgresMoneyJournalStore store = new PostgresMoneyJournalStore(dataSource);
         // The writer lock before the schema: a second projector changes nothing in a database the first one writes.
         // The money schema before anything reads or writes it: the packaged migrations the database does not record
@@ -105,7 +97,7 @@ public final class ProjectorMain {
             dataSource.close();
             throw e;
         }
-        try (java.sql.Connection connection = dataSource.getConnection()) {
+        try (java.sql.Connection connection = schemaConnection(config)) {
             ProjectorSchema.migrate(connection, ProjectorSchema.packaged(), System.out::println);
             catalog.bind(connection);
             state.genesisId = catalog.genesisId();
@@ -163,6 +155,32 @@ public final class ProjectorMain {
         }
         // SIGTERM: returns, and the JVM exits with the signal's status (143). A fatal fault: halts with its status.
         lifecycle.finish();
+    }
+
+    /** The agent's reads: a server or a network that stops answering ends them, as it ends the writer's session. */
+    static HikariConfig poolConfig(final ProjectorConfig config) {
+        final HikariConfig c = new HikariConfig();
+        c.setJdbcUrl(config.postgresUrl);
+        c.setUsername(config.postgresUser);
+        c.setPassword(config.postgresPassword);
+        c.setMaximumPoolSize(5);
+        c.setMinimumIdle(1);
+        c.setConnectionTimeout(5000);
+        c.setPoolName("projector-pg");
+        c.setDataSourceProperties(WriterSession.limits());
+        c.setConnectionInitSql(WriterSession.STATEMENT_TIMEOUT);
+        return c;
+    }
+
+    /** A connection of its own for the schema, without the agent's limits: a migration may run as long as it needs. */
+    static java.sql.Connection schemaConnection(final ProjectorConfig config) throws java.sql.SQLException {
+        final java.util.Properties p = new java.util.Properties();
+        p.setProperty("user", config.postgresUser);
+        p.setProperty("password", config.postgresPassword);
+        p.setProperty("ApplicationName", "money-projector schema, process " + ProcessHandle.current().pid());
+        p.setProperty("connectTimeout", "5");
+        p.setProperty("tcpKeepAlive", "true");
+        return java.sql.DriverManager.getConnection(config.postgresUrl, p);
     }
 
     private static void close(final ProjectorAgent agent, final Thread thread, final ProjectorMetricsServer metricsServer,
