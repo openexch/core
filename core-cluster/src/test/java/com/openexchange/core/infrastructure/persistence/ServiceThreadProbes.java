@@ -40,6 +40,8 @@ public final class ServiceThreadProbes implements ClusteredService {
             new java.util.concurrent.atomic.AtomicReference<>();
     private Cluster cluster;
     private int depth;
+    /** Every SessionClose this service applied, {@code <session id>@<log position>}, in log order. */
+    private final java.util.List<String> closes = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     /** A member's log position and its snapshot image, both read in one service-thread step. */
     public record At(long position, byte[] image) {
@@ -139,6 +141,11 @@ public final class ServiceThreadProbes implements ClusteredService {
         }
     }
 
+    /** The SessionClose entries {@code service} applied since it started, {@code <session id>@<log position>}. */
+    public static java.util.List<String> sessionCloses(final CoreClusteredService service) {
+        return java.util.List.copyOf(probes(service).closes);
+    }
+
     private static ServiceThreadProbes probes(final CoreClusteredService service) {
         final ServiceThreadProbes probes = BY_SERVICE.get(service);
         if (probes == null) {
@@ -213,6 +220,7 @@ public final class ServiceThreadProbes implements ClusteredService {
         depth++;
         try {
             delegate.onSessionClose(session, timestamp, closeReason);
+            closes.add(session.id() + "@" + cluster.logPosition());
         } finally {
             depth--;
         }

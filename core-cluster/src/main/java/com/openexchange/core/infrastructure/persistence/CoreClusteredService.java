@@ -96,18 +96,16 @@ public final class CoreClusteredService implements ClusteredService {
                 if (!isLeader || cluster == null) {
                     return;
                 }
-                // Through consensus, so followers observe the close deterministically via the log.
-                final ClientSession session = cluster.getClientSession(sessionId);
-                if (session != null && !session.isClosing()) {
-                    try {
-                        session.close();
-                    } catch (final RuntimeException ignored) {
-                        // already closing
-                    }
-                }
+                refusedSessions.addLong(sessionId); // closed after this apply's drain: closeRefusedSessions
             }
         });
     }
+
+    /**
+     * The sessions the frame being applied refused (service thread, leader only). Filled and emptied inside one
+     * {@code onSessionMessage}, so no other callback and no snapshot ever sees an entry.
+     */
+    private final org.agrona.collections.LongArrayList refusedSessions = new org.agrona.collections.LongArrayList();
 
     private Cluster cluster;
     private IdleStrategy idleStrategy;
@@ -1762,6 +1760,7 @@ public final class CoreClusteredService implements ClusteredService {
             failFast.run();
             throw failure;
         } finally {
+            refusedSessions.clear(); // an apply that threw leaves no close behind
             applicationCallbackDepth--;
         }
     }
@@ -1904,6 +1903,7 @@ public final class CoreClusteredService implements ClusteredService {
             nodeMetrics.recordMessage(templateId, dispatchEndNs - dispatchStartNs,
                     System.nanoTime() - dispatchEndNs, header.position());
         }
+        closeRefusedSessions();
         armDrainTimerIfNeeded();
         armLivenessTimerIfNeeded();
         armSweepIfNeeded();
@@ -2729,6 +2729,26 @@ public final class CoreClusteredService implements ClusteredService {
         } catch (final RuntimeException ignored) {
             // already closing: the queue is empty either way and later drains discard on CLOSED
         }
+    }
+
+    /**
+     * Close the sessions this frame refused, after the drain that offered them the refusal: the consensus module sends
+     * its CLOSED event at once, and a client that reads it first closes and never reads the refusal. A refusal still
+     * back-pressured now does not hold the close; the client counts a close without an answer as a refusal. The close
+     * goes through consensus, so every member drops the session at the SessionClose in the log.
+     */
+    private void closeRefusedSessions() {
+        for (int i = 0, n = refusedSessions.size(); i < n; i++) {
+            final ClientSession session = cluster.getClientSession(refusedSessions.getLong(i));
+            if (session != null && !session.isClosing()) {
+                try {
+                    session.close();
+                } catch (final RuntimeException ignored) {
+                    // already closing
+                }
+            }
+        }
+        refusedSessions.clear();
     }
 
     /**
