@@ -70,7 +70,7 @@ final class CoreArchiveAccess implements Authenticator {
                 if (keys.principalOf(id) == null || keys.principalOf(id).sessionClass() != ClusterSessionClass.GATEWAY) {
                     throw new IllegalArgumentException("CORE_ARCHIVE_READER_KEY_IDS requires GATEWAY keys");
                 }
-                requireEveryUser(keys, id, "CORE_ARCHIVE_READER_KEY_IDS");
+                requireEveryUser(keys, id, "CORE_ARCHIVE_READER_KEY_IDS keyId ");
                 readers.add(id);
             }
         }
@@ -79,7 +79,7 @@ final class CoreArchiveAccess implements Authenticator {
                 if (!entry.isBlank()) {
                     final int id = Integer.parseInt(entry.trim().split(":")[0].trim());
                     if (keys.principalOf(id).sessionClass() == ClusterSessionClass.REPLICA) {
-                        requireEveryUser(keys, id, "CORE_AUTH_KEYS");
+                        requireEveryUser(keys, id, "CORE_AUTH_KEYS keyId ");
                     }
                 }
             }
@@ -92,9 +92,9 @@ final class CoreArchiveAccess implements Authenticator {
         rows = builder.build();
     }
 
-    private static void requireEveryUser(final AuthKeyTable keys, final int id, final String setting) {
+    private static void requireEveryUser(final AuthKeyTable keys, final int id, final String named) {
         if (!keys.principalOf(id).anyUser()) {
-            throw new IllegalArgumentException(setting + " keyId " + id + " is limited to listed users: an archive"
+            throw new IllegalArgumentException(named + id + " is limited to listed users: an archive"
                     + " reader replays every user's records, so its CORE_AUTH_KEYS entry needs users=*");
         }
     }
