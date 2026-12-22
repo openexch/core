@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.bridge;
 
-import com.openexchange.cluster.auth.ClusterCredentials;
-import com.openexchange.cluster.auth.ClusterSessionClass;
-import com.openexchange.core.infrastructure.MediaDriverProbe;
 import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.AdminResult;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CancelOrderEncoder;
-import com.openexchange.core.infrastructure.generated.CoreRejectReason;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderAckDecoder;
@@ -17,23 +13,25 @@ import com.openexchange.core.infrastructure.generated.OrderSnapshotBatchDecoder;
 import com.openexchange.core.infrastructure.generated.OrderSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.QuarantineOrderEncoder;
 import com.openexchange.core.infrastructure.generated.RequestOrderSnapshotEncoder;
-import io.aeron.CommonContext;
-import io.aeron.cluster.client.AeronCluster;
 import io.aeron.cluster.client.EgressListener;
-import io.aeron.driver.MediaDriver;
-import io.aeron.driver.ThreadingMode;
 import io.aeron.logbuffer.Header;
-import org.agrona.CloseHelper;
 import org.agrona.DirectBuffer;
 import org.agrona.MutableDirectBuffer;
 import org.agrona.concurrent.BackoffIdleStrategy;
 import org.agrona.concurrent.IdleStrategy;
 import org.agrona.concurrent.UnsafeBuffer;
 
-import java.io.File;
 import java.io.PrintStream;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
+
+import static com.openexchange.core.bridge.AdminSession.EXIT_CORE_REFUSED;
+import static com.openexchange.core.bridge.AdminSession.EXIT_NO_ANSWER;
+import static com.openexchange.core.bridge.AdminSession.EXIT_OK;
+import static com.openexchange.core.bridge.AdminSession.adminResult;
+import static com.openexchange.core.bridge.AdminSession.offer;
+import static com.openexchange.core.bridge.AdminSession.positive;
+import static com.openexchange.core.bridge.AdminSession.reason;
 
 /**
  * The operator's two quarantine commands, sent with an ADMIN key:
@@ -57,12 +55,9 @@ public final class CoreQuarantine {
     static final String USAGE_ORDER = "usage: quarantine-order <orderId>";
     static final String USAGE_EXIT = "usage: quarantine-exit <userId> <orderId> [<requestIdHigh>:<requestIdLow>]";
 
-    static final int EXIT_OK = 0;
-    static final int EXIT_DRIVER = 1;
-    static final int EXIT_NO_ANSWER = 3;
-    static final int EXIT_CORE_REFUSED = 4;
     static final int EXIT_STILL_LIVE = 5;
-    static final int EXIT_SETTING_REFUSED = com.openexchange.core.config.RetiredSettings.EXIT_CONFIG;
+
+    private static final String TOOL = "CoreQuarantine";
 
     private static final long ANSWER_TIMEOUT_MS = 30_000;
     private static final long LEAVE_TIMEOUT_MS = 60_000;
@@ -115,94 +110,33 @@ public final class CoreQuarantine {
         return high == 0 || low == 0 ? null : new Request(true, userId, orderId, high, low);
     }
 
-    /** A decimal number above zero, or 0 when {@code value} is not one. */
-    private static long positive(final String value) {
-        if (!value.matches("[0-9]{1,19}")) {
-            return 0L;
-        }
-        try {
-            return Long.parseLong(value);
-        } catch (final NumberFormatException tooLarge) {
-            return 0L;
-        }
-    }
-
     private static int run(final Request request, final String usage) {
         if (request == null) {
             System.err.println(usage);
             return BridgeMain.EXIT_USAGE;
         }
-        final CoreDumpDriver driverChoice;
-        final BridgeConfig config;
-        try {
-            driverChoice = CoreDumpDriver.fromEnv();
-            config = BridgeConfig.fromEnv();
-        } catch (final IllegalArgumentException e) {
-            System.err.println("CoreQuarantine: refusing to start: " + e.getMessage());
-            return EXIT_SETTING_REFUSED;
-        }
-        return run(request, driverChoice, config, System::getenv, System.out);
+        return AdminSession.fromEnv(TOOL, (driverChoice, config) -> run(request, driverChoice, config, System::getenv, System.out));
     }
 
     static int run(final Request request, final CoreDumpDriver driverChoice, final BridgeConfig config,
                    final Function<String, String> env, final PrintStream out) {
-        final ClusterCredentials credentials;
-        try {
-            credentials = com.openexchange.core.auth.CoreAuth.requireCredential(env, ClusterSessionClass.ADMIN);
-        } catch (final IllegalStateException refused) {
-            System.err.println("CoreQuarantine: refusing to start: " + refused.getMessage());
-            return EXIT_SETTING_REFUSED;
-        }
-        MediaDriver driver = null;
-        String aeronDir = driverChoice.aeronDir;
-        if (driverChoice.mode == CoreDumpDriver.Mode.EXTERNAL) {
-            if (!MediaDriverProbe.active(new File(aeronDir), new CommonContext().driverTimeoutMs())) {
-                System.err.println("CoreQuarantine: refusing to start: no active media driver at "
-                        + CoreDumpDriver.AERON_DIR_ENV + "=" + aeronDir);
-                return EXIT_DRIVER;
-            }
-        } else {
-            driver = MediaDriver.launch(new MediaDriver.Context()
-                    .aeronDirectoryName("/dev/shm/aeron-aequarantine-" + ProcessHandle.current().pid())
-                    .threadingMode(ThreadingMode.SHARED)
-                    .dirDeleteOnStart(true)
-                    .dirDeleteOnShutdown(true)
-                    .errorHandler(t -> t.printStackTrace(System.err)));
-            aeronDir = driver.aeronDirectoryName();
-        }
         final Conversation talk = new Conversation(request);
-        AeronCluster cluster = null;
-        try {
-            cluster = AeronCluster.connect(new AeronCluster.Context()
-                    .credentialsSupplier(credentials.sessionSupplier())
-                    .messageTimeoutNs(java.util.concurrent.TimeUnit.SECONDS.toNanos(8))
-                    .aeronDirectoryName(aeronDir)
-                    .ingressChannel("aeron:udp?term-length=4m")
-                    .ingressEndpoints(CoreFeedClient.ingressEndpoints(config.coreClusterAddresses, config.corePortBase))
-                    .egressChannel("aeron:udp?endpoint=" + config.localHost + ":0")
-                    .egressListener(talk)
-                    .errorHandler(t -> t.printStackTrace(System.err)));
-            return converse(cluster, talk, request, out);
-        } catch (final io.aeron.exceptions.TimeoutException | IllegalStateException e) {
-            System.err.println("CoreQuarantine: lost the core: " + e.getMessage());
-            return talk.answer() == null ? noAnswer(request) : EXIT_STILL_LIVE;
-        } finally {
-            CloseHelper.quietClose(cluster);
-            CloseHelper.quietClose(driver);
-        }
+        return AdminSession.run(TOOL, "aeron-aequarantine", driverChoice, config, env, talk,
+                link -> converse(link, talk, request, out),
+                () -> talk.answer() == null ? noAnswer(request) : EXIT_STILL_LIVE);
     }
 
-    private static int converse(final AeronCluster cluster, final Conversation talk, final Request request, final PrintStream out) {
+    private static int converse(final AdminSession.Link link, final Conversation talk, final Request request, final PrintStream out) {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[128]);
         final IdleStrategy idle = new BackoffIdleStrategy();
         out.println("request: " + request.describe());
         final long answerBy = System.currentTimeMillis() + ANSWER_TIMEOUT_MS;
-        offer(cluster, buf, talk.encodeCommand(buf), answerBy);
+        offer(link, buf, talk.encodeCommand(buf), answerBy);
         while (talk.answer() == null) {
             if (System.currentTimeMillis() > answerBy) {
                 return noAnswer(request);
             }
-            idle.idle(cluster.pollEgress());
+            idle.idle(link.poll());
         }
         out.println("answer: " + talk.answer());
         if (!talk.accepted()) {
@@ -224,13 +158,13 @@ public final class CoreQuarantine {
             }
             if (wallMs >= nextPollWallMs) {
                 nextPollWallMs = wallMs + POLL_EVERY_MS;
-                offer(cluster, buf, talk.encodeLookup(buf), leaveByMs);
+                offer(link, buf, talk.encodeLookup(buf), leaveByMs);
             }
             if (wallMs >= nextKeepAliveWallMs) {
                 nextKeepAliveWallMs = wallMs + KEEP_ALIVE_MS;
-                cluster.sendKeepAlive();
+                link.keepAlive();
             }
-            idle.idle(cluster.pollEgress());
+            idle.idle(link.poll());
         }
         out.println("order " + request.orderId() + " left the book: its hold is released");
         return EXIT_OK;
@@ -240,18 +174,6 @@ public final class CoreQuarantine {
         System.err.println("CoreQuarantine: no answer: it is NOT KNOWN whether the core took it. Repeat it"
                 + (request.exit() ? " with the same request id " + request.requestIdHigh() + ":" + request.requestIdLow() : ""));
         return EXIT_NO_ANSWER;
-    }
-
-    private static void offer(final AeronCluster cluster, final DirectBuffer buffer, final int length, final long giveUpWallMs) {
-        final IdleStrategy idle = new BackoffIdleStrategy();
-        while (System.currentTimeMillis() <= giveUpWallMs) {
-            if (cluster.offer(buffer, 0, length) > 0) {
-                return;
-            }
-            cluster.pollEgress();
-            idle.idle();
-        }
-        throw new IllegalStateException("could not send to the core cluster before the deadline");
     }
 
     /**
@@ -371,24 +293,6 @@ public final class CoreQuarantine {
                 default:
                     break;
             }
-        }
-
-        private static String adminResult(final int raw) {
-            for (final AdminResult r : AdminResult.values()) {
-                if (r != AdminResult.NULL_VAL && r.value() == raw) {
-                    return r.name();
-                }
-            }
-            return "UNKNOWN_" + raw;
-        }
-
-        private static String reason(final int raw) {
-            for (final CoreRejectReason r : CoreRejectReason.values()) {
-                if (r != CoreRejectReason.NULL_VAL && r.value() == raw) {
-                    return r.name();
-                }
-            }
-            return "UNKNOWN_" + raw;
         }
     }
 }

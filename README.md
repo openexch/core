@@ -77,7 +77,7 @@ v1 is six repositories:
 |---|---|---|
 | `core-common` | shared kernel: money value objects and the SBE wire codecs, generated at build time from `src/main/resources/sbe/money-schema.xml` (schema id 2, version 12; version 11 appended the fill liquidity, the cumulative quote quantity and the clientOrderId on the other side of a replace to OrderEvent, cumulative quantities to OrderAck, a new clientOrderId to AmendOrder, and cumQuoteQty and the correlationId to OrderSnapshotBatch; version 12 removes the manual Hold and Release commands with their HoldAck, HoldReject and HoldAckBatch replies, and the legacy Settle, TerminalRelease, SettleBatch and InitTradeHighWater templates; the ingress accepts version 12 only and takes each frame in exactly the layout of its header's version: the root block, every group entry and the frame's end, no byte more or less) and `money-journal-schema.xml` (schema id 3, version 2: every record carries `logPosition`, the core log position of the entry that produced it, and a deposit or withdrawal the requestId of the command that applied it) | library |
 | `core-cluster` | the engine: domain model, deterministic engine, Aeron cluster service. Entry point `com.openexchange.core.Main` | `core-cluster/target/core-cluster.jar` |
-| `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump), `set-money-journal on\|off`, and `quarantine-order` / `quarantine-exit` (see Quarantined orders). The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
+| `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump), `set-money-journal on\|off`, `quarantine-order` / `quarantine-exit` (see Quarantined orders), and `market-halt` / `market-reopen` (see Halting a market). The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
 | `core-projector` | follows the money journal (an Aeron Archive recording) and projects every money movement into PostgreSQL, resumable from the PostgreSQL high-water mark. Entry point `com.openexchange.core.projector.ProjectorMain` | `core-projector/target/core-projector.jar` |
 | `core-loadgen` | the order load generator `com.openexchange.core.loadgen.CoreOrderLoadGenerator` (see Order load generator), with latencies measured from the scheduled send time | `core-loadgen/target/core-loadgen.jar` |
 
@@ -459,6 +459,28 @@ those of `order-dump` (`COREDUMP_DRIVER_MODE`, `AERON_DIR`, `BRIDGE_CORE_*`, `CO
 `core_order_quarantined` counts the live ones (alert `OrderQuarantined` after 5 minutes),
 `core_quarantine_exits_total{result="sent|waiting|ended|duplicate|refused"}` what each node answered; every exit is one
 `QUARANTINE EXIT:` log line on each member.
+
+### Halting a market
+
+An operator stops trading in one market with an ADMIN key, and opens it again:
+
+```
+java -jar core-bridge.jar market-halt <marketId>
+java -jar core-bridge.jar market-reopen <marketId>
+```
+
+They trip and reset the market's circuit breaker. In a halted market the core refuses new orders and amends with
+`CIRCUIT_BREAKER`; cancels are taken, and fills of what was already sent to the matching engine settle.
+The breaker does not hold back what the core sends itself: a stop whose price is reached still fires, and an iceberg is
+still refilled.
+
+The tool prints the request and the whole answer, then reads the breaker back from the core and says `done` only when it is
+as asked. A market that was already halted, or already open, is a success and is named so. `market-reopen` also prints the
+gate of the market and the global one: while either is closed the market takes no orders although its breaker is reset.
+
+Exit codes: 0 done; 1 no active external media driver; 3 no answer (repeat it, a repeat is harmless); 4 the core refused,
+for example `UNKNOWN_MARKET`; 5 the core took the command and the read-back says otherwise or did not come; 64 a wrong
+command line; 78 a refused setting. The settings are those of `order-dump`.
 
 ### Money projector
 

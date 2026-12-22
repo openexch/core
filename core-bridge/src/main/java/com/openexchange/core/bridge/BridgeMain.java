@@ -13,7 +13,9 @@ import java.util.Arrays;
  *   <li>{@code set-money-journal on|off}: arm or disarm the money journal through the cluster log
  *       ({@link CoreSetMoneyJournal});</li>
  *   <li>{@code quarantine-order <orderId>} and {@code quarantine-exit <userId> <orderId>}: stop an order and later cancel
- *       it at the matching engine, with an ADMIN key ({@link CoreQuarantine}).</li>
+ *       it at the matching engine, with an ADMIN key ({@link CoreQuarantine});</li>
+ *   <li>{@code market-halt <marketId>} and {@code market-reopen <marketId>}: trip or reset one market's circuit breaker,
+ *       with an ADMIN key, and read it back ({@link CoreMarketHalt}).</li>
  * </ul>
  * The settlement bridge itself is the C++ {@code ct-bridge} (cluster-tools); this jar no longer
  * runs one. A start without a known subcommand prints the usage and exits 64.
@@ -22,7 +24,8 @@ public final class BridgeMain {
 
     static final int EXIT_USAGE = 64;
     static final String USAGE = "usage: java -jar core-bridge.jar dump | order-dump | set-money-journal on|off"
-            + " | quarantine-order <orderId> | quarantine-exit <userId> <orderId> [<requestIdHigh>:<requestIdLow>]";
+            + " | quarantine-order <orderId> | quarantine-exit <userId> <orderId> [<requestIdHigh>:<requestIdLow>]"
+            + " | market-halt <marketId> | market-reopen <marketId>";
 
     public static void main(final String[] args) {
         // First, for every subcommand: a deployment written for the retired names refuses before any setting is read.
@@ -47,6 +50,12 @@ public final class BridgeMain {
         }
         if (args.length > 0 && "quarantine-exit".equals(args[0])) {
             return CoreQuarantine.runExit(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "market-halt".equals(args[0])) {
+            return CoreMarketHalt.runHalt(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "market-reopen".equals(args[0])) {
+            return CoreMarketHalt.runReopen(Arrays.copyOfRange(args, 1, args.length));
         }
         System.err.println(USAGE);
         return EXIT_USAGE;
