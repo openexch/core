@@ -572,8 +572,10 @@ public class ShadowEquivalenceClusterTest {
         r.toggle(ClusterControl.ToggleState.SNAPSHOT);
         r.rig.await(() -> r.metric("shadow_align_held") == 1 || !r.fatals.isEmpty(), 30_000,
                 () -> "no ALIGNED held after the SNAPSHOT toggle: " + r.probe().detail());
+        // the replica reads the action from its supplier, possibly before this member has committed it
+        r.rig.await(() -> r.actionFrames(probeHost, 0).size() > before, 30_000,
+                () -> "no further flags-0 action committed on member " + probeHost.id);
         final List<Long> frames = r.actionFrames(probeHost, 0);
-        assertTrue("one more flags-0 action", frames.size() > before);
         final long p = frames.get(frames.size() - 1);
         kill(r, killed, wentDown, p);
         final long[] out = {p, -1};

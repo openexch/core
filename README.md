@@ -247,10 +247,17 @@ Refused requests and unreadable frames do not end the member, however often a cl
 `core_archive_refused_requests_total` counts the requests the archive refused and reported (not authorised, on another
 connection's session, or on no session) and the control sessions it ended (login rejected or too late).
 `core_malformed_client_frames_total` counts the frames of the archive's control stream, the cluster's ingress and its
-consensus stream that could not be read, and the connect requests whose response channel is not valid; with the
+consensus stream that could not be read, and the connect requests whose response channel or client name cannot be used;
+with the
 embedded driver, `core_driver_refused_channels_total` counts the channels the member's own media driver refused. Each
 kind is logged at most every 10 seconds. `core_aeron_errors_total` counts the member's own errors; it leaves these
-out, as does the exit after 200 consecutive identical errors.
+out, as does the exit after 200 consecutive identical errors. Text a client sent is logged on one line, cut to
+300 characters, with every character outside printable ASCII replaced.
+
+Aeron also keeps each distinct error in a buffer of its own in the mark files, 1 MB each, and prints an error with its
+stack trace once that buffer is full. The member turns this printing off (`aeron.fallback.logger=no_op`, whatever the
+start sets): its log has every error of the member itself. The buffers can fill with what clients sent, so read the
+log and `core_aeron_errors_total`, not the buffers.
 
 A member never runs on without one of its agents (archive, consensus module, service container, media driver, journal
 writer). A Java `Error` in one of them, an `OutOfMemoryError` for example, halts the process at once with exit 4 and one line

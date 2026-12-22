@@ -388,6 +388,16 @@ public final class ServiceProbe {
                 && journal.writerConnected();
     }
 
+    /** Claims a record in the service's money journal ring that is never committed; call it on the service thread. */
+    static int claimMoneyJournalRecord(final CoreClusteredService service) {
+        final int index = ((com.openexchange.core.infrastructure.journal.MoneyJournal)service.engine().moneyJournal())
+                .ringBuffer().tryClaim(1, Long.BYTES);
+        if (index < 0) {
+            throw new IllegalStateException("no room in the money journal ring: " + index);
+        }
+        return index;
+    }
+
     /**
      * Review F8, contract 6.4: {@code ShadowRestore.Faults.afterTailFrames(n, hook)}; the next {@code onStart}'s tail
      * runs {@code hook} on the service thread after its {@code n}-th applied frame.

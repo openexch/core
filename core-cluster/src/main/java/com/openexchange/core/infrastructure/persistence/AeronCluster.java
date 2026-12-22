@@ -14,8 +14,6 @@ import com.openexchange.core.config.SettingRefused;
 import org.agrona.ErrorHandler;
 
 import java.io.File;
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -105,15 +103,13 @@ public final class AeronCluster {
                 return;
             }
             AERON_ERROR_COUNT.incrementAndGet();
-            final StringWriter sw = new StringWriter();
-            t.printStackTrace(new PrintWriter(sw));
-            log.error("Aeron error #%d: %s", AERON_ERROR_COUNT.get(), sw.toString());
+            log.error("Aeron error #%d: %s", AERON_ERROR_COUNT.get(), ClientInputErrors.trace(t));
             // Hot-loop fail-fast: a deterministic apply fault or a broken replay throws the IDENTICAL
             // error on every poll. Exit loudly (the lifecycle closes, then halts with 2) instead of
             // spinning with /ready 503 forever; local state likely needs restore + replay.
             if (IDENTICAL_ERRORS.record(String.valueOf(t))) {
                 lifecycle.fatal(EXIT_HOT_LOOP, "FAIL-FAST: " + IDENTICAL_ERROR_EXIT_THRESHOLD
-                        + " consecutive identical Aeron errors (hot-loop): " + t);
+                        + " consecutive identical Aeron errors (hot-loop): " + ClientInputErrors.line(t));
             }
             // A dead external media driver (FATAL AeronException) or an agent that terminated unexpectedly: the
             // lifecycle closes the node and exits 1, never 0, so the process manager restarts a clean node.
@@ -185,6 +181,10 @@ public final class AeronCluster {
             log.warn(TMPFS_STATE_WARNING);
         }
 
+        // Aeron writes each distinct error to a buffer of its own before it calls the handler below, and prints what no
+        // longer fits, with its stack trace: a client that varies its text could fill the log. The handler logs every
+        // error of the member itself, so what Aeron would print is said already.
+        System.setProperty(io.aeron.CommonContext.FALLBACK_LOGGER_PROP_NAME, "no_op");
         final AgentExit agentExit = new AgentExit("Core node", lifecycle);
         clusterConfig.errorHandler(errorHandler(lifecycle, driverMode, agentExit));
         clusterConfig.agentThreads(agentExit);
