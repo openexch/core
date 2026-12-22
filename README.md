@@ -19,7 +19,6 @@ with a compatible build. The wire schemas and snapshot layouts are unchanged.
 
 The same generation also changes these rules, each decided when the log is applied:
 
-- A recorded catalog (behaviour 5) in which one lot at the minimum price is worth zero raw quote units is refused.
 - A deposit to a user id that is not positive is refused with `OrderReject` reason `INVALID` naming the Deposit
   template; no account, remembered request or journal record is written.
 - Deposits and withdrawals no longer use up `requestPerUserCap`. The cap counts a user's create, cancel and amend
@@ -93,7 +92,7 @@ For a fresh catalog, every member must run the same build and advertise behaviou
 
 - Use 2 to 64 assets with consecutive IDs starting at 0, unique codes of 1 to 8 uppercase ASCII letters or digits, and scale 8.
 - Use 1 to 64 markets with consecutive IDs starting at 1. Each unique symbol must be `BASE-QUOTE` with two distinct declared assets and at most 16 characters.
-- Tick size, lot size and minimum price must be positive. Both price endpoints must fall on the tick, with maximum above minimum. One lot at the minimum price must be worth at least one raw quote unit (`minPrice x lotSize >= 100000000` in raw units). The inclusive number of price levels must fit a signed 32-bit integer. Check matching engine memory requirements separately.
+- Tick size, lot size and minimum price must be positive. Both price endpoints must fall on the tick, with maximum above minimum. The inclusive number of price levels must fit a signed 32-bit integer. Check matching engine memory requirements separately.
 
 The core sorts both tables by ID and records them in the log and snapshot. Tables are immutable for the lifetime of the ledger. Snapshot layout 10 restores the catalog before the balances, positions, risk rules and gates that depend on it. Behaviour 4 retains the original identities and layout 9.
 

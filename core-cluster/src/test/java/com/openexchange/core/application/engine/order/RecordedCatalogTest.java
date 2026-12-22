@@ -303,24 +303,6 @@ public class RecordedCatalogTest {
         assertEquals(LOT, sm.market(1).lotSize());
     }
 
-    /** The smallest trade of a market is one lot at the minimum price; it must be worth at least one raw quote unit. */
-    @Test
-    public void aMarketWhoseSmallestTradeIsWorthZeroQuoteIsNeverRecorded() {
-        refuses(c -> c.markets[0] = new MarketDef(1, "A1-A0", 1, 0, 1, 1, 100, ONE - 1));
-        refuses(c -> c.markets[7] = new MarketDef(8, "A0-A7", 0, 7, 1, ONE - 1, ONE, 1));
-        // exactly one raw unit is accepted, from either side
-        for (final MarketDef m : new MarketDef[] {new MarketDef(1, "A1-A0", 1, 0, 1, 1, 100, ONE),
-                new MarketDef(1, "A1-A0", 1, 0, 1, ONE, 2 * ONE, 1)}) {
-            final CoreConfigCommand c = catalog(8);
-            c.markets[0] = m;
-            assertEquals(ADOPT, new CoreConfigStateMachine().decide(c));
-        }
-        // an unrepresentable notional is not zero (an order that large is refused by its own notional check)
-        final CoreConfigCommand big = catalog(8);
-        big.markets[0] = new MarketDef(1, "A1-A0", 1, 0, ONE, 1_000 * ONE, 2_000 * ONE, Long.MAX_VALUE);
-        assertEquals(ADOPT, new CoreConfigStateMachine().decide(big));
-    }
-
     @Test
     public void catalogAndAccountWidthsAreCheckedBeforeRestoringHoldOrPositionState() {
         final OrderRig r = OrderRig.open(catalog(8));

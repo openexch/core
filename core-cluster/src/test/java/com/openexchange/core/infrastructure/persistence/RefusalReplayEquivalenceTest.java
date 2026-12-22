@@ -16,7 +16,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * One log of encoded frames that meets the catalog's notional rule, the deposit's user rule, the separate order and
+ * One log of encoded frames that meets the deposit's user rule, the separate order and
  * money request budgets and the any-user rule of the balance and hold snapshots, each refused and then passed. A second
  * member replaying it, and a member restored from the image at every cut and fed the rest, end with the same events and
  * byte-identical state.
@@ -54,8 +54,7 @@ public class RefusalReplayEquivalenceTest {
     }
 
     private List<CoreFrameStory.Step> build() {
-        frame(enc.coreConfig(1, 1, 5, 1, 1, MAX_PRICE / ONE, 1));             // one lot is worth zero quote: refused
-        frame(enc.coreConfig(2, 1, 5, ONE, ONE, MAX_PRICE, 1));               // one raw unit: recorded
+        frame(enc.coreConfig(2, 1, 5, ONE, ONE, MAX_PRICE, 1));
         frame(enc.meEngineConfig(1, 1, CoreFrameStory.GENESIS, 1, 0));
         frame(enc.gate(3, 0, true));
         frame(enc.limits(4, 1, 900_000L, ORDER_CAP, 1_024));
@@ -115,7 +114,6 @@ public class RefusalReplayEquivalenceTest {
         assertEquals("two members, one event stream", events, second.rendered(0));
 
         // the log met every rule, refused and passed
-        assertEquals(1, reference.engine.coreConfig().rejectCount());
         assertEquals(1, reference.engine.coreConfig().adoptedCount());
         assertNull(reference.engine.account(0));
         assertNull(reference.engine.account(-7));
