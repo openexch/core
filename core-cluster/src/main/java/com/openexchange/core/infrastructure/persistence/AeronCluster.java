@@ -89,6 +89,17 @@ public final class AeronCluster {
         lifecycle.finish();
     }
 
+    /** The line of the member's {@code count}th Aeron error: at WARN when Aeron itself calls it a warning. */
+    static void logAeronError(final long count, final Throwable t) {
+        final String line = "Aeron error #" + count + ": " + ClientInputErrors.trace(t);
+        if (t instanceof io.aeron.exceptions.AeronException e
+                && e.category() == io.aeron.exceptions.AeronException.Category.WARN) {
+            log.warn("%s", line);
+        } else {
+            log.error("%s", line);
+        }
+    }
+
     /** What every Aeron component of this member reports its errors to. */
     static ErrorHandler errorHandler(final EngineLifecycle lifecycle, final DriverMode driverMode,
                                      final AgentExit agentExit) {
@@ -102,8 +113,7 @@ public final class AeronCluster {
             if (CLIENT_INPUT_ERRORS.onError(t)) {
                 return;
             }
-            AERON_ERROR_COUNT.incrementAndGet();
-            log.error("Aeron error #%d: %s", AERON_ERROR_COUNT.get(), ClientInputErrors.trace(t));
+            logAeronError(AERON_ERROR_COUNT.incrementAndGet(), t);
             // Hot-loop fail-fast: a deterministic apply fault or a broken replay throws the IDENTICAL
             // error on every poll. Exit loudly (the lifecycle closes, then halts with 2) instead of
             // spinning with /ready 503 forever; local state likely needs restore + replay.
