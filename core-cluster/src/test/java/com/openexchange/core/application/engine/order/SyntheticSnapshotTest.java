@@ -42,7 +42,7 @@ public class SyntheticSnapshotTest {
     private static final long SLIP = ONE + 500L * 10_000L; // 1 + 500 bps in 8 dp (MarketRisk default)
     private static final long HALF = ONE / 2;
 
-    private static byte[] bytes(final CoreEngine e) {
+    static byte[] bytes(final CoreEngine e) {
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         final int len = BalanceSnapshotCodec.serialize(e, buf);
         final byte[] out = new byte[len];
@@ -50,7 +50,7 @@ public class SyntheticSnapshotTest {
         return out;
     }
 
-    private static CoreEngine restore(final byte[] image) {
+    static CoreEngine restore(final byte[] image) {
         final CoreEngine e = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         e.setEventSink(new RecordingCoreSink());
         final BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, image.length, e);

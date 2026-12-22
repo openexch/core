@@ -13,7 +13,7 @@ import java.util.TreeSet;
  * {@link LifecycleModelOrder} legs. It matches a leg the moment it is submitted (the generator acks every
  * dispatch at once), at the resting order's price. A MARKET BUY walks the book only as far as its budget pays
  * for (exact {@link FixedPoint} cost, quantity floored to the lot), so a budget-driven buy never spends more than
- * the hold the core locked for it. No self-trade prevention, no fees.
+ * the hold the core locked for it. It takes no level beyond its worst price, its {@code legPrice}. No self-trade prevention, no fees.
  */
 final class LifecycleFakeMe {
 
@@ -73,11 +73,8 @@ final class LifecycleFakeMe {
         final List<Fill> fills = new ArrayList<>();
         while (o.legRemaining > 0 && !opp.isEmpty()) {
             final LifecycleModelOrder best = opp.first();
-            if (o.meType != LifecycleModelOrder.MARKET) {
-                final boolean crosses = o.buy() ? best.legPrice <= o.legPrice : best.legPrice >= o.legPrice;
-                if (!crosses) {
-                    break;
-                }
+            if (o.buy() ? best.legPrice > o.legPrice : best.legPrice < o.legPrice) {
+                break; // beyond the limit, or a MARKET leg's worst price
             }
             long q = Math.min(o.legRemaining, best.legRemaining);
             if (o.meType == LifecycleModelOrder.MARKET && o.buy()) {

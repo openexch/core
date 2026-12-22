@@ -100,6 +100,7 @@ public class OfflineRestoreMainTest {
         final var engine = writer.engine();
         V3Genesis.boot(engine, 1);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         final long one = 100_000_000L;
         final var deposit = new DepositCommand();
         deposit.reset();

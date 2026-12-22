@@ -186,7 +186,7 @@ public class SyntheticRiskAndTriggerGapTest {
     }
 
     @Test
-    public void priceLessSellStopHasNotionalZeroAdmittedWhenMinNotionalIsZero() {
+    public void priceLessSellStopsAreAdmittedAndLockTheirBase() {
         final TriggerRig t = TriggerRig.quoted(PX, 101 * ONE);
         assertEquals("precondition: genesis minNotional 0", 0L, t.r.orders.market(MKT).minNotional);
         final long stop = t.admit(t.stopLoss(2, SELL, 99 * ONE, ONE));
@@ -195,19 +195,24 @@ public class SyntheticRiskAndTriggerGapTest {
         assertEquals("SELL trailing locks the base", ONE, t.holdRemaining(2, trail));
     }
 
+    /** A price-less sell is valued without its width: STOP_LOSS at the stop price, TRAILING_STOP at the bid. */
     @Test
-    public void priceLessSellStopIsNotionalTooSmallWhenMinNotionalIsPositive() {
-        final TriggerRig t = TriggerRig.quoted(PX, 101 * ONE);
+    public void priceLessSellStopNotionalIsCheckedAgainstBothLimits() {
+        final TriggerRig t = TriggerRig.quoted(PX, 101 * ONE); // bid 100
         final RiskConfigSetCommand rc = t.r.riskConfig(MKT, 1);
-        rc.minNotional = 1;
+        rc.minNotional = 99 * ONE;
+        rc.maxNotional = 200 * ONE;
         setRisk(t, rc);
-        final CoreEngineEvent.OrderReject a = refused(t, "SELL STOP_LOSS notional 0 < minNotional 1",
-                t.stopLoss(2, SELL, 99 * ONE, ONE), CoreRejectReason.NOTIONAL_TOO_SMALL);
-        assertEquals("contract 1: a price-less SELL has notional 0", 0L, a.detail());
-        refused(t, "SELL TRAILING notional 0 < minNotional 1", t.trailing(2, SELL, 2 * ONE, ONE, 0L),
-                CoreRejectReason.NOTIONAL_TOO_SMALL);
-        final long sl = t.admit(t.stopLimit(2, SELL, 99 * ONE, 98 * ONE, ONE));
-        assertEquals("a SELL STOP_LIMIT has notional price x qty and passes the same floor", ONE, t.holdRemaining(2, sl));
+        t.admit(t.stopLoss(2, SELL, 99 * ONE, ONE)); // exactly the minimum
+        assertEquals("one atom under the minimum", 99 * ONE - 1, refused(t, "SELL STOP_LOSS", t.stopLoss(2, SELL, 99 * ONE - 1, ONE),
+                CoreRejectReason.NOTIONAL_TOO_SMALL).detail());
+        t.admit(t.trailing(2, SELL, 2 * ONE, 99 * ONE / 100, 0L)); // 0.99 x bid 100 = 99
+        refused(t, "SELL TRAILING 0.98 x 100", t.trailing(2, SELL, 2 * ONE, 98 * ONE / 100, 0L), CoreRejectReason.NOTIONAL_TOO_SMALL);
+        t.admit(t.trailing(2, SELL, 2 * ONE, 2 * ONE, 0L)); // exactly the maximum
+        assertEquals(201 * ONE, refused(t, "SELL TRAILING 2.01 x 100", t.trailing(2, SELL, 2 * ONE, 201 * ONE / 100, 0L),
+                CoreRejectReason.NOTIONAL_TOO_LARGE).detail());
+        refused(t, "SELL STOP_LOSS 3 x 99", t.stopLoss(2, SELL, 99 * ONE, 3 * ONE), CoreRejectReason.NOTIONAL_TOO_LARGE);
+        assertEquals("the hold of a sell stays its quantity", ONE + 99 * ONE / 100 + 2 * ONE, t.r.engine.account(2).locked(BTC));
     }
 
     @Test
@@ -260,29 +265,25 @@ public class SyntheticRiskAndTriggerGapTest {
     // ---------------------------------------------------------------- (2) no risk re-check at the trigger (3.2, Q8)
 
     @Test
-    public void triggerFiresDespiteBreakerGateAndTightenedRiskConfig() {
+    public void triggerFiresDespiteATightenedRiskConfig() {
         final TriggerRig t = TriggerRig.funded();
         tickWithTrade(t, 94 * ONE, 95 * ONE, 95 * ONE, 1L);
         final long stopLimit = t.admit(t.stopLimit(1, BUY, PX, 101 * ONE, ONE));
         final long stopLoss = t.admit(t.stopLoss(1, BUY, PX, ONE));
         final long hold = t.holdRemaining(1, stopLoss);
-
-        t.r.orders.applyCircuitBreaker(0xB1, MKT, true, t.r.now);
-        t.r.engine.applyOrderEntryGate(0xC1, MKT, GateState.SUSPENDED, GateReason.ADMIN, t.r.now);
         final RiskConfigSetCommand rc = t.r.riskConfig(MKT, 1);
         rc.priceCollarBps = 1;
         rc.maxNotional = ONE;
         rc.minQuantity = 2 * ONE;
         rc.maxOpenOrders = 1;
         setRisk(t, rc);
-        assertFalse("precondition: the market gate is closed", t.r.engine.gate().admits(MKT));
 
         t.r.markNow();
         tickWithTrade(t, 99 * ONE, PX, 50 * ONE, 2L); // last trade 50: limit 101 is far outside a 1 bps collar
         final List<CoreEngineEvent.MeDispatch> d = t.dispatches();
         assertEquals("3.2: no risk re-check at trigger, both children go out; got " + t.r.events(), 2, d.size());
         t.assertChild("STOP_LIMIT child", d.get(0), stopLimit, 1, BUY, TriggerRig.WIRE_LIMIT, 101 * ONE, ONE, 0L);
-        t.assertChild("STOP_LOSS child", d.get(1), stopLoss, 1, BUY, TriggerRig.WIRE_MARKET, 0L, ONE, hold);
+        t.assertChild("STOP_LOSS child", d.get(1), stopLoss, 1, BUY, TriggerRig.WIRE_MARKET, 105 * ONE, ONE, hold);
         assertEquals("no OrderReject at the trigger", 0L, t.r.count(CoreEngineEvent.OrderReject.class));
         assertEquals("both TRIGGERED", 2L, t.r.orders.triggeredCount());
         assertEquals("STOP_LIMIT parent PENDING_NEW", OrderStatus.PENDING_NEW.code(), t.order(stopLimit).status);

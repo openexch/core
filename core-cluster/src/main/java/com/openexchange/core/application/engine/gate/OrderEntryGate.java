@@ -8,9 +8,9 @@ import com.openexchange.core.domain.Market;
 
 /**
  * The replicated order-entry gate (K5 item 3, hardening B4): one global switch (marketId 0) and one per
- * market. While a gate is SUSPENDED, order admission (CreateOrder, AmendOrder, trigger children, iceberg
- * refills) is refused GATE_CLOSED; cancels, deposits, withdrawals, settlements, queries and timers keep
- * flowing. Genesis state is SUSPENDED/GENESIS for the global gate: a fresh cluster admits no orders until
+ * market. While a gate is SUSPENDED, order admission (CreateOrder, AmendOrder) is refused GATE_CLOSED and
+ * stops and iceberg refills wait for the reopening; cancels, deposits, withdrawals, settlements, queries and
+ * timers keep flowing. Genesis state is SUSPENDED/GENESIS for the global gate: a fresh cluster admits no orders until
  * an ADMIN opens it, so the cutover checklist has a hard step instead of a hope. Rules may close a gate
  * (retention budget, bridge halt, ME capacity); only an ADMIN opens one. Snapshotted (layout v4 section 5).
  *

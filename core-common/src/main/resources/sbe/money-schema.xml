@@ -569,17 +569,17 @@
         <field name="maxOrdersPerMin"      id="10" type="int32"/>
         <field name="maxOpenOrders"        id="11" type="int32"/>
         <field name="maxPositionPerMarket" id="12" type="int64"/>
-        <field name="marketBuySlippageBps" id="13" type="uint32"/>
+        <field name="marketBuySlippageBps" id="13" type="uint32" description="Width of a market order's worst price around the quote, for buys and sells alike, in basis points: a buy trades at most at ask x (1 + width), a sell at least at bid x (1 - width). Also the margin of the hold of a buy without a budget."/>
     </sbe:message>
 
-    <sbe:message name="CircuitBreaker" id="72" sinceVersion="6" description="Manual breaker per market: Create/Amend/children/refills in a tripped market are rejected CIRCUIT_BREAKER, cancels pass. reason: 0 MANUAL, 1 AUTO (reserved).">
+    <sbe:message name="CircuitBreaker" id="72" sinceVersion="6" description="Manual breaker per market: Create/Amend in a tripped market are rejected CIRCUIT_BREAKER, cancels pass. Stops and iceberg refills are not rejected, they wait: refills until the market reopens, stops until its first trade after that. reason: 0 MANUAL, 1 AUTO (reserved).">
         <field name="correlationId" id="1" type="int64"/>
         <field name="marketId"      id="2" type="int32"/>
         <field name="action"        id="3" type="BreakerAction"/>
         <field name="reason"        id="4" type="uint8"/>
     </sbe:message>
 
-    <sbe:message name="OrderEntryGate" id="73" sinceVersion="6" description="Replicated, snapshotted admission gate (marketId 0 = global). SUSPENDED: CreateOrder/AmendOrder/trigger children/iceberg refills are rejected GATE_CLOSED; CancelOrder, Deposit, Withdraw, MeJournal* and queries continue. Genesis = SUSPENDED/GENESIS until an ADMIN OPEN is logged.">
+    <sbe:message name="OrderEntryGate" id="73" sinceVersion="6" description="Replicated, snapshotted admission gate (marketId 0 = global). SUSPENDED: CreateOrder/AmendOrder are rejected GATE_CLOSED; stops and iceberg refills wait, refills until the market reopens, stops until its first trade after that; CancelOrder, Deposit, Withdraw, MeJournal* and queries continue. Genesis = SUSPENDED/GENESIS until an ADMIN OPEN is logged.">
         <field name="correlationId" id="1" type="int64"/>
         <field name="marketId"      id="2" type="int32"/>
         <field name="state"         id="3" type="GateState"/>

@@ -159,6 +159,7 @@ public class WireRoundTripTest {
         engine.setEventSink(new CoreEventPublisher(egress, () -> false));
         V3Genesis.boot(engine, TS);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         if (egress instanceof CapturingEgress c) {
             c.lines.clear();
             c.channels.clear();

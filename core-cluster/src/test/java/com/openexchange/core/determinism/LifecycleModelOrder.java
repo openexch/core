@@ -44,7 +44,7 @@ final class LifecycleModelOrder {
     // current ME leg (the fake ME's resting order)
     long leg;
     long legRemaining;
-    long legPrice;
+    long legPrice; // a MARKET leg: its worst price
     long legBudget;
     long arrival;
     int meType;

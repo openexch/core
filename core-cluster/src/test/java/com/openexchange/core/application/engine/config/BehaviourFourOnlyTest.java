@@ -330,6 +330,8 @@ public class BehaviourFourOnlyTest {
         m.put("user risk", e -> e.orders().userOrCreate(9));
         m.put("market risk", e -> e.orders().market(1).configVersion = 1);
         m.put("breaker", e -> e.orders().market(2).breakerTripped = true);
+        m.put("stops wait", e -> e.orders().market(2).stopsWait = true);
+        m.put("worked once", e -> e.orders().market(2).stopsWaitTradeId = 0);
         m.put("tick", e -> e.orders().market(3).bookVersion = 5);
         return m;
     }

@@ -5,7 +5,7 @@ import org.agrona.DirectBuffer;
 
 
 /**
- * Manual breaker per market: Create/Amend/children/refills in a tripped market are rejected CIRCUIT_BREAKER, cancels pass. reason: 0 MANUAL, 1 AUTO (reserved).
+ * Manual breaker per market: Create/Amend in a tripped market are rejected CIRCUIT_BREAKER, cancels pass. Stops and iceberg refills are not rejected, they wait: refills until the market reopens, stops until its first trade after that. reason: 0 MANUAL, 1 AUTO (reserved).
  */
 @SuppressWarnings("all")
 public final class CircuitBreakerDecoder

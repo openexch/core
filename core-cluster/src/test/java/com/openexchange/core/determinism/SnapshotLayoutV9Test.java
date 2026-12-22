@@ -18,8 +18,8 @@ import static org.junit.Assert.fail;
 
 /**
  * Snapshot layout v9: the tag is -9, section 1 carries 20-byte hold records (orderId, assetId, remaining), section 2
- * carries 320-byte order records (the pending clientOrderId of a replace window after
- * {@code pendingExpectedOldRemaining}), section 8 carries the recorded wire ceiling after the genesis id, the limits
+ * carries 328-byte order records (the pending clientOrderId of a replace window after
+ * {@code pendingExpectedOldRemaining}, then the worst price of a MARKET create), section 8 carries the recorded wire ceiling after the genesis id, the limits
  * record is section 13 and the order-event ring is section 14 with 192-byte money-schema v11 OrderEvent records, both
  * mandatory on every behaviour. v8 and v7 images are refused (the cut is a clean genesis). A ceiling outside
  * [12, 65534] is refused by the same rule as a config command. A ring section that disagrees with the limits
@@ -132,22 +132,24 @@ public class SnapshotLayoutV9Test {
         assertEquals("five replayed, two terminators, one report", 8, a.events().size());
     }
 
-    /** Section 2: seven live orders of 320 bytes, the pending clientOrderId last among the longs and 0/0 outside a window. */
+    /** Section 2: seven live orders of 328 bytes, the pending clientOrderId 0/0 outside a window, then the worst price. */
     @Test
-    public void theOrderRecordIs320BytesWithThePendingClientOrderIdAfterTheAmendReference() {
+    public void theOrderRecordIs328BytesWithThePendingClientOrderIdAfterTheAmendReference() {
         final CoreEngine engine = story();
         final byte[] image = image(engine);
         final UnsafeBuffer b = new UnsafeBuffer(image);
-        assertEquals(320, com.openexchange.core.application.engine.order.CoreOrder.SNAPSHOT_BYTES);
+        assertEquals(328, com.openexchange.core.application.engine.order.CoreOrder.SNAPSHOT_BYTES);
         final int[] orders = section(image, BalanceSnapshotCodec.SECTION_ORDERS);
         final int count = b.getInt(orders[0]);
         assertEquals("seven live orders", 7, count);
-        assertEquals(4 + count * 320, orders[1]);
+        assertEquals(4 + count * 328, orders[1]);
         for (int i = 0; i < count; i++) {
-            final int rec = orders[0] + 4 + i * 320;
+            final int rec = orders[0] + 4 + i * 328;
             assertEquals("record " + i + " orderId", i + 1L, b.getLong(rec));
             assertEquals("record " + i + " pendingClientOrderIdHigh (long 35)", 0L, b.getLong(rec + 35 * 8));
             assertEquals("record " + i + " pendingClientOrderIdLow (long 36)", 0L, b.getLong(rec + 36 * 8));
+            assertEquals("record " + i + " protectionPrice (long 37)", engine.orders().orders().get(i + 1L).protectionPrice,
+                    b.getLong(rec + 37 * 8));
         }
         // a nonzero pending id rides the image and restores; outside a replace window the restore checks refuse it (an
         // open window that names a new id is MoneySchemaV11ValuesTest's)

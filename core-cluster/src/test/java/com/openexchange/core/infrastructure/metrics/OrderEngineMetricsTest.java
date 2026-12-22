@@ -191,6 +191,57 @@ public class OrderEngineMetricsTest {
                 || m.containsKey("core_market_book_version{market=\"6\"}"));
     }
 
+    /** What halts a market and what its stops wait for: one series per recorded market, moved by each command that moves it. */
+    @Test
+    public void marketHaltGauges() {
+        final V3Rig r = V3Rig.open();
+        final long one = V3Rig.ONE;
+        assertHalt(r, "open", 0, 0, 0);
+        r.engine.orders().applyCircuitBreaker(1, 1, true, r.now);
+        assertHalt(r, "breaker tripped", 1, 0, 0);
+        r.engine.applyOrderEntryGate(2, 1, com.openexchange.core.domain.GateState.SUSPENDED,
+                com.openexchange.core.domain.GateReason.RECOVERY, r.now);
+        assertHalt(r, "and its gate closed", 1, 1 << com.openexchange.core.domain.GateReason.RECOVERY.code(), 0);
+        r.engine.orders().applyCircuitBreaker(3, 1, false, r.now);
+        assertHalt(r, "the gate alone", 0, 1 << com.openexchange.core.domain.GateReason.RECOVERY.code(), 0);
+        final Map<String, Long> restored = scrapeAll(ReleaseTestSupport.restore(ReleaseTestSupport.image(r.engine)).metricsView());
+        assertEquals("a restored member reports it too", 1L << com.openexchange.core.domain.GateReason.RECOVERY.code(),
+                series(restored, "core_market_gate_reasons{market=\"1\"}"));
+        r.engine.applyOrderEntryGate(4, 1, com.openexchange.core.domain.GateState.OPEN,
+                com.openexchange.core.domain.GateReason.ADMIN, r.now);
+        assertHalt(r, "reopened: its stops wait", 0, 0, 1);
+        r.engine.orders().applyMarketTick(1, 1, 99 * one, 101 * one, 0L, 0L, V3Rig.EPOCH, r.now);
+        assertHalt(r, "a quote alone ends no wait", 0, 0, 1);
+        r.engine.orders().applyMarketTick(1, 2, 99 * one, 101 * one, 100 * one, 1L, V3Rig.EPOCH, r.now);
+        assertHalt(r, "the first trade does", 0, 0, 0);
+        // GLOBAL is not a market: its reasons are core_order_entry_gate_reasons, its reopening makes every market's stops wait
+        r.engine.applyOrderEntryGate(5, 0, com.openexchange.core.domain.GateState.SUSPENDED,
+                com.openexchange.core.domain.GateReason.ADMIN, r.now);
+        assertHalt(r, "GLOBAL closed", 0, 0, 0);
+        assertEquals(1L, series(scrapeAll(r.engine.metricsView()), "core_order_entry_gate_reasons"));
+        r.engine.applyOrderEntryGate(6, 0, com.openexchange.core.domain.GateState.OPEN,
+                com.openexchange.core.domain.GateReason.ADMIN, r.now);
+        final Map<String, Long> m = scrapeAll(r.engine.metricsView());
+        for (int k = 1; k <= 5; k++) {
+            assertEquals("market " + k, 1L, series(m, "core_market_stops_waiting{market=\"" + k + "\"}"));
+        }
+        for (final String g : new String[] {"circuit_breaker", "gate_reasons", "stops_waiting"}) {
+            assertFalse("only recorded markets", m.containsKey("core_market_" + g + "{market=\"0\"}")
+                    || m.containsKey("core_market_" + g + "{market=\"6\"}"));
+        }
+    }
+
+    /** Market 1 reports these three values, market 2 stays untouched. */
+    private static void assertHalt(final V3Rig r, final String when, final long breaker, final long reasons, final long stopsWait) {
+        final Map<String, Long> m = scrapeAll(r.engine.metricsView());
+        assertEquals(when + ": breaker", breaker, series(m, "core_market_circuit_breaker{market=\"1\"}"));
+        assertEquals(when + ": gate", reasons, series(m, "core_market_gate_reasons{market=\"1\"}"));
+        assertEquals(when + ": stops", stopsWait, series(m, "core_market_stops_waiting{market=\"1\"}"));
+        for (final String g : new String[] {"circuit_breaker", "gate_reasons", "stops_waiting"}) {
+            assertEquals(when + ": market 2 " + g, 0L, series(m, "core_market_" + g + "{market=\"2\"}"));
+        }
+    }
+
     @Test
     public void theViewReadsPlainValuesOnly() throws Exception {
         // 1.6: never a walk of the backlog, the index or OrderStore from the scrape thread

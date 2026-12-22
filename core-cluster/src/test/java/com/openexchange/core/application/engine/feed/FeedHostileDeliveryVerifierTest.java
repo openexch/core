@@ -321,7 +321,19 @@ public class FeedHostileDeliveryVerifierTest {
         if (leaderChanges) {
             System.out.println("[feed-verify] seed " + seed + " " + stats + " finalLatched=" + c.engine.feed().latched());
         }
+        firstTrades(c);
         return new Object[] {renders, image(c.engine), c.engine.feed().latched()};
+    }
+
+    /**
+     * One tick with a trade later than every journal trade on every market. A run whose gate closed and opened again has stops that wait for it, the clean
+     * run has none: after it the two are the same state.
+     */
+    private static void firstTrades(final Core c) {
+        for (int market = 1; market <= 5; market++) {
+            c.engine.orders().applyMarketTick(market, 1L, 99L * V3Rig.ONE, 101L * V3Rig.ONE, 100L * V3Rig.ONE,
+                    1_000_000L, V3Rig.EPOCH, c.rig.now);
+        }
     }
 
     static void check(final Core c, final long[][] oracle, final long lastCursor, final String where) {
@@ -361,6 +373,7 @@ public class FeedHostileDeliveryVerifierTest {
                 ref.deliver(e, false, 0);
             }
             ref.engine.applyOrderEntryGate(9L, OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN, ref.rig.now);
+            firstTrades(ref);
             final byte[] clean = image(ref.engine);
             final Object[] withLeaderChanges = run(seed, true, j, oracle);
             final Object[] without = run(seed, false, j, oracle);

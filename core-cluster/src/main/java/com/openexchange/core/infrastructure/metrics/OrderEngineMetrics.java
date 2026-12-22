@@ -203,6 +203,15 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .labelledGauge("core_market_last_trade_id", "Last trade id the core holds, by market", "market", MARKET_LABELS,
                  marketSuppliers(v::marketLastTradeId), v::marketCount)
          .labelledGauge("core_market_tick_cluster_ms", "Cluster time (ms) of the last applied tick, by market (0 = none)", "market",
-                 MARKET_LABELS, marketSuppliers(v::marketTickClusterMs), v::marketCount);
+                 MARKET_LABELS, marketSuppliers(v::marketTickClusterMs), v::marketCount)
+        // What halts a market, and what its stops wait for after a reopening
+         .labelledGauge("core_market_circuit_breaker", "1 while the market's circuit breaker is tripped, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketCircuitBreaker), v::marketCount)
+         .labelledGauge("core_market_gate_reasons",
+                 "Reason bitmask of the market's own order-entry gate (0 = open), by market; GLOBAL is core_order_entry_gate_reasons",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketGateReasons), v::marketCount)
+         .labelledGauge("core_market_stops_waiting",
+                 "1 while the stops of a reopened market wait for its first trade, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketStopsWaiting), v::marketCount);
     }
 }
