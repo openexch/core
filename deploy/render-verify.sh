@@ -21,6 +21,8 @@
 #             (no default), and the journals' required readers name their projectors
 #   secrets   every member's secrets.env carries the same CORE_AUTH_KEYS and its own CORE_AUTH_CREDENTIAL: class
 #             REPLICA, an entry of that table (same class and secret), a keyId no other member or the replica uses
+#   http-cpu  host.env (rendered from env/host.env.example) gives the HTTP endpoint CPUs of its own: CPU_SET and
+#             NODE_HTTP_CPU_SET are both set and share no CPU
 #   units     every unit restarts on failure but not on 78, backs off and runs as the engine user; the external units
 #             set AERON_DIR (the engine has no default) and bind to, order after and are wanted by their own driver,
 #             whose AERON_DIR they share; an embedded unit names its driver directory in ExecStart (an
@@ -101,7 +103,7 @@ render_host() { # root kind(member|replica) id stride
         printf 'CLUSTER_NODE=%s\n' "$id" > "$root/etc/openexchange/core/member.env"
         # the engine computes the endpoint port; the stride-100 render also writes the optional override
         [ "$stride" = 0 ] || printf 'CORE_NODE_PORT=%s\n' "$port" >> "$root/etc/openexchange/core/member.env"
-        printf 'JAVA_HEAP=4g\nCPU_SET=\nJAVA_OPTS=-XX:+AlwaysPreTouch\n' > "$root/etc/openexchange/core/host.env"
+        cp "$HERE/env/host.env.example" "$root/etc/openexchange/core/host.env"
         printf 'CORE_AUTH_KEYS=%s\nCORE_AUTH_CREDENTIAL=%s\n' "$(key_table)" "$(member_key "$id")" \
             > "$root/etc/openexchange/core/secrets.env"
     else
@@ -109,7 +111,7 @@ render_host() { # root kind(member|replica) id stride
         printf 'CLUSTER_REPLICA_SLOT=%s\nCLUSTER_REPLICA_ADDRESS=core-replica.example.internal\n' \
             "$id" > "$root/etc/openexchange/core-replica/replica.env"
         [ "$stride" = 0 ] || printf 'CORE_NODE_PORT=%s\n' "$port" >> "$root/etc/openexchange/core-replica/replica.env"
-        printf 'JAVA_HEAP=2g\n' > "$root/etc/openexchange/core-replica/host.env"
+        cp "$HERE/env/host.env.example" "$root/etc/openexchange/core-replica/host.env"
         printf 'CORE_AUTH_KEYS=%s\nCORE_AUTH_CREDENTIAL=%s\n' "$(key_table)" "$(member_key "$id")" \
             > "$root/etc/openexchange/core-replica/secrets.env"
     fi
@@ -226,6 +228,26 @@ check_secrets() { # dir
         seen="$seen$id "
     done
     [ $ok = 1 ] && pass secrets "one key table on every member and the replica; each member and the replica present a REPLICA key of it of their own"
+    return 0
+}
+
+cpus() { # a CPU list, one number per line
+    local part
+    for part in ${1//,/ }; do seq "${part%-*}" "${part#*-}"; done
+}
+
+check_http_cpu() { # dir
+    local dir=$1 ok=1 f engine http shared
+    while IFS= read -r f; do
+        engine=$(envval "$f" CPU_SET)
+        http=$(envval "$f" NODE_HTTP_CPU_SET)
+        if [ -z "$engine" ] || [ -z "$http" ]; then
+            fail http-cpu "${f#"$dir"/}: CPU_SET='$engine' NODE_HTTP_CPU_SET='$http', both are needed"; ok=0; continue
+        fi
+        shared=$(comm -12 <(cpus "$engine" | sort) <(cpus "$http" | sort) | paste -sd,)
+        [ -z "$shared" ] || { fail http-cpu "${f#"$dir"/}: the engine and the HTTP endpoint share CPU $shared"; ok=0; }
+    done < <(find "$dir" -name host.env)
+    [ $ok = 1 ] && pass http-cpu "the HTTP endpoint has CPUs of its own on every host"
     return 0
 }
 
@@ -399,6 +421,7 @@ run_all() { # dir0 dir100
     check_secrets "$1"
     check_ports "$1"
     check_ports "$2"
+    check_http_cpu "$1"
     check_units "$1"
     check_analyze "$1"
 }
@@ -486,6 +509,12 @@ if [ $SELF_TEST = 1 ]; then
         rm "$neg/core-1/etc/systemd/system/aeronmd@.service"
         expect_fail "a host without the driver unit" "Unit aeronmd@core.service not found" check_analyze "$neg"
     fi
+    render "$neg" 0
+    sed -i '/^NODE_HTTP_CPU_SET=/d' "$neg/core-1/etc/openexchange/core/host.env"
+    expect_fail "a host without CPUs for the endpoint" "NODE_HTTP_CPU_SET='', both are needed" check_http_cpu "$neg"
+    render "$neg" 0
+    sed -i 's/^NODE_HTTP_CPU_SET=.*/NODE_HTTP_CPU_SET=1-2/' "$neg/core-1/etc/openexchange/core/host.env"
+    expect_fail "an endpoint on the engine's CPU" "share CPU 2" check_http_cpu "$neg"
     neglaunch=$OUT/core-launch-broken
     sed 's/refuse "TRANSPORT_DRIVER_MODE=/: "TRANSPORT_DRIVER_MODE=/' "$HERE/bin/core-launch" > "$neglaunch"
     expect_fail "a launcher that accepts a contradicting driver mode" "contradicting TRANSPORT_DRIVER_MODE was not refused" check_launcher "$neglaunch"

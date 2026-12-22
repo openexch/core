@@ -92,10 +92,15 @@ public final class AeronCluster {
     }
 
     /** What every Aeron component of this member reports its errors to. */
-    static ErrorHandler errorHandler(final EngineLifecycle lifecycle, final DriverMode driverMode) {
+    static ErrorHandler errorHandler(final EngineLifecycle lifecycle, final DriverMode driverMode,
+                                     final AgentExit agentExit) {
         return (Throwable t) -> {
-            // first, so that a client repeating what it sent neither ends the member nor hides a real loop by breaking
-            // its streak
+            // before anything that needs heap: the agent that threw it is gone, whatever caused it
+            if (t instanceof Error error) {
+                agentExit.end(error);
+            }
+            // before the streak, so that a client repeating what it sent neither ends the member nor hides a real loop by
+            // breaking its streak
             if (CLIENT_INPUT_ERRORS.onError(t)) {
                 return;
             }
@@ -180,7 +185,9 @@ public final class AeronCluster {
             log.warn(TMPFS_STATE_WARNING);
         }
 
-        clusterConfig.errorHandler(errorHandler(lifecycle, driverMode));
+        final AgentExit agentExit = new AgentExit("Core node", lifecycle);
+        clusterConfig.errorHandler(errorHandler(lifecycle, driverMode, agentExit));
+        clusterConfig.agentThreads(agentExit);
 
         // Idle strategies for all agents: BACKOFF by default (never busy-spin on a shared box).
         clusterConfig.idleStrategySupplier(idleStrategies);
@@ -236,10 +243,10 @@ public final class AeronCluster {
         try {
             if (driverMode == DriverMode.EXTERNAL) {
                 launchWithExternalDriver(clusterConfig, aeronDir, lifecycle, journalRuntime, orderJournalRuntime,
-                        archiveBoot);
+                        archiveBoot, agentExit);
             } else {
                 launchWithEmbeddedDriver(clusterConfig, lifecycle, journalRuntime, orderJournalRuntime,
-                        transport.driverDirActiveMs(), transport.driverTimeouts(), archiveBoot);
+                        transport.driverDirActiveMs(), transport.driverTimeouts(), archiveBoot, agentExit);
             }
         } finally {
             // after the archive closed: its lock
@@ -263,7 +270,7 @@ public final class AeronCluster {
             final ClusterConfig clusterConfig, final String aeronDir, final EngineLifecycle lifecycle,
             final com.openexchange.core.infrastructure.journal.MoneyJournalRuntime journalRuntime,
             final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime,
-            final CoreArchiveBoot archiveBoot) {
+            final CoreArchiveBoot archiveBoot, final AgentExit agentExit) {
         log.info("Driver mode EXTERNAL: connecting to media driver at %s", aeronDir);
         final long driverWaitMs = EngineLifecycle.driverWaitMs();
         lifecycle.awaitExternalDriver(aeronDir, driverWaitMs);
@@ -277,10 +284,10 @@ public final class AeronCluster {
                 com.openexchange.core.infrastructure.journal.MoneyJournalRuntime ignoredJournal =
                         journalRuntime == null ? null
                                 : journalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
-                                        clusterConfig.archiveContext().errorHandler());
+                                        clusterConfig.archiveContext().errorHandler(), agentExit);
                 com.openexchange.core.infrastructure.journal.OrderJournalRuntime ignoredOrderJournal =
                         orderJournalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
-                                clusterConfig.archiveContext().errorHandler());
+                                clusterConfig.archiveContext().errorHandler(), agentExit);
                 ConsensusModule ignored1 = watchQuorum(lifecycle, verified(archiveBoot, clusterConfig,
                         ConsensusModule.launch(clusterConfig.consensusModuleContext()
                                 .terminationHook(lifecycle::onClusterTermination))), archiveBoot, clusterConfig);
@@ -318,7 +325,7 @@ public final class AeronCluster {
             final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime,
             final long driverDirActiveMs,
             final TransportConfig.DriverTimeouts driverTimeouts,
-            final CoreArchiveBoot archiveBoot) {
+            final CoreArchiveBoot archiveBoot, final AgentExit agentExit) {
         try (
                 ClusteredMediaDriver ignored = watchQuorum(lifecycle, verified(archiveBoot, clusterConfig,
                         launchEmbeddedDriver(clusterConfig,
@@ -341,10 +348,10 @@ public final class AeronCluster {
                 com.openexchange.core.infrastructure.journal.MoneyJournalRuntime ignoredJournal =
                         journalRuntime == null ? null
                                 : journalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
-                                        clusterConfig.archiveContext().errorHandler());
+                                        clusterConfig.archiveContext().errorHandler(), agentExit);
                 com.openexchange.core.infrastructure.journal.OrderJournalRuntime ignoredOrderJournal =
                         orderJournalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
-                                clusterConfig.archiveContext().errorHandler());
+                                clusterConfig.archiveContext().errorHandler(), agentExit);
                 ClusteredServiceContainer ignored1 = ClusteredServiceContainer.launch(
                         clusterConfig.clusteredServiceContext().terminationHook(lifecycle::onClusterTermination))) {
             lifecycle.awaitStop();

@@ -421,6 +421,17 @@ public final class ClusterConfig {
         this.clusteredServiceContexts.forEach((ctx) -> ctx.errorHandler(errorHandler));
     }
 
+    /** The threads of every agent the contexts launch. */
+    public void agentThreads(final java.util.concurrent.ThreadFactory agentThreads) {
+        this.mediaDriverContext.conductorThreadFactory(agentThreads).senderThreadFactory(agentThreads)
+                .receiverThreadFactory(agentThreads).sharedThreadFactory(agentThreads)
+                .sharedNetworkThreadFactory(agentThreads).nativeResourceAgentThreadFactory(agentThreads);
+        this.archiveContext.threadFactory(agentThreads).recorderThreadFactory(agentThreads)
+                .replayerThreadFactory(agentThreads);
+        this.consensusModuleContext.threadFactory(agentThreads);
+        this.clusteredServiceContexts.forEach((ctx) -> ctx.threadFactory(agentThreads));
+    }
+
     public void idleStrategySupplier(final java.util.function.Supplier<org.agrona.concurrent.IdleStrategy> supplier) {
         this.mediaDriverContext
                 .conductorIdleStrategy(supplier.get())

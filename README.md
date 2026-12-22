@@ -202,6 +202,7 @@ The main engine settings:
 | `CORE_AUTH_KEYS` | unset (a member rejects every session; the replica refuses to start) | the key table, the same on every member and on the replica: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78). Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
 | `CORE_AUTH_CREDENTIAL` | none, required on a member | this member's own credential `keyId:REPLICA:secretHex`, a key of `CORE_AUTH_KEYS`; each member has a key of its own. The member presents it to its peers' archives (see "Archive access"). Unset, malformed, another class or not in the table refuses the boot (exit 78). The replica and the client tools read the same setting for their own credential; the replica's backup queries prove it through a challenge, so members and replica must run the same release. It is read from the environment only (`secrets.env` on a deployed node): it is a secret, and a set `-Dcore.auth.credential` (any value) refuses the start, since a property would put it on the process command line |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + node id x CLUSTER_PORT_STRIDE + 6` | HTTP probe port (`/health`, `/ready`, `/metrics`): the same on every host at stride 0. Optional; a value that disagrees with the computed port refuses the boot |
+| `NODE_HTTP_CPU_SET` | none, required for the HTTP endpoint | the CPUs of `/health`, `/ready` and `/metrics` (a list such as `0-1`), on physical cores the engine does not run on (`CPU_SET` in the deploy files). Without it, or when a core is shared, a member runs, but nothing answers `/health`, `/ready` or `/metrics`; the replica does not start |
 
 The log channel's socket buffers are probed at boot in both driver modes: when the kernel grants less than `TRANSPORT_LOG_SO_RCVBUF` / `TRANSPORT_LOG_SO_SNDBUF`, the member exits 1 (the state of the host, not a setting) with `CORE BOOT GUARD:` naming `net.core.rmem_max` / `net.core.wmem_max`, the current and the needed value. Every member host needs `net.core.rmem_max` and `net.core.wmem_max` >= 16777216 with the defaults (`sysctl -w`, persisted in `/etc/sysctl.d`). In external mode the URI's `rcv-wnd`, `so-rcvbuf` and `so-sndbuf` override the aeronmd's own defaults for the log image. A restart within `CORE_DRIVER_DIR_ACTIVE_MS` of a kill of the member's own embedded driver refuses until the bound passes: the process manager's restart delay must cover it.
 
@@ -250,6 +251,11 @@ consensus stream that could not be read, and the connect requests whose response
 embedded driver, `core_driver_refused_channels_total` counts the channels the member's own media driver refused. Each
 kind is logged at most every 10 seconds. `core_aeron_errors_total` counts the member's own errors; it leaves these
 out, as does the exit after 200 consecutive identical errors.
+
+A member never runs on without one of its agents (archive, consensus module, service container, media driver, journal
+writer). A Java `Error` in one of them, an `OutOfMemoryError` for example, halts the process at once with exit 4 and one line
+naming the agent and the error; nothing is closed first. An agent whose thread ends for any other reason is a fatal
+fault (exit 1). The deploy units restart both.
 
 ### Log retention and catch-up
 

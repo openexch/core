@@ -47,6 +47,16 @@ cp "$HERE/../LICENSE" "$HERE/../NOTICE" "$CTX/"
 docker build -q -f "$HERE/oci/Dockerfile" --build-context deploy="$HERE" -t "$TAG" "$CTX" >/dev/null
 pass "image $TAG built from $(sha256sum "$JAR" | cut -c1-12) $(basename "$JAR")"
 
+# The member serves /health only from a CPU whose physical core the engine does not run on: the first CPU this script may
+# use is the endpoint's, the others that are not its hyperthread siblings are the engine's.
+cpus() { local r; for r in ${1//,/ }; do seq "${r%-*}" "${r#*-}"; done | sort; }
+ALLOWED=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
+HTTP_CPU=${ALLOWED%%[,-]*}
+ENGINE_CPUS=$(comm -23 <(cpus "$ALLOWED") \
+    <(cpus "$(cat "/sys/devices/system/cpu/cpu$HTTP_CPU/topology/thread_siblings_list")") | paste -sd,)
+[ -n "$ENGINE_CPUS" ] || { echo "smoke: at least two physical CPU cores are required" >&2; exit 1; }
+CPUS=(--cpuset-cpus "$ALLOWED" -e "CPU_SET=$ENGINE_CPUS" -e "NODE_HTTP_CPU_SET=$HTTP_CPU")
+
 # The member's own REPLICA key (required): a throwaway secret, in the table and as the member's credential. It goes
 # to the containers through a 0600 env file (deleted on exit), never on a command line.
 chmod 600 "$SECRETS"
@@ -106,7 +116,7 @@ if [ "$rc" = 78 ]; then pass "env AERON_DIR contradicting the embedded directory
 # Embedded: one member to /health 200.
 docker volume create "$ID-state" >/dev/null
 docker run -d --name "$ID-emb" "${RO[@]}" --shm-size 512m -v "$ID-state:/var/lib/openexchange/core" \
-    -p 127.0.0.1::9306 "${ENVS[@]}" "$TAG" member embedded /dev/shm/aeron-core >/dev/null
+    -p 127.0.0.1::9306 "${ENVS[@]}" "${CPUS[@]}" "$TAG" member embedded /dev/shm/aeron-core >/dev/null
 port=$(docker port "$ID-emb" 9306/tcp | head -1 | sed 's/.*://')
 if wait_health "$ID-emb" "$port" 120; then
     pass "embedded member: /health 200 on 9306 (read-only root: $(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$ID-emb"), uid $(docker exec "$ID-emb" id -u))"
@@ -131,7 +141,7 @@ if [ -n "$CT_IMAGE" ]; then
         fail "external driver: no cnc.dat"; docker logs --tail 20 "$ID-drv" 2>&1 | sed 's/^/  | /'
     fi
     docker run -d --name "$ID-ext" "${RO[@]}" --network "container:$ID-drv" -v "$ID-aeron:/var/run/aeron" \
-        -v "$ID-state2:/var/lib/openexchange/core" -e AERON_DIR=/var/run/aeron/core "${ENVS[@]}" \
+        -v "$ID-state2:/var/lib/openexchange/core" -e AERON_DIR=/var/run/aeron/core "${ENVS[@]}" "${CPUS[@]}" \
         "$TAG" member external >/dev/null
     port=$(docker port "$ID-drv" 9306/tcp | head -1 | sed 's/.*://')
     if wait_health "$ID-ext" "$port" 120; then

@@ -44,6 +44,8 @@ public class ClientInputErrorsProcessTest {
     private static final int PORT_BASE = 32_200;
     /** The exit status of the member after 200 consecutive identical errors. */
     private static final int HOT_LOOP = 2;
+    /** The exit status of the member after an Error in one of its agents. */
+    private static final int AGENT_ERROR = 4;
     private static final String REFUSED_TOTAL = "core_archive_refused_requests_total";
     private static final String MALFORMED_TOTAL = "core_malformed_client_frames_total";
     private static final int ARCHIVE_SCHEMA = io.aeron.archive.codecs.MessageHeaderDecoder.SCHEMA_ID;
@@ -253,10 +255,28 @@ public class ClientInputErrorsProcessTest {
         stillServes();
     }
 
-    private void repeated(final String kind, final int times, final int expectedExit) throws Exception {
+    /** One login that asks the archive for more memory than there is: the member ends, and is never left half running. */
+    @Test(timeout = 300_000)
+    public void anArchiveThatRanOutOfMemoryEndsTheMember() throws Exception {
+        startMember();
+        final long[] connect = {1, 900 | (long) AeronArchive.Configuration.PROTOCOL_SEMANTIC_VERSION << 32};
+        try (ExclusivePublication out = sender.addExclusivePublication("aeron:udp?term-length=64k|endpoint=localhost:"
+                + port(ClusterConfig.ARCHIVE_CONTROL_PORT_OFFSET), node.layout.archiveContext().controlStreamId())) {
+            final UnsafeBuffer login = message(ARCHIVE_SCHEMA,
+                    io.aeron.archive.codecs.AuthConnectRequestDecoder.TEMPLATE_ID,
+                    io.aeron.archive.codecs.MessageHeaderDecoder.SCHEMA_VERSION, connect,
+                    "aeron:udp?endpoint=localhost:9", Integer.MAX_VALUE);
+            await("offer of a login", () -> out.offer(login) > 0);
+            assertTrue("still up: " + tail(node.log()), node.engine.waitFor(20, TimeUnit.SECONDS));
+        }
+        assertEquals(tail(node.log()), AGENT_ERROR, node.engine.exitValue());
+        assertTrue(node.log(), node.log().contains("FATAL (exit 4): agent archive-conductor"));
+    }
+
+    private String repeated(final String kind, final int times, final int expectedExit) throws Exception {
         final Path log = Files.createTempFile("core-error-handler-", ".log");
         final ProcessBuilder pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-cp", System.getProperty("java.class.path"), ErrorHandlerMain.class.getName(), kind,
+                "-Xmx48m", "-cp", System.getProperty("java.class.path"), ErrorHandlerMain.class.getName(), kind,
                 Integer.toString(times));
         pb.environment().putAll(KitTestSettings.MEMBER);
         pb.environment().put("CLUSTER_PORT_STRIDE", "0");
@@ -264,6 +284,7 @@ public class ClientInputErrorsProcessTest {
         try {
             assertTrue("no exit: " + Files.readString(log), p.waitFor(60, TimeUnit.SECONDS));
             assertEquals(times + " of kind " + kind + ": " + tail(Files.readString(log)), expectedExit, p.exitValue());
+            return Files.readString(log);
         } finally {
             p.destroyForcibly();
             Files.delete(log);
@@ -276,11 +297,21 @@ public class ClientInputErrorsProcessTest {
         repeated("exception", 250, HOT_LOOP);
         // an archive's own fault has the type of a refusal's report and still counts
         repeated("event", 250, HOT_LOOP);
-        // as do a fault behind a frame that was read, a driver out of space, a bad channel of its own, and an Error
+        // as do a fault behind a frame that was read, a driver out of space, and a bad channel of its own
         repeated("work", 250, HOT_LOOP);
         repeated("storage", 250, HOT_LOOP);
         repeated("channel", 250, HOT_LOOP);
         repeated("log", 250, HOT_LOOP);
-        repeated("memory", 250, HOT_LOOP);
+    }
+
+    /** An agent that cannot go on ends the member at once: an Error with 4, any other end of its thread with 1. */
+    @Test(timeout = 300_000)
+    public void anAgentThatEndedEndsTheMember() throws Exception {
+        final String line = "FATAL (exit 4): agent ";
+        assertTrue(repeated("memory", 1, AGENT_ERROR).contains(line + "main ended by java.lang.OutOfMemoryError: Java heap"));
+        assertTrue(repeated("no-heap", 1, AGENT_ERROR).contains(line + "main ended by java.lang.OutOfMemoryError"));
+        assertTrue(repeated("agent-report-fails", 1, AGENT_ERROR).contains(line + "test-agent ended by "));
+        assertTrue(repeated("agent-ends", 1, 1).contains("agent test-agent ended while the member runs"));
+        repeated("agent-closed", 1, 0);
     }
 }

@@ -67,14 +67,15 @@ public final class MoneyJournalRuntime implements AutoCloseable {
      * the agent clones it per connect attempt and retries with backoff, so calling this before the
      * archive is reachable is safe. Call once per process.
      */
-    public MoneyJournalRuntime start(final AeronArchive.Context archiveClientContext, final ErrorHandler errorHandler) {
+    public MoneyJournalRuntime start(final AeronArchive.Context archiveClientContext, final ErrorHandler errorHandler,
+                                     final java.util.concurrent.ThreadFactory agentThreads) {
         final MoneyJournalWriterAgent agent = new MoneyJournalWriterAgent(
                 journal,
                 archiveClientContext::clone,
                 InfrastructureConstants.MONEY_JOURNAL_CHANNEL,
                 InfrastructureConstants.MONEY_JOURNAL_STREAM_ID);
         writerRunner = new AgentRunner(new BackoffIdleStrategy(), errorHandler, null, agent);
-        AgentRunner.startOnThread(writerRunner);
+        AgentRunner.startOnThread(writerRunner, agentThreads);
         log.info("Money journal writer started (node %d)", nodeId);
         return this;
     }
