@@ -71,10 +71,16 @@ public class MemberPullInteropTest {
             r.rig.await(() -> ServiceProbe.housekeeping(f1.service, "shadow_floor_no_witness_total") >= 1, 60_000,
                     () -> "member " + f1.id + "'s floor never evaluated NO_WITNESS: "
                             + "witnesses " + ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses"));
-            assertEquals("one producer is one witness", 1,
-                    ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses"));
+            // housekeeping may verify the pulled copy before the puller has recorded its origin: that one pass counts no
+            // witness (and purges nothing), the next one counts it
+            final long first = ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses");
+            r.rig.await(() -> ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses") == 1, 30_000,
+                    () -> "one producer is one witness: "
+                            + ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses") + " (first read " + first
+                            + ")");
             assertEquals("the log start stays behind one producer", 0, r.rig.logStart(f1));
-            System.out.println("[interop] P_cm1=" + p1 + ": pulled from the replica, NO_WITNESS, witnesses 1, log start 0");
+            System.out.println("[interop] P_cm1=" + p1 + ": pulled from the replica, NO_WITNESS, witnesses 1"
+                    + " (first read " + first + "), log start 0");
 
             // P_cm2: the replica's ALIGNED again, then a second producer's shadow of the same bytes on f1
             r.tool.deposits(600);
