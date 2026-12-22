@@ -391,4 +391,18 @@ public class MembershipRefusalProcessTest {
                         List.of("-Daeron.cluster.accept.standby.snapshots=true")),
                 "CORE BOOT GUARD: system property aeron.cluster.accept.standby.snapshots is true");
     }
+
+    /** A REPLICA key and a listed journal reader replay every user's records: one limited to some users exits 78. */
+    @Test
+    public void anArchiveReaderKeyLimitedToSomeUsersExits78() throws Exception {
+        final String keys = com.openexchange.core.cluster.TestAuth.KEYS;
+        assertRefused(run(with("CORE_AUTH_KEYS", keys + ";81:REPLICA:" + "ab".repeat(32) + "::users=1")),
+                "[CORE] setting refused: CORE_AUTH_KEYS keyId 81 ");
+        assertRefused(run(dir -> {
+            final Map<String, String> e = member(dir);
+            e.put("CORE_AUTH_KEYS", keys + ";82:GATEWAY:" + "cd".repeat(32) + "::users=1");
+            e.put("CORE_ARCHIVE_READER_KEY_IDS", "82");
+            return e;
+        }), "[CORE] setting refused: CORE_ARCHIVE_READER_KEY_IDS keyId 82 ");
+    }
 }

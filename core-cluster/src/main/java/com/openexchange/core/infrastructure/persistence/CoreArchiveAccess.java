@@ -53,7 +53,10 @@ final class CoreArchiveAccess implements Authenticator {
     private final ClusterAuthenticator remote;
     private final ClassAuthorisationService rows;
 
-    CoreArchiveAccess(final AuthKeyTable keys, final String journalReaders) {
+    /**
+     * @param keyTable the text {@code keys} was parsed from: the parsed table answers for a key id and lists none
+     */
+    CoreArchiveAccess(final AuthKeyTable keys, final String keyTable, final String journalReaders) {
         new SecureRandom().nextBytes(local);
         remote = ClusterAuthenticator.forArchive(keys);
         if (journalReaders != null && !journalReaders.isBlank()) {
@@ -67,7 +70,18 @@ final class CoreArchiveAccess implements Authenticator {
                 if (keys.principalOf(id) == null || keys.principalOf(id).sessionClass() != ClusterSessionClass.GATEWAY) {
                     throw new IllegalArgumentException("CORE_ARCHIVE_READER_KEY_IDS requires GATEWAY keys");
                 }
+                requireEveryUser(keys, id, "CORE_ARCHIVE_READER_KEY_IDS");
                 readers.add(id);
+            }
+        }
+        if (keyTable != null) {
+            for (String entry : keyTable.split(";")) {
+                if (!entry.isBlank()) {
+                    final int id = Integer.parseInt(entry.trim().split(":")[0].trim());
+                    if (keys.principalOf(id).sessionClass() == ClusterSessionClass.REPLICA) {
+                        requireEveryUser(keys, id, "CORE_AUTH_KEYS");
+                    }
+                }
             }
         }
         final var builder = ClassAuthorisationService.builder();
@@ -76,6 +90,13 @@ final class CoreArchiveAccess implements Authenticator {
             builder.allow(ClusterSessionClass.GATEWAY, MessageHeaderDecoder.SCHEMA_ID, action);
         }
         rows = builder.build();
+    }
+
+    private static void requireEveryUser(final AuthKeyTable keys, final int id, final String setting) {
+        if (!keys.principalOf(id).anyUser()) {
+            throw new IllegalArgumentException(setting + " keyId " + id + " is limited to listed users: an archive"
+                    + " reader replays every user's records, so its CORE_AUTH_KEYS entry needs users=*");
+        }
     }
 
     CredentialsSupplier owner() {

@@ -155,6 +155,18 @@ public class GatewayQueryAuthorityTest {
         }
     }
 
+    // ---------------------------------------------------------------- pending dispatches (65)
+
+    /** The replay lists every user's pending orders, so a forwarder key limited to some users gets a refusal and no row. */
+    @Test
+    public void thePendingDispatchReplayNeedsAnAnyUserKey() {
+        final V3Rig r = twoFundedUsers();
+        final long scoped = registered(r, 61, SessionClass.FORWARDER, 2L);
+        assertRejected(ask(r, scoped, frames.pendingDispatch(651L, 0L, 16)), 65, CoreRejectReason.NOT_OWNER, 651L);
+        final long any = registered(r, 62, SessionClass.FORWARDER);
+        assertEquals("user 1's pending order and the end", 2, ask(r, any, frames.pendingDispatch(652L, 0L, 16)).size());
+    }
+
     // ---------------------------------------------------------------- class table, registration, any-user rule
 
     @Test

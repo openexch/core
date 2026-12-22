@@ -23,13 +23,9 @@ The same generation also changes these rules, each decided when the log is appli
   template; no account, remembered request or journal record is written.
 - Deposits and withdrawals no longer use up `requestPerUserCap`. The cap counts a user's create, cancel and amend
   requests. Money requests are still remembered for the request TTL and have no cap of their own.
-- `RequestBalanceSnapshot` and `RequestHoldSnapshot` need an ADMIN or TOOL key with `users=*`. A key limited to
-  listed users gets `NOT_OWNER`. The key a genesis or a tool uses to read these snapshots therefore has to be
-  written with `users=*`.
-- An accepted FORWARDER registration lowers each market's stored book version to the applied position of the
-  matching engine's journal, and its stored last trade id to the last settled trade id, where they are higher.
-  Prices, quotes and times stay. A market whose stored version ran ahead of the matching engine takes quotes
-  again from its next book change. A quote at or below the applied position stays refused.
+- `RequestBalanceSnapshot` and `RequestHoldSnapshot` need an ADMIN or TOOL key with `users=*`, and
+  `RequestPendingDispatch` a FORWARDER key with `users=*`. A key limited to listed users gets `NOT_OWNER`.
+  The key a genesis or a tool uses to read the snapshots therefore has to be written with `users=*`.
 
 ## Trade batch ingress compatibility
 
@@ -254,9 +250,11 @@ shadow puller (startup and running) and the leader's remote floor. The bundle ca
 archive to the member's archive; unset, malformed or of another class, it exits 78 before anything is opened.
 
 The member archive authenticates every session by challenge and proof against `CORE_AUTH_KEYS`. `REPLICA` keys, and the
-`GATEWAY` keys listed in `CORE_ARCHIVE_READER_KEY_IDS`, may list and replay recordings and nothing else. Only the
-member's own process owns the archive, with a credential drawn at each start. Any other session is refused, and a peer
-whose credential is missing or not in the table fails with a configuration error, not as an unreachable peer.
+`GATEWAY` keys listed in `CORE_ARCHIVE_READER_KEY_IDS`, may list and replay recordings and nothing else. A recording
+holds every user's records, so each of these keys needs `users=*`: a member refuses the boot (exit 78) on one limited to
+listed users and names its key id. Only the member's own process owns the archive, with a credential drawn at each
+start. Any other session is refused, and a peer whose credential is missing or not in the table fails with a
+configuration error, not as an unreachable peer.
 
 ### Network trust
 

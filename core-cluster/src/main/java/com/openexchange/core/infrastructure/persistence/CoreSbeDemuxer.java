@@ -368,6 +368,7 @@ public final class CoreSbeDemuxer {
         ALL_USERS[RequestOrderEventsDecoder.TEMPLATE_ID] = true;
         ALL_USERS[RequestBalanceSnapshotDecoder.TEMPLATE_ID] = true;
         ALL_USERS[RequestHoldSnapshotDecoder.TEMPLATE_ID] = true;
+        ALL_USERS[RequestPendingDispatchDecoder.TEMPLATE_ID] = true;
         // v7: 66 FeedHalt and 76 FeedLatchClear start with a correlationId; 67 and 68 do not (correlationIdOf = 0).
         for (final int t : new int[] {1, 2, 7, 8, 9, 32, 50, 51, 52, 53, 54, 55, 56, 65, 66, 70, 71, 72, 73, 74, 75, 76, 77,
                 80}) {
@@ -543,8 +544,9 @@ public final class CoreSbeDemuxer {
                     return;
                 }
             }
-            // The order-event replay, the balance snapshot and the hold snapshot are exchange-wide (every user's rows),
-            // so only a key that may act for any user may read them; a user-scoped key owns no such stream.
+            // The order-event replay, the balance snapshot, the hold snapshot and the pending dispatch replay are
+            // exchange-wide (every user's rows), so only a key that may act for any user may read them; a
+            // user-scoped key owns no such stream.
             if (ALL_USERS[templateId] && !authority.principal().anyUser()) {
                 engine.rejectUnauthorised(templateId, correlationIdOf(templateId), 0L, CoreRejectReason.NOT_OWNER, 0L);
                 return;

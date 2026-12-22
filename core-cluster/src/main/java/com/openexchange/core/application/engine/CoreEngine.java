@@ -1239,7 +1239,8 @@ public final class CoreEngine {
 
     /**
      * A command refused before any mutation for a session-authority reason (class mismatch, foreign user,
-     * unregistered session), or a deposit to a user id that is not positive: a deterministic ORIGIN reject naming the template, never a fence event.
+     * unregistered session), or a deposit to a user id that is not positive: a deterministic ORIGIN
+     * reject naming the template, never a fence event.
      */
     public void rejectUnauthorised(int refTemplateId, long correlationId, long userId, CoreRejectReason reason, long detail) {
         unauthorisedCount++;
@@ -1281,10 +1282,6 @@ public final class CoreEngine {
                 readerKind, identity, sourceEpoch);
         sink.onAdminAck(correlationId, 80, r.result(), r.reason().code(), 0L);
         if (r.result() != AdminResult.REJECTED) {
-            final SessionAuthority registered = sessions.get(sessionId);
-            if (registered != null && registered.sessionClass() == SessionClass.FORWARDER) {
-                orders.lowerTickMarks(consumePosition, lastAppliedTradeId);
-            }
             emitAdmission(OrderEntryGate.GLOBAL, true);
         }
         return r;

@@ -1270,21 +1270,6 @@ public final class OrderEngine {
         evaluateTriggers(marketId, m.bestBid, m.bestAsk, ledger.getLastLogTime());
     }
 
-    /**
-     * A FORWARDER registered: no market keeps a tick mark above what the feed applied. A book version is the log
-     * position of the matching engine command that changed the book, the same number its journal record carries as
-     * egressSeq, and a tick's last trade id is the journal's trade id, so each pair compares directly. The marks only go
-     * down, and never below the applied values, so a quote the feed already passed stays stale. Prices, quotes and
-     * times stay.
-     */
-    public void lowerTickMarks(final long appliedPosition, final long appliedTradeId) {
-        for (int i = 0; i < markets.length; i++) {
-            final MarketRisk m = markets[i];
-            m.bookVersion = Math.min(m.bookVersion, appliedPosition);
-            m.lastTradeId = Math.min(m.lastTradeId, appliedTradeId);
-        }
-    }
-
     /** Step 4-5: stops and trailing orders of one market against the new quote; fire in ascending orderId. */
     private void evaluateTriggers(final int marketId, final long bid, final long ask, final long now) {
         final org.agrona.collections.LongArrayList fired = firedScratch;
