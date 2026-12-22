@@ -75,11 +75,27 @@ public final class RetiredSettings {
             flag("--ae-hosts", "--core-hosts"),
             flag("--ae-port-base", "--core-port-base"));
 
+    /** A name that is gone with nothing in its place. */
+    public record Removed(Kind kind, String name, String reason) {
+        public Removed {
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(reason, "reason");
+        }
+    }
+
+    private static final String EVERY_QUERY = "a member answers every backup query";
+
+    /** Every removed name. */
+    public static final List<Removed> REMOVED = List.of(
+            new Removed(Kind.ENV, "REPLICA_MEMBER_BACKUP_WINDOW_MS", EVERY_QUERY),
+            new Removed(Kind.PROPERTY, "replica.member.backup.window.ms", EVERY_QUERY));
+
     private RetiredSettings() {
     }
 
     /**
-     * The refusal line for the first retired environment variable or system property that is set (table order), or
+     * The refusal line for the first retired or removed environment variable or system property that is set, or
      * {@code null} when none is.
      *
      * @param process the jar or tool named in the line, for example {@code core-cluster.jar}
@@ -96,6 +112,12 @@ public final class RetiredSettings {
             };
             if (value != null) {
                 return line(process, r);
+            }
+        }
+        for (final Removed r : REMOVED) {
+            if ((r.kind() == Kind.ENV ? env : props).apply(r.name()) != null) {
+                return "FATAL: " + process + " refused to start: the " + r.kind().text() + " " + r.name()
+                        + " no longer exists: " + r.reason() + " (remove the setting; it is never read)";
             }
         }
         return null;
