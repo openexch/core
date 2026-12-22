@@ -59,9 +59,9 @@ import static org.junit.Assert.assertTrue;
  *       the engine exits 1 within the client driver timeout plus the halt ({@code EDLPT:59-60} numbers), stderr names
  *       the driver loss (or a {@code ReaderStop});</li>
  *   <li>journal-writer order (review F3, rule 12.14): a TAIL that moves more money than the 16 MiB ring holds, with the
- *       journal writer agent stopped by a {@code Faults.afterTailFrames} hook, ends in the
+ *       journal writer held by a {@code Faults.afterTailFrames} hook, ends in the
  *       {@code SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS} halt {@code tail replay timed out at <p> (journal ring full?)}, never a
- *       silent hang. The embedded leg of this row runs in {@link ShadowRestoreClusterTest}'s rig.</li>
+ *       silent hang; with the writer's thread ended instead, the member ends at once and the next start recovers. The embedded leg of this row runs in {@link ShadowRestoreClusterTest}'s rig.</li>
  *   <li>the follower producer on external drivers (two members, nightly with {@code -Dcore.producer.external=true}):
  *       the designated follower writes a VERIFIED ALIGNED, its log image carries the URI's 16m receiver window and
  *       socket buffer under a driver whose own defaults are 128k and 0, and a driver kill inside its write exits 1
@@ -700,18 +700,25 @@ public class ShadowRestoreExternalDriverProcessTest {
     }
 
     @Test(timeout = 1_200_000)
-    public void aTailWithTheJournalWriterStoppedTimesOutLoudlyOnTheExternalDriver() throws Exception {
-        journalRow(26300, true);
+    public void aTailWithTheJournalWriterHeldTimesOutLoudlyOnTheExternalDriver() throws Exception {
+        journalRow(26300, "holdJournalWriterAfter");
+    }
+
+    /** A writer that is gone ends the member at once, not at the tail's timeout; the next start recovers. */
+    @Test(timeout = 1_200_000)
+    public void aTailWhoseJournalWriterEndedEndsTheMemberOnTheExternalDriver() throws Exception {
+        journalRow(26500, "endJournalWriterAfter");
     }
 
     /** Paired control: the same TAIL with the writer left running completes ({@code restored path=TAIL}). */
     @Test(timeout = 1_200_000)
     public void controlTheSameTailWithTheWriterRunningCompletesOnTheExternalDriver() throws Exception {
-        journalRow(26400, false);
+        journalRow(26400, null);
     }
 
-    private void journalRow(final int portBase, final boolean stopWriter) throws Exception {
-        final Node node = new Node("rcs-s4-11.14-journal-" + stopWriter + "-", portBase);
+    /** {@code writerFault}: the {@code ChildFaults} method that takes the writer away during the tail; null: none. */
+    private void journalRow(final int portBase, final String writerFault) throws Exception {
+        final Node node = new Node("rcs-s4-11.14-journal-" + writerFault + "-", portBase);
         node.startDriver();
         node.startEngine(Map.of(), List.of());
         node.awaitReady(90_000);
@@ -741,7 +748,7 @@ public class ShadowRestoreExternalDriverProcessTest {
         assertTrue(w.toString(), w.ok());
 
         final long timeoutMs = 5_000;
-        if (!stopWriter) {
+        if (writerFault == null) {
             node.startEngine(Map.of("SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS", Long.toString(timeoutMs)), List.of());
             node.awaitReady(120_000);
             final String out = node.log();
@@ -755,10 +762,19 @@ public class ShadowRestoreExternalDriverProcessTest {
         final int jdwp = freePort();
         final Process engine = node.startEngine(Map.of("SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS", Long.toString(timeoutMs)),
                 List.of("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:" + jdwp));
-        try (ChildFaultInstaller ignored = new ChildFaultInstaller(jdwp, "stopJournalWriterAfter", 1)) {
-            node.awaitLine("[restore-child] journal writer agent stopped", 90_000);
+        try (ChildFaultInstaller ignored = new ChildFaultInstaller(jdwp, writerFault, 1)) {
+            final boolean ends = writerFault.startsWith("end");
+            node.awaitLine("[restore-child] journal writer " + (ends ? "interrupted" : "held"), 90_000);
             final boolean exited = engine.waitFor(120, TimeUnit.SECONDS);
             final String out = node.log();
+            if (ends) {
+                assertTrue("the engine must not hang without its writer: " + tail(out), exited);
+                assertEquals(tail(out), 1, engine.exitValue());
+                assertTrue(tail(out), out.contains("agent money-journal-writer ended while the member runs"));
+                assertFalse("no restore path line", out.contains("restored path="));
+                recoversWithoutALossFlag(node);
+                return;
+            }
             assertTrue("the engine must not hang on a full ring: " + tail(out), exited);
             final Matcher at = Pattern.compile("tail replay timed out at (\\d+) \\(journal ring full\\?\\)").matcher(out);
             assertTrue("the SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS halt text: " + tail(out), at.find());
@@ -770,6 +786,24 @@ public class ShadowRestoreExternalDriverProcessTest {
             assertTrue("a halt exits non-zero: " + engine.exitValue(), engine.exitValue() != 0);
             assertFalse("no restore path line", out.contains("restored path="));
         }
+    }
+
+    /** The next start of a member that halted while its tail was applied: it restores, and no data is held lost. */
+    private static void recoversWithoutALossFlag(final Node node) throws Exception {
+        Thread.sleep(12_000); // the dead clients' driver resources time out before a new node claims them
+        node.startEngine(Map.of(), List.of());
+        node.awaitReady(120_000);
+        final Matcher m = PATH.matcher(node.log());
+        assertTrue("a restore path line: " + tail(node.log()), m.find());
+        assertEquals(m.group(), "TAIL", m.group(1));
+        try (java.util.stream.Stream<Path> files = Files.walk(node.base)) {
+            assertEquals("loss flags", List.of(), files.filter(p -> p.getFileName().toString()
+                    .startsWith("oe-host-restart-loss")).toList());
+        }
+        final Clients c = node.clients();
+        c.deposits(10);
+        c.close();
+        System.out.println("GREEN 11.14 external, writer ended: exit 1, then " + m.group() + " and no loss flag");
     }
 
     // ---------------------------------------------------------------------------------------------------- node

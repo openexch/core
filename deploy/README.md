@@ -28,7 +28,7 @@ The external media driver unit, `aeronmd@.service`, ships with cluster-tools (`d
    |---|---|---|
    | `cluster.env` | the same on every host (members and replica) | `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `TRANSPORT_IDLE_MODE` (all three required), the four archive durability settings (`ARCHIVE_FILE_SYNC_LEVEL`, `ARCHIVE_HOST_RESTART_VERIFY`, `ARCHIVE_HOST_RESTART_MIN_SEGMENTS`, `ARCHIVE_EVIDENCE_MAX_BYTES`, required), `CLUSTER_TIME_UNIT` (required by the members and the replica), the cluster-kit settings (required, no default: the lifecycle bounds `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS`, `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` and the driver client timeouts for every process; the member watchdogs `ENGINE_*`, the retention floor `RETENTION_*` and the journal retention `JOURNAL_RETENTION_*` for the members; see `env/cluster.env.example`), transport settings |
    | `member.env` | this host | `CLUSTER_NODE` (and `CORE_NODE_PORT` only as an optional override) |
-   | `host.env` | this host | `JAVA_HEAP`, `CPU_SET`, `JAVA_OPTS` |
+   | `host.env` | this host | `JAVA_HEAP`, `CPU_SET`, `NODE_HTTP_CPU_SET`, `JAVA_OPTS` |
    | `secrets.env` | root:root 0600 | `CORE_AUTH_KEYS` (the same table on every member and on the replica) and `CORE_AUTH_CREDENTIAL`, this member's own `keyId:REPLICA:secretHex`, a REPLICA key of that table that no other member uses (required: the member presents it to its peers' archives; unset, another class or not in the table refuses the boot with 78). systemd reads it before dropping privileges |
 
 5. `systemctl enable --now core-member.service` (or `core-member-embedded.service`; the two conflict).
@@ -62,11 +62,16 @@ accepted only when it equals the rule's number (any other value refuses the boot
 - `core-launch` sets `TRANSPORT_DRIVER_MODE` from the unit and refuses an env file that says otherwise; the engine
   refuses a `-Dtransport.driver.mode` or `-Dcore.role` in `JAVA_OPTS` that disagrees with it (exit 78).
 - `Restart=on-failure` with a backoff from 2 s to 60 s; exit 78 (a refused setting) is not restarted, exit 0 (the
-  cluster was terminated) is not restarted, 143 (SIGTERM) is a clean stop.
+  cluster was terminated) is not restarted, 143 (SIGTERM) is a clean stop. Every other status is restarted: 1 (a fatal
+  fault), 2 (the same error over and over), 3 (a decided restart) and 4 (an error such as out of memory in one of the
+  member's agents).
 
 ## Memory and CPU
 
-`JAVA_HEAP` (required), `CPU_SET` (taskset list) and `JAVA_OPTS` are env knobs in `host.env`. cgroup limits are unit
+`JAVA_HEAP` (required), `CPU_SET` (taskset list), `NODE_HTTP_CPU_SET` and `JAVA_OPTS` are env knobs in `host.env`.
+`NODE_HTTP_CPU_SET` names the CPUs of the HTTP endpoint. It must lie on physical cores outside `CPU_SET`, inside the CPUs
+the unit or container may use, and `/usr/bin/taskset` must be installed. Unset, or sharing a core with the engine
+(always the case when `CPU_SET` is empty), a member runs, but nothing answers `/health`, `/ready` or `/metrics`; the replica does not start. cgroup limits are unit
 properties, which systemd does not take from env files; set them per host in a drop-in:
 
 ```ini

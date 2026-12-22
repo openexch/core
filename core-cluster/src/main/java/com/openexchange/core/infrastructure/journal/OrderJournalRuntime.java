@@ -48,12 +48,13 @@ public final class OrderJournalRuntime implements AutoCloseable {
     }
 
     /** Launch the writer thread once the member's driver and archive are up (the agent connects lazily). */
-    public OrderJournalRuntime start(final AeronArchive.Context archiveClientContext, final ErrorHandler errorHandler) {
+    public OrderJournalRuntime start(final AeronArchive.Context archiveClientContext, final ErrorHandler errorHandler,
+                                     final java.util.concurrent.ThreadFactory agentThreads) {
         final OrderJournalWriterAgent agent = new OrderJournalWriterAgent(journal, archiveClientContext::clone,
                 InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, settings);
         writerRunner = new AgentRunner(new BackoffIdleStrategy(10, 20, 1_000,
                 Math.max(1_000, TimeUnit.MICROSECONDS.toNanos(settings.writerIdleMaxUs()))), errorHandler, null, agent);
-        AgentRunner.startOnThread(writerRunner);
+        AgentRunner.startOnThread(writerRunner, agentThreads);
         log.info("Order journal writer started (node %d)", nodeId);
         return this;
     }

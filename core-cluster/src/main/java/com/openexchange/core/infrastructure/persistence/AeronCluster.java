@@ -14,8 +14,6 @@ import com.openexchange.core.config.SettingRefused;
 import org.agrona.ErrorHandler;
 
 import java.io.File;
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -32,6 +30,8 @@ public final class AeronCluster {
 
     private static final Logger log = Logger.getLogger(AeronCluster.class);
     public static final AtomicLong AERON_ERROR_COUNT = new AtomicLong();
+    /** What clients sent and this member refused or could not read: never an error of the member. */
+    static final ClientInputErrors CLIENT_INPUT_ERRORS = new ClientInputErrors(line -> log.info("%s", line));
     /** Exit status of the hot-loop fail-fast (distinct from the lifecycle's fatal 1). */
     static final int EXIT_HOT_LOOP = 2;
     /** See {@link IdenticalErrorStreak}: the hot-loop fail-fast the ME has had since match#35. */
@@ -87,6 +87,34 @@ public final class AeronCluster {
             return;
         }
         lifecycle.finish();
+    }
+
+    /** What every Aeron component of this member reports its errors to. */
+    static ErrorHandler errorHandler(final EngineLifecycle lifecycle, final DriverMode driverMode,
+                                     final AgentExit agentExit) {
+        return (Throwable t) -> {
+            // before anything that needs heap: the agent that threw it is gone, whatever caused it
+            if (t instanceof Error error) {
+                agentExit.end(error);
+            }
+            // before the streak, so that a client repeating what it sent neither ends the member nor hides a real loop by
+            // breaking its streak
+            if (CLIENT_INPUT_ERRORS.onError(t)) {
+                return;
+            }
+            AERON_ERROR_COUNT.incrementAndGet();
+            log.error("Aeron error #%d: %s", AERON_ERROR_COUNT.get(), ClientInputErrors.trace(t));
+            // Hot-loop fail-fast: a deterministic apply fault or a broken replay throws the IDENTICAL
+            // error on every poll. Exit loudly (the lifecycle closes, then halts with 2) instead of
+            // spinning with /ready 503 forever; local state likely needs restore + replay.
+            if (IDENTICAL_ERRORS.record(String.valueOf(t))) {
+                lifecycle.fatal(EXIT_HOT_LOOP, "FAIL-FAST: " + IDENTICAL_ERROR_EXIT_THRESHOLD
+                        + " consecutive identical Aeron errors (hot-loop): " + ClientInputErrors.line(t));
+            }
+            // A dead external media driver (FATAL AeronException) or an agent that terminated unexpectedly: the
+            // lifecycle closes the node and exits 1, never 0, so the process manager restarts a clean node.
+            lifecycle.onError(t, driverMode == DriverMode.EXTERNAL);
+        };
     }
 
     private static void run(final EngineLifecycle lifecycle) {
@@ -153,23 +181,13 @@ public final class AeronCluster {
             log.warn(TMPFS_STATE_WARNING);
         }
 
-        final ErrorHandler errorHandler = (Throwable t) -> {
-            AERON_ERROR_COUNT.incrementAndGet();
-            final StringWriter sw = new StringWriter();
-            t.printStackTrace(new PrintWriter(sw));
-            log.error("Aeron error #%d: %s", AERON_ERROR_COUNT.get(), sw.toString());
-            // Hot-loop fail-fast: a deterministic apply fault or a broken replay throws the IDENTICAL
-            // error on every poll. Exit loudly (the lifecycle closes, then halts with 2) instead of
-            // spinning with /ready 503 forever; local state likely needs restore + replay.
-            if (IDENTICAL_ERRORS.record(String.valueOf(t))) {
-                lifecycle.fatal(EXIT_HOT_LOOP, "FAIL-FAST: " + IDENTICAL_ERROR_EXIT_THRESHOLD
-                        + " consecutive identical Aeron errors (hot-loop): " + t);
-            }
-            // A dead external media driver (FATAL AeronException) or an agent that terminated unexpectedly: the
-            // lifecycle closes the node and exits 1, never 0, so the process manager restarts a clean node.
-            lifecycle.onError(t, driverMode == DriverMode.EXTERNAL);
-        };
-        clusterConfig.errorHandler(errorHandler);
+        // Aeron writes each distinct error to a buffer of its own before it calls the handler below, and prints what no
+        // longer fits, with its stack trace: a client that varies its text could fill the log. The handler logs every
+        // error of the member itself, so what Aeron would print is said already.
+        System.setProperty(io.aeron.CommonContext.FALLBACK_LOGGER_PROP_NAME, "no_op");
+        final AgentExit agentExit = new AgentExit("Core node", lifecycle);
+        clusterConfig.errorHandler(errorHandler(lifecycle, driverMode, agentExit));
+        clusterConfig.agentThreads(agentExit);
 
         // Idle strategies for all agents: BACKOFF by default (never busy-spin on a shared box).
         clusterConfig.idleStrategySupplier(idleStrategies);
@@ -225,10 +243,10 @@ public final class AeronCluster {
         try {
             if (driverMode == DriverMode.EXTERNAL) {
                 launchWithExternalDriver(clusterConfig, aeronDir, lifecycle, journalRuntime, orderJournalRuntime,
-                        archiveBoot);
+                        archiveBoot, agentExit);
             } else {
                 launchWithEmbeddedDriver(clusterConfig, lifecycle, journalRuntime, orderJournalRuntime,
-                        transport.driverDirActiveMs(), transport.driverTimeouts(), archiveBoot);
+                        transport.driverDirActiveMs(), transport.driverTimeouts(), archiveBoot, agentExit);
             }
         } finally {
             // after the archive closed: its lock
@@ -252,7 +270,7 @@ public final class AeronCluster {
             final ClusterConfig clusterConfig, final String aeronDir, final EngineLifecycle lifecycle,
             final com.openexchange.core.infrastructure.journal.MoneyJournalRuntime journalRuntime,
             final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime,
-            final CoreArchiveBoot archiveBoot) {
+            final CoreArchiveBoot archiveBoot, final AgentExit agentExit) {
         log.info("Driver mode EXTERNAL: connecting to media driver at %s", aeronDir);
         final long driverWaitMs = EngineLifecycle.driverWaitMs();
         lifecycle.awaitExternalDriver(aeronDir, driverWaitMs);
@@ -266,10 +284,10 @@ public final class AeronCluster {
                 com.openexchange.core.infrastructure.journal.MoneyJournalRuntime ignoredJournal =
                         journalRuntime == null ? null
                                 : journalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
-                                        clusterConfig.archiveContext().errorHandler());
+                                        clusterConfig.archiveContext().errorHandler(), agentExit);
                 com.openexchange.core.infrastructure.journal.OrderJournalRuntime ignoredOrderJournal =
                         orderJournalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
-                                clusterConfig.archiveContext().errorHandler());
+                                clusterConfig.archiveContext().errorHandler(), agentExit);
                 ConsensusModule ignored1 = watchQuorum(lifecycle, verified(archiveBoot, clusterConfig,
                         ConsensusModule.launch(clusterConfig.consensusModuleContext()
                                 .terminationHook(lifecycle::onClusterTermination))), archiveBoot, clusterConfig);
@@ -307,7 +325,7 @@ public final class AeronCluster {
             final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime,
             final long driverDirActiveMs,
             final TransportConfig.DriverTimeouts driverTimeouts,
-            final CoreArchiveBoot archiveBoot) {
+            final CoreArchiveBoot archiveBoot, final AgentExit agentExit) {
         try (
                 ClusteredMediaDriver ignored = watchQuorum(lifecycle, verified(archiveBoot, clusterConfig,
                         launchEmbeddedDriver(clusterConfig,
@@ -330,10 +348,10 @@ public final class AeronCluster {
                 com.openexchange.core.infrastructure.journal.MoneyJournalRuntime ignoredJournal =
                         journalRuntime == null ? null
                                 : journalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
-                                        clusterConfig.archiveContext().errorHandler());
+                                        clusterConfig.archiveContext().errorHandler(), agentExit);
                 com.openexchange.core.infrastructure.journal.OrderJournalRuntime ignoredOrderJournal =
                         orderJournalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
-                                clusterConfig.archiveContext().errorHandler());
+                                clusterConfig.archiveContext().errorHandler(), agentExit);
                 ClusteredServiceContainer ignored1 = ClusteredServiceContainer.launch(
                         clusterConfig.clusteredServiceContext().terminationHook(lifecycle::onClusterTermination))) {
             lifecycle.awaitStop();

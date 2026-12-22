@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /**
  * And the 11.13 Q9 child leg: the {@code ShadowRestore.Faults} seams installed INSIDE a child engine JVM (the
  * production {@code Main} on an external media driver). The external-driver test calls these through JDWP at the
@@ -63,35 +60,51 @@ public final class ChildFaults {
     }
 
     /**
-     * Review F3: after {@code n} applied tail frames the journal writer agent is stopped (its thread interrupted:
-     * {@code AgentRunner} ends its loop on an interrupt while idle), so the ring fills and the tail must hit
-     * {@code SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS}. The stop waits until the writer reports connected: an interrupt that
-     * lands inside its archive connect ends the shared Aeron client conductor instead (the node then exits on "media
-     * driver lost", a different path from the one this fault exercises).
+     * Review F3: after {@code n} applied tail frames the journal writer stands still, so the ring fills and the tail
+     * must hit {@code SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS}. The service thread, the ring's only producer, claims a record
+     * and never commits it; the writer's agent runs on and reads nothing past it.
      */
-    public static void stopJournalWriterAfter(final Object service, final long n) {
+    public static void holdJournalWriterAfter(final Object service, final long n) {
         final CoreClusteredService svc = (CoreClusteredService)service;
+        onceTheWriterIsConnected(svc, n, () -> System.out.println("[restore-child] journal writer held, at ring index "
+                + ServiceProbe.claimMoneyJournalRecord(svc)));
+    }
+
+    /**
+     * After {@code n} applied tail frames the journal writer's thread ends: {@code AgentRunner} leaves its loop on an
+     * interrupt while idle.
+     */
+    public static void endJournalWriterAfter(final Object service, final long n) {
+        onceTheWriterIsConnected((CoreClusteredService)service, n, () -> {
+            for (final Thread t : Thread.getAllStackTraces().keySet()) {
+                if (WRITER_THREAD.equals(t.getName())) {
+                    t.interrupt();
+                    System.out.println("[restore-child] journal writer interrupted: " + t.getName());
+                }
+            }
+        });
+    }
+
+    /**
+     * Runs {@code fault} on the service thread after {@code n} applied tail frames, once the writer reports connected:
+     * an interrupt that lands inside its archive connect ends the shared Aeron client conductor instead (the node then
+     * exits on "media driver lost", a different path from the ones these faults exercise).
+     */
+    private static void onceTheWriterIsConnected(final CoreClusteredService svc, final long n, final Runnable fault) {
         ServiceProbe.afterTailFrames(svc, n, () -> {
             final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
             while (!ServiceProbe.moneyJournalWriterConnected(svc)) {
                 if (System.nanoTime() > deadline) {
-                    System.out.println("[restore-child] journal writer never connected within 60 s: not stopping it");
+                    System.out.println("[restore-child] journal writer never connected within 60 s: no fault");
                     System.out.flush();
                     Runtime.getRuntime().halt(97);
                 }
                 java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
             }
             System.out.println("[restore-child] journal writer connected after " + n + " tail frame(s)");
-            final List<String> stopped = new ArrayList<>();
-            for (final Thread t : Thread.getAllStackTraces().keySet()) {
-                if (WRITER_THREAD.equals(t.getName())) {
-                    t.interrupt();
-                    stopped.add(t.getName() + "#" + t.threadId());
-                }
-            }
-            System.out.println("[restore-child] journal writer agent stopped after " + n + " tail frame(s): " + stopped);
+            fault.run();
         });
-        System.out.println("[restore-child] installed Faults.afterTailFrames(" + n + ", stop journal writer)");
+        System.out.println("[restore-child] installed Faults.afterTailFrames(" + n + ", journal writer)");
     }
 
     /**
