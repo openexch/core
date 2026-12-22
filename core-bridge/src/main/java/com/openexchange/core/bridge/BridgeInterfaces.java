@@ -15,8 +15,8 @@ import java.util.Map;
 public final class BridgeInterfaces {
 
     /**
-     * The command line of the client tools: the subcommands {@code dump}, {@code order-dump} and
-     * {@code set-money-journal}, their arguments, exit codes and the JSON lines they print (the money check reads the
+     * The command line of the client tools: the subcommands {@code dump}, {@code order-dump},
+     * {@code set-money-journal}, {@code quarantine-order} and {@code quarantine-exit}, their arguments, exit codes and the JSON lines they print (the money check reads the
      * exact key set). Bump it when a reader of that output or a caller of those subcommands would break.
      */
     public static final int BRIDGE_CLI = 1;

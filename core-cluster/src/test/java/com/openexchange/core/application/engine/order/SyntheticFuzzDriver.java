@@ -47,13 +47,14 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         for (int i = 0; i < ops; i++) {
             step(i);
         }
+        drainQuarantine();
     }
 
     private void step(final int i) {
         op = i;
         justSwept = false;
         r.markNow();
-        final int roll = rng.nextInt(100);
+        final int roll = rng.nextInt(108);
         final boolean done;
         if (roll < 4) {
             opText = "DEPOSIT";
@@ -79,8 +80,14 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
             done = opSweep();
         } else if (roll < 98) {
             done = opQuarantine();
-        } else {
+        } else if (roll < 100) {
             done = opReplay();
+        } else if (roll < 102) {
+            done = opQuarantineAny();
+        } else if (roll < 106) {
+            done = opExit();
+        } else {
+            done = opRefuseQuarantined();
         }
         if (!done) {
             opLimit(); // nothing applicable for that roll: a LIMIT create is always legal
@@ -307,6 +314,8 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         final boolean applied = rng.nextInt(100) < 88;
         final long leg = nextLeg++;
         final boolean cancelPending = o.has(CoreOrder.F_CANCEL_PENDING);
+        final boolean quarantined = o.has(CoreOrder.F_QUARANTINED);
+        final boolean exitWaiting = o.has(CoreOrder.F_EXIT_WAITING);
         opText = "OUTCOME CREATE order=" + id + " attempt=" + o.attempt + (applied ? " APPLIED leg=" + leg : " REJECTED");
         OutcomeFeed.outcome(r, id, o.attempt, OutcomeFeed.KIND_CREATE, applied ? OutcomeFeed.APPLIED : OutcomeFeed.REJECTED, leg, 0L);
         if (!applied) {
@@ -323,6 +332,12 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         if (cancelPending && meEnds && trading() != 0) {
             throw fail("no cancel for a MARKET child at the ACK, got " + r.events());
         }
+        if (exitWaiting && !meEnds && after.pendingKind != CoreOrder.PK_CANCEL) {
+            throw fail("an exit that waits for the create sends its cancel at the ACK");
+        }
+        if (quarantined && !exitWaiting && trading() != 0) {
+            throw fail("a quarantined order sends nothing, got " + r.events());
+        }
         if (cancelPending && !meEnds && !after.has(CoreOrder.F_QUARANTINED) && after.pendingKind != CoreOrder.PK_CANCEL) {
             throw fail("a cancel asked for meanwhile is minted at the ACK (R11)");
         }
@@ -331,10 +346,11 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
 
     /** What a fill must leave behind; captured before the trade. */
     private record Pre(long id, int type, long remaining, long slice, long hidden, long display, int attempt, long leg,
-                       boolean cancelPending, long price, int side) {
+                       boolean cancelPending, long price, int side, boolean quarantined) {
         static Pre of(final CoreOrder o) {
             return new Pre(o.orderId, o.orderType, o.remainingQty, o.sliceRemainingQty, o.hiddenQty, o.displayQty, o.attempt,
-                    o.currentLegId, o.has(CoreOrder.F_CANCEL_PENDING), o.price, o.side);
+                    o.currentLegId, o.has(CoreOrder.F_CANCEL_PENDING), o.price, o.side,
+                    o.has(CoreOrder.F_QUARANTINED));
         }
     }
 
@@ -408,6 +424,12 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
                     throw fail("iceberg " + p.id + " slice exhausted while CANCEL_PENDING: CANCELLED now (3.4)");
                 }
                 orderEvent(p.id, EventKind.CANCELLED);
+                return;
+            }
+            if (p.quarantined) {
+                if (o == null || o.sliceRemainingQty != 0 || o.hiddenQty != p.hidden || o.has(CoreOrder.F_DISPATCH_PENDING)) {
+                    throw fail("a quarantined iceberg " + p.id + " keeps its hidden quantity and sends no slice");
+                }
                 return;
             }
             final long next = Math.min(p.display, p.hidden);
@@ -527,6 +549,128 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
             throw fail("quarantine of a live armed order is accepted, got " + ack.render());
         }
         return true;
+    }
+
+    private boolean opQuarantineAny() {
+        final List<CoreOrder> open = live(o -> !o.has(CoreOrder.F_QUARANTINED));
+        if (open.isEmpty()) {
+            return false;
+        }
+        final long id = open.get(rng.nextInt(open.size())).orderId;
+        opText = "QUARANTINE order=" + id;
+        r.orders.applyQuarantine(corr++, id, r.now);
+        if (!record(id).has(CoreOrder.F_QUARANTINED) || trading() != 0) {
+            throw fail("a live order is quarantined and nothing goes out, got " + r.events());
+        }
+        return true;
+    }
+
+    /** What the exits of this run answered, by {@link OrderEngine.ExitResult}. */
+    final long[] exits = new long[OrderEngine.ExitResult.values().length];
+
+    private boolean opExit() {
+        final boolean any = rng.nextInt(8) == 0;
+        final List<CoreOrder> candidates = live(o -> any || o.has(CoreOrder.F_QUARANTINED));
+        if (candidates.isEmpty()) {
+            return false;
+        }
+        exit(candidates.get(rng.nextInt(candidates.size())));
+        return true;
+    }
+
+    /** One exit of {@code o}, checked against what its record says must happen. */
+    private void exit(final CoreOrder o) {
+        final long id = o.orderId;
+        final boolean pending = o.has(CoreOrder.F_DISPATCH_PENDING);
+        final OrderEngine.ExitResult expected;
+        if (!o.has(CoreOrder.F_QUARANTINED)) {
+            expected = OrderEngine.ExitResult.REFUSED;
+        } else if (o.has(CoreOrder.F_EXIT_WAITING) || pending && o.pendingKind == CoreOrder.PK_CANCEL) {
+            expected = OrderEngine.ExitResult.DUPLICATE;
+        } else if (pending) {
+            expected = OrderEngine.ExitResult.WAITING;
+        } else if (o.status == ST_PENDING_TRIGGER || o.orderType == OrderEngine.TYPE_ICEBERG && o.sliceRemainingQty == 0) {
+            expected = OrderEngine.ExitResult.ENDED;
+        } else {
+            expected = unknownLeg.contains(id) ? OrderEngine.ExitResult.REFUSED : OrderEngine.ExitResult.SENT;
+        }
+        final long hold = r.engine.account(o.userId).holdRemaining(id);
+        final int asset = o.holdAssetId;
+        final long user = o.userId;
+        final long locked = r.engine.account(user).locked(asset);
+        final EventKind kind = o.has(CoreOrder.F_EXPIRY_REQUESTED) ? EventKind.EXPIRED : EventKind.CANCELLED;
+        opText = "EXIT order=" + id + " expecting " + expected;
+        final com.openexchange.core.domain.commands.CancelOrderCommand c = new com.openexchange.core.domain.commands.CancelOrderCommand();
+        c.reset();
+        c.correlationId = corr++;
+        c.userId = user;
+        c.orderId = id;
+        c.requestIdHigh = 0xE1;
+        c.requestIdLow = corr;
+        final OrderEngine.ExitAnswer a = r.orders.applyQuarantineExit(c, r.now);
+        exits[a.result().ordinal()]++;
+        if (a.result() != expected) {
+            throw fail("got " + a + " " + r.events());
+        }
+        if (expected == OrderEngine.ExitResult.ENDED) {
+            gone(id, kind);
+        }
+        final long released = expected == OrderEngine.ExitResult.ENDED ? hold : 0L;
+        if (r.engine.account(user).locked(asset) != locked - released) {
+            throw fail("only an order that cannot trade is released by its exit");
+        }
+        if (trading() != (expected == OrderEngine.ExitResult.SENT ? 1 : 0)) {
+            throw fail("one cancel when a leg rests, nothing otherwise, got " + r.events());
+        }
+    }
+
+    /** The engine refuses the pending cancel of a quarantined order, or answers CONFLICT to its create. */
+    private boolean opRefuseQuarantined() {
+        final List<CoreOrder> pending = live(o -> o.has(CoreOrder.F_QUARANTINED) && o.has(CoreOrder.F_DISPATCH_PENDING));
+        if (pending.isEmpty()) {
+            return false;
+        }
+        final CoreOrder o = pending.get(rng.nextInt(pending.size()));
+        final long id = o.orderId;
+        final boolean create = o.pendingKind == CoreOrder.PK_CREATE;
+        final int result = create || rng.nextInt(3) == 0 ? OutcomeFeed.CONFLICT : OutcomeFeed.UNKNOWN_LEG;
+        opText = "REFUSED " + (create ? "CREATE" : "CANCEL") + " order=" + id + " result=" + result;
+        if (create) {
+            unknownLeg.add(id);
+        }
+        OutcomeFeed.outcome(r, id, o.attempt, create ? OutcomeFeed.KIND_CREATE : OutcomeFeed.KIND_CANCEL, result, 0L, o.currentLegId);
+        final CoreOrder after = record(id);
+        if (!after.has(CoreOrder.F_QUARANTINED) || after.has(CoreOrder.F_DISPATCH_PENDING) || after.has(CoreOrder.F_EXIT_WAITING)) {
+            throw fail("a refusal leaves the order quarantined with nothing in flight and nothing waiting, flags " + after.stateFlags);
+        }
+        return true;
+    }
+
+    /** Every quarantined order can be ended by an exit and the engine's answers, except those of {@link #unknownLeg}. */
+    private void drainQuarantine() {
+        for (int guard = 0; guard < 100_000; guard++) {
+            final List<CoreOrder> left = live(o -> o.has(CoreOrder.F_QUARANTINED) && !unknownLeg.contains(o.orderId));
+            if (left.isEmpty()) {
+                return;
+            }
+            op++;
+            justSwept = false;
+            r.markNow();
+            final CoreOrder o = left.get(0);
+            if (!o.has(CoreOrder.F_DISPATCH_PENDING) && !o.has(CoreOrder.F_EXIT_WAITING)) {
+                exit(o);
+            } else if (o.has(CoreOrder.F_DISPATCH_PENDING)) {
+                final boolean create = o.pendingKind == CoreOrder.PK_CREATE;
+                opText = "DRAIN answer order=" + o.orderId;
+                OutcomeFeed.outcome(r, o.orderId, o.attempt, create ? OutcomeFeed.KIND_CREATE : OutcomeFeed.KIND_CANCEL,
+                        OutcomeFeed.APPLIED, create ? nextLeg++ : 0L, o.currentLegId);
+            } else {
+                opText = "DRAIN terminal order=" + o.orderId; // a MARKET child: the engine ends it inside its create
+                OutcomeFeed.terminal(r, o.orderId, o.currentLegId, OutcomeFeed.ME_CANCELLED);
+            }
+            verify();
+        }
+        throw fail("quarantined orders are left that no exit ends");
     }
 
     /** RequestPendingDispatch re-emits every pending command byte-identically to its original MeDispatch. */

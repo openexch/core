@@ -10,7 +10,7 @@ import org.junit.Test;
  * away from the current quote, occasional ICEBERG creates, MarketTicks (increasing bookVersion, non-crossed
  * random walk, plus a few stale and crossed ones), CREATE outcomes for every kind of pending create (parents,
  * triggered children, slices), trades between resting legs, cancels resolved by outcomes or journal terminals,
- * quarantine of armed orders, pending-dispatch replays and sweeps. {@link SyntheticFuzzDriver} checks the
+ * quarantine of armed and of any orders, exits from it with refusals by the matching engine, pending-dispatch replays and sweeps. {@link SyntheticFuzzDriver} checks the
  * events each operation owes and, after EVERY operation, {@link LifecycleInvariants} plus the record and
  * book invariants. Failure messages carry the seed and the operation index.
  */
@@ -31,5 +31,25 @@ public class SyntheticFuzzTest {
     @Test
     public void seed3_syntheticInvariantsHoldAfterEveryOp() {
         new SyntheticFuzzDriver(3).run(OPS);
+    }
+
+    /** Eight more seeds; together they answer exits in every way, so the exit's checks are not vacuous. */
+    @Test
+    public void exitsOfEveryKindAreDriven() {
+        final OrderEngine.ExitResult[] results = OrderEngine.ExitResult.values();
+        final long[] total = new long[results.length];
+        int unknownLeg = 0;
+        for (long seed = 4; seed <= 11; seed++) {
+            final SyntheticFuzzDriver d = new SyntheticFuzzDriver(seed);
+            d.run(2 * OPS);
+            for (int i = 0; i < total.length; i++) {
+                total[i] += d.exits[i];
+            }
+            unknownLeg += d.unknownLeg.size();
+        }
+        for (final OrderEngine.ExitResult result : results) {
+            org.junit.Assert.assertTrue("exits answered " + result + ": " + java.util.Arrays.toString(total), total[result.ordinal()] > 5);
+        }
+        org.junit.Assert.assertTrue("orders with a leg the core does not know", unknownLeg > 0);
     }
 }

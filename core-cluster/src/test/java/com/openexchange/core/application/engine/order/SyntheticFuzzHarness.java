@@ -50,6 +50,8 @@ abstract class SyntheticFuzzHarness {
     long ver = 1;
     long nextLeg = 10_000;
     long corr = 1;
+    /** Orders the engine answered CONFLICT to a create: a leg may rest that the core does not know, so no exit ends them. */
+    final java.util.Set<Long> unknownLeg = new java.util.HashSet<>();
     boolean justSwept;
     int op;
     String opText = "setup";
@@ -166,6 +168,9 @@ abstract class SyntheticFuzzHarness {
                 throw fail("iceberg " + o.orderId + ": remaining " + o.remainingQty + " != slice " + o.sliceRemainingQty
                         + " + hidden " + o.hiddenQty + " (3.4)");
             }
+            if (o.has(CoreOrder.F_EXIT_WAITING) && !(o.has(CoreOrder.F_QUARANTINED) && o.has(CoreOrder.F_CANCEL_PENDING))) {
+                throw fail("order " + o.orderId + " has a waiting exit without its quarantine and cancel request");
+            }
             if (o.status == ST_PENDING_TRIGGER) {
                 if (o.has(CoreOrder.F_DISPATCH_PENDING) || o.currentLegId != 0 || o.filledQty != 0) {
                     throw fail("armed order " + o.orderId + " has no dispatch, no leg and no fill (contract 2)");
@@ -177,7 +182,7 @@ abstract class SyntheticFuzzHarness {
                         stops[0]++;
                     }
                 }
-            } else if (!o.has(CoreOrder.F_DISPATCH_PENDING) && o.currentLegId == 0) {
+            } else if (!o.has(CoreOrder.F_DISPATCH_PENDING) && o.currentLegId == 0 && !unknownLeg.contains(o.orderId)) {
                 throw fail("live non-armed order " + o.orderId + " (status " + o.status + ") has neither DISPATCH_PENDING nor a leg");
             }
         });

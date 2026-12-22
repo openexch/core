@@ -330,7 +330,7 @@ public final class CoreSbeDemuxer {
         CLASS_MASK[SubscribeDecoder.TEMPLATE_ID] = ANY_CLASS;
         CLASS_MASK[SetMoneyJournalDecoder.TEMPLATE_ID] = BIT_ADMIN;
         CLASS_MASK[CreateOrderDecoder.TEMPLATE_ID] = BIT_GATEWAY;
-        CLASS_MASK[CancelOrderDecoder.TEMPLATE_ID] = BIT_GATEWAY;
+        CLASS_MASK[CancelOrderDecoder.TEMPLATE_ID] = BIT_GATEWAY | BIT_ADMIN; // ADMIN: the exit from a quarantine, never a user's cancel
         CLASS_MASK[AmendOrderDecoder.TEMPLATE_ID] = BIT_GATEWAY;
         CLASS_MASK[RequestOrderSnapshotDecoder.TEMPLATE_ID] = BIT_GATEWAY | BIT_ADMIN;
         CLASS_MASK[MarketTickDecoder.TEMPLATE_ID] = BIT_FORWARDER;
@@ -572,7 +572,7 @@ public final class CoreSbeDemuxer {
                 case DepositDecoder.TEMPLATE_ID:                handleDeposit(authority, timestamp); break;
                 case WithdrawDecoder.TEMPLATE_ID:               handleWithdraw(authority, timestamp); break;
                 case CreateOrderDecoder.TEMPLATE_ID:            handleCreateOrder(timestamp); break;
-                case CancelOrderDecoder.TEMPLATE_ID:            handleCancelOrder(timestamp); break;
+                case CancelOrderDecoder.TEMPLATE_ID:            handleCancelOrder(authority, timestamp); break;
                 case MarketTickDecoder.TEMPLATE_ID:             handleMarketTick(timestamp); break;
                 case RiskConfigSetDecoder.TEMPLATE_ID:          handleRiskConfigSet(timestamp); break;
                 case CircuitBreakerDecoder.TEMPLATE_ID:         handleCircuitBreaker(timestamp); break;
@@ -729,7 +729,8 @@ public final class CoreSbeDemuxer {
         engine.orders().applyCreate(c, timestamp);
     }
 
-    private void handleCancelOrder(long timestamp) {
+    /** A GATEWAY session cancels its user's order; from an ADMIN session the same frame is the exit from a quarantine. */
+    private void handleCancelOrder(final SessionAuthority authority, final long timestamp) {
         cancelOrderDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
         final CancelOrderCommand c = cancelOrderCommand;
         c.reset();
@@ -741,6 +742,14 @@ public final class CoreSbeDemuxer {
         c.origClientOrderIdHigh = cancelOrderDecoder.origClientOrderIdHigh();
         c.origClientOrderIdLow = cancelOrderDecoder.origClientOrderIdLow();
         applying = true;
+        if (!authority.isTrusted() && authority.sessionClass() == SessionClass.ADMIN) {
+            final com.openexchange.core.application.engine.order.OrderEngine.ExitAnswer answer = engine.orders().applyQuarantineExit(c, timestamp);
+            System.out.println("QUARANTINE EXIT: session=" + authority.sessionId() + " correlationId=" + c.correlationId
+                    + " requestId=" + c.requestIdHigh + "/" + c.requestIdLow + " user=" + c.userId + " order=" + c.orderId
+                    + " answer=" + (answer.result() == com.openexchange.core.application.engine.order.OrderEngine.ExitResult.REFUSED ? answer.reason() : "PENDING_CANCEL")
+                    + " result=" + answer.result());
+            return;
+        }
         engine.orders().applyCancel(c, timestamp);
     }
 

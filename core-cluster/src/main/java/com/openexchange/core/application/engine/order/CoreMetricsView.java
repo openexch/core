@@ -34,6 +34,7 @@ public final class CoreMetricsView {
     public long faults() { return o().orderFaultCount(); }
     public long legRegressions() { return o().legRegressionCount(); }
     public long quarantinedLive() { return o().quarantinedLive(); }
+    public long quarantineExits(final OrderEngine.ExitResult result) { return o().quarantineExits(result); }
 
     // Feed
     public long feedDuplicateUnverified() { return engine.feed().duplicateUnverifiedCount(); }

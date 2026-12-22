@@ -2,6 +2,7 @@
 package com.openexchange.core.infrastructure.metrics;
 
 import com.openexchange.core.application.engine.order.CoreMetricsView;
+import com.openexchange.core.application.engine.order.OrderEngine;
 
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -57,6 +58,18 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
         return out;
     }
 
+    /** The {@code result} label values of {@code core_quarantine_exits_total}, in {@link OrderEngine.ExitResult} order. */
+    static final String[] EXIT_RESULT_LABELS = {"sent", "waiting", "ended", "duplicate", "refused"};
+
+    private static LongSupplier[] exitSuppliers(final CoreMetricsView view) {
+        final LongSupplier[] out = new LongSupplier[EXIT_RESULT_LABELS.length];
+        for (int i = 0; i < out.length; i++) {
+            final OrderEngine.ExitResult result = OrderEngine.ExitResult.valueOf(EXIT_RESULT_LABELS[i].toUpperCase(java.util.Locale.ROOT));
+            out[i] = () -> view.quarantineExits(result);
+        }
+        return out;
+    }
+
     /** The {@code market} label values of the per-market quote gauges: marketId 1..catalog capacity. */
     static final String[] MARKET_LABELS = marketLabels();
 
@@ -94,6 +107,8 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .counter("core_order_faults_total", "OrderFault events emitted by the order core", v::faults)
          .counter("core_order_leg_regressions_total", "Leg installs refused by the monotonicity belt", v::legRegressions)
          .gauge("core_order_quarantined", "Live quarantined core orders", v::quarantinedLive)
+         .labelledCounter("core_quarantine_exits_total", "Operator exits from a quarantine, by what this node answered",
+                 "result", EXIT_RESULT_LABELS, exitSuppliers(v))
         // Feed
          .counter("core_feed_duplicate_unverified_total", "Feed duplicates older than the digest window (not byte-checked)",
                  v::feedDuplicateUnverified)

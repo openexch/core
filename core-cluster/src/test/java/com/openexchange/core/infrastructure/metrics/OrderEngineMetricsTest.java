@@ -106,6 +106,22 @@ public class OrderEngineMetricsTest {
         assertFalse("the retired series is gone", m.containsKey("core_fill_unknown_order_total"));
     }
 
+    /** One series per answer of a quarantine exit, each this node's count. */
+    @Test
+    public void quarantineExitsAreOneSeriesPerResult() {
+        final V3Rig r = com.openexchange.core.infrastructure.persistence.MeLinkSnapshotTest.rich();
+        final var c = new com.openexchange.core.domain.commands.CancelOrderCommand();
+        c.userId = 1;
+        c.orderId = Long.MAX_VALUE;
+        c.requestIdLow = 1;
+        r.engine.orders().applyQuarantineExit(c, r.engine.getLastLogTime());
+        final Map<String, Long> m = scrapeAll(r.engine.metricsView());
+        for (final String result : new String[] {"sent", "waiting", "ended", "duplicate", "refused"}) {
+            assertEquals(result, result.equals("refused") ? 1L : 0L,
+                    (long) m.get("core_quarantine_exits_total{result=\"" + result + "\"}"));
+        }
+    }
+
     /** Every rendered line (labelled ones too), "name" or "name{label=\"v\"}" -> value. */
     static Map<String, Long> scrapeAll(final CoreMetricsView view) {
         final CoreMetricsBody body = new CoreMetricsBody(new CoreNodeMetrics()).include(OrderEngineMetrics.of(view, () -> 7L));

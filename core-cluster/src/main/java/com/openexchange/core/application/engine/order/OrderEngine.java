@@ -229,6 +229,8 @@ public final class OrderEngine {
     // Maintained gauges (plain longs written on the service thread at each transition)
     private long capacityParked;
     private long quarantinedLive;
+    /** Node-local: quarantine exits by {@link ExitResult}. */
+    private final long[] quarantineExits = new long[ExitResult.values().length];
     private long pendingOldestSeq;
     private long oldestReleaseSeq;
 
@@ -721,6 +723,7 @@ public final class OrderEngine {
     private void mintCancel(final CoreOrder o, final long now) {
         o.attempt++;
         o.pendingKind = (byte) CoreOrder.PK_CANCEL;
+        o.unset(CoreOrder.F_EXIT_WAITING); // a waiting quarantine exit has its cancel now
         o.updatedAtUs = now;
         dispatch(ledger.eventSink(), o, DispatchKind.CANCEL, o.currentLegId, 0L, 0L, 0L);
         emitEvent(o, EventKind.DISPATCHED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
@@ -873,6 +876,7 @@ public final class OrderEngine {
         }
         clearPending(o);
         o.unset(CoreOrder.F_REPLACE_PENDING);
+        o.unset(CoreOrder.F_EXIT_WAITING);
         o.status = (byte) statusCode;
         o.rejectReason = (byte) reason.code();
         o.updatedAtUs = now;
@@ -1688,7 +1692,7 @@ public final class OrderEngine {
 
     /** What a create ACK triggers once the leg is known: the cancel asked for meanwhile (C8b). */
     private void afterAck(final CoreOrder o, final long now) {
-        if (o.has(CoreOrder.F_QUARANTINED) || o.has(CoreOrder.F_DISPATCH_PENDING)) {
+        if (holdsCancelBack(o) || o.has(CoreOrder.F_DISPATCH_PENDING)) {
             return;
         }
         if (o.has(CoreOrder.F_IOC) || o.has(CoreOrder.F_FOK) || meOrderType(o) == TYPE_MARKET) {
@@ -1705,9 +1709,14 @@ public final class OrderEngine {
             terminalize(o, ST_FILLED, EventKind.FILL, CoreRejectReason.NONE, o.lastPrice, 0L, 0L, now); // fills inside the window reached the new quantity
             return;
         }
-        if (o.has(CoreOrder.F_CANCEL_PENDING) && !o.has(CoreOrder.F_QUARANTINED) && !o.has(CoreOrder.F_DISPATCH_PENDING)) {
+        if (o.has(CoreOrder.F_CANCEL_PENDING) && !holdsCancelBack(o) && !o.has(CoreOrder.F_DISPATCH_PENDING)) {
             mintCancel(o, now);
         }
+    }
+
+    /** A quarantine sends no cancel, except the one an accepted exit waits to send. */
+    private static boolean holdsCancelBack(final CoreOrder o) {
+        return o.has(CoreOrder.F_QUARANTINED) && !o.has(CoreOrder.F_EXIT_WAITING);
     }
 
     /**
@@ -2074,6 +2083,7 @@ public final class OrderEngine {
             quarantinedLive++;
         }
         o.set(CoreOrder.F_QUARANTINED);
+        o.unset(CoreOrder.F_EXIT_WAITING); // the command an exit waited for is gone: the next exit is judged afresh
         o.rejectReason = (byte) CoreRejectReason.ME_CONFLICT.code();
         o.updatedAtUs = now;
         conflictCount++;
@@ -2586,6 +2596,9 @@ public final class OrderEngine {
                 breach[0] = "order " + o.orderId + " carries state flag bits 0x" + Integer.toHexString(o.stateFlags);
             } else if (o.has(CoreOrder.F_ME_CAPACITY_WAIT) && !o.has(CoreOrder.F_DISPATCH_PENDING)) {
                 breach[0] = "order " + o.orderId + " is ME_CAPACITY_WAIT without a pending dispatch";
+            } else if (o.has(CoreOrder.F_EXIT_WAITING)
+                    && !(o.has(CoreOrder.F_QUARANTINED) && o.has(CoreOrder.F_CANCEL_PENDING))) {
+                breach[0] = "order " + o.orderId + " has a waiting quarantine exit without the quarantine and the cancel request";
             } else if ((o.pendingLegQty != 0 || o.pendingExpectedOldRemaining != 0) && !o.has(CoreOrder.F_REPLACE_PENDING)) {
                 breach[0] = "order " + o.orderId + " carries an amend reference outside a replace window";
             } else if (o.hasPendingClientOrderId() && !o.has(CoreOrder.F_REPLACE_PENDING)) {
@@ -2711,6 +2724,8 @@ public final class OrderEngine {
     public long pendingReplyVisited() { return pendingReplyVisited; }
     public long capacityParked() { return capacityParked; }
     public long quarantinedLive() { return quarantinedLive; }
+    /** Quarantine exits this node answered with {@code result}. */
+    public long quarantineExits(final ExitResult result) { return quarantineExits[result.ordinal()]; }
     public long pendingOldestSeq() { return pendingOldestSeq; }
     public long oldestReleaseSeq() { return oldestReleaseSeq; }
     public long backlogRelease() { return backlog.count(ReleaseBacklog.STAGE_RELEASE); }
@@ -2949,6 +2964,120 @@ public final class OrderEngine {
         }
         sink.onAdminAck(correlationId, T_QUARANTINE, AdminResult.ACCEPTED, 0, 0L);
         emitEvent(o, EventKind.QUARANTINED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
+    }
+
+    /** What a quarantine exit did: the {@code result} label of {@code core_quarantine_exits_total}. */
+    public enum ExitResult {
+        /** The cancel went to the ME in this apply. */
+        SENT,
+        /** A CREATE or AMEND is in flight; the cancel goes out when the ME answers it. */
+        WAITING,
+        /** The order ended in this apply. */
+        ENDED,
+        /** Nothing new: a repeated request, or a cancel already on its way. */
+        DUPLICATE,
+        /** Refused; nothing changed. */
+        REFUSED
+    }
+
+    /** The answer to a quarantine exit; {@code reason} is NONE unless it was refused. */
+    public record ExitAnswer(ExitResult result, CoreRejectReason reason) { }
+
+    /**
+     * CancelOrder (51) from an ADMIN session: the operator's exit from a quarantine. The order is cancelled at the ME and
+     * the ME's terminal releases the hold; nothing is released here while the order may still trade. It stays
+     * quarantined until it ends, so an ME refusal leaves it visible and the next exit is accepted. Only an order that
+     * cannot trade ({@link #cannotTrade}) ends in this apply: the ME has nothing of it to cancel.
+     */
+    public ExitAnswer applyQuarantineExit(final CancelOrderCommand c, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return new ExitAnswer(ExitResult.REFUSED, CoreRejectReason.GATE_CLOSED);
+        }
+        final ExitAnswer answer = quarantineExitBody(c, timestamp);
+        quarantineExits[answer.result().ordinal()]++;
+        endApply();
+        return answer;
+    }
+
+    private ExitAnswer quarantineExitBody(final CancelOrderCommand c, final long timestamp) {
+        ledger.observeLogTime(timestamp);
+        final long now = ledger.getLastLogTime();
+        if (c.requestIdHigh == 0 && c.requestIdLow == 0) {
+            return refuseExit(c, CoreRejectReason.MISSING_REQUEST_ID, now);
+        }
+        if (c.userId <= 0 || c.orderId <= 0 || c.origClientOrderIdHigh != 0 || c.origClientOrderIdLow != 0) {
+            return refuseExit(c, CoreRejectReason.INVALID, now);
+        }
+        final RequestTable.Entry seen = requests.get(c.userId, c.requestIdHigh, c.requestIdLow);
+        if (seen != null) {
+            if (!seen.matches(RequestTable.KIND_QUARANTINE_EXIT, c.fingerprint())) {
+                return refuseExit(c, CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, now);
+            }
+            ackExit(c, orders.get(c.orderId), true, now);
+            return new ExitAnswer(ExitResult.DUPLICATE, CoreRejectReason.NONE);
+        }
+        final CoreOrder o = orders.get(c.orderId);
+        if (o == null) {
+            return refuseExit(c, CoreRejectReason.UNKNOWN_ORDER, now);
+        }
+        if (o.userId != c.userId) {
+            return refuseExit(c, CoreRejectReason.NOT_OWNER, now);
+        }
+        if (!o.has(CoreOrder.F_QUARANTINED)) {
+            return refuseExit(c, CoreRejectReason.NOT_OPEN, now);
+        }
+        final boolean inFlight = o.has(CoreOrder.F_DISPATCH_PENDING);
+        if (o.has(CoreOrder.F_EXIT_WAITING) || (inFlight && o.pendingKind == CoreOrder.PK_CANCEL)) {
+            ackExit(c, o, true, now);
+            return new ExitAnswer(ExitResult.DUPLICATE, CoreRejectReason.NONE);
+        }
+        final boolean ends = cannotTrade(o);
+        if (!ends && !inFlight && o.currentLegId == 0) {
+            return refuseExit(c, CoreRejectReason.ME_UNKNOWN_LEG, now); // a leg may rest, and core has no id to cancel it by
+        }
+        o.set(CoreOrder.F_CANCEL_PENDING);
+        o.updatedAtUs = now;
+        remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_QUARANTINE_EXIT, c.orderId, 0);
+        ackExit(c, o, false, now);
+        if (ends) {
+            final boolean expired = o.has(CoreOrder.F_EXPIRY_REQUESTED);
+            terminalize(o, expired ? ST_EXPIRED : ST_CANCELLED, expired ? EventKind.EXPIRED : EventKind.CANCELLED,
+                    CoreRejectReason.NONE, 0L, 0L, 0L, now);
+            return new ExitAnswer(ExitResult.ENDED, CoreRejectReason.NONE);
+        }
+        if (inFlight) {
+            o.set(CoreOrder.F_EXIT_WAITING); // sent by afterAck or afterWindow
+            return new ExitAnswer(ExitResult.WAITING, CoreRejectReason.NONE);
+        }
+        mintCancel(o, now);
+        return new ExitAnswer(ExitResult.SENT, CoreRejectReason.NONE);
+    }
+
+    /**
+     * The two states of a live order with no leg at the ME and no command on its way there: armed, so it never reached the
+     * ME, or an iceberg whose slice is filled while no next one was sent. A command in flight, or a create the ME answered
+     * with CONFLICT, may have left a leg core does not know, so neither is one of them.
+     */
+    private static boolean cannotTrade(final CoreOrder o) {
+        if (o.has(CoreOrder.F_DISPATCH_PENDING)) {
+            return false;
+        }
+        return o.status == ST_PENDING_TRIGGER
+                || (o.orderType == TYPE_ICEBERG && o.sliceRemainingQty == 0 && o.hiddenQty > 0);
+    }
+
+    /** The answer to an accepted exit. The quantities are the live record's, 0 when the order is gone or ends in this apply. */
+    private void ackExit(final CancelOrderCommand c, final CoreOrder live, final boolean duplicate, final long now) {
+        final CoreOrder after = live == null || (!duplicate && cannotTrade(live)) ? null : live;
+        ledger.eventSink().onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, c.orderId, c.userId,
+                live == null ? 0 : live.marketId, OrderStatus.PENDING_CANCEL, duplicate,
+                live == null ? 0 : live.holdAssetId, live == null ? 0L : live.holdAmount, now, live == null ? 0L : live.eventSeq,
+                filledOf(after), remainingOf(after), cumQuoteOf(after));
+    }
+
+    private ExitAnswer refuseExit(final CancelOrderCommand c, final CoreRejectReason reason, final long now) {
+        rejectCancel(ledger.eventSink(), c, c.orderId, reason, now);
+        return new ExitAnswer(ExitResult.REFUSED, reason);
     }
 
     /** RequestOrderSnapshot (53), ORIGIN-only reply. Contract §3.6. */

@@ -77,7 +77,7 @@ v1 is six repositories:
 |---|---|---|
 | `core-common` | shared kernel: money value objects and the SBE wire codecs, generated at build time from `src/main/resources/sbe/money-schema.xml` (schema id 2, version 12; version 11 appended the fill liquidity, the cumulative quote quantity and the clientOrderId on the other side of a replace to OrderEvent, cumulative quantities to OrderAck, a new clientOrderId to AmendOrder, and cumQuoteQty and the correlationId to OrderSnapshotBatch; version 12 removes the manual Hold and Release commands with their HoldAck, HoldReject and HoldAckBatch replies, and the legacy Settle, TerminalRelease, SettleBatch and InitTradeHighWater templates; the ingress accepts version 12 only and takes each frame in exactly the layout of its header's version: the root block, every group entry and the frame's end, no byte more or less) and `money-journal-schema.xml` (schema id 3, version 2: every record carries `logPosition`, the core log position of the entry that produced it, and a deposit or withdrawal the requestId of the command that applied it) | library |
 | `core-cluster` | the engine: domain model, deterministic engine, Aeron cluster service. Entry point `com.openexchange.core.Main` | `core-cluster/target/core-cluster.jar` |
-| `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump) and `set-money-journal on\|off`. The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
+| `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump), `set-money-journal on\|off`, and `quarantine-order` / `quarantine-exit` (see Quarantined orders). The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
 | `core-projector` | follows the money journal (an Aeron Archive recording) and projects every money movement into PostgreSQL, resumable from the PostgreSQL high-water mark. Entry point `com.openexchange.core.projector.ProjectorMain` | `core-projector/target/core-projector.jar` |
 | `core-loadgen` | the order load generator `com.openexchange.core.loadgen.CoreOrderLoadGenerator` (see Order load generator), with latencies measured from the scheduled send time | `core-loadgen/target/core-loadgen.jar` |
 
@@ -409,6 +409,33 @@ Every member records one 240-byte record per order event (schema id 5, version 2
 | `CORE_ARCHIVE_REPLAY_PROBE_STREAM` | `0` | the replay stream whose open replays `core_archive_replays_active` counts (0: the gauge reads -1) |
 
 Restore: a SKIP whose image event sequence the local journal does not hold is abandoned for a path that replays the log; when none exists the SKIP is taken and the hole is declared, because the money state is correct. Holes are declared as `(D,S]` on `/health` and in `core_order_journal_holes_total`; an unreadable tail shows `unknown(,S]` and counts in `core_order_journal_tail_unreadable_total`. Hole ranges are kept in memory only, so after another restart at the same snapshot `/health` can read `holes=none` while the gap remains in the archive: a reader finds it by density. When a leader's archive stalls the leader stays leader and order entry stops.
+
+### Quarantined orders
+
+A quarantined order stays in the book: the core sends nothing more for it and refuses its owner's cancel and amend
+(`NOT_OPEN`), fills still settle, and its hold stays locked. The core quarantines an order itself when the matching engine
+answers one of its commands with CONFLICT; an operator does it by hand with an ADMIN key:
+
+```
+java -jar core-bridge.jar quarantine-order <orderId>
+java -jar core-bridge.jar quarantine-exit <userId> <orderId> [<requestIdHigh>:<requestIdLow>]
+```
+
+`quarantine-exit` has the order cancelled at the matching engine, and the engine's answer releases the hold. On the wire it is
+a `CancelOrder` from an ADMIN session, with the order's owner, the order id and a request id; from a GATEWAY session the same
+frame is still the user's own cancel. While a create or an amend of the order is in flight the cancel waits for its answer.
+The order stays quarantined until it ends, so when the engine refuses the cancel, a second exit (a new request id) is
+accepted. The core ends an order itself only when it cannot trade: a stop that never fired, or an iceberg whose slice is filled
+and whose next one was not sent. An order whose create the engine answered with CONFLICT may have a leg the core does not know:
+that exit is refused with `ME_UNKNOWN_LEG` and changes nothing.
+
+The tool prints the request and the whole answer, waits until the order left the book, and exits 5 when it did not within a
+minute. After "no answer" (exit 3), repeat it with the printed request id. Its driver, address and credential settings are
+those of `order-dump` (`COREDUMP_DRIVER_MODE`, `AERON_DIR`, `BRIDGE_CORE_*`, `CORE_AUTH_CREDENTIAL`).
+
+`core_order_quarantined` counts the live ones (alert `OrderQuarantined` after 5 minutes),
+`core_quarantine_exits_total{result="sent|waiting|ended|duplicate|refused"}` what each node answered; every exit is one
+`QUARANTINE EXIT:` log line on each member.
 
 ### Money projector
 

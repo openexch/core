@@ -36,7 +36,8 @@ public class AlertsFileTest {
     public void everyAlertOfTheTableAndEverySeriesRegistered() throws Exception {
         final String alerts = Files.readString(GRAFANA.resolve("alerts.yml"));
         for (final String name : new String[] {"FeedDuplicateMismatch", "FeedUnverifiedNoLaneBehind", "FeedUnverifiedLong", "FeedLatched",
-                "GlobalGateClosed", "MeLinkFault", "MeCapacityWhileOpen", "ReleaseBacklogParked", "DispatchStuck", "ReleasePathStuck",
+                "GlobalGateClosed", "MeLinkFault", "MeCapacityWhileOpen", "ReleaseBacklogParked", "OrderQuarantined", "DispatchStuck",
+                "ReleasePathStuck",
                 "MeCapacityParked", "CoreTickEpochDrops", "CoreTickInvalid", "CoreIngressUnknownTemplate"}) {
             assertTrue("alert " + name, alerts.contains("alert: " + name));
         }
@@ -67,6 +68,15 @@ public class AlertsFileTest {
             }
         }
         return out;
+    }
+
+    /** A quarantined order keeps its hold locked until an operator acts: it pages, and only after five minutes. */
+    @Test
+    public void aQuarantinedOrderPages() throws Exception {
+        final String alerts = Files.readString(GRAFANA.resolve("alerts.yml"));
+        final int at = alerts.indexOf("alert: OrderQuarantined");
+        final String block = alerts.substring(at, alerts.indexOf("- alert:", at));
+        assertTrue(block, block.contains("expr: max(core_order_quarantined) > 0\n        for: 5m\n        labels: {severity: page}"));
     }
 
     /** A sender still on a removed template is a silent drop: the unknown-template counter is what alerts on it. */
