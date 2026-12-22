@@ -574,9 +574,9 @@ final class ReplicaRig implements AutoCloseable {
         replica = null;
     }
 
-    /** Waits a full member backup window so the next backup query is not inside a window of the previous one. */
+    /** A pause past the members' session timeout (10 s): what an earlier replica left open there has ended. */
     void windowGap() {
-        rig.pumpMs(ReplicaConfig.DEFAULT_MEMBER_BACKUP_WINDOW_MS + 1_500);
+        rig.pumpMs(12_500);
     }
 
     void awaitBootstrapped(final long timeoutMs) {

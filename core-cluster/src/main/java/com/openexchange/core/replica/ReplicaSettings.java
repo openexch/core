@@ -13,7 +13,6 @@ import com.openexchange.cluster.auth.ClusterCredentials;
 import com.openexchange.cluster.auth.ClusterSessionClass;
 import com.openexchange.cluster.replica.MismatchDump;
 import com.openexchange.cluster.replica.ReplicaConfig;
-import com.openexchange.cluster.replica.ReplicaContexts;
 import io.aeron.cluster.ClusterBackup;
 import org.agrona.SystemUtil;
 
@@ -34,9 +33,7 @@ import java.util.Objects;
  * {@code SHADOW_FLOOR_MARGIN}, {@code SHADOW_DEEP_READ_PACE_MS}, {@code SHADOW_SCAN_PERIOD_MS},
  * {@code SHADOW_LOAD_TIMEOUT_MS}) are {@link SnapshotModeSettings}' with the member shadow ranges and texts.
  *
- * <p>Ranges catch typos and unit mistakes, they are not operational limits. The members' backup window
- * ({@code REPLICA_MEMBER_BACKUP_WINDOW_MS}, default 11 000 = the members' session timeout + 1 s, {@code CFG:188-189})
- * is a setting: a cool-down or a query interval below {@code window + 1000} is a CRITICAL line, never a refusal.
+ * <p>Ranges catch typos and unit mistakes, they are not operational limits.
  * Each setting is read as environment variable first, then system property, else its
  * default; {@code CORE_AUTH_CREDENTIAL} and {@code CORE_AUTH_KEYS} are read from the environment only (the kit's rule: a
  * set {@code -Dcore.auth.credential} or {@code -Dcore.auth.keys} is refused).</p>
@@ -106,7 +103,6 @@ public final class ReplicaSettings {
         /** The consensus channel's term, the members' setting and parser (kit {@code ConsensusChannel}, 1m). */
         TRANSPORT_CONSENSUS_TERM_LENGTH(com.openexchange.cluster.ConsensusChannel.PROPERTY),
         REPLICA_BACKUP_SOURCE("replica.backup.source"),
-        REPLICA_MEMBER_BACKUP_WINDOW_MS("replica.member.backup.window.ms"),
         REPLICA_BACKUP_COOLDOWN_MS("replica.backup.cooldown.ms"),
         REPLICA_BACKUP_RESPONSE_TIMEOUT_MS("replica.backup.response.timeout.ms"),
         REPLICA_BACKUP_QUERY_INTERVAL_MS("replica.backup.query.interval.ms"),
@@ -368,9 +364,7 @@ public final class ReplicaSettings {
         credentials = credential();
         archiveKeys = keyTable();
 
-        final long window = integer(Key.REPLICA_MEMBER_BACKUP_WINDOW_MS, ReplicaConfig.DEFAULT_MEMBER_BACKUP_WINDOW_MS,
-                1000, 3_600_000L);
-        integer(Key.REPLICA_BACKUP_COOLDOWN_MS, Math.min(window + 1000, 3_600_000L), 100, 3_600_000L);
+        integer(Key.REPLICA_BACKUP_COOLDOWN_MS, ReplicaConfig.DEFAULT_BACKUP_COOLDOWN_MS, 100, 3_600_000L);
         integer(Key.REPLICA_BACKUP_RESPONSE_TIMEOUT_MS, ReplicaConfig.DEFAULT_BACKUP_RESPONSE_TIMEOUT_MS, 100, 600_000L);
         integer(Key.REPLICA_BACKUP_QUERY_INTERVAL_MS, ReplicaConfig.DEFAULT_BACKUP_QUERY_INTERVAL_MS, 100,
                 86_400_000L);
@@ -758,7 +752,6 @@ public final class ReplicaSettings {
                 .credentials(credentials.backupSupplier())
                 .archiveCredentials(credentials.archiveSupplier())
                 .archiveKeys(archiveKeys)
-                .memberBackupWindowMs(numeric(Key.REPLICA_MEMBER_BACKUP_WINDOW_MS))
                 .backupCooldownMs(numeric(Key.REPLICA_BACKUP_COOLDOWN_MS))
                 .backupResponseTimeoutMs(numeric(Key.REPLICA_BACKUP_RESPONSE_TIMEOUT_MS))
                 .backupQueryIntervalMs(numeric(Key.REPLICA_BACKUP_QUERY_INTERVAL_MS))
@@ -822,11 +815,9 @@ public final class ReplicaSettings {
         return config;
     }
 
-    /** Lines the process prints at start that are not refusals: the backup-window CRITICAL lines and the tmpfs one. */
+    /** Lines the process prints at start that are not refusals: the tmpfs one. */
     public List<String> warnings() {
-        final List<String> lines = new ArrayList<>(ReplicaContexts.windowWarnings(config));
-        lines.addAll(storageWarnings());
-        return lines;
+        return storageWarnings();
     }
 
     /**

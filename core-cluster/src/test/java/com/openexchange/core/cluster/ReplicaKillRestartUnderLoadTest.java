@@ -64,7 +64,7 @@ public class ReplicaKillRestartUnderLoadTest {
                 first.destroyForcibly(); // kill -9 mid-follow
                 System.out.println("[lag] replica killed at commit " + commitAtKill + "; members " + text(before));
 
-                // the members' backup window and the dead driver's directory both age out first
+                // the dead replica's sessions on the members and its driver's directory both age out first
                 x.r.windowGap();
                 final ReplicaChild second = ReplicaChild.start(base, "replica-2", x.childEnv(state, aeronDir, port,
                         "embedded"), List.of("replica"));

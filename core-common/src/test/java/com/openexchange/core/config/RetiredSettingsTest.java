@@ -62,6 +62,15 @@ public class RetiredSettingsTest {
     }
 
     @Test
+    public void aRemovedSettingIsRefused() {
+        assertEquals("FATAL: core-cluster.jar refused to start: the environment variable REPLICA_MEMBER_BACKUP_WINDOW_MS"
+                        + " no longer exists: a member answers every backup query (remove the setting; it is never read)",
+                refusal(Map.of("REPLICA_MEMBER_BACKUP_WINDOW_MS", "11000"), NONE));
+        assertTrue(refusal(NONE, Map.of("replica.member.backup.window.ms", ""))
+                .contains("the system property replica.member.backup.window.ms no longer exists"));
+    }
+
+    @Test
     public void everyEntryOfTheTableIsRefusedAndNamesItsReplacement() {
         for (final RetiredSettings.Rename r : RetiredSettings.TABLE) {
             final String line = switch (r.kind()) {

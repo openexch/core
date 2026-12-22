@@ -21,8 +21,7 @@ import static org.junit.Assert.assertTrue;
  * Every replica setting: one row per numeric setting at min-1, min, max, max+1 and a non-integer, each refused with
  * its refusal text behind {@value ReplicaSettings#PREFIX}; the enumerated settings; the derived defaults; the boot
  * guards (the one-member FOLLOWER source, the {@code CLUSTER_REPLICA_ADDRESS} precondition, the REPLICA credential,
- * the port collision); the cool-down and query-interval CRITICAL lines below the members' backup window (warnings,
- * never refusals).
+ * the port collision).
  */
 public class ReplicaSettingsTest {
 
@@ -82,8 +81,6 @@ public class ReplicaSettingsTest {
     private static final Range[] RANGES = {
             new Range("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", 1, 86_400_000L),
             new Range("CLUSTER_ID", 0, Integer.MAX_VALUE),
-            new Range("REPLICA_MEMBER_BACKUP_WINDOW_MS", 1000, 3_600_000L,
-                    new String[] {"REPLICA_VERIFY_WAIT_MS", Long.toString(ReplicaSettings.MAX_VERIFY_WAIT_MS)}),
             new Range("REPLICA_BACKUP_COOLDOWN_MS", 100, 3_600_000L,
                     new String[] {"REPLICA_VERIFY_WAIT_MS", Long.toString(ReplicaSettings.MAX_VERIFY_WAIT_MS)}),
             new Range("REPLICA_BACKUP_RESPONSE_TIMEOUT_MS", 100, 600_000L),
@@ -199,8 +196,7 @@ public class ReplicaSettingsTest {
         assertEquals("node port: base + slot x stride 0 + 6, the members' port", 9306, s.nodePort());
         assertEquals("consensus term 1m default", s.config().consensusChannel().line());
         assertEquals(ClusterBackup.SourceType.FOLLOWER, s.sourceType());
-        assertEquals(11_000, s.numeric(ReplicaSettings.Key.REPLICA_MEMBER_BACKUP_WINDOW_MS));
-        assertEquals("cool-down = window + 1000", 12_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_COOLDOWN_MS));
+        assertEquals(12_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_COOLDOWN_MS));
         assertEquals(2_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_RESPONSE_TIMEOUT_MS));
         assertEquals(60_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_QUERY_INTERVAL_MS));
         assertEquals(10_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_PROGRESS_TIMEOUT_MS));
@@ -298,11 +294,10 @@ public class ReplicaSettingsTest {
 
     @Test
     public void derivedDefaultsFollowTheirSources() {
-        final ReplicaSettings s = with("SNAPSHOT_STANDBY_INTERVAL_MINUTES", "20", "REPLICA_MEMBER_BACKUP_WINDOW_MS",
-                "21000", "TRANSPORT_LOG_TERM_LENGTH", "16m", "CLUSTER_REPLICA_SLOT", "7");
+        final ReplicaSettings s = with("SNAPSHOT_STANDBY_INTERVAL_MINUTES", "20",
+                "TRANSPORT_LOG_TERM_LENGTH", "16m", "CLUSTER_REPLICA_SLOT", "7");
         assertEquals(40, s.numeric(ReplicaSettings.Key.SHADOW_STANDBY_FALLBACK_MINUTES));
         assertEquals(40L * 60_000, s.numeric(ReplicaSettings.Key.REPLICA_READY_SHADOW_AGE_MS));
-        assertEquals(22_000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_COOLDOWN_MS));
         assertEquals(16L * 1024 * 1024, s.numeric(ReplicaSettings.Key.REPLICA_READY_MAX_LAG_BYTES));
         assertEquals("stride 0: the slot moves no port", 9306, s.nodePort());
         // a derived value is capped at its setting's maximum, never refused for a value the operator did not write
@@ -562,23 +557,11 @@ public class ReplicaSettingsTest {
         assertEquals(5, with("SHADOW_RETAIN_N", "5").shared().retainN());
     }
 
+    /** A member answers every backup query: a short cool-down or query interval is a choice, not a hazard. */
     @Test
-    public void coolDownAndQueryIntervalBelowTheWindowAreCriticalNotRefused() {
-        final ReplicaSettings s = with("REPLICA_BACKUP_COOLDOWN_MS", "1000");
-        assertEquals(1000, s.numeric(ReplicaSettings.Key.REPLICA_BACKUP_COOLDOWN_MS));
-        assertEquals(1, s.warnings().size());
-        assertTrue(s.warnings().get(0), s.warnings().get(0).startsWith("CRITICAL: REPLICA_BACKUP_COOLDOWN_MS=1000"));
-        assertTrue(s.warnings().get(0), s.warnings().get(0).contains("below the members' backup window"));
-        System.out.println("CRITICAL line: " + s.warnings().get(0));
-        final ReplicaSettings q = with("REPLICA_BACKUP_QUERY_INTERVAL_MS", "5000");
-        assertEquals(1, q.warnings().size());
-        assertTrue(q.warnings().get(0), q.warnings().get(0).startsWith("CRITICAL: REPLICA_BACKUP_QUERY_INTERVAL_MS=5000"));
-        // the window is a setting: a member running a 60 s session timeout moves the line
-        final ReplicaSettings wide = with("REPLICA_MEMBER_BACKUP_WINDOW_MS", "61000", "REPLICA_BACKUP_COOLDOWN_MS",
-                "12000");
-        assertEquals(2, wide.warnings().size());
-        assertTrue(wide.warnings().get(0).contains("REPLICA_BACKUP_COOLDOWN_MS=12000"));
-        assertTrue(wide.warnings().get(1).contains("REPLICA_BACKUP_QUERY_INTERVAL_MS=60000"));
+    public void aShortCoolDownOrQueryIntervalIsNoWarning() {
+        assertEquals(List.of(), with("REPLICA_BACKUP_COOLDOWN_MS", "1000", "REPLICA_BACKUP_QUERY_INTERVAL_MS", "5000")
+                .warnings());
     }
 
     @Test
@@ -599,7 +582,6 @@ public class ReplicaSettingsTest {
         assertEquals(9306, cfg.nodePort());
         assertEquals(15_000, cfg.backupCooldownMs());
         assertEquals(30_000, cfg.backupQueryIntervalMs());
-        assertEquals(11_000, cfg.memberBackupWindowMs());
         assertEquals(ReplicaConfig.DriverMode.EXTERNAL, cfg.driverMode());
         assertEquals("/dev/shm/aeron-ext", cfg.aeronDir());
         assertEquals(new File("/var/lib/core-replica"), cfg.baseDir());
