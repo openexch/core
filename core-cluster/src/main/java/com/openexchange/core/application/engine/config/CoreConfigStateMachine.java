@@ -3,6 +3,7 @@ package com.openexchange.core.application.engine.config;
 
 import com.openexchange.cluster.WireCeiling;
 import com.openexchange.core.domain.Asset;
+import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.Market;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 import com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef;
@@ -302,6 +303,12 @@ public final class CoreConfigStateMachine {
             }
             if ((m.maxPrice() - m.minPrice()) / m.tickSize() >= Integer.MAX_VALUE) {
                 return "market " + m.marketId() + " exceeds the matching engine price level limit";
+            }
+            // Fills are whole lots at prices in the band, so this is the smallest trade the market can print. A trade
+            // worth zero quote is refused at settlement and halts the feed: such a market is never recorded.
+            if (FixedPoint.multiplyFits(m.minPrice(), m.lotSize())
+                    && FixedPoint.multiply(m.minPrice(), m.lotSize()) == 0) {
+                return "market " + m.marketId() + ": one lot at the minimum price is worth zero quote";
             }
         }
         return null;

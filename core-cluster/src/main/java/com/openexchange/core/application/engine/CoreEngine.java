@@ -290,6 +290,13 @@ public final class CoreEngine {
         if (!coreConfig.validAsset(c.getAssetId())) {
             return; // the demuxer already counted and refused this; defensive only
         }
+        if (c.getUserId() <= 0) {
+            // Users are positive everywhere else in the core (orders, trades): a balance here could never be used.
+            // RejectReason has no value for a bad user, so the refusal is the ORIGIN OrderReject naming the template.
+            rejectUnauthorised(com.openexchange.core.infrastructure.generated.DepositDecoder.TEMPLATE_ID, c.getCorrelationId(),
+                    c.getUserId(), CoreRejectReason.INVALID, c.getUserId());
+            return; // no account, no remembered request, no journal record
+        }
         final long fingerprint = OrderEngine.moneyFingerprint(c.getUserId(), c.getAssetId(), c.getAmount());
         if (c.hasRequestId()) {
             final var seen = orders.requests().get(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
@@ -1232,7 +1239,7 @@ public final class CoreEngine {
 
     /**
      * A command refused before any mutation for a session-authority reason (class mismatch, foreign user,
-     * unregistered session): a deterministic ORIGIN reject naming the template, never a fence event.
+     * unregistered session), or a deposit to a user id that is not positive: a deterministic ORIGIN reject naming the template, never a fence event.
      */
     public void rejectUnauthorised(int refTemplateId, long correlationId, long userId, CoreRejectReason reason, long detail) {
         unauthorisedCount++;

@@ -131,6 +131,18 @@ final class CoreFrameEncoders {
         return out(e.encodedLength());
     }
 
+    byte[] balanceSnapshot(long corr) {
+        zero();
+        return out(new com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder()
+                .wrapAndApplyHeader(buf, 0, header).correlationId(corr).encodedLength());
+    }
+
+    byte[] holdSnapshot(long corr) {
+        zero();
+        return out(new com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder()
+                .wrapAndApplyHeader(buf, 0, header).correlationId(corr).encodedLength());
+    }
+
     byte[] userBalances(long corr, long user) {
         zero();
         final com.openexchange.core.infrastructure.generated.RequestUserBalancesEncoder e =

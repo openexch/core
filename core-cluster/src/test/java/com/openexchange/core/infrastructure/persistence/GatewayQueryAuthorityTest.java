@@ -139,6 +139,22 @@ public class GatewayQueryAuthorityTest {
         assertEquals(List.of(new CoreEngineEvent.UserBalances(556L, 3L, true, "")), ask(r, gateway, frames.userBalances(556L, 3L)));
     }
 
+    // ---------------------------------------------------------------- balance and hold snapshots (8, 9)
+
+    /** Both snapshots list every user, so a key limited to some users gets a refusal and no row. */
+    @Test
+    public void balanceAndHoldSnapshotsNeedAnAnyUserKey() {
+        final V3Rig r = twoFundedUsers();
+        for (final SessionClass cls : new SessionClass[] {SessionClass.ADMIN, SessionClass.TOOL}) {
+            final long scoped = session(r, 60 + cls.value(), cls, 1L);
+            assertRejected(ask(r, scoped, frames.balanceSnapshot(81L)), 8, CoreRejectReason.NOT_OWNER, 81L);
+            assertRejected(ask(r, scoped, frames.holdSnapshot(91L)), 9, CoreRejectReason.NOT_OWNER, 91L);
+            final long any = session(r, 80 + cls.value(), cls);
+            assertTrue("every funded row and the end", ask(r, any, frames.balanceSnapshot(82L)).size() > 2);
+            assertTrue("the hold and the end", ask(r, any, frames.holdSnapshot(92L)).size() >= 2);
+        }
+    }
+
     // ---------------------------------------------------------------- class table, registration, any-user rule
 
     @Test

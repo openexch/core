@@ -17,6 +17,16 @@ debit draws only on the order's hold, never on the available balance. Members of
 replay a log written by g8 (or the reverse) and the generations cannot share a cluster. Keep earlier data
 with a compatible build. The wire schemas and snapshot layouts are unchanged.
 
+The same generation also changes these rules, each decided when the log is applied:
+
+- A recorded catalog (behaviour 5) in which one lot at the minimum price is worth zero raw quote units is refused.
+- A deposit to a user id that is not positive is refused with `OrderReject` reason `INVALID` naming the Deposit
+  template; no account, remembered request or journal record is written.
+- Deposits and withdrawals no longer use up `requestPerUserCap`. The cap counts a user's create, cancel and amend
+  requests. Money requests are still remembered for the request TTL and have no cap of their own.
+- `RequestBalanceSnapshot` and `RequestHoldSnapshot` need an ADMIN or TOOL key with `users=*`. A key limited to
+  listed users gets `NOT_OWNER`.
+
 ## Trade batch ingress compatibility
 
 Member generation **g7.0** introduced a fresh genesis ID, cluster directory and archive.
@@ -83,7 +93,7 @@ For a fresh catalog, every member must run the same build and advertise behaviou
 
 - Use 2 to 64 assets with consecutive IDs starting at 0, unique codes of 1 to 8 uppercase ASCII letters or digits, and scale 8.
 - Use 1 to 64 markets with consecutive IDs starting at 1. Each unique symbol must be `BASE-QUOTE` with two distinct declared assets and at most 16 characters.
-- Tick size, lot size and minimum price must be positive. Both price endpoints must fall on the tick, with maximum above minimum. The inclusive number of price levels must fit a signed 32-bit integer. Check matching engine memory requirements separately.
+- Tick size, lot size and minimum price must be positive. Both price endpoints must fall on the tick, with maximum above minimum. One lot at the minimum price must be worth at least one raw quote unit (`minPrice x lotSize >= 100000000` in raw units). The inclusive number of price levels must fit a signed 32-bit integer. Check matching engine memory requirements separately.
 
 The core sorts both tables by ID and records them in the log and snapshot. Tables are immutable for the lifetime of the ledger. Snapshot layout 10 restores the catalog before the balances, positions, risk rules and gates that depend on it. Behaviour 4 retains the original identities and layout 9.
 
@@ -239,10 +249,17 @@ shadow puller (startup and running) and the leader's remote floor. The bundle ca
 (`com.openexchange.core.infrastructure.persistence.BundleCaptureMain`) presents the same setting from its staging
 archive to the member's archive; unset, malformed or of another class, it exits 78 before anything is opened.
 
-The member archive does not check credentials yet: it still admits any session, so the credential is presented but
-not verified. The archive's own authentication and authorisation (owner, `REPLICA` readers, everything else refused)
-is a separate change; once it lands, a peer whose credential is missing or not in the table is refused, and the
-reads above name that as a configuration error rather than an unreachable peer.
+The member archive authenticates every session by challenge and proof against `CORE_AUTH_KEYS`. `REPLICA` keys, and the
+`GATEWAY` keys listed in `CORE_ARCHIVE_READER_KEY_IDS`, may list and replay recordings and nothing else. Only the
+member's own process owns the archive, with a credential drawn at each start. Any other session is refused, and a peer
+whose credential is missing or not in the table fails with a configuration error, not as an unreachable peer.
+
+### Network trust
+
+Authentication is per session. Traffic between members, replicas, archives and clients is neither encrypted nor signed
+per message, so the cluster network and every host that can reach an ingress, consensus, log or archive port are
+trusted. Run the members on a private network, open each port only to the hosts that need it, and keep each media
+driver directory private to its service. Untrusted clients connect to a gateway, never to a member.
 
 ### Log retention and catch-up
 
@@ -542,7 +559,7 @@ java -jar core-loadgen/target/core-loadgen.jar \
 
 - Identity: every CreateOrder, CancelOrder and Deposit carries a fresh 128-bit requestId (the core rejects a create without one); the clientOrderId is the requestId; the correlationId is the slot number.
 - Elections: on a NewLeader event, or when an answer is older than `--reoffer-after-ms` (default 2000, the heartbeat timeout plus one election), the unanswered commands are offered once more with the same ids. The core answers a command it already applied with its stored decision (`duplicate` set) and applies nothing; such answers are counted as `replayed`. A command still unanswered when the run drains is `unanswered` and the run exits 1.
-- The user-count rule: the core keeps 256 requestId decisions per user for 15 minutes, and the ramp's creates and the two `--prefund` deposits per user take requestIds from the same cap, so the run needs `--users` >= ceil((2 x rate x 900 + open orders) / (256 - deposits)), deposits 2 with `--prefund` and 0 without (7032 at 1000 slots/s with no ramp and no prefunding, 7481 with the default 100000 open orders and `--prefund`); below it the generator refuses to start rather than measure `TOO_MANY_PENDING_REQUESTS`.
+- The user-count rule: the core keeps 256 order requestId decisions per user for 15 minutes, and the ramp's creates count against it. The generator also reserves two decisions per user for the `--prefund` deposits, which the core no longer counts, so its minimum is slightly high with `--prefund`: the run needs `--users` >= ceil((2 x rate x 900 + open orders) / (256 - deposits)), deposits 2 with `--prefund` and 0 without (7032 at 1000 slots/s with no ramp and no prefunding, 7481 with the default 100000 open orders and `--prefund`); below it the generator refuses to start rather than measure `TOO_MANY_PENDING_REQUESTS`.
 - Measurement: create and cancel to their OrderAck from the slot's scheduled time (a stall is never hidden), the warm-up (`--warmup`) excluded; `summary.json` (build sha, settings, counts, rejects by reason, percentiles, the leader's `core_log_position` growth when `--metrics-url` is given) and `seconds.tsv` (per-second maxima) under `--out`.
 - Optional: `--prefund` deposits to every user through a TOOL session (`CORE_TOOL_AUTH_CREDENTIAL`), `--gate-open` opens the global gate through an ADMIN session (`CORE_ADMIN_AUTH_CREDENTIAL`). `--aeron-dir` attaches to an external aeronmd, otherwise an embedded driver runs with `--idle busy_spin|backoff`. A bad setting exits 2 with one line naming the flag; `--help` lists them.
 - In a test JVM the same `CoreOrderLoadGenerator.Session` runs against a rig's sessions (`tick` on the polling thread, the session as the egress listener).
