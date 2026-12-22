@@ -293,6 +293,8 @@ public final class CoreClusteredService implements ClusteredService {
     private volatile long resumableSessionsClosed;
     /** Every discard close on this node (written on the service thread only). */
     private volatile long discardClosesTotal;
+    /** Refused sessions whose close request the consensus module did not take (written on the service thread only). */
+    private volatile long refusedCloseFailuresTotal;
 
     // Live egress instrumentation, published as Aeron counters so AeronStat (and therefore every bench
     // run) can read them without touching this process. Updated only from the drain and liveness timers, never
@@ -1063,6 +1065,8 @@ public final class CoreClusteredService implements ClusteredService {
                             return time == null ? 0L : time.toMillis(engine.getLastLogTime());
                         })
                 .include(com.openexchange.core.infrastructure.metrics.OrderEngineMetrics.of(engine.metricsView(), this::egressDiscardCloses))
+                .counter("core_refused_session_close_failures_total", "Refused sessions left open: the consensus module"
+                        + " did not take the close request", () -> refusedCloseFailuresTotal)
                 .include(this::snapshotModeMetrics)
                 .text(this::archiveBootMetrics);
     }
@@ -2742,16 +2746,21 @@ public final class CoreClusteredService implements ClusteredService {
      * Close the sessions this frame refused, after the drain that offered them the refusal: the consensus module sends
      * its CLOSED event at once, and a client that reads it first closes and never reads the refusal. A refusal still
      * back-pressured now does not hold the close; the client counts a close without an answer as a refusal. The close
-     * goes through consensus, so every member drops the session at the SessionClose in the log.
+     * goes through consensus, so every member drops the session at the SessionClose in the log. A request that is not
+     * taken is counted and not repeated: the session stays open.
      */
     private void closeRefusedSessions() {
         for (int i = 0, n = refusedSessions.size(); i < n; i++) {
             final ClientSession session = cluster.getClientSession(refusedSessions.getLong(i));
             if (session != null && !session.isClosing()) {
+                boolean taken = false;
                 try {
-                    session.close();
+                    taken = cluster.closeClientSession(session.id());
                 } catch (final RuntimeException ignored) {
-                    // already closing
+                    // counted below
+                }
+                if (!taken) {
+                    refusedCloseFailuresTotal++;
                 }
             }
         }

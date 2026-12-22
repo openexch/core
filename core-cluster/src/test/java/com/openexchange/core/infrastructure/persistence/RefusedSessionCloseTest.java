@@ -161,4 +161,24 @@ public class RefusedSessionCloseTest {
         assertEquals(1, s.closes);
         assertNotNull("the queue lives until the SessionClose", queue(r, 61));
     }
+
+    /** A request that is not taken leaves the session open; it is counted and not repeated. */
+    @Test
+    public void aCloseThatIsNotTakenIsCounted() {
+        final ServiceEgressRig r = new ServiceEgressRig().v3();
+        r.send(r.open(60, SessionClass.BRIDGE), refused(6));
+        assertEquals("a close that is taken", 0L, r.series("core_refused_session_close_failures_total"));
+        final ServiceEgressRig.RecSession s = r.open(61, SessionClass.BRIDGE);
+        s.refuseClose = true;
+        r.send(s, refused(7));
+        assertFalse(s.closed);
+        assertEquals("asked once", 1, s.closes);
+        assertEquals(1L, r.series("core_refused_session_close_failures_total"));
+        final ServiceEgressRig.RecSession t = r.open(62, SessionClass.BRIDGE);
+        t.throwOnClose = new IllegalStateException("close failed");
+        r.send(t, refused(8));
+        assertEquals("a request that throws", 2L, r.series("core_refused_session_close_failures_total"));
+        assertEquals("nothing is kept for a retry", 0, pendingCloses(r));
+        assertEquals(1, s.closes);
+    }
 }
