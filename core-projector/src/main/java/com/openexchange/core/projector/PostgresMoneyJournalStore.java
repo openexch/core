@@ -12,6 +12,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
  * PostgreSQL-backed money-journal store: one batched, atomic transaction projects a run of
@@ -20,13 +22,13 @@ import java.util.Map;
  * PostgresBalanceReadModelStore batched-upsert idiom (setAutoCommit(false) + addBatch +
  * executeBatch + commit/rollback).
  *
- * Idempotent by construction: header inserts are {@code ON CONFLICT (journal_seq) DO NOTHING} and
- * leg inserts are {@code ON CONFLICT (journal_seq, leg_no) DO NOTHING}, so re-projecting an already
- * committed journalSeq (replay overlap, epoch restart, retry after a partial-looking failure)
- * inserts nothing new. Postgres is the projector's authoritative high-water: nothing is skipped
- * on a failure, the whole transaction rolls back and is retried from the (unchanged) PG high-water.
- * A record at or below the high-water is not inserted at all: the agent compares it with
- * {@link #load stored rows} and halts on a difference.
+ * One writer per database: {@link #project} runs only on the {@link WriterSession}, the connection that holds the
+ * writer lock ({@link #awaitWriter}). A stored row is never overwritten and never passed over unread: a journalSeq that
+ * is already stored is compared with the record in the same transaction, an equal one passes, a different one is a
+ * {@link RowConflict} and nothing of the batch is committed. Postgres is the projector's authoritative high-water:
+ * nothing is skipped on a failure, the whole transaction rolls back and is retried from the PG high-water. A record at
+ * or below the high-water is not inserted at all: the agent compares it with {@link #load stored rows} and halts on a
+ * difference.
  *
  * The requestId columns (migration V004) carry a deposit's or withdrawal's requestId as the journal does; a schema
  * without them parks the agent ({@link #missingColumns}), so V004 is applied before this build projects.
@@ -39,7 +41,7 @@ import java.util.Map;
  * journal bytes, in a fixed order, ordered by primary key; {@link #WALL_CLOCK_COLUMNS} are the only columns it leaves
  * out. Two projections of one journal have equal canonical dumps.
  */
-public final class PostgresMoneyJournalStore {
+public final class PostgresMoneyJournalStore implements AutoCloseable {
 
     private static final String INSERT_HEADER = """
             INSERT INTO money_journal
@@ -47,14 +49,12 @@ public final class PostgresMoneyJournalStore {
                  trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy,
                  request_id_high, request_id_low)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (journal_seq) DO NOTHING
             """;
 
     private static final String INSERT_LEG = """
             INSERT INTO money_journal_leg
                 (journal_seq, leg_no, user_id, asset_id, asset_role, balance_after, delta)
             VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (journal_seq, leg_no) DO NOTHING
             """;
 
     private static final String MAX_SEQ = "SELECT COALESCE(MAX(journal_seq), 0) FROM money_journal";
@@ -81,16 +81,23 @@ public final class PostgresMoneyJournalStore {
             "money_journal", List.of("ingested_at"),
             "money_journal_leg", List.of());
 
-    private static final String LOAD_HEADERS = """
-            SELECT journal_seq, log_position, movement_type, cluster_time_us, user_id, asset_id, amount, balance_after,
-                   trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy,
-                   request_id_high, request_id_low
-            FROM money_journal WHERE journal_seq = ANY (?)
+    /** One statement, so one snapshot: a row another session commits meanwhile is never read without its legs. */
+    private static final String LOAD = """
+            SELECT j.journal_seq, j.log_position, j.movement_type, j.cluster_time_us, j.user_id, j.asset_id, j.amount,
+                   j.balance_after, j.trade_id, j.market_id, j.price, j.quantity, j.buyer_user_id, j.seller_user_id,
+                   j.taker_is_buy, j.request_id_high, j.request_id_low,
+                   l.leg_no, l.user_id, l.asset_id, l.asset_role, l.balance_after, l.delta
+            FROM money_journal j LEFT JOIN money_journal_leg l ON l.journal_seq = j.journal_seq
+            WHERE j.journal_seq = ANY (?) ORDER BY j.journal_seq, l.leg_no
             """;
 
-    private static final String LOAD_LEGS = """
-            SELECT journal_seq, leg_no, user_id, asset_id, asset_role, balance_after, delta
-            FROM money_journal_leg WHERE journal_seq = ANY (?) ORDER BY journal_seq, leg_no
+    private static final String COUNT_ROWS =
+            "SELECT count(*) FROM money_journal WHERE journal_seq > ? AND journal_seq <= ?";
+    /** The first journalSeq after the first parameter, up to the second, that has no row. */
+    private static final String FIRST_MISSING = """
+            SELECT min(s.seq) FROM (SELECT ?::bigint + 1 AS seq UNION ALL
+                SELECT journal_seq + 1 FROM money_journal WHERE journal_seq > ? AND journal_seq < ?) s
+            WHERE NOT EXISTS (SELECT FROM money_journal j WHERE j.journal_seq = s.seq)
             """;
 
     /**
@@ -125,7 +132,47 @@ public final class PostgresMoneyJournalStore {
         }
     }
 
+    /** SQLSTATE unique_violation: a session without the writer lock stored one of the batch's rows meanwhile. */
+    private static final String UNIQUE_VIOLATION = "23505";
+    /** Attempts of one batch against rows another session stores meanwhile, before the epoch starts again. */
+    private static final int PROJECT_ATTEMPTS = 3;
+    /**
+     * How long a projector waits for the writer lock before it gives up. Longer than PostgreSQL takes to end the
+     * session of a writer whose host vanished ({@link WriterSession#open}), so a takeover succeeds within one wait.
+     */
+    static final long WRITER_WAIT_MS = 30_000;
+    private static final long WRITER_RETRY_MS = 500;
+
+    /** Another projector holds the writer lock of this database, so this one must not run. */
+    static final class AnotherWriter extends RuntimeException {
+        AnotherWriter(final String message) {
+            super(message);
+        }
+    }
+
+    /** A record whose journalSeq is stored with other contents. Nothing of its batch was committed. */
+    static final class RowConflict extends Exception {
+        final MoneyJournalRecord record;
+        final MoneyJournalRecord stored;
+
+        RowConflict(final MoneyJournalRecord record, final MoneyJournalRecord stored) {
+            super("journalSeq " + record.journalSeq() + " is stored with other contents");
+            this.record = record;
+            this.stored = stored;
+        }
+    }
+
     private final HikariDataSource dataSource;
+    /** Null before the lock is first taken and after its connection failed. */
+    private WriterSession writer;
+    /** {@link #WRITER_WAIT_MS}; tests shorten it. */
+    long writerWaitMs = WRITER_WAIT_MS;
+    /** The greatest journalSeq this store knows to be committed: a lower MAX(journal_seq) means rows disappeared. */
+    private long committedThrough;
+    /** The writer session that found no missing row; every row since then was written by it, in order. */
+    private WriterSession completeFor;
+    /** Rows counted by one statement, far below the statement timeout however long the history is; tests shorten it. */
+    long countChunk = 1_000_000;
 
     public PostgresMoneyJournalStore(final HikariDataSource dataSource) {
         this.dataSource = dataSource;
@@ -157,45 +204,247 @@ public final class PostgresMoneyJournalStore {
 
     /** Resume high-water: MAX(journal_seq) already projected, or 0 on an empty ledger. */
     public long highWater() throws SQLException {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(MAX_SEQ);
-             ResultSet rs = ps.executeQuery()) {
-            return rs.next() ? rs.getLong(1) : 0L;
+        try (Connection conn = dataSource.getConnection()) {
+            return maxSeq(conn);
         }
     }
 
     /**
-     * Project a run of records in journalSeq order in one transaction: all headers, then all legs
-     * (headers first so the leg foreign key resolves). Either the whole batch commits or it rolls
-     * back and the caller retries; the high-water never advances past an uncommitted record.
+     * Become the writer of this database, or stay it: returns once this store's own session holds the writer lock.
+     * While another session holds it, tries again for {@link #writerWaitMs}, then throws {@link AnotherWriter}.
      */
-    public void project(final List<MoneyJournalRecord> records) throws SQLException {
+    void awaitWriter(final BooleanSupplier stopRequested) throws SQLException {
+        if (writer != null && writer.holds()) {
+            return;
+        }
+        releaseWriter();
+        final long startNs = System.nanoTime();
+        boolean told = false;
+        while (true) {
+            final String holder = tryWriter();
+            if (holder == null) {
+                return;
+            }
+            if (!told) {
+                told = true;
+                System.err.println("[PROJECTOR] another money projector writes this database: " + holder
+                        + "; waiting up to " + writerWaitMs + " ms for it to end, writing nothing");
+            }
+            if (System.nanoTime() - startNs >= TimeUnit.MILLISECONDS.toNanos(writerWaitMs)) {
+                throw new AnotherWriter("another money projector writes this database: " + holder + " still holds the "
+                        + "writer lock after " + writerWaitMs + " ms. One projector writes one database; this one "
+                        + "wrote nothing while it waited and stops. Stop one of the two, or give this one its own "
+                        + "database (PROJECTOR_POSTGRES_URL)");
+            }
+            if (stopRequested.getAsBoolean()) {
+                throw new IllegalStateException("stop requested while waiting for the writer lock");
+            }
+            try {
+                Thread.sleep(WRITER_RETRY_MS);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while waiting for the writer lock", e);
+            }
+        }
+    }
+
+    /** True while this store's session still answers and holds the writer lock. */
+    boolean holdsWriter() {
+        return writer != null && writer.holds();
+    }
+
+    /** Null when this store is the writer now, else who is. */
+    private String tryWriter() throws SQLException {
+        final WriterSession.Attempt attempt = WriterSession.open(dataSource.getJdbcUrl(), dataSource.getUsername(),
+                dataSource.getPassword());
+        writer = attempt.session();
+        return attempt.holder();
+    }
+
+    private void releaseWriter() {
+        if (writer != null) {
+            writer.close();
+            writer = null;
+        }
+    }
+
+    /** Ends the writer session, which frees the writer lock. The pool is the caller's to close. */
+    @Override
+    public void close() {
+        releaseWriter();
+    }
+
+    /** The high-water an epoch resumes from. Rows at or below it that disappear later stop {@link #project}. */
+    long resume() throws SQLException {
+        committedThrough = highWater();
+        return committedThrough;
+    }
+
+    /**
+     * The first journalSeq at or below {@code through} that has no row although retention did not delete it, zero when
+     * every one is there. Counts the table once per writer session: afterwards only this writer adds rows, in order.
+     */
+    long firstMissing(final long through) throws SQLException {
+        if (writer != null && writer == completeFor) {
+            return 0;
+        }
+        try (Connection conn = dataSource.getConnection()) {
+            while (true) {
+                final long pruned = prunedMark(conn).throughSeq();
+                final long missing = firstMissing(conn, pruned, through);
+                // retention that deleted meanwhile moved its mark with the rows: count again above it
+                if (missing == 0 || prunedMark(conn).throughSeq() == pruned) {
+                    if (missing == 0) {
+                        completeFor = writer;
+                    }
+                    return missing;
+                }
+            }
+        }
+    }
+
+    private long firstMissing(final Connection conn, final long from, final long through) throws SQLException {
+        for (long at = from; at < through; at += countChunk) {
+            final long to = Math.min(through, at + countChunk);
+            if (query(conn, COUNT_ROWS, at, to) != to - at) {
+                return query(conn, FIRST_MISSING, at, at, to);
+            }
+        }
+        return 0;
+    }
+
+    private static long query(final Connection conn, final String sql, final long... args) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) {
+                ps.setLong(i + 1, args[i]);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        }
+    }
+
+    /** Throws when the database no longer holds what this store knows to be committed; the epoch starts again. */
+    void requireCommitted() throws SQLException {
+        requireCommitted(highWater());
+    }
+
+    private void requireCommitted(final long max) throws SQLException {
+        if (max < committedThrough) {
+            throw new SQLException("the database holds journalSeq up to " + max + ", below " + committedThrough
+                    + " which was committed: rows disappeared (a restore, a failover to a standby that was behind, "
+                    + "or a TRUNCATE); nothing written, reading the high-water again");
+        }
+    }
+
+    /**
+     * Project a run of records in journalSeq order in one transaction of the writer session: all headers, then all legs
+     * (headers first so the leg foreign key resolves). Either the whole batch commits or it rolls back and the caller
+     * retries; the high-water never advances past an uncommitted record.
+     *
+     * <p>A record that is already stored (a session without the lock wrote it) is compared: equal, it is left as it is;
+     * different, the batch rolls back with {@link RowConflict}.
+     */
+    public void project(final List<MoneyJournalRecord> records) throws SQLException, RowConflict {
         if (records.isEmpty()) {
             return;
         }
-        try (Connection conn = dataSource.getConnection()) {
+        if (writer == null) {
+            final String holder = tryWriter();
+            if (holder != null) {
+                throw new SQLException("not the writer of this database: " + holder + " is; nothing written");
+            }
+        }
+        for (int attempt = 1; ; attempt++) {
+            try {
+                projectOnce(writer.connection(), records);
+                committedThrough = Math.max(committedThrough, records.get(records.size() - 1).journalSeq());
+                return;
+            } catch (final SQLException e) {
+                if (!UNIQUE_VIOLATION.equals(e.getSQLState()) || attempt == PROJECT_ATTEMPTS || writer == null) {
+                    throw e;
+                }
+                // the row that got in between is committed now: the next attempt reads and compares it
+            }
+        }
+    }
+
+    private void projectOnce(final Connection conn, final List<MoneyJournalRecord> records)
+            throws SQLException, RowConflict {
+        boolean committed = false;
+        try {
             conn.setAutoCommit(false);
+            if (!writer.lockForTransaction()) {
+                throw new SQLException("this session no longer holds the writer lock; nothing written");
+            }
+            final long max = maxSeq(conn);
+            requireCommitted(max);
+            List<MoneyJournalRecord> fresh = records;
+            if (max >= records.get(0).journalSeq()) {
+                fresh = withoutStored(conn, records);
+            }
             try (PreparedStatement header = conn.prepareStatement(INSERT_HEADER);
                  PreparedStatement leg = conn.prepareStatement(INSERT_LEG)) {
-                for (final MoneyJournalRecord r : records) {
+                for (final MoneyJournalRecord r : fresh) {
                     bindHeader(header, r);
                     header.addBatch();
                 }
                 header.executeBatch();
-                for (final MoneyJournalRecord r : records) {
+                for (final MoneyJournalRecord r : fresh) {
                     for (final MoneyJournalRecord.Leg l : r.legs()) {
                         bindLeg(leg, r.journalSeq(), l);
                         leg.addBatch();
                     }
                 }
                 leg.executeBatch();
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
-            } finally {
-                conn.setAutoCommit(true);
             }
+            conn.commit();
+            committed = true;
+        } finally {
+            endTransaction(conn, committed);
+        }
+    }
+
+    /** The records not stored yet; every stored one equals its record, else {@link RowConflict}. */
+    private static List<MoneyJournalRecord> withoutStored(final Connection conn, final List<MoneyJournalRecord> records)
+            throws SQLException, RowConflict {
+        final List<Long> seqs = new ArrayList<>(records.size());
+        for (final MoneyJournalRecord r : records) {
+            seqs.add(r.journalSeq());
+        }
+        final Map<Long, MoneyJournalRecord> stored = load(conn, seqs);
+        final List<MoneyJournalRecord> fresh = new ArrayList<>();
+        for (final MoneyJournalRecord r : records) {
+            final MoneyJournalRecord s = stored.get(r.journalSeq());
+            if (s == null) {
+                fresh.add(r);
+            } else if (!r.equals(s)) {
+                throw new RowConflict(r, s);
+            }
+        }
+        if (!stored.isEmpty()) {
+            System.err.println("[PROJECTOR] journalSeq " + seqs.get(0) + " to " + seqs.get(seqs.size() - 1) + ": "
+                    + stored.size() + " already stored by a session without the writer lock, each equal to the journal; "
+                    + "find and stop that writer (a projector of an earlier build takes no lock)");
+        }
+        return fresh;
+    }
+
+    /** Leaves the writer connection in autocommit with nothing open; one that cannot get there is given up. */
+    private void endTransaction(final Connection conn, final boolean committed) {
+        try {
+            if (!committed) {
+                conn.rollback();
+            }
+            conn.setAutoCommit(true);
+        } catch (final SQLException e) {
+            releaseWriter(); // the lock goes with the connection; the next epoch must take it again
+        }
+    }
+
+    private static long maxSeq(final Connection conn) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(MAX_SEQ); ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? rs.getLong(1) : 0L;
         }
     }
 
@@ -204,36 +453,52 @@ public final class PostgresMoneyJournalStore {
      * row is absent from the answer.
      */
     public Map<Long, MoneyJournalRecord> load(final List<Long> journalSeqs) throws SQLException {
-        final Map<Long, MoneyJournalRecord> out = new HashMap<>();
         if (journalSeqs.isEmpty()) {
-            return out;
+            return new HashMap<>();
         }
         try (Connection conn = dataSource.getConnection()) {
-            final java.sql.Array seqs = conn.createArrayOf("bigint", journalSeqs.toArray());
-            final Map<Long, List<MoneyJournalRecord.Leg>> legs = new HashMap<>();
-            try (PreparedStatement ps = conn.prepareStatement(LOAD_LEGS)) {
-                ps.setArray(1, seqs);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        legs.computeIfAbsent(rs.getLong(1), k -> new ArrayList<>()).add(new MoneyJournalRecord.Leg(
-                                rs.getShort(2), rs.getLong(3), nullableInt(rs, 4), nullableShort(rs, 5), rs.getLong(6),
-                                nullableLong(rs, 7)));
-                    }
-                }
-            }
-            try (PreparedStatement ps = conn.prepareStatement(LOAD_HEADERS)) {
-                ps.setArray(1, seqs);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        final long seq = rs.getLong(1);
-                        final boolean taker = rs.getBoolean(15);
-                        final Boolean takerIsBuy = rs.wasNull() ? null : taker;
-                        out.put(seq, MoneyJournalRecord.stored(seq, rs.getLong(2), rs.getShort(3), nullableLong(rs, 4),
-                                nullableLong(rs, 5), nullableInt(rs, 6), nullableLong(rs, 7), nullableLong(rs, 8),
-                                nullableLong(rs, 9), nullableInt(rs, 10), nullableLong(rs, 11), nullableLong(rs, 12),
-                                nullableLong(rs, 13), nullableLong(rs, 14), takerIsBuy, nullableLong(rs, 16),
-                                nullableLong(rs, 17), legs.getOrDefault(seq, List.of())));
-                    }
+            return load(conn, journalSeqs);
+        }
+    }
+
+    private static Map<Long, MoneyJournalRecord> load(final Connection conn, final List<Long> journalSeqs)
+            throws SQLException {
+        final Map<Long, MoneyJournalRecord> out = new HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(LOAD)) {
+            ps.setArray(1, conn.createArrayOf("bigint", journalSeqs.toArray()));
+            try (ResultSet rs = ps.executeQuery()) {
+                boolean row = rs.next();
+                while (row) {
+                    final long seq = rs.getLong(1);
+                    final long logPosition = rs.getLong(2);
+                    final short movementType = rs.getShort(3);
+                    final Long clusterTimeUs = nullableLong(rs, 4);
+                    final Long userId = nullableLong(rs, 5);
+                    final Integer assetId = nullableInt(rs, 6);
+                    final Long amount = nullableLong(rs, 7);
+                    final Long balanceAfter = nullableLong(rs, 8);
+                    final Long tradeId = nullableLong(rs, 9);
+                    final Integer marketId = nullableInt(rs, 10);
+                    final Long price = nullableLong(rs, 11);
+                    final Long quantity = nullableLong(rs, 12);
+                    final Long buyer = nullableLong(rs, 13);
+                    final Long seller = nullableLong(rs, 14);
+                    final boolean taker = rs.getBoolean(15);
+                    final Boolean takerIsBuy = rs.wasNull() ? null : taker;
+                    final Long requestIdHigh = nullableLong(rs, 16);
+                    final Long requestIdLow = nullableLong(rs, 17);
+                    final List<MoneyJournalRecord.Leg> legs = new ArrayList<>(4);
+                    do {
+                        final short legNo = rs.getShort(18);
+                        if (!rs.wasNull()) {
+                            legs.add(new MoneyJournalRecord.Leg(legNo, rs.getLong(19), nullableInt(rs, 20),
+                                    nullableShort(rs, 21), rs.getLong(22), nullableLong(rs, 23)));
+                        }
+                        row = rs.next();
+                    } while (row && rs.getLong(1) == seq);
+                    out.put(seq, MoneyJournalRecord.stored(seq, logPosition, movementType, clusterTimeUs, userId,
+                            assetId, amount, balanceAfter, tradeId, marketId, price, quantity, buyer, seller, takerIsBuy,
+                            requestIdHigh, requestIdLow, legs));
                 }
             }
         }
@@ -247,9 +512,13 @@ public final class PostgresMoneyJournalStore {
      * mark this login may not read throws ({@link #INSUFFICIENT_PRIVILEGE}), which the agent parks on.
      */
     public PrunedMark prunedMark() throws SQLException {
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(PRUNED_MARK);
-             ResultSet rs = ps.executeQuery()) {
+        try (Connection conn = dataSource.getConnection()) {
+            return prunedMark(conn);
+        }
+    }
+
+    private static PrunedMark prunedMark(final Connection conn) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(PRUNED_MARK); ResultSet rs = ps.executeQuery()) {
             return rs.next() ? new PrunedMark(rs.getLong(1), rs.getLong(2)) : PrunedMark.NONE;
         } catch (SQLException e) {
             if (UNDEFINED_TABLE.equals(e.getSQLState())) {

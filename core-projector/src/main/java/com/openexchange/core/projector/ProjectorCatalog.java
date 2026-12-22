@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.projector;
 
+import com.openexchange.core.config.IntegerSetting;
+import com.openexchange.core.domain.Market;
+
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 
-/** In market ID order from 1. Asset IDs are dense from 0. */
+/**
+ * The journal genesis a money history belongs to and its markets, in market ID order from 1; asset IDs are dense from 0.
+ * Without PROJECTOR_MARKET_ASSETS the markets are the compiled ones ({@link Market#ALL}). Either way both are stored
+ * before the first movement and checked at every start, so a projector never continues another journal's history.
+ */
 record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
     record Pair(int base, int quote) {}
 
@@ -16,12 +23,16 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
     }
 
     static ProjectorCatalog parse(String id, String mapping) {
-        long genesis = id == null ? 0 : Long.parseLong(id);
-        if (genesis < 0 || (genesis == 0 && (mapping != null || id != null))) {
-            throw new IllegalArgumentException("PROJECTOR_CORE_GENESIS_ID must be positive for a catalog");
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("PROJECTOR_CORE_GENESIS_ID is required (the genesis of the core money "
+                    + "journal this projector follows)");
+        }
+        final long genesis = IntegerSetting.parseLong("PROJECTOR_CORE_GENESIS_ID", id);
+        if (genesis <= 0) {
+            throw new IllegalArgumentException("PROJECTOR_CORE_GENESIS_ID must be positive");
         }
         if (mapping == null) {
-            return new ProjectorCatalog(genesis, 0, List.of());
+            mapping = compiledMarkets();
         }
         List<Pair> pairs = new ArrayList<>();
         BitSet assets = new BitSet();
@@ -44,6 +55,15 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
         return new ProjectorCatalog(genesis, assets.length(), List.copyOf(pairs));
     }
 
+    private static String compiledMarkets() {
+        final StringBuilder sb = new StringBuilder();
+        for (int id = 1; id <= Market.ALL.length; id++) {
+            final Market m = Market.fromId(id);
+            sb.append(id > 1 ? "," : "").append(m.baseAsset().id()).append(':').append(m.quoteAsset().id());
+        }
+        return sb.toString();
+    }
+
     // A restart is read-only. Never reinterpret even a single historical settle.
     void bind(Connection db) throws SQLException {
         if (!db.getAutoCommit()) {
@@ -56,16 +76,20 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
             try (var rs = sql.executeQuery("SELECT genesis_id, asset_count FROM money_catalog")) {
                 bound = rs.next();
                 if (bound && (genesisId != rs.getLong(1) || assetCount != rs.getInt(2))) {
-                    throw new ProjectorSchema.Refused("money history belongs to a different catalog");
+                    throw new ProjectorSchema.Refused("money history belongs to a different catalog: the database "
+                            + "holds genesis " + rs.getLong(1) + " with " + rs.getInt(2) + " assets, this projector is "
+                            + "set to genesis " + genesisId + " with " + assetCount);
                 }
             }
-            if (!bound && !pairs.isEmpty()) {
+            if (!bound) {
                 sql.execute("LOCK TABLE money_journal IN SHARE ROW EXCLUSIVE MODE");
                 try (var rs = sql.executeQuery("SELECT EXISTS (SELECT FROM money_journal) OR "
                         + "EXISTS (SELECT FROM money_journal_pruned_totals) OR "
                         + "NOT EXISTS (SELECT FROM money_journal_pruned WHERE singleton AND through_seq = 0)")) {
                     if (!rs.next() || rs.getBoolean(1)) {
-                        throw new ProjectorSchema.Refused("cannot assign a catalog over existing history");
+                        throw new ProjectorSchema.Refused("cannot assign a catalog over existing history: it does "
+                                + "not say which journal it came from. Point PROJECTOR_POSTGRES_URL at an empty database "
+                                + "(the projector rebuilds the history from the journal)");
                     }
                 }
                 try (var insert = db.prepareStatement("INSERT INTO money_catalog (genesis_id,asset_count) VALUES (?,?)")) {
@@ -85,18 +109,16 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
                     insert.executeBatch();
                 }
             }
-            if (!pairs.isEmpty()) {
-                try (var rs = sql.executeQuery("SELECT market_id, base_asset_id, quote_asset_id "
-                        + "FROM money_market_asset ORDER BY market_id")) {
-                    for (int i = 0; i < pairs.size(); i++) {
-                        if (!rs.next() || rs.getInt(1) != i + 1 || rs.getInt(2) != pairs.get(i).base()
-                                || rs.getInt(3) != pairs.get(i).quote()) {
-                            throw new ProjectorSchema.Refused("market asset mismatch for market " + (i + 1));
-                        }
+            try (var rs = sql.executeQuery("SELECT market_id, base_asset_id, quote_asset_id "
+                    + "FROM money_market_asset ORDER BY market_id")) {
+                for (int i = 0; i < pairs.size(); i++) {
+                    if (!rs.next() || rs.getInt(1) != i + 1 || rs.getInt(2) != pairs.get(i).base()
+                            || rs.getInt(3) != pairs.get(i).quote()) {
+                        throw new ProjectorSchema.Refused("market asset mismatch for market " + (i + 1));
                     }
-                    if (rs.next()) {
-                        throw new ProjectorSchema.Refused("extra market in money history");
-                    }
+                }
+                if (rs.next()) {
+                    throw new ProjectorSchema.Refused("extra market in money history");
                 }
             }
             db.commit();

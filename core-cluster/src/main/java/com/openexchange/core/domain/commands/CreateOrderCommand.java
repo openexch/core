@@ -21,6 +21,8 @@ public final class CreateOrderCommand {
     public long displayQty;
     public long expiresAtUs;
     public int flags;
+    /** Reused by {@link #fingerprint()}; it carries nothing between calls. */
+    private final long[] fields = new long[15];
 
     public void reset() {
         correlationId = 0; userId = 0; clientOrderIdHigh = 0; clientOrderIdLow = 0; requestIdHigh = 0; requestIdLow = 0;
@@ -28,13 +30,22 @@ public final class CreateOrderCommand {
         trailingDelta = 0; displayQty = 0; expiresAtUs = 0; flags = 0;
     }
 
-    /** Payload fingerprint for requestId replay detection: every field but correlationId and the requestId itself. */
+    /**
+     * Payload fingerprint for requestId replay detection: every field but correlationId and the requestId itself. The
+     * fields go through an array and one loop, never nested {@link #mix} calls: the market id is also an array index
+     * in the create apply, and C2 follows every path from an index through its uses, which nested steps multiply
+     * (see {@link com.openexchange.core.application.engine.EntryDigest}).
+     */
     public long fingerprint() {
+        final long[] f = fields;
+        f[0] = userId; f[1] = clientOrderIdHigh; f[2] = clientOrderIdLow; f[3] = marketId;
+        f[4] = side; f[5] = orderType; f[6] = timeInForce; f[7] = price; f[8] = quantity;
+        f[9] = budget; f[10] = stopPrice; f[11] = trailingDelta; f[12] = displayQty; f[13] = expiresAtUs;
+        f[14] = flags;
         long h = 0x9E3779B97F4A7C15L;
-        h = mix(h, userId); h = mix(h, clientOrderIdHigh); h = mix(h, clientOrderIdLow); h = mix(h, marketId);
-        h = mix(h, side); h = mix(h, orderType); h = mix(h, timeInForce); h = mix(h, price); h = mix(h, quantity);
-        h = mix(h, budget); h = mix(h, stopPrice); h = mix(h, trailingDelta); h = mix(h, displayQty); h = mix(h, expiresAtUs);
-        h = mix(h, flags);
+        for (int i = 0; i < f.length; i++) {
+            h = mix(h, f[i]);
+        }
         return h;
     }
 

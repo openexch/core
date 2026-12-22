@@ -413,9 +413,9 @@ jobs:
       - name: Nightly harness (100k restore, 1M sizing, large splice, long replica process tests, shadow equivalence, forged member snapshot)
         if: ${{ !cancelled() }}
         run: |
-          TESTS='CoreChunkedRestore100kClusterTest,CoreSnapshotSizingTest,ProductionShapeEquivalenceTest,SweepSurvivesRestoreClusterTest,SweepSurvivesLeaderChangeClusterTest,ReplicaAlignmentTrustTest,ReplicaReGenesisMatrixTest,ReplicaReGenesisStandbyWindowTest,ReplicaBootstrapTest,ReplicaPartialCopyTest,ReplicaHousekeepingTest,ReplicaBackupWindowTest,ReplicaReadyDoesNotFlapTest,ReplicaSelfCheckTest,ShadowEquivalenceClusterTest,OracleMismatchTest'
+          TESTS='CoreChunkedRestore100kClusterTest,CoreSnapshotSizingTest,ProductionShapeEquivalenceTest,SweepSurvivesRestoreClusterTest,SweepSurvivesLeaderChangeClusterTest,ReplicaAlignmentTrustTest,ReplicaReGenesisMatrixTest,ReplicaReGenesisStandbyWindowTest,ReplicaBootstrapTest,ReplicaPartialCopyTest,ReplicaHousekeepingTest,ReplicaBackupWindowTest,ReplicaReadyDoesNotFlapTest,ReplicaSelfCheckTest,ShadowEquivalenceClusterTest,OracleMismatchTest,TradeCompileTimeTest'
           bash .github/scripts/nightly-step.sh harness "${TESTS}" \
-            -Dcore.restore.100k=true -Dcore.sizing.million=true -Dcore.scenario.large=true
+            -Dcore.restore.100k=true -Dcore.sizing.million=true -Dcore.scenario.large=true -Dcore.compile.time=true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
