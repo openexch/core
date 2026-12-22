@@ -478,8 +478,10 @@ final class ShadowRestore {
                     + " logRecording=" + logRecordingId + " logStart=" + logStart + " scan_ms="
                     + TimeUnit.NANOSECONDS.toMillis(clock.nanoTime() - scan0));
 
+            int otherVersion = 0;
             for (final ShadowEntry e : scan.all()) {
                 if (e.versionUnsupported()) {
+                    otherVersion++;
                     counters.refuse(SnapshotModeCounters.Refusal.VERSION_UNSUPPORTED);
                     System.out.println("[shadow restore] rec=" + e.recordingId() + " refused: " + e.reason()
                             + " (this build reads shadow version " + ShadowHeader.VERSION + ")");
@@ -537,7 +539,8 @@ final class ShadowRestore {
                 }
             }
             throw new Halt("FATAL shadow restore: stub at P_cm=" + pCm + " and no restore path: shadows usable="
-                    + scan.usable().size() + " (EQUAL " + sel.equal() + ", SKIP " + sel.skip() + ", TAIL "
+                    + scan.usable().size() + ", refused for another format version=" + otherVersion + " (EQUAL "
+                    + sel.equal() + ", SKIP " + sel.skip() + ", TAIL "
                     + (sel.tailNotes().isEmpty() ? "none" : String.join(" ", sel.tailNotes())) + " above log start "
                     + logStart + "), log starts at " + logStart + (logStart > 0 ? " > 0" : "")
                     + " (virtual genesis refused: " + precondition + "). Runbook: (1) ClusterTool"
