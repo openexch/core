@@ -124,7 +124,7 @@ With the dependencies already in `~/.m2`, the Makefile targets work without `-s`
 | `make integration` | boots a real single-node embedded-driver cluster in-process and drives it over the wire |
 | `make nightly` | the slow tests (100k-account restore, 1M sizing, large scenario, the long replica process tests) that CI runs on its nightly schedule |
 
-The PR test job has five minutes including setup. `.github/scripts/shards.py quick` selects unit classes with at most two recorded seconds, includes new unit classes and excludes process, cluster and database scenarios. Main runs the usual `-Pfast` shards. Nightly, manual, release tag and `full-ci` PR runs require the full shards and both large harnesses. Add the label before the next push. The `build` check enforces the selected suite.
+The PR test job has five minutes including setup. `.github/scripts/shards.py quick` selects unit classes with at most two recorded seconds, includes new unit classes and excludes process, cluster and database scenarios. Beside it the `critical` job runs the cluster and database tests of `.github/critical-tests.txt`, which says why each one is there. A push to main runs the same two jobs. The daily run, a manual run, a release tag and a PR labelled `full-ci` require the full shards and both large harnesses. A red daily run opens an issue, and the next green one closes it. The daily or manual full run on main also publishes `core-common` and `core-cluster` to GitHub Packages. Add the label before the next push. The `build` check enforces the selected suite.
 
 The nightly replica load rows (lag, supplier loss, leader loss, replica kill, wipe and re-bootstrap under order load) take every bound as a `-Dcore.lag.*` property; the supplier-loss bound `core.lag.peerloss.bound.s` defaults to 30 s because the recovery is the supplier's liveness timeout (about 3 s), the backup's 12 s cool-down, one backup query and the catch-up of the bytes written meanwhile, measured at 16 to 28 s on the dev box; 20 s failed one run in four. `integration` and `nightly` launch clusters. On a machine that also runs a live engine, pin them to spare cores, for example `taskset -c 20-23 make integration`.
 
@@ -153,8 +153,10 @@ full 40-character lowercase commit SHA as `ref`. Leave `dry_run` checked
 to verify the package locally on the runner. Uncheck it only to publish
 a public package at `ghcr.io/openexch/core-package:<sha>`.
 
-The commit must be on main with a successful main push CI run. The workflow
-checks that run again before publishing. It reuses an existing SHA without
+The commit must be on main with a successful daily or manual CI run. For a
+commit without one, start **CI → Run workflow** on `main` first; the `edge`
+suite is enough and leaves out the two nightly jobs. The workflow checks that
+run again before publishing. It reuses an existing SHA without
 overwriting it. Edge creates no version tag or GitHub Release and does not
 run the release-tag test suite. Check automatic rollout settings on any
 Dev box tracking Edge before publishing.
