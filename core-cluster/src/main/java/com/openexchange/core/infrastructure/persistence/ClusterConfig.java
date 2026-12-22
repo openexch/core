@@ -178,7 +178,8 @@ public final class ClusterConfig {
                 .controlResponseChannel("aeron:udp?endpoint=" + hostname + ":0")
                 .credentialsSupplier(peerCredentials.archiveSupplier());
 
-        final CoreArchiveAccess access = new CoreArchiveAccess(authKeys, env.apply("CORE_ARCHIVE_READER_KEY_IDS"));
+        final CoreArchiveAccess access = new CoreArchiveAccess(authKeys,
+                env.apply(com.openexchange.core.auth.CoreAuth.POLICY.keysEnv()), env.apply("CORE_ARCHIVE_READER_KEY_IDS"));
         final Archive.Context archiveContext = new Archive.Context()
                 .authenticatorSupplier(() -> access)
                 .authorisationServiceSupplier(() -> access::allowed)

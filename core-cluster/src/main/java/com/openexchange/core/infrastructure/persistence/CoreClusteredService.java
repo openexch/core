@@ -167,7 +167,8 @@ public final class CoreClusteredService implements ClusteredService {
         this.tailReadBudget = settings.newTailReadBudget();
         this.snapshotMode = settings.mode();
         this.shadowProducer = new MemberShadowProducer(new MemberShadowProducer.Host(snapshotMode,
-                settings.producerSettings(), readiness, () -> readyOutsideSnapshot, () -> consensusReadiness, () -> isLeader,
+                settings.producerSettings(), readiness, () -> readyOutsideSnapshot, () -> consensusReadiness,
+                () -> leaderOutsideSnapshot, () -> isLeader,
                 () -> leadershipTermId, () -> termBaseLogPosition, this::skipWindowActive, () -> shadowHousekeeping,
                 () -> shadowFaults, settings.witnessAlarmMs()));
     }
@@ -186,6 +187,11 @@ public final class CoreClusteredService implements ClusteredService {
      * node by construction, so the leg reads the verdict from just before the action.
      */
     private volatile boolean readyOutsideSnapshot;
+    /**
+     * The leader the wire named in the same poll as {@link #readyOutsideSnapshot} (service thread). A poll that runs
+     * once the module is in SNAPSHOT can find the consensus counters changing and names no leader for that moment.
+     */
+    private com.openexchange.cluster.ConsensusReadiness.LeaderCheckpoint leaderOutsideSnapshot;
     /** The current term's base log position (term event, or the RecordingLog after a shadow restore); -1 unknown. */
     private long termBaseLogPosition = -1L;
     /** Negative-control state only: an action whose serialize the {@code produceOutsideCallback} seam moved. */
@@ -1582,6 +1588,7 @@ public final class CoreClusteredService implements ClusteredService {
         }
         if (!consensusModuleInSnapshot()) {
             readyOutsideSnapshot = readiness.ready();
+            leaderOutsideSnapshot = consensusReadiness == null ? null : consensusReadiness.leader();
         }
         if (orderJournal != null) {
             // a fresh clock: nowNs is the duty cycle's start, seconds old after a wait on a full ring

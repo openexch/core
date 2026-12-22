@@ -52,7 +52,7 @@ import static org.junit.Assert.assertTrue;
  * cool-down while the load grows the log: recorded with the state), and the P_cm after both has its ALIGNED, VERIFIED
  * and equal to the members' image. Each state records the backup state changes with their times since the stop.</p>
  *
- * <p>The replica runs a 13 000 ms backup query interval (the shortest above window + 1000 that logs no CRITICAL line).
+ * <p>The replica runs a 13 000 ms backup query interval.
  * Control {@code -Dcore.lag.nc=QUERY_INTERVAL_DEFAULT}: the default 60 000 ms interval, the window still the row's;
  * (i) then fails with {@code promotion re-validation outside <n> s}.</p>
  */

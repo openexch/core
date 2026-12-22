@@ -122,6 +122,50 @@ public class FollowerReadinessTest {
         }
     }
 
+    /**
+     * The consensus module enters SNAPSHOT while the service samples it: that sample names no leader. The designated
+     * follower still acts on the leader of the last sample before the snapshot, as it does for its readiness.
+     */
+    @Test
+    public void aSampleTakenInsideTheSnapshotDoesNotHideTheLeaderFromTheShadowProducer() throws Exception {
+        final CoreClusteredService service = new CoreClusteredService(SnapshotModeSettings.with(java.util.Map.of(
+                SnapshotModeSettings.Key.SNAPSHOT_MODE, "shadow",
+                SnapshotModeSettings.Key.SHADOW_PRODUCER, "designated-follower")));
+        service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
+        service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "stub cluster"); // a member binds before its first entry
+        final StubCluster cluster = new StubCluster(Cluster.Role.FOLLOWER); // member 1, designated under leader 0
+        cluster.applied = 100;
+        inject(service, "cluster", cluster);
+        inject(service, "leadershipTermId", 7L);
+        final NodeReadiness readiness = readinessOf(service);
+        readiness.started();
+        final Field f = CoreClusteredService.class.getDeclaredField("shadowProducer");
+        f.setAccessible(true);
+        final MemberShadowProducer producer = (MemberShadowProducer) f.get(service);
+        producer.members("0,a:1,a:2,a:3,a:4,a:5|1,b:1,b:2,b:3,b:4,b:5|2,c:1,c:2,c:3,c:4,c:5|");
+        try (ConsensusFixture fixture = new ConsensusFixture()) {
+            final io.aeron.cluster.ConsensusModule.Context context = fixture.context;
+            final boolean[] enterSnapshot = {false};
+            inject(service, "consensusContext", context);
+            inject(service, "consensusReadiness", new com.openexchange.cluster.ConsensusReadiness(context, readiness, time -> {
+                if (enterSnapshot[0]) {
+                    context.moduleStateCounter().set(io.aeron.cluster.ConsensusModule.State.SNAPSHOT.code());
+                }
+                return new com.openexchange.cluster.ConsensusReadiness.LeaderCheckpoint(7, 999, 100, time, 0);
+            }));
+            final long now = System.nanoTime();
+            service.doBackgroundWork(now);
+            assertTrue("precondition: " + readiness.describe(), readiness.ready());
+            enterSnapshot[0] = true;
+            service.doBackgroundWork(now + 20_000_000);
+            assertFalse("precondition: the sample met the change: " + readiness.describe(), readiness.ready());
+
+            // past the leader and the designation; the stub member has no writer to go further
+            org.junit.Assert.assertEquals("skipped:unarmed", producer.onClusterAction(100, true, false, 1, 0L,
+                    TimeUnit.SECONDS.toNanos(10), 1, null, null));
+        }
+    }
+
     // ==================== helpers ====================
 
     private static NodeReadiness readinessOf(final CoreClusteredService service) throws Exception {
