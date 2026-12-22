@@ -44,7 +44,7 @@ final class LifecycleFeed {
     long journalSeq = 1;
     long tradeId;
     long legSeq = 100_000;
-    int outcomes, trades, duplicateTrades, journalTerminals, earlyTerminals, marketTicks, staleTicks, oneSidedTicks;
+    int outcomes, trades, duplicateTrades, journalTerminals, marketTicks, staleTicks, oneSidedTicks;
     int triggers, slices, fokKills;
 
     LifecycleFeed(final Random rnd, final Consumer<String> sink) {
@@ -88,23 +88,11 @@ final class LifecycleFeed {
             return;
         }
         final LifecycleModelOrder taker = fills.get(0).taker();
-        long total = 0;
-        for (final Fill f : fills) {
-            total += f.quantity();
-        }
-        final boolean early = fills.size() >= 2 && taker.type != LifecycleModelOrder.ICEBERG
-                && taker.filled + total == taker.quantity && rnd.nextInt(100) < 8;
         final long takerLeg = taker.leg;
         final List<long[]> exhausted = new ArrayList<>();
         for (int i = 0; i < fills.size(); i++) {
             final Fill f = fills.get(i);
             final LifecycleModelOrder mk = f.maker();
-            if (early && i == fills.size() - 1) {
-                earlyTerminals++;
-                journalTerminals++;
-                emit(entry("METERMINAL order=" + taker.orderId + " leg=" + takerLeg + " status=2")); // before the last trade
-                terminal(taker);
-            }
             final String line = entry("METRADE id=" + (++tradeId) + " market=" + taker.market + " taker=" + taker.orderId
                     + " maker=" + mk.orderId + " px=" + fmt(f.price()) + " qty=" + fmt(f.quantity())
                     + " takerBuy=" + (taker.buy() ? 1 : 0) + " takerLeg=" + takerLeg + " makerLeg=" + mk.leg

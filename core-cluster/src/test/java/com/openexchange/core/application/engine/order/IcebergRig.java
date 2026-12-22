@@ -104,6 +104,11 @@ final class IcebergRig {
         f.trade(nextTradeId++, sellerOrderId, legOf(sellerOrderId), SELLER, ICE, sliceLeg, ICE_USER, px, qty, false);
     }
 
+    /** As {@link #sellerTakes}, for a trade the core refuses: the tradeId is not consumed. */
+    void sellerTakesRefused(final long sellerOrderId, final long sliceLeg, final long px, final long qty) {
+        f.trade(nextTradeId, sellerOrderId, legOf(sellerOrderId), SELLER, ICE, sliceLeg, ICE_USER, px, qty, false);
+    }
+
     /** The slice leg takes {@code qty} from a resting seller order (iceberg is taker at the seller's price). */
     void sliceTakes(final long sellerOrderId, final long sliceLeg, final long px, final long qty) {
         f.trade(nextTradeId++, ICE, sliceLeg, ICE_USER, sellerOrderId, legOf(sellerOrderId), SELLER, px, qty, true);

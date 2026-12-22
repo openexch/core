@@ -210,9 +210,7 @@ public final class Account {
      * {@link #settleDebit}. A nonzero field means the hold could not fully cover the leg.
      */
     public static final class SettleDebitResult {
-        /** Recovered from the payer's available balance because the hold was short/missing. */
-        public long drawnFromAvailable;
-        /** Could not be moved at all (hold AND available exhausted) — a reportable breach. */
+        /** Could not be moved because the order's hold was missing, short or in another asset: a reportable breach. */
         public long uncovered;
         /**
          * Amount the COUNTERPARTY of this leg could not receive, because crediting it would have
@@ -229,7 +227,6 @@ public final class Account {
         public boolean reapedExhaustedHold;
 
         void reset() {
-            drawnFromAvailable = 0;
             uncovered = 0;
             uncredited = 0;
             reapedExhaustedHold = false;
@@ -237,7 +234,7 @@ public final class Account {
 
         /** The PAYER side fell short: the hold could not cover the leg. */
         public boolean debitFaulted() {
-            return drawnFromAvailable != 0 || uncovered != 0;
+            return uncovered != 0;
         }
 
         /** Either side of this leg breached conservation. */
@@ -247,16 +244,15 @@ public final class Account {
     }
 
     /**
-     * Debit {@code amount} of {@code assetId} for a settle leg, preferring the order's hold.
+     * Debit {@code amount} of {@code assetId} for a settle leg from the order's hold, and from nothing else.
      *
-     * <p>NORMAL path (the hold-gate guarantee): the whole amount comes out of the order's hold
-     * (locked). EXCEPTIONAL path — the hold is missing, short, or holds a different asset (e.g. an
-     * early orphan-release raced an in-flight fill): the shortfall is recovered from AVAILABLE,
-     * floored at zero, and anything still uncovered is reported in {@code out} — <b>never thrown</b>.
-     * A throw here would poison the replicated log and re-crash the service on every replay; a
-     * deterministic partial debit + a loud {@code SettleFault} event keeps the ledger live and the
-     * breach observable. Conservation stays intact because the caller credits the counterparty
-     * exactly what was debited: {@code amount - out.uncovered}.</p>
+     * <p>The trade apply binds every trade to its orders before any money moves, and that binding requires the hold to be
+     * in {@code assetId} and to cover {@code amount}; so the whole amount comes out of the order's hold (locked). If a hold
+     * still falls short (an invariant breach inside core), the available balance is NOT touched: the shortfall is
+     * reported in {@code out.uncovered} and never thrown. A throw here would poison the replicated log and re-crash the
+     * service on every replay; a deterministic partial debit and a loud {@code SettleFault} keep the ledger live and the
+     * breach observable. Conservation stays intact because the caller credits the counterparty exactly what was debited:
+     * {@code amount - out.uncovered}.</p>
      *
      * <p>If the draw leaves the hold with {@code remaining == 0} the hold is removed and recycled,
      * exactly mirroring {@link #release} — an exhausted hold never lingers as a tombstone waiting for
@@ -286,14 +282,8 @@ public final class Account {
                 out.reapedExhaustedHold = true;
             }
         }
-        long shortfall = amount - fromHold;
-        if (shortfall > 0) {
-            long fromAvailable = Math.min(bal[2 * assetId], shortfall);
-            bal[2 * assetId] -= fromAvailable;
-            out.drawnFromAvailable = fromAvailable;
-            out.uncovered = shortfall - fromAvailable;
-        }
-        return amount - out.uncovered;
+        out.uncovered = amount - fromHold;
+        return fromHold;
     }
 
     /**

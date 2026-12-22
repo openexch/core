@@ -30,7 +30,7 @@ import static org.junit.Assume.assumeTrue;
  * {@link LifecycleTrafficGenerator#SEED}, committed as {@code determinism/core_lifecycle_production_shape.scenario}).
  *
  * <p>The file sits in the corpus directory, so {@link DeterminismCorpusTest} (golden, run twice, wall clock) and
- * {@link SnapshotReplayEquivalenceTest} (the kit splice at EVERY cut: 1,503 lines, 1,504 cuts, measured 12.4 s) already
+ * {@link SnapshotReplayEquivalenceTest} (the kit splice at EVERY cut of its about 1,500 lines) already
  * cover it. This class adds what those cannot see: the file is the generator's output, the generator's predictions hold
  * against the engine (so the stream exercises what it claims to), and the mix covers every lifecycle path.
  * {@code -Dcore.scenario.large=true} adds a 30,000-line stream from the same generator with a strided splice
@@ -89,19 +89,20 @@ public class ProductionShapeEquivalenceTest {
                 "ORDERREJECT reason=QTY_OFF_LOT", "ORDERREJECT reason=PRICE_COLLAR", "ORDERREJECT reason=NO_REFERENCE_PRICE",
                 "ORDERREJECT reason=STOP_WOULD_TRIGGER_IMMEDIATELY", "ORDERREJECT reason=MISSING_REQUEST_ID",
                 "ORDERREJECT reason=DUPLICATE_CLIENT_ORDER_ID", "ORDERACK dup=1",
-                "WITHDRAWACK", "WITHDRAWREJECT", "SETTLED", "SETTLEFAULT", "ORDERFAULT", "MEDISPATCH kind=CANCEL", "MEDISPATCH kind=AMEND",
+                "WITHDRAWACK", "WITHDRAWREJECT", "SETTLED", "MEDISPATCH kind=CANCEL", "MEDISPATCH kind=AMEND",
                 "MEDISPATCH kind=RELEASE_ID", "ORDERSNAPEND", "PENDINGEND")) {
             assertTrue("no '" + k + "' in the production shape: " + c, c.getOrDefault(k, 0) > 0);
         }
         final LifecycleTrafficGenerator.Stats s = LifecycleTrafficGenerator.production().stats();
         assertTrue("duplicate trades " + s, s.duplicateTrades() > 0);
-        assertTrue("terminals before the last trade " + s, s.earlyTerminals() > 0);
         assertTrue("stale ticks " + s, s.staleTicks() > 0);
         assertTrue("one-sided ticks " + s, s.oneSidedTicks() > 0);
         assertTrue("exact requestId replays " + s, s.replays() > 0);
         assertTrue("payload mismatches " + s, s.mismatches() > 0);
         assertTrue("FOKs the ME kills (FOK is native under behaviour 4) " + s, s.fokKills() > 0);
         assertEquals("no trade refused by the ledger", 0, (int) c.getOrDefault("SETTLEREJECTED", 0));
+        assertEquals("no settle fault", 0, (int) c.getOrDefault("SETTLEFAULT", 0));
+        assertEquals("no order fault", 0, (int) c.getOrDefault("ORDERFAULT", 0));
         assertEquals("no feed latch: every entry is the exactly-next journalSeq of the bound epoch or a byte-identical redelivery",
                 0, (int) c.getOrDefault("FEEDLATCH", 0));
     }
@@ -134,7 +135,7 @@ public class ProductionShapeEquivalenceTest {
         assertEquals("trade gaps", 0, e.tradeGapCount());
         assertEquals("accepted creates", s.predictedAccepted(), e.acceptedCount());
         assertEquals("minted order ids", s.predictedAccepted() + 1, runner.engine().getNextOrderId());
-        assertEquals("order faults = injected terminals before the last trade", s.earlyTerminals(), e.orderFaultCount());
+        assertEquals("order faults", 0, e.orderFaultCount());
         assertEquals("open orders at the end", s.openAtEnd(), e.orders().size());
         assertEquals("triggers", s.triggers(), e.triggeredCount());
         assertEquals("iceberg refills", s.slices(), e.sliceCount());

@@ -27,8 +27,8 @@ public interface CoreOrderView {
     long updatedAtUs();
     /**
      * Money schema 11: the sum over this order's fills of price x filled quantity, each term
-     * {@code FixedPoint.multiply(price, fillQty)} truncated to 10^-8 as the ledger computes it. Not the quote the ledger
-     * moved: on an OVERFILL fault the ledger moves more than the filled quantity's term. {@link Long#MAX_VALUE} once
+     * {@code FixedPoint.multiply(price, fillQty)} truncated to 10^-8 as the ledger computes it, which is the quote the ledger
+     * moved for this order: a trade past the remaining quantity is refused before settlement. {@link Long#MAX_VALUE} once
      * saturated (an OrderFault CUM_QUOTE_OVERFLOW said so): unknown from then on.
      */
     long cumQuoteQty();

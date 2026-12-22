@@ -371,8 +371,14 @@ public class FeedHarnessCliTest {
         final String json = Files.readString(dir.resolve("out.json")).trim();
         assertEquals("stdout and out.json agree", json, r.out().trim());
         assertTrue("bound to the fixtures' epoch: " + json, json.contains("\"boundMeEpoch\":" + g));
-        assertTrue("the core applied the six fixtures in order (its own verdict, R3): " + json,
-                json.contains("\"lastAppliedJournalSeq\":6,") && json.contains("\"reason\":\"NONE\""));
+        // the fixtures are the ME's byte formats, not a coherent book: the bare core holds no order 101 or 102, so their
+        // trade (journal seq 2) binds to nothing and is refused; the run reports the core's own verdict (R3): the config
+        // record applied, the trade refused and latched, the invariants held. A coherent story's apply: FeedStoryTest.
+        assertTrue("the core applied the config record and refused the unbound trade (its own verdict, R3): " + json,
+                json.contains("\"lastAppliedJournalSeq\":1,") && json.contains("\"lastAppliedTradeId\":0,")
+                        && json.contains("\"latch\":{\"reason\":\"SETTLE_REFUSED\",\"expected\":2,")
+                        && json.contains("\"feedSettleRefusedCount\":1,") && json.contains("\"invariantsHold\":true")
+                        && json.contains("\"applyFailed\":false"));
         assertTrue("no decode reject", json.contains("\"decodeRejectCount\":0"));
         assertEquals("a refused input file", 65, cli("apply", dir.resolve("feed.ffr").toString(),
                 dir.resolve("feed.ffr").toString(), dir.resolve("o2.json").toString()).code());

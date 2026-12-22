@@ -4,13 +4,14 @@ package com.openexchange.core.application.engine.order;
 import com.openexchange.core.application.engine.feed.V3Rig;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.domain.EventKind;
-import com.openexchange.core.domain.OrderFaultKind;
+import com.openexchange.core.domain.FeedHaltReason;
 import org.junit.Test;
 
 import static com.openexchange.core.application.engine.feed.V3Rig.BTC;
 import static com.openexchange.core.application.engine.feed.V3Rig.ONE;
 import static com.openexchange.core.application.engine.feed.V3Rig.USD;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -95,17 +96,20 @@ public class IcebergLateTerminalTest {
         assertEquals(1L, g9.engine.orders().legRegressionCount());
         assertEquals("no event", 0, g9.count(CoreEngineEvent.OrderEvent.class));
 
-        // site implicit ack (:977): an exactly-next late trade on the just-exhausted slice L2
+        // site implicit ack: an exactly-next late trade on the just-exhausted slice L2 is not bound (B6, maker): refused
+        // before any money moves, latched, the slice still pending
         final V3Rig ia = V3Rig.open();
         h1(ia);
         slices = ia.engine.orders().sliceCount();
+        final long iceBtc = ia.total(2, BTC);
+        final long buyerUsd = ia.total(1, USD);
         ia.mark();
-        assertTrue("money stands: the trade settles", ia.trade(3, 2, BUY_LEG, 1, 1, L2, 2, 100 * ONE, ONE / 2, true));
-        assertEquals(1, ia.count(CoreEngineEvent.Settled.class));
+        assertFalse("the trade is refused", ia.trade(3, 2, BUY_LEG, 1, 1, L2, 2, 100 * ONE, ONE / 2, true));
+        assertEquals("no money moved", 0, ia.count(CoreEngineEvent.Settled.class));
+        assertEquals(iceBtc, ia.total(2, BTC));
+        assertEquals(buyerUsd, ia.total(1, USD));
+        assertUnbound(ia, 62);
         assertSlice3StillPending(ia, "late trade on L2 (L2 > max(0, L2) is false)", slices);
-        assertEquals(1L, ia.engine.orders().legRegressionCount());
-        assertTrue("the SETTLE fault path", ia.all(CoreEngineEvent.OrderFault.class).stream()
-                .anyMatch(f -> f.kind() == OrderFaultKind.SETTLE && f.orderId() == 1));
         assertTrue("no ACK_NEW", ia.all(CoreEngineEvent.OrderEvent.class).stream()
                 .noneMatch(e -> e.orderId() == 1 && e.kind() == EventKind.ACK_NEW));
 
@@ -126,9 +130,10 @@ public class IcebergLateTerminalTest {
             w.mark();
             switch (site) {
                 case "trade in window":
-                    assertTrue(w.trade(1, 2, 606, 2, 1, 404, 1, 100 * ONE, ONE / 4, false));
-                    assertTrue("the SETTLE fault path", w.all(CoreEngineEvent.OrderFault.class).stream()
-                            .anyMatch(f -> f.kind() == OrderFaultKind.SETTLE && f.orderId() == 1));
+                    assertFalse("refused: an older leg is no leg of the replace (B6, maker)",
+                            w.trade(1, 2, 606, 2, 1, 404, 1, 100 * ONE, ONE / 4, false));
+                    assertUnbound(w, 62);
+                    assertEquals("no money moved", 0, w.count(CoreEngineEvent.Settled.class));
                     break;
                 case "terminal in window":
                     assertTrue(w.terminal(1, 404, 1, V3Rig.ME_CANCELLED, 0));
@@ -142,10 +147,20 @@ public class IcebergLateTerminalTest {
             assertTrue(site + ": the window stays open", o.has(CoreOrder.F_REPLACE_PENDING));
             assertEquals(site + ": the leg is not replaced", 505L, o.currentLegId);
             assertEquals(site + ": amend still pending", CoreOrder.PK_AMEND, o.pendingKind);
-            assertEquals(site, 1L, w.engine.orders().legRegressionCount());
+            assertEquals(site, site.startsWith("trade") ? 0L : 1L, w.engine.orders().legRegressionCount());
             assertTrue(site + ": no REPLACED", w.all(CoreEngineEvent.OrderEvent.class).stream()
                     .noneMatch(e -> e.orderId() == 1 && e.kind() == EventKind.REPLACED));
         }
+    }
+
+    /** The trade was refused unbound with {@code detail} and latched SETTLE_REFUSED on its journalSeq. */
+    private static void assertUnbound(final V3Rig r, final long detail) {
+        final CoreEngineEvent.SettleRejected rej = r.first(CoreEngineEvent.SettleRejected.class);
+        assertEquals(OrderEngine.TRADE_NOT_BOUND, rej.reason());
+        assertEquals(detail, rej.detail());
+        assertEquals(FeedHaltReason.SETTLE_REFUSED, r.feed().latchReason());
+        assertEquals(r.jseq, r.feed().latchSkipSeq());
+        assertEquals("counted on row B6", 1L, r.engine.orders().tradeUnboundCount(6));
     }
 
     /** LIMIT BUY 1 BTC @ 100 (order 1, user 1) acked at leg 505, a resting SELL (order 2, user 2, leg 606), amend to 101. */

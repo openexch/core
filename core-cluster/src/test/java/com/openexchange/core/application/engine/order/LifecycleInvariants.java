@@ -39,8 +39,6 @@ final class LifecycleInvariants {
         Map<Long, Long> residualByOrder;
         /** I7: per user, net position per market (index = marketId); null checks only that markets net to zero. */
         Map<Long, long[]> positionByUser;
-        /** I7: once an OVERFILL clamped one side (contract 3.1.3) a market no longer nets to zero by design. */
-        boolean positionsMayNotNet;
         /** I13 strong form: a sweep ran at the engine's current log time. */
         boolean justSwept;
         /** Prefix for every message (seed, op index, op text). */
@@ -227,11 +225,9 @@ final class LifecycleInvariants {
                 }
             }
         }
-        if (!x.positionsMayNotNet) {
-            for (int m = 1; m < UserRisk.MARKET_SLOTS; m++) {
-                if (net[m] != 0) {
-                    fail(x, "I7", "market " + m + " positions net to " + net[m] + " across users, not 0");
-                }
+        for (int m = 1; m < UserRisk.MARKET_SLOTS; m++) {
+            if (net[m] != 0) {
+                fail(x, "I7", "market " + m + " positions net to " + net[m] + " across users, not 0");
             }
         }
     }

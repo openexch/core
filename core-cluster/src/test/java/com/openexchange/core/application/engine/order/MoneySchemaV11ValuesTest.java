@@ -151,7 +151,7 @@ public class MoneySchemaV11ValuesTest {
      */
     @Test
     public void cumQuoteQtyAccumulatesExactlyOverPartialAndFullFillsAndLiquidityNamesMakerAndTaker() {
-        final FeedRig f = FeedRig.pair(2_000 * ONE, 10 * ONE, 101 * ONE, 4 * ONE, 100 * ONE, 4 * ONE);
+        final FeedRig f = FeedRig.pair(2_000 * ONE, 10 * ONE, 101 * ONE, 4 * ONE, 99 * ONE, 4 * ONE); // fills between 99 and 101
         final Frames frames = wire(f.r);
         final int from = frames.mark();
         final long[][] fills = {
@@ -372,8 +372,10 @@ public class MoneySchemaV11ValuesTest {
         assertEquals(1L, s.r.orders.orders().activeByClientId(1, CID_HI, 2));
         assertEquals("the old id is free", 0L, s.r.orders.orders().activeByClientId(1, CID_HI, 1));
 
-        // the next event of the order: 0/0
-        s.sellSide();
+        // the next event of the order: 0/0 (a counterparty SELL at 99, inside the new leg's limit 99)
+        s.r.deposit(2, OrderRig.BTC, ONE);
+        s.r.create(s.r.limit(2, 1, 1, 99 * ONE, ONE));
+        s.createOutcome(2, 2, AmendSupport.SELL_LEG);
         from = frames.mark();
         meTrade(s.r, 1, 2, AmendSupport.SELL_LEG, 2, 1, NEW_LEG, 1, 99 * ONE, ONE / 2, false);
         assertIds("the FILL after the replace", frames.events(1, from).get(0), 2, 0L, 0L);

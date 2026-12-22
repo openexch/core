@@ -30,6 +30,7 @@ public final class CoreMetricsView {
     public long cancelRefused() { return o().cancelRefusedCount(); }
     public long replaceSlow() { return o().replaceSlowCount(); }
     public long tradeGaps() { return o().tradeGapCount(); }
+    public long tradeUnbound(final int row) { return o().tradeUnboundCount(row); }
     public long faults() { return o().orderFaultCount(); }
     public long legRegressions() { return o().legRegressionCount(); }
     public long quarantinedLive() { return o().quarantinedLive(); }
@@ -81,7 +82,6 @@ public final class CoreMetricsView {
     public long meLedgerSizeClamped() { return o().meLedgerSizeClampedCount(); }
     public long lateApplyOnDeadOrder() { return o().lateApplyOnDeadOrderCount(); }
     public long legZeroRefused() { return o().legZeroRefusedCount(); }
-    public long fillUnknownOrder() { return o().fillUnknownOrderCount(); }
     public long terminalWithPendingCreate() { return o().terminalWithPendingCreateCount(); }
 
     // Gauges
