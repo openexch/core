@@ -405,6 +405,7 @@ final class ReplicaLoadRig implements AutoCloseable {
         env.put("CLUSTER_REPLICA_ADDRESS", "localhost");
         env.put("BASE_DIR", state.toString());
         env.put("CORE_AUTH_CREDENTIAL", REPLICA_CREDENTIAL);
+        env.put("CORE_AUTH_KEYS", TestAuth.KEYS);
         env.put("CORE_NODE_PORT", Integer.toString(nodePort));
         env.put("REPLICA_BACKUP_QUERY_INTERVAL_MS", "12000");
         env.put("REPLICA_SHADOW_BUFFER_MB", Integer.toString(BUFFER_MB));

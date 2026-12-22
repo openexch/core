@@ -72,6 +72,7 @@ public class ReplicaBootRefusalProcessTest {
         if (credential) {
             env.put("CORE_AUTH_CREDENTIAL", REPLICA_CREDENTIAL);
         }
+        env.put("CORE_AUTH_KEYS", TestAuth.KEYS);
         return env;
     }
 
@@ -176,6 +177,35 @@ public class ReplicaBootRefusalProcessTest {
     }
 
     /**
+     * The replica's key table has no default: missing, blank or without a REPLICA key, the real process exits 78 naming
+     * {@code CORE_AUTH_KEYS} before any Aeron component, and never prints a secret.
+     */
+    @Test(timeout = 180_000)
+    public void aMissingEmptyOrReplicaLessKeyTableExits78() throws Exception {
+        final String secret = "55".repeat(32);
+        final Map<String, String> rows = new java.util.LinkedHashMap<>();
+        rows.put("missing", null);
+        rows.put("blank", " ");
+        rows.put("no-replica-key", "5:GATEWAY:" + secret + "::users=*");
+        for (final Map.Entry<String, String> row : rows.entrySet()) {
+            final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
+            env.put("CLUSTER_PORT_STRIDE", "100");
+            if (row.getValue() == null) {
+                env.remove("CORE_AUTH_KEYS");
+            } else {
+                env.put("CORE_AUTH_KEYS", row.getValue());
+            }
+            final ReplicaChild c = ReplicaChild.start(dir(), "keys-" + row.getKey(), env, List.of("replica"));
+            assertEquals(row.getKey() + " exit status" + c.tails(), 78, c.awaitExit(EXIT_MS));
+            final String text = "CORE REPLICA BOOT GUARD: CORE_AUTH_KEYS "
+                    + ("no-replica-key".equals(row.getKey()) ? "has no REPLICA key" : "is required");
+            assertTrue(row.getKey() + " names the setting" + c.tails(), c.err().contains(text));
+            assertFalse("a secret was printed", (c.out() + c.err()).contains(secret));
+            assertNothingLaunched(c);
+        }
+    }
+
+    /**
      * {@code CORE_ROLE} and {@code -Dcore.role} that disagree exit 78 with both named, before any setting is read and
      * nothing created; the argument agrees with the environment, so only the property is the odd one out.
      */
@@ -193,33 +223,36 @@ public class ReplicaBootRefusalProcessTest {
     }
 
     /**
-     * An unwritable mismatch dump dir (a path under a regular file) is refused at boot with the guard prefix, exit 1,
+     * An unwritable mismatch dump dir (a regular file at {@code BASE_DIR/mismatch}) is refused at boot with the guard prefix, exit 1,
      * before any Aeron component. Control: the same settings with a writable dir pass that guard (and the child then
      * starts, so it is stopped by the test).
      */
     @Test(timeout = 180_000)
     public void anUnwritableMismatchDirExits1BeforeAnyAeronComponent() throws Exception {
-        final Path file = Files.createFile(dir().resolve("plain-file"));
-        final String bad = file.resolve("mismatch").toString();
+        final Path state = Files.createDirectory(dir().resolve("state"));
+        final Path bad = Files.createFile(state.resolve("mismatch"));
         final Map<String, String> env = replicaEnv("localhost,localhost,localhost", true);
         env.put("CLUSTER_PORT_STRIDE", "100");
-        env.put("REPLICA_MISMATCH_DIR", bad);
+        env.put("BASE_DIR", state.toString());
         final ReplicaChild c = ReplicaChild.start(dir(), "mismatch-dir", env, List.of("replica"));
-        final String text = "CORE REPLICA BOOT GUARD: REPLICA_MISMATCH_DIR is not writable: " + bad;
+        final String text = "CORE REPLICA BOOT GUARD: the mismatch directory is not writable: " + bad;
         // a directory that cannot be written is the state of the host, not a setting: exit 1
         assertEquals("exit status" + c.tails(), 1, c.awaitExit(EXIT_MS));
         assertTrue("stderr names the dir" + c.tails(), c.err().contains(text));
         assertNothingLaunched(c);
+        try (Stream<Path> left = Files.list(state)) {
+            assertEquals("nothing else in the state directory", List.of(bad), left.toList());
+        }
         System.out.println("GREEN mismatch dir: exit 1, " + ReplicaChild.line(c.err(), text));
 
         // control: a writable dir passes the guard; the child goes on to launch (stopped here)
         final Map<String, String> ok = new HashMap<>(env);
-        ok.put("REPLICA_MISMATCH_DIR", dir().resolve("writable-mismatch").toString());
+        ok.put("BASE_DIR", dir().resolve("writable-state").toString());
         final ReplicaChild k = ReplicaChild.start(dir(), "mismatch-dir-control", ok, List.of("replica"));
         try {
             k.awaitLine("[REPLICA] starting", EXIT_MS);
-            assertFalse("the dir text for a writable dir" + k.tails(), k.err().contains("REPLICA_MISMATCH_DIR is not"));
-            assertTrue("the writable dir was created at boot", Files.isDirectory(dir().resolve("writable-mismatch")));
+            assertFalse("the dir text for a writable dir" + k.tails(), k.err().contains("the mismatch directory is not"));
+            assertTrue("the writable dir was created at boot", Files.isDirectory(dir().resolve("writable-state/mismatch")));
             System.out.println("NC WRITABLE_MISMATCH_DIR -> the child passed the guard and started");
         } finally {
             k.destroyForcibly();

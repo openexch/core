@@ -546,10 +546,14 @@ public class ShadowEquivalenceClusterTest {
                         && r.replica.follower().liveRecordingAlive(), ReplicaRig.WAIT_MS,
                 () -> "after the election the supplier is still the new leader " + newLeader.id + " or L is not live: "
                         + r.probe().detail());
+        final long committed = r.commit(); // of the members that stayed up
         r.rig.restart(leader);
         r.hook(leader);
-        r.rig.await(() -> leader.cfg.consensusModuleContext().commitPositionCounter().get() >= r.commit(), 120_000,
+        r.rig.await(() -> leader.cfg.consensusModuleContext().commitPositionCounter().get() >= committed, 120_000,
                 () -> "the restarted member " + leader.id + " never caught up");
+        // the consensus module can be there while the service still loads its snapshot: ready means the image is
+        // restored and the snapshot cadence counts from it
+        r.rig.awaitReady(leader, 120_000);
         r.traffic(10, 0);
         return leader;
     }
