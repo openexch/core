@@ -37,8 +37,8 @@ import java.util.function.Supplier;
  * <p>The guard is a conjunction read at each ClusterAction on the service thread, first false leg names the skip, every
  * skip is counted and none touches readiness or the snapshot: shadow mode and a stub written, no skip window, readiness
  * ready (as the last readiness poll outside the consensus module's SNAPSHOT state found it: during the action itself
- * the module is in SNAPSHOT and readiness reads consensus-inactive on every node by construction), role FOLLOWER, leader known for this term, wire and log agree, designated, writer armed, writer idle, the
- * client liveness bound, the log window budget, and the image fitting the buffer (an overflow inside the serialize is
+ * the module is in SNAPSHOT and readiness reads consensus-inactive on every node by construction), role FOLLOWER, leader
+ * known for this term (from that same poll), wire and log agree, designated, writer armed, writer idle, the client liveness bound, the log window budget, and the image fitting the buffer (an overflow inside the serialize is
  * caught here: the callback returns normally, the member never dies for a shadow).</p>
  *
  * <p>The service thread pays the serialize only; the self-check, the offer, the recording and the registration run on
@@ -77,8 +77,9 @@ final class MemberShadowProducer {
 
     /** The service-side state the guard reads; every supplier runs on the service thread. */
     record Host(SnapshotMode mode, ShadowProducerSettings settings, NodeReadiness readiness, BooleanSupplier ready,
-                Supplier<ConsensusReadiness> consensus, BooleanSupplier isLeader, LongSupplier leadershipTermId,
-                LongSupplier termBaseLogPosition, BooleanSupplier skipWindowActive,
+                Supplier<ConsensusReadiness> consensus,
+                Supplier<ConsensusReadiness.LeaderCheckpoint> leaderOutsideSnapshot, BooleanSupplier isLeader,
+                LongSupplier leadershipTermId, LongSupplier termBaseLogPosition, BooleanSupplier skipWindowActive,
                 Supplier<MemberShadowHousekeeping> housekeeping, Supplier<ShadowRestore.Faults> faults,
                 long alarmWindowMs) {
     }
@@ -189,7 +190,8 @@ final class MemberShadowProducer {
         if (host.isLeader().getAsBoolean()) {
             return 0;
         }
-        final int leader = leaderId();
+        final ConsensusReadiness cr = host.consensus().get();
+        final int leader = leaderId(cr == null ? null : cr.leader());
         if (leader < 0) {
             return -1;
         }
@@ -197,11 +199,11 @@ final class MemberShadowProducer {
     }
 
     /**
-     * The current term's leader id from the commit wire, or -1 when the wire has none for the service's current term.
+     * The current term's leader id from the commit wire, or -1 when {@code cp} names none for the service's current term.
      * The negative-control seams: {@code leaderFromLogOnly} reads the log frame instead (the hole a mid-term restart
      * opens), {@code wireLeaderOverride} replaces the wire id (a mismatch).
      */
-    private int leaderId() {
+    private int leaderId(final ConsensusReadiness.LeaderCheckpoint cp) {
         final ShadowRestore.Faults f = host.faults().get();
         final long term = host.leadershipTermId().getAsLong();
         if (term < 0) {
@@ -210,8 +212,6 @@ final class MemberShadowProducer {
         if (f.leaderFromLogOnly) {
             return logTermLeaderTerm == term ? logTermLeaderId : -1;
         }
-        final ConsensusReadiness cr = host.consensus().get();
-        final ConsensusReadiness.LeaderCheckpoint cp = cr == null ? null : cr.leader();
         if (cp == null || cp.term() != term || cp.leaderMemberId() < 0) {
             return -1;
         }
@@ -261,7 +261,7 @@ final class MemberShadowProducer {
         final long term = host.leadershipTermId().getAsLong();
         // negative control only: the role leg off, the leader names itself and takes the designation
         final boolean leaderControl = f.producerOnLeader && host.isLeader().getAsBoolean();
-        final int leader = leaderControl ? selfMemberId : leaderId();
+        final int leader = leaderControl ? selfMemberId : leaderId(host.leaderOutsideSnapshot().get());
         if (leader < 0) {
             return skip(Skip.LEADER_UNKNOWN, pCm, "term " + term);
         }
