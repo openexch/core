@@ -140,6 +140,8 @@ Every package carries `manifest.json` (contract 2). Besides the build's identity
   `reserved-position-limit`.
 - `requires`: the inclusive `[min, max]` range of each interface the package reads, from `interfaces.json`.
   `money-wire` and `core-behaviour` are what a member can replay from a cluster's recorded log and config.
+  `market-worst-price-bound` is the matching engine keeping to the worst price of a market order; the core provides
+  `market-worst-price-sent`, that it sends one. Each side requires the other's, so neither is installed without it.
   `CoreInterfacesTest` fails when a range differs from the floor and ceiling in the code.
 - `moneySchemaSha256`: the sha256 of the money schema inside the cluster jar.
 - `settings`: the environment variables `core-cluster.jar`'s strict settings reader accepts.
