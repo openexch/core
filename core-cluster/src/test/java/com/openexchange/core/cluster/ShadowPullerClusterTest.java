@@ -55,10 +55,10 @@ public class ShadowPullerClusterTest {
         return n;
     }
 
-    private static int nextProducerId = 300;
 
-    private static Who who() {
-        return new Who(ProducerKind.FOLLOWER, nextProducerId++);
+    /** The name of {@code source}'s own copies: the only one a steady-state pull takes from its archive. */
+    private static Who who(final Member source) {
+        return new Who(ProducerKind.FOLLOWER, source.id);
     }
 
     @Test
@@ -99,7 +99,7 @@ public class ShadowPullerClusterTest {
             final RecordedLog log = rig.captureCommitted(leader);
             StubStory.indexOf(log, pCm);
             final TestShadowProducer producer = rig.producer(src);
-            final Written good = producer.produce(who(), log, pCm);
+            final Written good = producer.produce(who(src), log, pCm);
             assertTrue(good.toString(), good.ok());
             final ShadowEntry source = rig.scan(src).entry(good.recordingId());
             assertNotNull("the source copy is listed on member " + src.id, source);
@@ -127,7 +127,7 @@ public class ShadowPullerClusterTest {
 
             // a corrupted copy at a second position (above P_cm): refused for its content, never pulled again
             final long p2 = log.positions()[StubStory.indexOf(log, pCm) + 40];
-            final Written bad = producer.produce(who(), log, p2);
+            final Written bad = producer.produce(who(src), log, p2);
             assertTrue(bad.toString(), bad.ok());
             producer.flipPayloadByte(bad);
             for (final Member m : pullers) {

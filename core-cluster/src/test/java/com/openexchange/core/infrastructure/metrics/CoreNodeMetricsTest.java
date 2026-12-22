@@ -75,6 +75,34 @@ public class CoreNodeMetricsTest {
         assertEquals(2, quarter.sampleShift());
     }
 
+    /** The time belongs to the change: a leader that is told its role again was still elected when it was. */
+    @Test
+    public void roleSinceIsTheTimeOfTheLastChangeOfRole() {
+        final CoreNodeMetrics m = new CoreNodeMetrics(0);
+        assertEquals(-1, m.role());
+        assertEquals(-1L, m.roleSinceMs());
+        m.setRole(0, 1_000L);
+        m.setRole(2, 2_000L);
+        m.setRole(2, 3_000L);
+        assertEquals(2, m.role());
+        assertEquals(2_000L, m.roleSinceMs());
+        // the leader of the next term too: an election ends every role, so it was a follower in between
+        m.setRole(0, 4_000L);
+        m.setRole(2, 5_000L);
+        assertEquals(5_000L, m.roleSinceMs());
+    }
+
+    @Test
+    public void roleSinceIsRendered() {
+        final CoreNodeMetrics m = new CoreNodeMetrics(0);
+        final CoreMetricsBody body = new CoreMetricsBody(m);
+        assertTrue(body.render(), body.render().contains("\ncore_cluster_role_since_ms -1\n"));
+        m.setRole(2, 1_798_000_000_123L);
+        final String text = body.render();
+        assertTrue(text, text.contains("# TYPE core_cluster_role_since_ms gauge\n"));
+        assertTrue(text, text.contains("\ncore_cluster_role_since_ms 1798000000123\n"));
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void sampleShiftOutsideRangeIsRefused() {
         new CoreNodeMetrics(17);

@@ -51,8 +51,8 @@ public final class AeronCluster {
     /**
      * Runs the node until it stops, then exits through the kit's {@link EngineLifecycle} (the same code
      * the ME runs): a fatal fault or a failed start exits non-zero, SIGTERM closes within
-     * {@code ENGINE_SHUTDOWN_TIMEOUT_MS}, a cluster termination exits 0. Never returns normally while the node is
-     * running.
+     * {@code ENGINE_SHUTDOWN_TIMEOUT_MS}, a cluster termination exits 1 (the units restart it).
+     * Never returns normally while the node is running.
      */
     public AeronCluster() {
         // A fault goes to the log at ERROR; that a watchdog was armed, and with which bounds, is information.
@@ -211,9 +211,9 @@ public final class AeronCluster {
         // RETENTION_OFFBOX=off with an off-box watermark file in the cluster directory refuses the same way: a
         // setting that was lost must not turn a bounded purge into an unbounded one.
         com.openexchange.cluster.OffBoxWatermark.checkBoot(clusterConfig.consensusModuleContext().clusterDir());
-        // S4: the member version on every context with the lifecycle's exit 78 as the refusal, then the check before
-        // the election (Aeron checks only once a leader exists): a build two levels from the level this member last
-        // saw stops here, before it can canvass
+        // S4: the member version on every context with the lifecycle's refusal (exit 78 for this member's own log or
+        // snapshot, exit 1 for what another member sends), then the check before the election (Aeron checks only once a
+        // leader exists): a build two levels from the level this member last saw stops here, before it can canvass
         final com.openexchange.cluster.MemberCompat own = CoreMemberCompat.own();
         final com.openexchange.cluster.BuildInfo build = com.openexchange.cluster.BuildInfo.of(AeronCluster.class);
         clusterConfig.memberCompat(own, com.openexchange.cluster.MemberCompat.fatalOnRefusal(lifecycle, build));

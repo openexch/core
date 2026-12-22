@@ -314,8 +314,9 @@ public final class ClusterConfig {
     /**
      * The member version and what a refusal does (S4 R-A3): the consensus module and every service container carry
      * {@code own}'s app version and one kit validator (one instance, so the {@code member-compat.seen} file in the
-     * cluster directory has one writer per process). The node passes {@code MemberCompat.fatalOnRefusal} (exit 78);
-     * rigs may pass their own. Applied again by {@link #baseDir}, so the validator's file follows the final directory.
+     * cluster directory has one writer per process). The node passes {@code MemberCompat.fatalOnRefusal} (exit
+     * 78 for its own log or snapshot, 1 for what another member sends); rigs may pass their own. Applied again by
+     * {@link #baseDir}, so the validator's file follows the final directory.
      */
     public void memberCompat(final com.openexchange.cluster.MemberCompat own,
                              final com.openexchange.cluster.MemberCompat.Refusal onRefusal) {

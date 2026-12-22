@@ -30,7 +30,6 @@ public class LeaderDoesNotPullTest {
 
     private static final int PORT_BASE = 29000;
     private static final long PERIOD_MS = 1000;
-    private static int nextProducerId = 400;
 
     @Test
     public void theLeaderListsAndPullsNothingWhileItLeads() throws Exception {
@@ -59,7 +58,7 @@ public class LeaderDoesNotPullTest {
 
             // a pullable ALIGNED on a follower's archive
             final RecordedLog log = rig.captureCommitted(f);
-            final Written w = rig.producer(f).produce(new Who(ProducerKind.FOLLOWER, nextProducerId++), log, pCm);
+            final Written w = rig.producer(f).produce(new Who(ProducerKind.FOLLOWER, f.id), log, pCm);
             assertTrue(w.toString(), w.ok());
             for (final Member m : ShadowPullerClusterTest.followers(rig, leader)) {
                 if (m.id != f.id) {
@@ -93,7 +92,7 @@ public class LeaderDoesNotPullTest {
             final Member other = rig.followerOtherThan(next, null);
             final RecordedLog log2 = rig.captureCommitted(other);
             final long p2 = log2.positions()[StubStory.indexOf(log2, pCm) + 10];
-            final Written w2 = rig.producer(other).produce(new Who(ProducerKind.FOLLOWER, nextProducerId++), log2, p2);
+            final Written w2 = rig.producer(other).produce(new Who(ProducerKind.FOLLOWER, other.id), log2, p2);
             assertTrue(w2.toString(), w2.ok());
             rig.pumpMs(3 * PERIOD_MS + 500);
             if (ServiceProbe.pull(next.service, "shadow_pull_total") != pulledBefore) {

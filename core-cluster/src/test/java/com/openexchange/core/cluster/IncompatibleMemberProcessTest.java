@@ -29,24 +29,28 @@ import static org.junit.Assert.assertTrue;
 /**
  * S4 T5 (core): incompatible member processes (the production {@code Main} through {@code MemberCompatSeamMain}, which
  * only sets the member version) against a three-member gG.1 cluster, on external {@code aeronmd} drivers and on
- * embedded drivers. Each refused member exits 78 with the R-A4 text in its log and the cluster keeps serving; each is
- * then restarted on a legal build and rejoins (C5).
+ * embedded drivers. Each refused member exits with the R-A4 text in its log and the cluster keeps serving: 1 when
+ * another member sent the version (the units restart it), 78 when its own state holds it. Each is then
+ * restarted on a legal build and rejoins (C5).
  * <ol>
- *   <li>gG.3 with an empty directory: it joins, meets the leader's gG.1 term and exits 78;</li>
+ *   <li>gG.3 with an empty directory: it joins, meets the leader's gG.1 term and exits 1;</li>
  *   <li>gG+1.1 (another generation), empty directory: the same;</li>
  *   <li>gG.3 with this cluster's local state, in a forced election: the member is the only one that can win (its log
- *   is the longest of the two started), and the pre-election check stops it before it canvasses, so the healthy gG.1
+ *   is the longest of the two started), and the pre-election check stops it (78) before it canvasses, so the healthy gG.1
  *   member that started with it is never stopped.</li>
  * </ol>
  * Negative controls ({@code -Ds4.control=}): {@code a} turns the pre-election check off in the gG.3 child of row 3:
  * it wins the election and the assertion "no healthy member stopped" fails; {@code b} gives the gG.3 child of row 1
- * Aeron's default validator: it joins, and the assertion "exit == 78" fails.
+ * Aeron's default validator: it joins, and the assertion "exit == 1" fails.
  */
 public class IncompatibleMemberProcessTest {
 
     private static final String SEAM_MAIN = "com.openexchange.core.infrastructure.persistence.MemberCompatSeamMain";
     private static final String CONTROL = System.getProperty("s4.control", "");
-    private static final String R_A4 = "FATAL (exit 78): member version incompatible: this build is ";
+    private static final String R_A4 = "): member version incompatible: this build is ";
+    private static final String OWN_STATE = "install a compatible build, a restart cannot fix this";
+    private static final String PEER = "nothing was applied, this member restarts and checks again; if this repeats,"
+            + " install a compatible build";
     /** The generation of every seam version here: this build's, so the cluster's level is one this build could run. */
     private static final int G = com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT
             .generation();
@@ -165,18 +169,18 @@ public class IncompatibleMemberProcessTest {
         Thread.sleep(12_000);
     }
 
-    private void assertRefused(final Node n, final String own, final String other, final String what)
-            throws Exception {
+    private void assertRefused(final Node n, final int expected, final String own, final String other,
+                               final String what) throws Exception {
         final int exit = exitWithin(n, 120);
-        assertEquals("exit == 78 (" + what + "): " + ShadowRestoreExternalDriverProcessTest.tail(n.log()),
-                EngineLifecycle.EXIT_CONFIG, exit);
+        assertEquals("exit == " + expected + " (" + what + "): " + ShadowRestoreExternalDriverProcessTest.tail(n.log()),
+                expected, exit);
         final String log = n.log();
         assertTrue(what + ": the R-A4 text names " + own + ": " + ShadowRestoreExternalDriverProcessTest.tail(log),
-                log.contains(R_A4 + own + " (build "));
+                log.contains("FATAL (exit " + expected + R_A4 + own + " (build "));
         assertTrue(what + ": the R-A4 text names " + other + ": " + ShadowRestoreExternalDriverProcessTest.tail(log),
-                log.contains(other + "; a cluster runs level N and N-1 of one generation; install a compatible build,"
-                        + " a restart cannot fix this"));
-        assertTrue(what + ": the exit is reported as 78", log.contains("exit 78"));
+                log.contains(other + "; a cluster runs level N and N-1 of one generation; "
+                        + (expected == EngineLifecycle.EXIT_CONFIG ? OWN_STATE : PEER)));
+        assertTrue(what + ": the exit is reported as " + expected, log.contains("exit " + expected));
     }
 
     private void serves(final List<Node> nodes, final int deposits) throws Exception {
@@ -211,19 +215,21 @@ public class IncompatibleMemberProcessTest {
         final Node c = nodes.get(0);
         final List<Node> twoLeft = List.of(c, b);
 
-        // row 1: gG.3, empty directory: it meets the leader and exits 78; the cluster keeps serving
+        // row 1: gG.3, empty directory: it meets the leader and exits 1; the cluster keeps serving
         closeClients();
         a.killEngine();
         wipeState(a);
         start(a, embedded, TWO_AHEAD, "b".equals(CONTROL) ? "-Dtest.member.compat.validator=aeron" : "-Dnone=0");
-        assertRefused(a, "g" + TWO_AHEAD, "is g" + CLUSTER, "g" + TWO_AHEAD + " with an empty directory");
+        assertRefused(a, EngineLifecycle.EXIT_FATAL, "g" + TWO_AHEAD, "another member sent g" + CLUSTER,
+                "g" + TWO_AHEAD + " with an empty directory");
         serves(twoLeft, 10);
         settle();
 
         // row 2: another generation, empty directory
         wipeState(a);
         start(a, embedded, OTHER_GENERATION);
-        assertRefused(a, "g" + OTHER_GENERATION, "is g" + CLUSTER, "another generation");
+        assertRefused(a, EngineLifecycle.EXIT_FATAL, "g" + OTHER_GENERATION, "another member sent g" + CLUSTER,
+                "another generation");
         serves(twoLeft, 10);
         settle();
 
@@ -263,7 +269,7 @@ public class IncompatibleMemberProcessTest {
         assertTrue("no healthy member stopped: the g" + CLUSTER + " member b " + (b.engine.isAlive() ? "runs" : "exited "
                 + b.engine.exitValue()) + ": " + ShadowRestoreExternalDriverProcessTest.tail(b.log()),
                 b.engine.isAlive() && !b.log().contains("FATAL"));
-        assertRefused(a, "g" + TWO_AHEAD, "the cluster's last seen level is g" + CLUSTER,
+        assertRefused(a, EngineLifecycle.EXIT_CONFIG, "g" + TWO_AHEAD, "the cluster's last seen level is g" + CLUSTER,
                 "g" + TWO_AHEAD + " with local state");
         assertFalse("stopped before any Aeron component: " + ShadowRestoreExternalDriverProcessTest.tail(a.log()),
                 a.log().contains("starting: portBase") || a.log().contains("NODE: /health"));
@@ -281,7 +287,7 @@ public class IncompatibleMemberProcessTest {
             assertTrue(ready(n), ready(n).contains(" compat=g" + CLUSTER + " "));
         }
         System.out.println("GREEN incompatible members (" + (embedded ? "embedded" : "external") + " driver): empty"
-                + " g" + TWO_AHEAD + ", g" + OTHER_GENERATION + " and stateful g" + TWO_AHEAD + " each exited 78, the"
+                + " g" + TWO_AHEAD + ", g" + OTHER_GENERATION + " exited 1, stateful g" + TWO_AHEAD + " exited 78, the"
                 + " cluster kept serving, the legal build rejoined");
     }
 }
