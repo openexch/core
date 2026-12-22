@@ -9,8 +9,8 @@ import static org.junit.Assert.assertEquals;
 
 /**
  * (contract 5.1), W2 unit driver: every applier entry that reaches the engine stamps its frame end before
- * it touches the engine; a SessionClose of an unknown id stays a full no-op, stamp included; the drain belt
- * touches nothing and does not stamp. RED on the base (84b088b): open, close and sweep ignored their position.
+ * it touches the engine; a SessionClose of an unknown id stays a full no-op, stamp included; the drain backstop and
+ * the liveness tick touch nothing and do not stamp. RED on the base (84b088b): open, close and sweep ignored their position.
  */
 public class ApplierFrameEndStampTest {
 
@@ -26,7 +26,10 @@ public class ApplierFrameEndStampTest {
         assertEquals("event logPosition != frame end 1280 (sweep TimerEvent)", 1280, applier.engine().getLogPosition());
 
         applier.onTimerEvent(CoreLogApplier.EGRESS_DRAIN_TIMER_BASE, 1312, 3);
-        assertEquals("the drain belt touches nothing and does not stamp", 1280, applier.engine().getLogPosition());
+        assertEquals("the drain backstop touches nothing and does not stamp", 1280, applier.engine().getLogPosition());
+
+        applier.onTimerEvent(CoreLogApplier.LIVENESS_TIMER_BASE, 1328, 3);
+        assertEquals("the liveness tick touches nothing and does not stamp", 1280, applier.engine().getLogPosition());
 
         applier.onSessionClose(ADMIN + 99, 1344, 4, CloseReason.CLIENT_ACTION);
         assertEquals("an unknown close is a full no-op, stamp included (R5)", 1280,

@@ -83,6 +83,8 @@ public class CoreDumpDriverModeTest {
     private static final String BRIDGE_SECRET = "66".repeat(32);
     /** The GATEWAY key that rests USER_B's order: its hold is the dump's hold row. */
     private static final String GATEWAY_SECRET = "77".repeat(32);
+    /** The member's own REPLICA key: what it presents to its peers' archives. */
+    private static final String MEMBER_SECRET = "88".repeat(32);
     /** The genesis id the genesis CoreConfig records and the ME bind names. */
     private static final long GENESIS_ID = 0x5EEDL;
     private static final int CORE_PORT_BASE = 24600;
@@ -93,10 +95,15 @@ public class CoreDumpDriverModeTest {
     private static final UnaryOperator<CoreDumpDriver> REAL_BUILD = d -> d;
     private static final UnaryOperator<CoreDumpDriver> SWITCH_IGNORED = d -> CoreDumpDriver.parse("embedded", null);
 
-    static {
-        // CoreDump reads its key like any tool: here from the system property, a TOOL key.
-        System.setProperty(com.openexchange.core.auth.CoreCredentials.PROPERTY, "2:TOOL:" + TOOL_SECRET);
-    }
+    /** The tool's environment: a TOOL key in CORE_AUTH_CREDENTIAL, like any tool. */
+    static final java.util.Map<String, String> TOOL_ENV =
+            java.util.Map.of("CORE_AUTH_CREDENTIAL", "2:TOOL:" + TOOL_SECRET);
+    /** The in-JVM member's environment: the key table and its own REPLICA key. */
+    private static final java.util.Map<String, String> MEMBER_ENV = java.util.Map.of(
+            "CORE_AUTH_KEYS", "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*;3:BRIDGE:"
+                    + BRIDGE_SECRET + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*;5:REPLICA:" + MEMBER_SECRET
+                    + "::users=*",
+            "CORE_AUTH_CREDENTIAL", "5:REPLICA:" + MEMBER_SECRET);
 
     private static File tmp;
     private static String clusterDriverDir;
@@ -107,14 +114,9 @@ public class CoreDumpDriverModeTest {
     public static void startClusterAndFund() {
         tmp = new File(System.getProperty("java.io.tmpdir"), "coredump-driver-" + CORE_PORT_BASE);
         IoUtil.delete(tmp, true);
-        System.setProperty(com.openexchange.core.auth.CoreAuth.POLICY.keysProperty(),
-                "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*;3:BRIDGE:" + BRIDGE_SECRET
-                        + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*");
-
-        final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), CORE_PORT_BASE,
-                new CoreClusteredService());
+        final ClusterConfig cfg = ClusterConfig.create(MEMBER_ENV::get, 0, List.of("localhost"), CORE_PORT_BASE,
+                new File(tmp, "node0"), new CoreClusteredService());
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(new File(tmp, "node0"));
         clusterDriverDir = new File(tmp, "core-driver").getAbsolutePath();
         cfg.aeronDirectoryName(clusterDriverDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);
@@ -138,6 +140,9 @@ public class CoreDumpDriverModeTest {
             admin.awaitAtLeast(admin.adopted, 1, "the genesis CoreConfig ADOPTED");
         }
         try (FundingClient funding = new FundingClient(clusterDriverDir, SessionClass.TOOL, 2, TOOL_SECRET)) {
+            // The live BalanceUpdate is a broadcast: a session receives it only once registered for it.
+            funding.register(SessionClass.TOOL);
+            funding.awaitAtLeast(funding.registered, 1, "the TOOL RegisterSession accepted");
             funding.deposit(USER_A, Asset.BTC.id(), FixedPoint.fromDouble(1.5));
             funding.deposit(USER_B, Asset.USD.id(), FixedPoint.fromDouble(50000.0));
             funding.awaitAtLeast(funding.balanceUpdates, 2, "deposit balance updates");
@@ -173,7 +178,7 @@ public class CoreDumpDriverModeTest {
 
     private static String dump(final CoreDumpDriver driver, final Function<MediaDriver.Context, MediaDriver> launcher) {
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
-        final int exit = CoreDump.run(driver, dumpConfig(), launcher, new PrintStream(out, true, StandardCharsets.UTF_8));
+        final int exit = CoreDump.run(driver, dumpConfig(), TOOL_ENV::get, launcher, new PrintStream(out, true, StandardCharsets.UTF_8));
         assertEquals("CoreDump exit code", 0, exit);
         return out.toString(StandardCharsets.UTF_8).trim();
     }
@@ -242,7 +247,7 @@ public class CoreDumpDriverModeTest {
         FundingClient(final String aeronDir, final SessionClass cls, final int keyId, final String secret) {
             cluster = AeronCluster.connect(new AeronCluster.Context()
                     .credentialsSupplier(new com.openexchange.core.auth.CoreCredentials(cls, keyId,
-                            HexFormat.of().parseHex(secret)).supplier())
+                            HexFormat.of().parseHex(secret)).sessionSupplier())
                     .aeronDirectoryName(aeronDir)
                     .ingressChannel("aeron:udp?term-length=4m|mtu=8192")
                     .ingressEndpoints("0=localhost:" + (CORE_PORT_BASE + 2))
@@ -304,13 +309,13 @@ public class CoreDumpDriverModeTest {
             offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 
-        /** RegisterSession as {@code cls}, acks and control only. */
+        /** RegisterSession as {@code cls}: acks and control, and the balance stream for the TOOL that funds. */
         void register(final SessionClass cls) {
             final RegisterSessionEncoder e = new RegisterSessionEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
                     .correlationId(0x80).sessionClass(cls).readerKind((short) 0)
                     .resumable(com.openexchange.core.infrastructure.generated.BoolFlag.TRUE).identity(0).sourceEpoch(0);
             final EgressChannelsEncoder ch = e.channels().clear();
-            ch.acks(true).control(true);
+            ch.acks(true).control(true).balances(cls == SessionClass.TOOL);
             offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 

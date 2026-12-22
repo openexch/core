@@ -21,6 +21,7 @@ import com.openexchange.core.domain.ReleaseScope;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.commands.SettleCommand;
 import com.openexchange.core.domain.Market;
+import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.domain.OrderStatus;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.commands.AmendOrderCommand;
@@ -60,7 +61,7 @@ public final class OrderEngine {
     public static final int TIF_IOC = 1;
     public static final int TIF_FOK = 2;
     public static final int TIF_GTD = 3;
-    public static final int MARKETS = UserRisk.MARKET_SLOTS - 1;
+    public static final int MARKETS = Market.MAX_ID; // behaviour 4
     private static final long ONE_FP = 100_000_000L;
     private static final int T_CREATE = 50;
     private static final int T_CANCEL = 51;
@@ -123,7 +124,7 @@ public final class OrderEngine {
     private final MeCause meCause = new MeCause();
     private final OrderEventRing eventRing = new OrderEventRing(
             com.openexchange.core.application.engine.config.CoreLimits.DEFAULT_ORDER_EVENT_RING_CAPACITY);
-    private final MarketRisk[] markets = new MarketRisk[UserRisk.MARKET_SLOTS];
+    private final MarketRisk[] markets = new MarketRisk[CoreConfigStateMachine.MAX_MARKETS + 1];
     private final Long2ObjectHashMap<UserRisk> users = new Long2ObjectHashMap<>();
     private long[] userScratch = new long[256];
 
@@ -274,7 +275,8 @@ public final class OrderEngine {
         }
 
         // 0. structure + gate: input errors and operations create no user state and consume no budget
-        if (c.marketId < 1 || c.marketId > MARKETS) {
+        final var market = ledger.coreConfig().market(c.marketId);
+        if (market == null) {
             reject(sink, c, CoreRejectReason.UNKNOWN_MARKET, c.marketId, now, false);
             return;
         }
@@ -329,6 +331,13 @@ public final class OrderEngine {
         final CoreRejectReason shape = behaviourShape(c.marketId, c.price, c.stopPrice, c.quantity);
         if (shape != null) {
             reject(sink, c, shape, c.price, now, false);
+            return;
+        }
+
+        // The displayed quantity is sent as a child order. Both it and the remaining hidden quantity
+        // must be whole lots, or a valid parent can generate off-lot fills with a rounded-down notional.
+        if (c.orderType == TYPE_ICEBERG && market.lotSize() > 0 && c.displayQty % market.lotSize() != 0) {
+            reject(sink, c, CoreRejectReason.QTY_OFF_LOT, c.displayQty, now, false);
             return;
         }
 
@@ -450,23 +459,19 @@ public final class OrderEngine {
             return;
         }
 
-        // 7. position (6, the balance check, is the hold): the projected net position must fit a long
-        //    whatever the limit (never a wrap), and stay within the limit when one is configured
-        final long pos = u.position[c.marketId];
-        final long projected = c.side == SIDE_BUY ? pos + c.quantity : pos - c.quantity;
-        final boolean overflow = (c.side == SIDE_BUY ? projected < pos : projected > pos) || projected == Long.MIN_VALUE;
-        if (overflow) {
-            reject(sink, c, CoreRejectReason.INVALID, pos, now, true);
+        // 7. Opposite orders may never fill. Include every live order on this side.
+        final long projected = u.projected(c.marketId, c.side, c.quantity);
+        if (projected == Long.MIN_VALUE) {
+            reject(sink, c, CoreRejectReason.INVALID, u.position[c.marketId], now, true);
             return;
         }
-        if (m.maxPositionPerMarket != Long.MAX_VALUE && Math.abs(projected) > m.maxPositionPerMarket) {
+        if (Math.abs(projected) > m.maxPositionPerMarket) {
             reject(sink, c, CoreRejectReason.POSITION_LIMIT, projected, now, true);
             return;
         }
 
         // 8. the hold: BUY locks quote notional/budget, SELL locks base quantity
-        final Market market = Market.ALL[c.marketId - 1];
-        final int holdAsset = c.side == SIDE_BUY ? market.quoteAsset().id() : market.baseAsset().id();
+        final int holdAsset = c.side == SIDE_BUY ? market.quoteAssetId() : market.baseAssetId();
         final long holdAmount = c.side == SIDE_BUY ? notional : c.quantity;
         final Account account = ledger.account(c.userId);
         if (account == null) {
@@ -533,6 +538,7 @@ public final class OrderEngine {
         ledger.setEventSeq(eventSeq);
         o.eventSeq = eventSeq;
         orders.add(o);
+        u.reserve(o.marketId, o.side, o.remainingQty);
         if (armed) {
             triggers.add(o);
         }
@@ -563,7 +569,7 @@ public final class OrderEngine {
         if (seen == null) {
             return false;
         }
-        if (seen.fingerprint != c.fingerprint()) {
+        if (!seen.matches(RequestTable.KIND_CREATE, c.fingerprint())) {
             reject(sink, c, CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, seen.requestSeq, now, false);
             return true;
         }
@@ -602,7 +608,7 @@ public final class OrderEngine {
     private CoreRejectReason behaviourShape(final int marketId, final long price, final long stopPrice, final long quantity) {
         final com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef d = ledger.coreConfig().market(marketId);
         if (d == null) {
-            return null;
+            return CoreRejectReason.UNKNOWN_MARKET;
         }
         if (price > 0) {
             if (price < d.minPrice() || price > d.maxPrice()) {
@@ -846,6 +852,10 @@ public final class OrderEngine {
             ledger.deadlines().remove(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
             o.replaceDeadlineUs = 0L;
         }
+        final long outstanding = o.fillableQuantity();
+        if (outstanding != 0) {
+            users.get(o.userId).release(o.marketId, o.side, outstanding);
+        }
         clearPending(o);
         o.unset(CoreOrder.F_REPLACE_PENDING);
         o.status = (byte) statusCode;
@@ -872,6 +882,7 @@ public final class OrderEngine {
 
     /** B7 resolution: the ME replaced the leg; install the window and settle the hold to its target. */
     private void resolveReplace(final CoreOrder o, final long newLegId, final long now) {
+        final long reserved = o.fillableQuantity();
         if (o.pendingHoldDelta < 0) {
             ledger.releaseOrderHold(o.userId, o.orderId, -o.pendingHoldDelta);
         }
@@ -883,7 +894,7 @@ public final class OrderEngine {
         if (o.hasPendingClientOrderId()) {
             orders.adoptPendingClientId(o); // the new id is the order's; the pending field holds the old one
         }
-        closeReplaceWindow(o, now);
+        closeReplaceWindow(o, now, reserved);
         emitEvent(o, EventKind.REPLACED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
         clearPendingClientId(o); // the other side rides the REPLACED event only
     }
@@ -896,7 +907,7 @@ public final class OrderEngine {
         if (o.hasPendingClientOrderId()) {
             orders.releasePendingClientId(o); // the refused id is free again; the field keeps it for the event
         }
-        closeReplaceWindow(o, now);
+        closeReplaceWindow(o, now, o.fillableQuantity());
         emitEvent(o, EventKind.REPLACED, reason, 0L, 0L, 0L, now, takeMeReason());
         clearPendingClientId(o); // the other side rides the REPLACED event only
     }
@@ -906,7 +917,10 @@ public final class OrderEngine {
         o.pendingClientOrderIdLow = 0L;
     }
 
-    private void closeReplaceWindow(final CoreOrder o, final long now) {
+    private void closeReplaceWindow(final CoreOrder o, final long now, final long reserved) {
+        if (reserved != o.remainingQty) {
+            users.get(o.userId).release(o.marketId, o.side, reserved - o.remainingQty);
+        }
         if (o.replaceDeadlineUs > 0) {
             ledger.deadlines().remove(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
             o.replaceDeadlineUs = 0L;
@@ -957,9 +971,22 @@ public final class OrderEngine {
         return s == null ? OrderStatus.PENDING_NEW : s;
     }
 
-    /** floor(value * bps / 10_000) without overflow. */
+    /**
+     * {@code floor(value * bps / 10000)} for {@code value >= 0} and {@code bps >= 0}, exact, without overflow: a product
+     * above Long.MAX_VALUE saturates to Long.MAX_VALUE (a collar that wide admits every representable deviation).
+     * A negative argument is a caller bug and throws: both callers pass only {@code lastTradePrice > 0} and
+     * {@code priceCollarBps > 0}, so the throw is unreachable from the apply path.
+     */
     static long bps(final long value, final int bps) {
-        return (value / 10_000L) * bps + ((value % 10_000L) * bps) / 10_000L;
+        if (value < 0 || bps < 0) {
+            throw new IllegalArgumentException("bps(" + value + ", " + bps + "): negative argument");
+        }
+        final long whole = value / 10_000L;
+        final long part = ((value % 10_000L) * bps) / 10_000L; // (value % 10000) * bps < 10000 * 2^31: no overflow
+        if (bps != 0 && whole > (Long.MAX_VALUE - part) / bps) {
+            return Long.MAX_VALUE;
+        }
+        return whole * bps + part;
     }
 
     // ---------------------------------------------------------------- CancelOrder
@@ -980,7 +1007,7 @@ public final class OrderEngine {
         if (hasRequest) {
             final RequestTable.Entry seen = requests.get(c.userId, c.requestIdHigh, c.requestIdLow);
             if (seen != null) {
-                if (seen.fingerprint != c.fingerprint()) {
+                if (!seen.matches(RequestTable.KIND_CANCEL, c.fingerprint())) {
                     rejectCancel(sink, c, c.orderId, CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, now);
                     return;
                 }
@@ -1058,7 +1085,7 @@ public final class OrderEngine {
         }
         ledger.observeLogTime(timestamp);
         final CoreEventSink sink = ledger.eventSink();
-        if (c.marketId < 1 || c.marketId > MARKETS) {
+        if (ledger.coreConfig().market(c.marketId) == null) {
             sink.onAdminAck(c.correlationId, T_RISK, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_MARKET.code(), c.configVersion);
             return;
         }
@@ -1078,10 +1105,25 @@ public final class OrderEngine {
             sink.onAdminAck(c.correlationId, T_RISK, AdminResult.STALE, 0, m.configVersion);
             return;
         }
+        if (m.configVersion != 0 && ledger.catalogGenesisHeld()) {
+            sink.onAdminAck(c.correlationId, T_RISK, AdminResult.REJECTED, CoreRejectReason.GATE_CLOSED.code(), m.configVersion);
+            return;
+        }
+        // A tighter limit must cover every position already reachable by admitted orders.
+        if (c.maxPositionPerMarket < m.maxPositionPerMarket) {
+            for (final UserRisk u : users.values()) {
+                if (!u.withinLimit(c.marketId, c.maxPositionPerMarket)) {
+                    sink.onAdminAck(c.correlationId, T_RISK, AdminResult.REJECTED,
+                            CoreRejectReason.POSITION_LIMIT.code(), c.configVersion);
+                    return;
+                }
+            }
+        }
         m.applyConfig(c.configVersion, c.minQuantity, c.maxQuantity, c.minNotional, c.maxNotional, c.priceCollarBps,
                 c.maxOrdersPerSec, c.maxOrdersPerMin, c.maxOpenOrders, c.maxPositionPerMarket, c.marketBuySlippageBps);
         sink.onAdminAck(c.correlationId, T_RISK, AdminResult.ACCEPTED, 0, m.configVersion);
         sink.onConfigApplied(ConfigKind.RISK, c.marketId, m.configVersion, ledger.getLogPosition());
+        ledger.configApplied(timestamp);
     }
 
     public void applyCircuitBreaker(final long correlationId, final int marketId, final boolean trip, final long timestamp) {
@@ -1090,7 +1132,7 @@ public final class OrderEngine {
         }
         ledger.observeLogTime(timestamp);
         final CoreEventSink sink = ledger.eventSink();
-        if (marketId < 1 || marketId > MARKETS) {
+        if (ledger.coreConfig().market(marketId) == null) {
             sink.onAdminAck(correlationId, T_BREAKER, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_MARKET.code(), 0L);
             return;
         }
@@ -1125,7 +1167,7 @@ public final class OrderEngine {
             ledger.feed().countTickEpochDrop();
             return;
         }
-        if (marketId < 1 || marketId > MARKETS) {
+        if (ledger.coreConfig().market(marketId) == null) {
             invalidTickCount++; // An unknown market is part of the validation, counted like the rest
             return;
         }
@@ -1208,7 +1250,7 @@ public final class OrderEngine {
     /** Read-only: the effective version for a market (the record itself has no reply template yet). */
     public void applyRequestRiskConfig(final long correlationId, final int marketId) {
         final CoreEventSink sink = ledger.eventSink();
-        if (marketId < 1 || marketId > MARKETS) {
+        if (ledger.coreConfig().market(marketId) == null) {
             sink.onAdminAck(correlationId, T_REQUEST_RISK, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_MARKET.code(), 0L);
             return;
         }
@@ -1311,7 +1353,7 @@ public final class OrderEngine {
         if (!ledger.settle(sc, timestamp)) {
             return false; // refused before any mutation (SettleRejected emitted); the order accounting stays untouched too
         }
-        if (marketId >= 1 && marketId <= MARKETS && tradeId > markets[marketId].lastTradeId) {
+        if (ledger.coreConfig().market(marketId) != null && tradeId > markets[marketId].lastTradeId) {
             markets[marketId].lastTradeId = tradeId; // The collar reference follows settled trades
             markets[marketId].lastTradePrice = price;
         }
@@ -1414,10 +1456,11 @@ public final class OrderEngine {
         o.lastQty = fillQty;
         o.updatedAtUs = now;
         final UserRisk u = userOrCreate(o.userId);
+        u.release(o.marketId, o.side, fillQty);
         final long pos = u.position[o.marketId];
         final long projected = o.side == SIDE_BUY ? pos + fillQty : pos - fillQty;
         final boolean wrap = o.side == SIDE_BUY ? projected < pos : projected > pos;
-        if (wrap) {
+        if (wrap || projected == Long.MIN_VALUE) {
             fault(OrderFaultKind.POSITION_OVERFLOW, o, tradeId, fillQty);
             u.position[o.marketId] = o.side == SIDE_BUY ? Long.MAX_VALUE : Long.MIN_VALUE + 1;
         } else {
@@ -2112,7 +2155,7 @@ public final class OrderEngine {
             // U5b: no backlog entry (abandoned or confirmed); cannot come from a correct ME
             lateApplyOnDeadOrderCount++;
             fault(OrderFaultKind.ME_LEG_LIVE, h, v.userId, v.marketId, 0L, legId);
-            if (v.marketId >= 1 && v.marketId <= MARKETS) {
+            if (ledger.coreConfig().market(v.marketId) != null) {
                 gateMarket(v.marketId);
             } else {
                 ledger.suspendGateInternally(OrderEntryGate.GLOBAL, GateReason.ME_BEHAVIOR);
@@ -2281,10 +2324,18 @@ public final class OrderEngine {
     }
 
     /**
-     * Rebuild the derived state of after sections 2 and 11: the index (live {@code F_DISPATCH_PENDING} records
+     * Rebuild side reservations, the index (live {@code F_DISPATCH_PENDING} records
      * and the backlog's RELEASE and ORPHAN_CANCEL entries, sorted by seq), and the maintained gauges.
      */
     public void rebuildDerived() {
+        for (final UserRisk u : users.values()) {
+            u.clearReservations();
+            for (int market = 1; market < u.position.length; market++) {
+                if (!u.withinLimit(market, markets[market].maxPositionPerMarket)) {
+                    throw new IllegalStateException("restored position exceeds limit for user " + u.userId + " market " + market);
+                }
+            }
+        }
         final int n = orders.size() + backlog.size();
         final long[] seqs = new long[n];
         final long[] refs = new long[n];
@@ -2293,6 +2344,7 @@ public final class OrderEngine {
         final long[] parked = {0L};
         final long[] quarantined = {0L};
         orders.forEachByOrderId(o -> {
+            restoreReservation(o);
             if (o.has(CoreOrder.F_DISPATCH_PENDING)) {
                 seqs[k[0]] = o.pendingDispatchSeq;
                 refs[k[0]] = o.orderId;
@@ -2322,6 +2374,22 @@ public final class OrderEngine {
         refreshGauges();
     }
 
+    private void restoreReservation(final CoreOrder o) {
+        final UserRisk u = users.get(o.userId);
+        if (u == null || o.marketId < 1 || o.marketId >= u.position.length || (o.side != SIDE_BUY && o.side != SIDE_SELL)
+                || o.quantity <= 0 || o.filledQty < 0 || o.filledQty >= o.quantity || o.remainingQty != o.quantity - o.filledQty
+                || (o.has(CoreOrder.F_REPLACE_PENDING) && (o.pendingQuantity < 1 || o.pendingLegQty > o.pendingQuantity
+                || o.pendingExpectedOldRemaining < o.remainingQty))) {
+            throw new IllegalStateException("invalid position reservation for restored order " + o.orderId);
+        }
+        final long quantity = o.fillableQuantity();
+        final long projected = u.projected(o.marketId, o.side, quantity);
+        if (projected == Long.MIN_VALUE || Math.abs(projected) > markets[o.marketId].maxPositionPerMarket) {
+            throw new IllegalStateException("restored order " + o.orderId + " exceeds position limit");
+        }
+        u.reserve(o.marketId, o.side, quantity);
+    }
+
     /**
      * On every restored record (5.0: each with its live rule); null when they hold, else the first breach.
      */
@@ -2331,7 +2399,7 @@ public final class OrderEngine {
             if (breach[0] != null) {
                 return;
             }
-            if ((o.userId < 1 || o.marketId < 1 || o.marketId > MARKETS || o.side < 0 || o.side > 1 || o.orderType < 0
+            if ((o.userId < 1 || ledger.coreConfig().market(o.marketId) == null || o.side < 0 || o.side > 1 || o.orderType < 0
                     || o.orderType > 6 || o.timeInForce < 0 || o.timeInForce > 3 || o.attempt < 0 || o.currentLegId < 0
                     || o.oldLegId < 0 || o.orderId < 1)) {
                 // review Q4: the identity M11 copies into an ORDER entry, range-checked as admission (applyCreate) checks it,
@@ -2339,6 +2407,10 @@ public final class OrderEngine {
                 breach[0] = "order " + o.orderId + " has an identity outside the admission ranges (user " + o.userId + ", market "
                         + o.marketId + ", side " + o.side + ", type " + o.orderType + ", tif " + o.timeInForce + ", attempt "
                         + o.attempt + ", legs " + o.currentLegId + "/" + o.oldLegId + ")";
+            } else if (ledger.coreConfig().behaviorVersion() >= CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION
+                    && o.holdAssetId != (o.side == SIDE_BUY ? ledger.coreConfig().market(o.marketId).quoteAssetId()
+                    : ledger.coreConfig().market(o.marketId).baseAssetId())) {
+                breach[0] = "order " + o.orderId + " hold asset differs from its market";
             } else if ((o.stateFlags & ~CoreOrder.KNOWN_STATE_FLAGS) != 0) {
                 breach[0] = "order " + o.orderId + " carries state flag bits 0x" + Integer.toHexString(o.stateFlags);
             } else if (o.has(CoreOrder.F_ME_CAPACITY_WAIT) && !o.has(CoreOrder.F_DISPATCH_PENDING)) {
@@ -2398,7 +2470,7 @@ public final class OrderEngine {
                     return;
                 }
             } else {
-                final boolean identity = b.userId >= 1 && b.marketId >= 1 && b.marketId <= MARKETS && b.side >= 0 && b.side <= 1
+                final boolean identity = b.userId >= 1 && ledger.coreConfig().market(b.marketId) != null && b.side >= 0 && b.side <= 1
                         && b.meOrderType >= 0 && b.meOrderType <= 2 && b.legId >= 0 && b.attempt >= 0 && b.floor >= 3;
                 final long first = (((long) b.attempt) << 2) | 3;
                 final long second = ((((long) b.attempt) - 1) << 2) | 3;
@@ -2496,7 +2568,7 @@ public final class OrderEngine {
         }
         final RequestTable.Entry seen = requests.get(c.userId, c.requestIdHigh, c.requestIdLow);
         if (seen != null) {
-            if (seen.fingerprint != c.fingerprint()) {
+            if (!seen.matches(RequestTable.KIND_AMEND, c.fingerprint())) {
                 rejectAmend(sink, c, CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, seen.requestSeq, now, false);
                 return;
             }
@@ -2615,6 +2687,17 @@ public final class OrderEngine {
                 return;
             }
         }
+        // A reduction frees room only when the matching engine confirms the new leg.
+        final long increase = Math.max(0L, legQty - o.remainingQty);
+        final long projected = u.projected(o.marketId, o.side, increase);
+        if (projected == Long.MIN_VALUE) {
+            rejectAmend(sink, c, CoreRejectReason.INVALID, u.position[o.marketId], now, true);
+            return;
+        }
+        if (Math.abs(projected) > m.maxPositionPerMarket) {
+            rejectAmend(sink, c, CoreRejectReason.POSITION_LIMIT, projected, now, true);
+            return;
+        }
         // hold target and delta (LS:93-103, 162-174 formulas, exact fixed point)
         final long holdTarget;
         final long holdDelta;
@@ -2637,6 +2720,7 @@ public final class OrderEngine {
             sink.onBalanceUpdate(c.userId, o.holdAssetId, account.available(o.holdAssetId), account.locked(o.holdAssetId));
         }
         // ---- accepted: window, dispatch, deadline, requestId, ack, event
+        u.reserve(o.marketId, o.side, increase);
         o.pendingPrice = newPrice;
         o.pendingQuantity = newQty;
         o.pendingHoldDelta = holdDelta;
@@ -2948,7 +3032,7 @@ public final class OrderEngine {
     public UserRisk userOrCreate(final long userId) {
         UserRisk u = users.get(userId);
         if (u == null) {
-            u = new UserRisk(userId);
+            u = new UserRisk(userId, ledger.coreConfig().marketSlots());
             users.put(userId, u);
         }
         return u;

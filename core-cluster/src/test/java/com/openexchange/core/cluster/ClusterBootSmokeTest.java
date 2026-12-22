@@ -95,6 +95,15 @@ public class ClusterBootSmokeTest {
 
     @Test
     public void bootsAcceptsIngressAndEmitsEgress() throws Exception {
+        boot(null);
+    }
+
+    @Test
+    public void sharedDriverAndArchiveAcceptIngressAndEmitEgress() throws Exception {
+        boot("shared");
+    }
+
+    private void boot(final String threading) throws Exception {
         final File tmp = new File(System.getProperty("java.io.tmpdir"),
                 "core-boot-smoke-" + PORT_BASE);
         IoUtil.delete(tmp, true);
@@ -103,10 +112,14 @@ public class ClusterBootSmokeTest {
 
         final List<String> hosts = List.of("localhost");
         final CoreClusteredService service = new CoreClusteredService();
-        TestAuth.install();
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
+        final var env = TestAuth.memberEnv();
+        final ClusterConfig cfg = ClusterConfig.create(
+                name -> "TRANSPORT_DRIVER_THREADING".equals(name) ? threading : env.apply(name),
+                0, hosts, PORT_BASE, baseDir, service);
+        final String expected = threading == null ? "DEDICATED" : "SHARED";
+        assertEquals(expected, cfg.mediaDriverContext().threadingMode().name());
+        assertEquals(expected, cfg.archiveContext().threadingMode().name());
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(baseDir);
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new); // never busy-spin
         cfg.errorHandler(Throwable::printStackTrace);
@@ -143,6 +156,8 @@ public class ClusterBootSmokeTest {
                             hosts, PORT_BASE, ClusterConfig.CLIENT_FACING_PORT_OFFSET))
                     .messageTimeoutNs(TimeUnit.SECONDS.toNanos(10)));
 
+            // The live BalanceUpdate is a broadcast: a session receives it only once registered for it.
+            TestAuth.register(client, SessionClass.TOOL);
             // DEPOSIT 1000 USD, then WITHDRAW 600 USD (carrying a correlationId to echo).
             offer(client, encodeDeposit(USER, Asset.USD.id(), FixedPoint.fromDouble(1000.0)));
             offer(client, encodeWithdraw(WITHDRAW_CORR, USER, Asset.USD.id(), FixedPoint.fromDouble(600.0)));
@@ -164,21 +179,24 @@ public class ClusterBootSmokeTest {
             assertEquals("post-withdraw available balance", expectAvail, egress.lastAvail.get());
             assertEquals("post-withdraw locked balance", 0L, egress.lastLocked.get());
 
-            // Egress now leaves through a queue drained at the end of each onSessionMessage, with a
-            // fixed-id cluster timer as the idle-path belt: if a consumer unblocks after the last
-            // ingress message, only that timer gets the queued money events out. Prove the chain is
-            // armed and self-rescheduling with NO further ingress. A dead chain here is the match#25
-            // wedge, which stayed invisible until it cost an outage.
-            final long firesBefore = service.drainTimerFires();
+            // Egress leaves through a queue drained at the end of each onSessionMessage; the drain backstop is armed
+            // only while a queue stays pending, so with a client that keeps up it stays still. The liveness tick is
+            // the leader's self-rescheduling chain: prove it fires with NO further ingress. A dead chain here is the
+            // match#25 wedge, which stayed invisible until it cost an outage.
+            final long livenessBefore = service.livenessTimerFires();
+            final long drainsBefore = service.drainTimerFires();
             final long idleDeadline = System.currentTimeMillis() + 5_000;
             while (System.currentTimeMillis() < idleDeadline
-                    && service.drainTimerFires() < firesBefore + 3) {
+                    && service.livenessTimerFires() < livenessBefore + 3) {
                 client.pollEgress();
                 idle.idle();
             }
-            assertTrue("idle-path drain timer must keep firing without ingress (was " + firesBefore
-                            + ", now " + service.drainTimerFires() + ")",
-                    service.drainTimerFires() >= firesBefore + 3);
+            assertTrue("the liveness tick must keep firing without ingress (was " + livenessBefore
+                            + ", now " + service.livenessTimerFires() + ")",
+                    service.livenessTimerFires() >= livenessBefore + 3);
+            assertTrue("the drain backstop stays still with nothing pending (was " + drainsBefore + ", now "
+                            + service.drainTimerFires() + ")",
+                    service.drainTimerFires() <= drainsBefore + 1);
         } finally {
             CloseHelper.quietClose(client);
             CloseHelper.quietClose(container);

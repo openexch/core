@@ -20,15 +20,15 @@ import java.util.Comparator;
  */
 public final class CoreConfigStateMachine {
 
-    /**
-     * Behaviour versions this jar can run (contract section 4c). Only 4: behaviours 1 to 3 were deleted with the clean
-     * genesis of v1.0.0, so no log recorded under them is ever replayed by this build. A later rule change starts at 5.
-     */
-    public static final int[] SUPPORTED_BEHAVIOR_VERSIONS = {4};
-    /**
-     * The one behaviour a genesis may record (the ADOPT row). A cluster starts at it and nowhere else; until a CoreConfig
-     * is recorded the engine runs no behaviour at all and the demuxer refuses every money and order command.
-     */
+    /** Behaviour 4 keeps its compiled identities. Behaviour 5 takes its identities from the replicated catalog. */
+    public static final int CATALOG_BEHAVIOR_VERSION = 5;
+    public static final int[] SUPPORTED_BEHAVIOR_VERSIONS = {4, CATALOG_BEHAVIOR_VERSION};
+
+    // The complete report (75 + 102 bytes/market + 13 bytes/asset) fits a single 8 KiB frame at both limits.
+    public static final int MAX_MARKETS = 64;
+    public static final int MAX_ASSETS = 64;
+
+    /** The original genesis behaviour also fixes the empty pre-genesis snapshot layout. */
     public static final long GENESIS_BEHAVIOR_VERSION = 4L;
     /** The highest money-schema version this jar decodes; a recorded ceiling above it stops this node. */
     public static final int SUPPORTED_MAX_WIRE_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
@@ -71,6 +71,19 @@ public final class CoreConfigStateMachine {
         return recorded != null;
     }
 
+    /** Dense storage widths. Pre-genesis snapshots and behaviour 4 always use the original widths. */
+    public int marketSlots() {
+        return behaviorVersion() >= CATALOG_BEHAVIOR_VERSION ? recorded.markets.length + 1 : Market.MAX_ID + 1;
+    }
+
+    public int assetCount() {
+        return behaviorVersion() >= CATALOG_BEHAVIOR_VERSION ? recorded.assets.length : Asset.count();
+    }
+
+    public boolean validAsset(final int assetId) {
+        return assetId >= 0 && assetId < assetCount();
+    }
+
     /** The recorded market row, or null (no config, or an unknown market). */
     public MarketDef market(final int marketId) {
         return marketId >= 0 && marketId < byMarketId.length ? byMarketId[marketId] : null;
@@ -107,9 +120,8 @@ public final class CoreConfigStateMachine {
         if (recorded == null) {
             // Amendment A7: the nonce becomes the shadow identity (H10, alias g<genesisId>) and the replica's
             // genesis, so ADOPT records only [1, 2^63 - 1]; 0 or a negative draw is refused here,
-            // before anything is recorded, instead of producing a cluster that can never shadow. A genesis records
-            // behaviour 4 directly; any other behaviour at ADOPT is refused.
-            return c.behaviorVersion == GENESIS_BEHAVIOR_VERSION && c.genesisId > 0 ? Decision.ADOPT : Decision.INVALID;
+            // before anything is recorded. As for EngineConfig, every member at genesis must run the same capable jar.
+            return genesisInvalidReason(c) == null ? Decision.ADOPT : Decision.INVALID;
         }
         // row 2b: a genesisId other than the recorded one is a re-genesis attempt
         if (c.genesisId != recorded.genesisId) {
@@ -152,8 +164,25 @@ public final class CoreConfigStateMachine {
         return recorded == null ? 0L : recorded.configVersion;
     }
 
-    /** Restore (section 8): install the recorded config without decisions; the caller then cross-checks. */
+    /**
+     * Restore (section 8): install the recorded config without decisions; the caller then cross-checks. An image whose
+     * config fails the structural rule is refused before anything is installed (a corrupt marketId never sizes a table).
+     */
     public void restore(final CoreConfigCommand config) {
+        final String invalid = invalidReason(config);
+        if (invalid != null) {
+            throw new IllegalStateException("balance snapshot CORE_CONFIG: " + invalid);
+        }
+        if (config.behaviorVersion >= CATALOG_BEHAVIOR_VERSION) {
+            if (config.genesisId <= 0) {
+                throw new IllegalStateException("balance snapshot CORE_CONFIG: invalid genesisId");
+            }
+            // Only a same-table switch can carry a behaviour-4 band or a disabled lot into a v10 image.
+            final String priceError = catalogPriceError(config);
+            if (priceError != null && legacyMismatch(config) != null) {
+                throw new IllegalStateException("balance snapshot CORE_CONFIG: " + priceError);
+            }
+        }
         install(config);
     }
 
@@ -185,12 +214,17 @@ public final class CoreConfigStateMachine {
         if (incompatible != null) {
             return incompatible;
         }
+        return recorded.behaviorVersion >= CATALOG_BEHAVIOR_VERSION ? null : legacyMismatch(recorded);
+    }
+
+    private static String legacyMismatch(final CoreConfigCommand recorded) {
         if (recorded.markets.length != Market.ALL.length) {
             return "declared " + recorded.markets.length + " markets, compiled " + Market.ALL.length;
         }
+        final MarketDef[] declared = sortedMarkets(recorded.markets);
         for (final Market m : Market.ALL) {
-            final MarketDef d = market(m.marketId());
-            if (d == null || !d.symbol().equals(m.symbol()) || d.baseAssetId() != m.baseAsset().id()
+            final MarketDef d = declared[m.marketId() - 1];
+            if (d.marketId() != m.marketId() || !d.symbol().equals(m.symbol()) || d.baseAssetId() != m.baseAsset().id()
                     || d.quoteAssetId() != m.quoteAsset().id()) {
                 return "market " + m.marketId() + " declared " + d + " compiled " + m;
             }
@@ -231,12 +265,44 @@ public final class CoreConfigStateMachine {
         if (recorded != null || invalidReason(c) != null) {
             return null;
         }
-        if (c.behaviorVersion != GENESIS_BEHAVIOR_VERSION) {
-            return "ADOPT at behaviour " + c.behaviorVersion + ": this build adopts only behaviour " + GENESIS_BEHAVIOR_VERSION
-                    + " (a genesis records it directly; behaviours 1 to 3 do not exist)";
+        return genesisInvalidReason(c);
+    }
+
+    private static String genesisInvalidReason(final CoreConfigCommand c) {
+        if (c.behaviorVersion == CATALOG_BEHAVIOR_VERSION) {
+            if (c.maxWireVersion > SUPPORTED_MAX_WIRE_VERSION) {
+                return "ADOPT above this build's money wire version " + SUPPORTED_MAX_WIRE_VERSION;
+            }
+            final String priceError = catalogPriceError(c);
+            if (priceError != null) {
+                return priceError;
+            }
+        } else if (c.behaviorVersion != GENESIS_BEHAVIOR_VERSION) {
+            return "ADOPT at behaviour " + c.behaviorVersion + ": this build adopts only behaviour 4 or 5";
         }
         if (c.genesisId <= 0) {
             return "ADOPT with genesisId " + c.genesisId + ": a genesis records only [1, 2^63 - 1]";
+        }
+        return null;
+    }
+
+    /** Validate an entire proposed catalog without taking a genesis decision or changing recorded state. */
+    public static String catalogError(final CoreConfigCommand c) {
+        if (c.behaviorVersion != CATALOG_BEHAVIOR_VERSION) {
+            return "expected a recorded catalog";
+        }
+        final String invalid = invalidReason(c);
+        return invalid != null ? invalid : catalogPriceError(c);
+    }
+
+    private static String catalogPriceError(final CoreConfigCommand c) {
+        for (final MarketDef m : c.markets) {
+            if (m.lotSize() <= 0) {
+                return "market " + m.marketId() + " requires a positive lot";
+            }
+            if ((m.maxPrice() - m.minPrice()) / m.tickSize() >= Integer.MAX_VALUE) {
+                return "market " + m.marketId() + " exceeds the matching engine price level limit";
+            }
         }
         return null;
     }
@@ -250,6 +316,16 @@ public final class CoreConfigStateMachine {
         if (wire != null) {
             return wire;
         }
+        final boolean catalog = c.behaviorVersion >= CATALOG_BEHAVIOR_VERSION;
+        if (catalog && (c.assets.length < 2 || c.assets.length > MAX_ASSETS)) {
+            return "catalog declares " + c.assets.length + " assets, expected 2.." + MAX_ASSETS;
+        }
+        if (catalog && (c.markets.length < 1 || c.markets.length > MAX_MARKETS)) {
+            return "catalog declares " + c.markets.length + " markets, expected 1.." + MAX_MARKETS;
+        }
+        final String[] codes = catalog ? new String[c.assets.length] : null;
+        final java.util.Set<String> uniqueCodes = new java.util.HashSet<>();
+        final java.util.Set<String> symbols = new java.util.HashSet<>();
         final java.util.Set<Integer> assetIds = new java.util.HashSet<>();
         for (final AssetDef a : c.assets) {
             if (!assetIds.add(a.assetId())) {
@@ -257,6 +333,15 @@ public final class CoreConfigStateMachine {
             }
             if (!printable(a.code(), MAX_CODE)) {
                 return "asset code " + a.code();
+            }
+            if (catalog) {
+                if (a.assetId() < 0 || a.assetId() >= codes.length) {
+                    return "assetId " + a.assetId() + " outside dense range 0.." + (codes.length - 1);
+                }
+                if (!a.code().matches("[A-Z0-9]+") || !uniqueCodes.add(a.code())) {
+                    return "invalid or duplicate asset code " + a.code();
+                }
+                codes[a.assetId()] = a.code();
             }
             if (a.scale() != SCALE) {
                 return "asset scale " + a.scale();
@@ -267,11 +352,22 @@ public final class CoreConfigStateMachine {
             if (m.marketId() <= 0 || !marketIds.add(m.marketId())) {
                 return "marketId " + m.marketId();
             }
+            if (catalog && m.marketId() > c.markets.length) {
+                return "marketId " + m.marketId() + " outside dense range 1.." + c.markets.length;
+            }
+            if (!catalog && m.marketId() > Market.MAX_ID) {
+                return "marketId " + m.marketId() + " above " + Market.MAX_ID + ": the core runs markets 1 to "
+                        + Market.MAX_ID + " (Market.MAX_ID)";
+            }
             if (!printable(m.symbol(), MAX_SYMBOL)) {
                 return "symbol " + m.symbol();
             }
             if (m.baseAssetId() == m.quoteAssetId() || !assetIds.contains(m.baseAssetId()) || !assetIds.contains(m.quoteAssetId())) {
                 return "market " + m.marketId() + " assets";
+            }
+            if (catalog && (!symbols.add(m.symbol())
+                    || !m.symbol().equals(codes[m.baseAssetId()] + "-" + codes[m.quoteAssetId()]))) {
+                return "duplicate symbol or symbol does not match base and quote: " + m.symbol();
             }
             if (m.tickSize() <= 0 || m.minPrice() <= 0 || m.minPrice() >= m.maxPrice() || m.lotSize() < 0
                     || m.minPrice() % m.tickSize() != 0 || m.maxPrice() % m.tickSize() != 0) {

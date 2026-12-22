@@ -32,8 +32,8 @@ import java.util.Random;
  *
  * <p>Categories: MUST_DROP mutants are malformed by construction and must be dropped by the fence (a counter moves,
  * nothing else). OBSERVED mutants may or may not stay well-formed (a bit flip can produce another valid command); they
- * are judged in a sandbox. EQUIVALENT mutants are well-formed re-encodings of the same command (wider blocks, trailing
- * bytes); when the gate admits one, its effect must equal the original's.</p>
+ * are judged in a sandbox. A re-encoding of the same command in a wider block, or with bytes after its end, is not the
+ * layout of its version and is MUST_DROP too: the gate takes exactly one layout per version.</p>
  */
 final class FrameMutator {
 
@@ -43,7 +43,7 @@ final class FrameMutator {
     private static final int VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
     private static final int STALE_TAIL = 96;
 
-    enum Judgement { MUST_DROP, OBSERVED, EQUIVALENT }
+    enum Judgement { MUST_DROP, OBSERVED }
 
     enum Category {
         TRUNCATE(Judgement.MUST_DROP),
@@ -62,8 +62,10 @@ final class FrameMutator {
         BITFLIP_BODY(Judgement.OBSERVED),
         /** A field the v3 decode ranges refuse (an id, price or quantity 0, a negative tail, core-only clauses). */
         V3_RANGE(Judgement.MUST_DROP),
-        WIDE_BLOCK_VALID(Judgement.EQUIVALENT),
-        TRAILING_BYTES(Judgement.EQUIVALENT);
+        /** The same values in a wider root block or wider group entries: not this version's layout. */
+        WIDE_BLOCK_VALID(Judgement.MUST_DROP),
+        /** Bytes after the message's last field or entry. */
+        TRAILING_BYTES(Judgement.MUST_DROP);
 
         final Judgement judgement;
 
@@ -92,7 +94,7 @@ final class FrameMutator {
     private static int[] knownTemplates() {
         final List<Integer> ids = new ArrayList<>();
         for (int t = 0; t < 65_536; t++) {
-            if (CoreSbeDemuxer.minimumBlockLength(t) >= 0) {
+            if (CoreSbeDemuxer.blockLength(t) >= 0) {
                 ids.add(t);
             }
         }
@@ -207,7 +209,7 @@ final class FrameMutator {
         final int t = templateOf(f);
         return switch (c) {
             case GROUP_COUNT_BEYOND_FRAME, GROUP_BLOCK_SHORT -> groupCount(t) > 0;
-            case BLOCK_SHORT -> CoreSbeDemuxer.minimumBlockLength(t) > 0;
+            case BLOCK_SHORT -> CoreSbeDemuxer.blockLength(t) > 0;
             case INVALID_ENUM, INVALID_ENUM_WIDE_BLOCK -> !rootFields(t).isEmpty() || groupCount(t) > 0;
             case V3_RANGE -> !v3RangeFields(t).isEmpty();
             default -> true;
@@ -346,7 +348,7 @@ final class FrameMutator {
 
     Mutant mutate(final Category c, final byte[] f) {
         final byte[] m = f.clone();
-        final int min = CoreSbeDemuxer.minimumBlockLength(templateOf(f));
+        final int min = CoreSbeDemuxer.blockLength(templateOf(f));
         switch (c) {
             case LENGTH_BEYOND_BUFFER: {
                 final int extra = 1 + rnd.nextInt(64);
@@ -383,7 +385,7 @@ final class FrameMutator {
                 int v;
                 do {
                     v = rnd.nextBoolean() ? rnd.nextInt(256) : rnd.nextInt(65_536);
-                } while (CoreSbeDemuxer.minimumBlockLength(v) >= 0);
+                } while (CoreSbeDemuxer.blockLength(v) >= 0);
                 put16(m, 2, v);
                 return mutant(c, m, f, "templateId " + v);
             }
@@ -457,8 +459,12 @@ final class FrameMutator {
                 return mutant(c, m, f, note.toString());
             }
             case WIDE_BLOCK_VALID: {
-                final int[] wd = widths();
-                final byte[] w = widen(f, wd[0], wd[1]);
+                int[] wd;
+                byte[] w;
+                do { // entries only, on a frame with no entries, would leave the frame as it was
+                    wd = widths();
+                    w = widen(f, wd[0], wd[1]);
+                } while (Arrays.equals(w, f));
                 return mutant(c, w, f, "root +" + wd[0] + " B, entries +" + wd[1] + " B");
             }
             case TRAILING_BYTES: {

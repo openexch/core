@@ -22,8 +22,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * (added by the independent verifier): the K3 per-term timer ids survive the applier extraction. The
- * service still owns {@code leadershipTermId}; after each {@code onNewLeadershipTermEvent} the drain and sweep timers
- * it arms carry {@code BASE + term * TIMER_ID_TERM_STRIDE}, and a timer that fires under a later term re-arms with the
+ * service still owns {@code leadershipTermId}; after each {@code onNewLeadershipTermEvent} the liveness and sweep
+ * timers it arms (and the drain backstop, armed only while egress is pending) carry {@code BASE + term * TIMER_ID_TERM_STRIDE}, and a timer that fires under a later term re-arms with the
  * later term's id. The applier classifies every such id as the right kind (the stride never crosses a base).
  * Neither the base nor the slice had an in-process test for this (only the cluster-level leader-change test).
  */
@@ -85,6 +85,10 @@ public class TermTimerIdAfterApplierTest {
         return CoreLogApplier.EGRESS_DRAIN_TIMER_BASE + term * CoreLogApplier.TIMER_ID_TERM_STRIDE;
     }
 
+    private static long livenessId(final long term) {
+        return CoreLogApplier.LIVENESS_TIMER_BASE + term * CoreLogApplier.TIMER_ID_TERM_STRIDE;
+    }
+
     private static long sweepId(final long term) {
         return CoreLogApplier.SWEEP_TIMER_BASE + term * CoreLogApplier.TIMER_ID_TERM_STRIDE;
     }
@@ -95,28 +99,34 @@ public class TermTimerIdAfterApplierTest {
         final CoreClusteredService service = leader(cluster);
         service.engine().deadlines().add(cluster.time + 5_000, 1, DeadlineIndex.KIND_GTD);
 
-        term(service, 5, cluster.time);
-        service.onSessionOpen(null, cluster.time); // arms the drain belt and, with a non-empty index, the sweep
-        assertEquals("term 5 ids: drain then sweep", List.of(drainId(5), sweepId(5)), cluster.idsSince(0));
+        term(service, 5, cluster.time); // arms the liveness tick
+        service.onSessionOpen(null, cluster.time); // with a non-empty index, the sweep; nothing pending, no drain
+        assertEquals("term 5 ids: liveness then sweep", List.of(livenessId(5), sweepId(5)), cluster.idsSince(0));
         assertEquals(CoreLogApplier.TIMER_DRAIN, CoreLogApplier.timerKind(drainId(5)));
+        assertEquals(CoreLogApplier.TIMER_LIVENESS, CoreLogApplier.timerKind(livenessId(5)));
         assertEquals(CoreLogApplier.TIMER_SWEEP, CoreLogApplier.timerKind(sweepId(5)));
 
         // A new term before the old timers fire: each firing re-arms under the NEW term's id (K3), through the
         // applier-delegating timer path. The sweep is not yet due, so the index stays non-empty and it re-arms.
         term(service, 6, cluster.time);
         final int mark = cluster.scheduledIds.size();
-        service.onTimerEvent(drainId(5), cluster.time);
-        assertEquals(List.of(drainId(6)), cluster.idsSince(mark));
+        service.onTimerEvent(livenessId(5), cluster.time);
+        assertEquals(List.of(livenessId(6)), cluster.idsSince(mark));
         service.onTimerEvent(sweepId(5), cluster.time);
-        assertEquals(List.of(drainId(6), sweepId(6)), cluster.idsSince(mark));
+        assertEquals(List.of(livenessId(6), sweepId(6)), cluster.idsSince(mark));
+        service.onTimerEvent(drainId(5), cluster.time);
+        assertEquals("a stray drain fire with nothing pending arms nothing", List.of(livenessId(6), sweepId(6)),
+                cluster.idsSince(mark));
         assertEquals("the sweep fired once through the applier", 1, service.sweepTimerFires());
         assertEquals("the sweep popped nothing: not due", 1, service.engine().deadlines().size());
 
         // The stride keeps every realistic term inside its kind's band.
         final long farTerm = 1_000_000L;
         assertEquals(CoreLogApplier.TIMER_DRAIN, CoreLogApplier.timerKind(drainId(farTerm)));
+        assertEquals(CoreLogApplier.TIMER_LIVENESS, CoreLogApplier.timerKind(livenessId(farTerm)));
         assertEquals(CoreLogApplier.TIMER_SWEEP, CoreLogApplier.timerKind(sweepId(farTerm)));
-        assertTrue(drainId(farTerm) < CoreLogApplier.SWEEP_TIMER_BASE);
+        assertTrue(drainId(farTerm) < CoreLogApplier.LIVENESS_TIMER_BASE);
+        assertTrue(livenessId(farTerm) < CoreLogApplier.SWEEP_TIMER_BASE);
     }
 
     @Test
@@ -124,7 +134,8 @@ public class TermTimerIdAfterApplierTest {
         final StubCluster cluster = new StubCluster();
         final CoreClusteredService service = leader(cluster);
         service.onSessionOpen(null, cluster.time);
-        assertEquals(List.of(CoreClusteredService.EGRESS_DRAIN_TIMER_ID), cluster.idsSince(0));
+        assertEquals(List.of(CoreClusteredService.LIVENESS_TIMER_ID), cluster.idsSince(0));
+        assertEquals(livenessId(0), CoreClusteredService.LIVENESS_TIMER_ID);
         assertEquals(drainId(0), CoreClusteredService.EGRESS_DRAIN_TIMER_ID);
     }
 }

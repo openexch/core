@@ -23,7 +23,8 @@ public final class CoreMetricsBody {
     private final java.util.List<java.util.function.Supplier<String>> texts = new java.util.ArrayList<>();
 
     /** One gauge family with one label: {@code name{label="v"} value} per entry, one HELP and TYPE line. */
-    private record Labelled(String help, String label, String[] values, LongSupplier[] suppliers) { }
+    private record Labelled(String help, String label, String[] values, LongSupplier[] suppliers,
+                            java.util.function.IntSupplier count) { }
 
     public CoreMetricsBody(final CoreNodeMetrics metrics) {
         this.metrics = metrics;
@@ -46,10 +47,16 @@ public final class CoreMetricsBody {
      */
     public CoreMetricsBody labelledGauge(final String name, final String help, final String label, final String[] values,
                                            final LongSupplier[] suppliers) {
+        return labelledGauge(name, help, label, values, suppliers, () -> values.length);
+    }
+
+    /** Register up to the given capacity at startup, and publish just the recorded rows after genesis. */
+    CoreMetricsBody labelledGauge(final String name, final String help, final String label, final String[] values,
+                                  final LongSupplier[] suppliers, final java.util.function.IntSupplier count) {
         if (values.length != suppliers.length) {
             throw new IllegalArgumentException(name + ": " + values.length + " label values for " + suppliers.length + " suppliers");
         }
-        labelledGauges.put(name, new Labelled(help, label, values.clone(), suppliers.clone()));
+        labelledGauges.put(name, new Labelled(help, label, values.clone(), suppliers.clone(), count));
         return this;
     }
 
@@ -83,7 +90,8 @@ public final class CoreMetricsBody {
             final Labelled l = e.getValue();
             sb.append("# HELP ").append(e.getKey()).append(' ').append(l.help()).append('\n');
             sb.append("# TYPE ").append(e.getKey()).append(" gauge\n");
-            for (int i = 0; i < l.values().length; i++) {
+            final int count = l.count().getAsInt();
+            for (int i = 0; i < count; i++) {
                 sb.append(e.getKey()).append('{').append(l.label()).append("=\"").append(l.values()[i]).append("\"} ")
                         .append(l.suppliers()[i].getAsLong()).append('\n');
             }
@@ -108,7 +116,7 @@ public final class CoreMetricsBody {
                 "Service-thread cost of the egress drain that follows each applied message (leader only does work; "
                         + "followers return at once)", metrics.drain());
         appendHistogram(sb, "core_timer_drain_seconds",
-                "Service-thread cost of the idle-path drain belt (10 ms backstop timer, leader only)",
+                "Service-thread cost of the egress drain backstop (10 ms timer, armed only while egress is pending)",
                 metrics.timerDrain());
 
         sb.append("# HELP core_apply_template_dispatch_seconds_sum Summed apply cost per money-schema templateId\n");
@@ -152,6 +160,15 @@ public final class CoreMetricsBody {
                     + "core_snapshot_last_log_position, unsigned decimal; equal on every healthy member "
                     + "running the same snapshot layout", "gauge", snapshot.stateHash());
         }
+        // Same holder as the position: the cursor the image at that position holds, never a later live value
+        appendSeries(sb, "core_snapshot_feed_cursor Feed cursor (lastAppliedJournalSeq of the match settlement "
+                + "journal) held by the full snapshot image at core_snapshot_last_log_position; a restart from that "
+                + "image resumes the feed after it (-1 = no full image yet, or the last snapshot was a stub)",
+                "gauge", snapshot.feedCursor());
+        appendSeries(sb, "core_snapshot_feed_epoch ME epoch the feed was bound to in the full snapshot image at "
+                + "core_snapshot_last_log_position; core_snapshot_feed_cursor counts only within this epoch "
+                + "(-1 = no full image yet, the last snapshot was a stub, or the feed was unbound)",
+                "gauge", snapshot.feedEpoch());
         appendSecondsGauge(sb, "core_snapshot_last_serialize_seconds",
                 "Service-thread time to serialize the ledger for the last snapshot (-1 = never)",
                 metrics.lastSnapshotSerializeNanos());

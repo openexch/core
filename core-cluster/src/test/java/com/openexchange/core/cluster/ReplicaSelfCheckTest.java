@@ -145,7 +145,7 @@ public class ReplicaSelfCheckTest {
     /**
      * The frozen-supplier row (un-ignored): every member but the supplier is killed (quorum
      * lost, no leader). The supplier keeps its replay and its commit counter, so L's counter stays alive and
-     * {@code recorded == applied}; with the idle branch gone and the leader's belt ticking a healthy log every ~10 ms,
+     * {@code recorded == applied}; with the idle branch gone and the leader's liveness tick moving a healthy log every 500 ms,
      * {@code /ready} drops within {@code REPLICA_READY_TIME_LAG_MS} (default 3 s) plus one status period. Control
      * first: a quiet but healthy cluster (no traffic, a leader) stays ready for 30 s.
      */
@@ -190,7 +190,7 @@ public class ReplicaSelfCheckTest {
             r.awaitCaughtUp(60_000);
             r.rig.await(() -> r.probe().ready(), 30_000, () -> "never ready: " + r.probe().detail());
             if (quietControl) {
-                // control: a quiet but healthy cluster stays ready for 30 s (the belt ticks the log, E7a)
+                // control: a quiet but healthy cluster stays ready for 30 s (the liveness tick moves the log, E7a)
                 final long until = System.currentTimeMillis() + 30_000;
                 int samples = 0;
                 while (System.currentTimeMillis() < until) {

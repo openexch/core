@@ -23,8 +23,10 @@ public final class BundleCaptureMain {
 
     public static void main(final String[] args) {
         com.openexchange.core.config.RetiredSettings.refuseRetired("core-cluster bundle capture");
+        // the staging archive presents CORE_AUTH_CREDENTIAL (class REPLICA, required: exit 78 otherwise) to the
+        // member's archive it replicates from
         BundleCapture.run(args, new BundleCapture.EngineSchema(
                 SettlementAppliedEncoder.SCHEMA_ID,
-                SettlementAppliedEncoder.SCHEMA_VERSION));
+                SettlementAppliedEncoder.SCHEMA_VERSION), com.openexchange.core.auth.CoreAuth.POLICY);
     }
 }

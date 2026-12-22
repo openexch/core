@@ -65,10 +65,23 @@ public final class ChildFaults {
     /**
      * Review F3: after {@code n} applied tail frames the journal writer agent is stopped (its thread interrupted:
      * {@code AgentRunner} ends its loop on an interrupt while idle), so the ring fills and the tail must hit
-     * {@code SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS}.
+     * {@code SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS}. The stop waits until the writer reports connected: an interrupt that
+     * lands inside its archive connect ends the shared Aeron client conductor instead (the node then exits on "media
+     * driver lost", a different path from the one this fault exercises).
      */
     public static void stopJournalWriterAfter(final Object service, final long n) {
-        ServiceProbe.afterTailFrames((CoreClusteredService)service, n, () -> {
+        final CoreClusteredService svc = (CoreClusteredService)service;
+        ServiceProbe.afterTailFrames(svc, n, () -> {
+            final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+            while (!ServiceProbe.moneyJournalWriterConnected(svc)) {
+                if (System.nanoTime() > deadline) {
+                    System.out.println("[restore-child] journal writer never connected within 60 s: not stopping it");
+                    System.out.flush();
+                    Runtime.getRuntime().halt(97);
+                }
+                java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
+            }
+            System.out.println("[restore-child] journal writer connected after " + n + " tail frame(s)");
             final List<String> stopped = new ArrayList<>();
             for (final Thread t : Thread.getAllStackTraces().keySet()) {
                 if (WRITER_THREAD.equals(t.getName())) {

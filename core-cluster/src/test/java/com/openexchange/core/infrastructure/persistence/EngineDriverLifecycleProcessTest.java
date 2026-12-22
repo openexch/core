@@ -95,7 +95,7 @@ public class EngineDriverLifecycleProcessTest {
         final String out = node.log();
         assertTrue("SIGTERM must exit 0 or 143, got " + exit.code + " after " + exit.ms + " ms: " + out,
                 exit.code == 0 || exit.code == 143);
-        assertTrue("within ENGINE_SHUTDOWN_TIMEOUT_MS (default 4000) plus slack: " + exit.ms, exit.ms < 6_000);
+        assertTrue("within ENGINE_SHUTDOWN_TIMEOUT_MS (4000) plus slack: " + exit.ms, exit.ms < 6_000);
         assertTrue("the close finished, not the bound: " + out, out.contains("stopped cleanly on JVM shutdown"));
     }
 
@@ -132,7 +132,8 @@ public class EngineDriverLifecycleProcessTest {
         final Path log = base.resolve("engine.log");
         final long t0 = System.nanoTime();
         final Map<String, String> env = new java.util.HashMap<>(Map.of("CLUSTER_ADDRESSES", "localhost,localhost,localhost",
-                "ENGINE_QUORUM_WAIT_MS", "3000", "TRANSPORT_DRIVER_MODE", "embedded"));
+                "ENGINE_QUORUM_WAIT_MS", "3000", "TRANSPORT_DRIVER_MODE", "embedded",
+                "AERON_DIR", shm.resolve("aeron") + "-core-0-driver"));
         final Process engine = engine(base, shm, freePort(), log, env, List.of("-Daeron.dir=" + shm.resolve("aeron")));
         final Exit exit = awaitExit(engine, 30_000, t0);
         System.out.println("W12 lone member (embedded), quorum wait 3000 ms: exit=" + exit.code + " after " + exit.ms
@@ -159,7 +160,7 @@ public class EngineDriverLifecycleProcessTest {
         final Path log = base.resolve("engine.log");
         final Process engine = engine(base, shm, probePort, log,
                 new java.util.HashMap<>(Map.of("ENGINE_QUORUM_WAIT_MS", Long.toString(waitMs), "TRANSPORT_DRIVER_MODE",
-                        "embedded")),
+                        "embedded", "AERON_DIR", shm.resolve("aeron") + "-core-0-driver")),
                 List.of("-Daeron.dir=" + shm.resolve("aeron"),
                         "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:" + jdwp));
         try (OnStartHold hold = new OnStartHold(jdwp,
@@ -175,7 +176,8 @@ public class EngineDriverLifecycleProcessTest {
     }
 
     private static final class EngineLifecycleDefaults {
-        static final long FATAL_GRACE_MS = com.openexchange.cluster.EngineLifecycle.DEFAULT_FATAL_EXIT_GRACE_MS;
+        static final long FATAL_GRACE_MS =
+                Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("ENGINE_FATAL_EXIT_GRACE_MS"));
     }
 
     /**
@@ -321,9 +323,11 @@ public class EngineDriverLifecycleProcessTest {
                            final Map<String, String> extraEnv, final List<String> jvmArgs) throws IOException {
         final List<String> cmd = java();
         cmd.addAll(jvmArgs);
-        cmd.addAll(List.of("-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", childClasspath(), ENGINE_MAIN));
+        cmd.addAll(List.of("-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", childClasspath(), ENGINE_MAIN,
+                "member"));
         final ProcessBuilder pb = new ProcessBuilder(cmd);
         final Map<String, String> env = pb.environment();
+        env.putAll(com.openexchange.core.KitTestSettings.MEMBER);
         env.put("BASE_DIR", base.resolve("state").toString());
         env.put("AERON_DIR", aeronDir.toString());
         env.put("TRANSPORT_DRIVER_MODE", "external");
@@ -338,6 +342,7 @@ public class EngineDriverLifecycleProcessTest {
         // the probe port is computed (base + node 0 x stride 0 + the kit's endpoint offset): derive the base from the
         // free port so the computed port is that port, and pass it as an agreeing override
         env.put("CLUSTER_PORT_BASE", String.valueOf(probePort - com.openexchange.cluster.ClusterPorts.NODE_ENDPOINT_OFFSET));
+        env.put("CLUSTER_PORT_STRIDE", "0");
         env.put(PROBE_PORT_ENV, String.valueOf(probePort));
         env.putAll(extraEnv);
         final Process p = pb.redirectErrorStream(true).redirectOutput(log.toFile()).start();

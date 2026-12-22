@@ -63,11 +63,12 @@ public class FeedHarnessNegativeControlsTest {
     }
 
     @Test
-    public void headerBlockPlusOneFailsOnlyTheHeaderProof() {
+    public void headerBlockPlusOneFailsTheDemuxerAndTheHeaderProof() {
         final List<FeedFiles.Entry> in = TranslatorProofs.named("trade_flush_trade").input();
-        // 5.1 and 5.2 cannot see a padded 61 (the core accepts block >= minimum) ...
-        green(FeedHarnessSeams.HEADER_BLOCK_PLUS_ONE,
+        // 5.1: the core takes exactly one layout per version, so a padded 61 is a frame-shape refusal at the demuxer
+        red(FeedHarnessSeams.HEADER_BLOCK_PLUS_ONE, "moved a demuxer drop counter (schema 0, decode/bounds 1",
                 () -> TranslatorProofs.decodesThroughTheDemuxer(in, ScriptedRecords.FIXTURE_EPOCH, "trade_flush_trade"));
+        // 5.2 decodes by the header's block and cannot see it ...
         green(FeedHarnessSeams.HEADER_BLOCK_PLUS_ONE, () -> TranslatorProofs.decodedDigestEqualsSource(in, "trade_flush_trade"));
         // ... 5.3's header proof does
         red(FeedHarnessSeams.HEADER_BLOCK_PLUS_ONE, "out[0, 8)", () -> TranslatorProofs.headersExact(in, "trade_flush_trade"));

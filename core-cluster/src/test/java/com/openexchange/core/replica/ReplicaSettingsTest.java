@@ -28,13 +28,24 @@ public class ReplicaSettingsTest {
 
     static final String SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     static final String REPLICA_CREDENTIAL = "9:REPLICA:" + SECRET;
+    static final String KEYS = REPLICA_CREDENTIAL + "::users=*";
 
     /** A distributed baseline: three member hosts, the replica on its own host (no port collision possible). */
     static Map<String, String> base() {
-        final Map<String, String> m = new HashMap<>();
+        // the kit's lifecycle bounds and the embedded driver's client timeouts: required, no default
+        final Map<String, String> m = new HashMap<>(com.openexchange.core.KitTestSettings.REPLICA);
         m.put("CLUSTER_ADDRESSES", "10.0.0.1,10.0.0.2,10.0.0.3");
         m.put("CLUSTER_REPLICA_ADDRESS", "10.0.0.9");
         m.put("CORE_AUTH_CREDENTIAL", REPLICA_CREDENTIAL);
+        m.put("CORE_AUTH_KEYS", KEYS);
+        // required, no default
+        m.put("CLUSTER_PORT_BASE", "9300");
+        m.put("CLUSTER_REPLICA_SLOT", "3");
+        m.put("BASE_DIR", "/var/lib/openexchange/core-replica");
+        m.put("TRANSPORT_DRIVER_MODE", "embedded");
+        m.put("TRANSPORT_IDLE_MODE", "backoff");
+        m.put("CLUSTER_PORT_STRIDE", "0");
+        m.put("AERON_DIR", "/dev/shm/aeron-openexchange-core-replica");
         return m;
     }
 
@@ -70,9 +81,6 @@ public class ReplicaSettingsTest {
 
     private static final Range[] RANGES = {
             new Range("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", 1, 86_400_000L),
-            new Range("CLUSTER_PORT_BASE", 1, 65_529),
-            new Range("CLUSTER_PORT_STRIDE", 0, 10_000, new String[] {"CLUSTER_REPLICA_SLOT", "1"}),
-            new Range("CLUSTER_REPLICA_SLOT", 0, 1000),
             new Range("CLUSTER_ID", 0, Integer.MAX_VALUE),
             new Range("REPLICA_MEMBER_BACKUP_WINDOW_MS", 1000, 3_600_000L,
                     new String[] {"REPLICA_VERIFY_WAIT_MS", Long.toString(ReplicaSettings.MAX_VERIFY_WAIT_MS)}),
@@ -220,8 +228,8 @@ public class ReplicaSettingsTest {
         assertEquals(0, s.numeric(ReplicaSettings.Key.CLUSTER_ID));
         assertEquals("shared shadow keys", 3, s.shared().retainN());
         assertEquals(ShadowFloor.Margin.PREVIOUS_VERIFIED, s.shared().floorMargin());
-        assertTrue("aeron dir names the replica slot: " + s.aeronDir(), s.aeronDir().endsWith("-core-replica3-driver"));
-        assertEquals(new File(System.getProperty("user.dir"), "core-replica3"), s.baseDir());
+        assertEquals("/dev/shm/aeron-openexchange-core-replica", s.aeronDir());
+        assertEquals(new File("/var/lib/openexchange/core-replica"), s.baseDir());
         assertEquals(ClusterSessionClass.REPLICA, s.credentials().sessionClass());
         assertEquals(List.of(), s.warnings());
     }
@@ -385,6 +393,56 @@ public class ReplicaSettingsTest {
     }
 
     @Test
+    public void thePortBaseTheSlotAndTheStateDirectoryAreRequiredNotDefaulted() {
+        assertEquals("CLUSTER_PORT_BASE is required (the first port of the member's port block)",
+                refusal("CLUSTER_PORT_BASE", null));
+        assertEquals("CLUSTER_REPLICA_SLOT is required (the replica's slot in the port block)",
+                refusal("CLUSTER_REPLICA_SLOT", null));
+        assertEquals("BASE_DIR is required (the state directory, on disk)", refusal("BASE_DIR", null));
+        assertEquals("TRANSPORT_DRIVER_MODE is required (external|embedded)", refusal("TRANSPORT_DRIVER_MODE", null));
+        assertEquals("BASE_DIR 'core-replica3' is not an absolute path", refusal("BASE_DIR", "core-replica3"));
+    }
+
+    /** The idle mode, the port stride and the driver directory have no default either: the members' rules. */
+    @Test
+    public void theIdleModeTheStrideAndTheDriverDirectoryAreRequiredNotDefaulted() {
+        assertEquals("TRANSPORT_IDLE_MODE is required (busy_spin|backoff|sleep)", refusal("TRANSPORT_IDLE_MODE", null));
+        assertEquals("CLUSTER_PORT_STRIDE is required (0 when each member has its own host, 100 when they share one)",
+                refusal("CLUSTER_PORT_STRIDE", null));
+        assertEquals("AERON_DIR is required (the media driver directory)", refusal("AERON_DIR", null));
+        assertEquals("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS is required (milliseconds, 1..86400000)",
+                refusal("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", null));
+        assertEquals("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS is required: 1000..600000 ms",
+                refusal("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS", null));
+        assertEquals("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS is required: 2000..1200000 ms",
+                refusal("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS", null));
+        assertEquals(0, with("CLUSTER_PORT_STRIDE", "0").numeric(ReplicaSettings.Key.CLUSTER_PORT_STRIDE));
+        assertEquals(10_000, with("CLUSTER_PORT_STRIDE", "10000", "CLUSTER_REPLICA_SLOT", "1")
+                .numeric(ReplicaSettings.Key.CLUSTER_PORT_STRIDE));
+        assertEquals("CLUSTER_PORT_STRIDE '-1' is not a port stride (an integer in 0..10000)",
+                refusal("CLUSTER_PORT_STRIDE", "-1"));
+        assertEquals("CLUSTER_PORT_STRIDE '10001' is not a port stride (an integer in 0..10000)",
+                refusal("CLUSTER_PORT_STRIDE", "10001"));
+        assertEquals("CLUSTER_PORT_STRIDE=12x: not an integer", refusal("CLUSTER_PORT_STRIDE", "12x"));
+    }
+
+    @Test
+    public void thePortBaseAndTheSlotAtTheirBoundaries() {
+        assertEquals(1, with("CLUSTER_PORT_BASE", "1").numeric(ReplicaSettings.Key.CLUSTER_PORT_BASE));
+        assertEquals(65_529, with("CLUSTER_PORT_BASE", "65529").numeric(ReplicaSettings.Key.CLUSTER_PORT_BASE));
+        for (final String bad : new String[]{"0", "65530", "12x"}) {
+            assertEquals("CLUSTER_PORT_BASE '" + bad + "' is not a port base (an integer in 1..65529)",
+                    refusal("CLUSTER_PORT_BASE", bad));
+        }
+        assertEquals(0, with("CLUSTER_REPLICA_SLOT", "0").slot());
+        assertEquals(1000, with("CLUSTER_REPLICA_SLOT", "1000").slot());
+        for (final String bad : new String[]{"-1", "1001", "12x"}) {
+            assertEquals("CLUSTER_REPLICA_SLOT '" + bad + "' is not a replica slot (an integer in 0..1000)",
+                    refusal("CLUSTER_REPLICA_SLOT", bad));
+        }
+    }
+
+    @Test
     public void followerWithOneMemberIsRefused() {
         assertEquals("REPLICA_BACKUP_SOURCE=FOLLOWER needs >= 2 members; use ANY",
                 refusal("CLUSTER_ADDRESSES", "10.0.0.1"));
@@ -423,14 +481,64 @@ public class ReplicaSettingsTest {
 
     @Test
     public void credentialMustBeAReplicaCredential() {
-        assertEquals("CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is not set; this client cannot authenticate to the"
+        assertEquals("CORE_AUTH_CREDENTIAL is not set; this client cannot authenticate to the"
                 + " core cluster", refusal("CORE_AUTH_CREDENTIAL", null));
         assertEquals("CORE_AUTH_CREDENTIAL claims class GATEWAY (keyId 9); this client must present [REPLICA]",
                 refusal("CORE_AUTH_CREDENTIAL", "9:GATEWAY:" + SECRET));
         assertTrue(refusal("CORE_AUTH_CREDENTIAL", "9:REPLICA").startsWith(
-                "CORE_AUTH_CREDENTIAL (-Dcore.auth.credential) is malformed: "));
+                "CORE_AUTH_CREDENTIAL is malformed: "));
         final String shown = with().toString();
         assertFalse("the secret never reaches a log line: " + shown, shown.contains(SECRET));
+    }
+
+    /**
+     * The credential is the environment's: the source's value is used, and a set {@code -Dcore.auth.credential} is
+     * refused even beside a valid one (a property puts the secret on the command line), naming the property only.
+     */
+    @Test
+    public void credentialComesFromTheEnvironmentAndASetPropertyIsRefused() {
+        assertEquals(9, with().credentials().keyId());
+        for (final String value : new String[] {REPLICA_CREDENTIAL, ""}) {
+            System.setProperty("core.auth.credential", value);
+            try {
+                final String refused = refusal();
+                assertTrue(refused, refused.startsWith("-Dcore.auth.credential is set; the client credential is read"
+                        + " only from the environment variable CORE_AUTH_CREDENTIAL"));
+                assertFalse(refused, refused.contains(SECRET));
+            } finally {
+                System.clearProperty("core.auth.credential");
+            }
+        }
+    }
+
+    /**
+     * The replica archive's key table: missing, empty, malformed or without a REPLICA key refuses the start and names
+     * {@code CORE_AUTH_KEYS}; a set {@code -Dcore.auth.keys} is refused beside a valid table. Never the value.
+     */
+    @Test
+    public void theKeyTableIsRequiredWithAReplicaKeyAndComesFromTheEnvironmentOnly() {
+        for (final String none : new String[] {null, "", "  "}) {
+            final String refused = refusal("CORE_AUTH_KEYS", none);
+            assertTrue(refused, refused.startsWith("CORE_AUTH_KEYS is required"));
+        }
+        final String noReplica = refusal("CORE_AUTH_KEYS", "5:GATEWAY:" + SECRET + "::users=*");
+        assertTrue(noReplica, noReplica.startsWith("CORE_AUTH_KEYS has no REPLICA key"));
+        final String malformed = refusal("CORE_AUTH_KEYS", "9:REPLICA:" + SECRET);
+        assertTrue(malformed, malformed.startsWith("CORE_AUTH_KEYS entry 1 (keyId 9)"));
+        for (final String text : List.of(noReplica, malformed, with().toString())) {
+            assertFalse(text, text.contains(SECRET));
+        }
+        for (final String value : new String[] {KEYS, ""}) {
+            System.setProperty("core.auth.keys", value);
+            try {
+                final String refused = refusal();
+                assertTrue(refused, refused.startsWith("-Dcore.auth.keys is set; the core key table is read only from"
+                        + " the environment variable CORE_AUTH_KEYS"));
+                assertFalse(refused, refused.contains(SECRET));
+            } finally {
+                System.clearProperty("core.auth.keys");
+            }
+        }
     }
 
     @Test
@@ -649,12 +757,11 @@ public class ReplicaSettingsTest {
         assertEquals(2048, d.numeric(ReplicaSettings.Key.REPLICA_MISMATCH_DUMP_MAX_MB));
         assertEquals(30_000, d.numeric(ReplicaSettings.Key.REPLICA_FENCE_PURGE_WAIT_MS));
         assertEquals("cadence not checked", 0, d.numeric(ReplicaSettings.Key.REPLICA_MEMBER_CADENCE_MS));
-        assertEquals("dump dir default", new File(d.baseDir(), "mismatch"), d.mismatchDir());
-        final ReplicaConfig cfg = with("REPLICA_MISMATCH_HOLD_MS", "5000", "REPLICA_MISMATCH_DIR", "/var/lib/dump",
+        assertEquals("dump dir", new File(d.baseDir(), "mismatch"), d.mismatchDir());
+        final ReplicaConfig cfg = with("REPLICA_MISMATCH_HOLD_MS", "5000",
                 "REPLICA_MISMATCH_DUMP_MAX_MB", "7", "REPLICA_FENCE_PURGE_WAIT_MS", "4000",
                 "REPLICA_MEMBER_CADENCE_MS", "300000").config();
         assertEquals(5_000, cfg.mismatchHoldMs());
-        assertEquals(new File("/var/lib/dump"), cfg.mismatchDir());
         assertEquals(7, cfg.mismatchDumpMaxMb());
         assertEquals(4_000, cfg.fencePurgeWaitMs());
         assertEquals(300_000, cfg.memberCadenceMs());
@@ -673,16 +780,15 @@ public class ReplicaSettingsTest {
         // the dump dir boot check: created when missing; a path under a regular file is refused with the prefix
         final java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("replica-settings-dump");
         try {
-            final File dir = tmp.resolve("a/b/mismatch").toFile();
-            with("REPLICA_MISMATCH_DIR", dir.getPath()).requireMismatchDirWritable();
-            assertTrue("created at boot", dir.isDirectory());
+            final File base = tmp.resolve("a/b").toFile();
+            with("BASE_DIR", base.getPath()).requireMismatchDirWritable();
+            assertTrue("created at boot", new File(base, "mismatch").isDirectory());
             final File file = tmp.resolve("plain-file").toFile();
             assertTrue(file.createNewFile());
-            final File under = new File(file, "mismatch");
-            final ReplicaSettings bad = with("REPLICA_MISMATCH_DIR", under.getPath());
+            final ReplicaSettings bad = with("BASE_DIR", file.getPath());
             final IllegalStateException e = assertThrows(IllegalStateException.class, bad::requireMismatchDirWritable);
-            assertEquals(ReplicaSettings.PREFIX + "REPLICA_MISMATCH_DIR is not writable: " + under.getAbsolutePath(),
-                    e.getMessage());
+            assertEquals(ReplicaSettings.PREFIX + "the mismatch directory is not writable: "
+                    + new File(file, "mismatch").getAbsolutePath(), e.getMessage());
         } finally {
             org.agrona.IoUtil.delete(tmp.toFile(), true);
         }

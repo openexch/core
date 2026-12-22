@@ -100,10 +100,8 @@ public class EgressCloseAtCapClusterTest {
 
         final List<String> hosts = List.of("localhost");
         final CoreClusteredService service = new CoreClusteredService();
-        TestAuth.install();
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, baseDir, service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(baseDir);
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new); // never busy-spin
         cfg.errorHandler(Throwable::printStackTrace);
@@ -159,6 +157,8 @@ public class EgressCloseAtCapClusterTest {
             // After this offer it never polls egress again — the metal-drill wedge, in miniature.
             // The resumable mark is now the replicated RegisterSession, not a QueryFeedPosition side effect.
             TestAuth.register(wedged, SessionClass.BRIDGE);
+            // The healthy session watches the deposits' live BalanceUpdates: a broadcast reaches only a registered session.
+            TestAuth.register(healthy, SessionClass.TOOL);
             offer(wedged, encodeQueryFeedPosition(0xFEEDL));
 
             // Pump: every deposit's egress fans out to BOTH sessions' queues. The healthy session

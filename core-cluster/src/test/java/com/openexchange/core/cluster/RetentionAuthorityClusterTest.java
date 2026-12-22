@@ -330,7 +330,7 @@ public class RetentionAuthorityClusterTest {
             Thread.sleep(300);
             for (final Member m : members) CloseHelper.quietClose(m.driver);
             IoUtil.delete(tmp, true);
-            System.clearProperty("cluster.port.stride");
+            com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
             ClusterPorts.resetStrideForTest();
         }
     }
@@ -419,10 +419,8 @@ public class RetentionAuthorityClusterTest {
     private static Member boot(final int id, final List<String> hosts, final File tmp) {
         final Member m = new Member(id);
         m.service = new RetentionProbeService(id);
-        TestAuth.install();
-        m.cfg = ClusterConfig.create(id, hosts, hosts, PORT_BASE, m.service);
+        m.cfg = ClusterConfig.create(TestAuth.memberEnv(), id, hosts, hosts, PORT_BASE, new File(tmp, "node" + id), m.service);
         m.cfg.memberCompat(m.cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        m.cfg.baseDir(new File(tmp, "node" + id));
         m.cfg.aeronDirectoryName(new File(tmp, "driver" + id).getAbsolutePath());
         m.cfg.idleStrategySupplier(BackoffIdleStrategy::new);
         m.cfg.errorHandler(Throwable::printStackTrace);

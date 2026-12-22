@@ -23,12 +23,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Ordinary PRs test inside compile. Full runs require every downstream test job.
   # ---- the test gate ----
   # compile -> unit + cluster (1..N, in parallel, each on its own runner) -> build.
   #
   # .github/scripts/shards.py discovers the test classes from src/test/java with surefire's rules and the profile's
-  # excludes (-Pfast on a pull request, a branch push and the schedule; everything on a tag, which also runs the long
-  # replica process tests), and splits them: `unit` takes every module's tests except core-cluster's cluster tests
+  # excludes. Main uses -Pfast. Full runs include the long replica tests. The unit job takes every module's
+  # tests except core-cluster's cluster tests
   # (*ClusterTest, *ProcessTest, the cluster packages), which go to the N `cluster` shards, balanced by the per-class
   # seconds in .github/scripts/test-timings.tsv. Each job runs surefire on an explicit -Dtest list of fully qualified
   # class names, so the jobs are disjoint and together run exactly the set one `mvn verify` ran; the build job checks
@@ -43,8 +44,10 @@ jobs:
   # restored classes), and installing these fixed, non-SNAPSHOT versions into a cached ~/.m2 is how a stale jar gets
   # picked up by a later run. The compile job is the one place a compile error is reported, and it makes the plan.
   compile:
+    env:
+      QUICK: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 5 || 20 }}
     permissions:
       contents: read
       packages: read
@@ -55,6 +58,10 @@ jobs:
       m2-key: ${{ steps.m2.outputs.cache-primary-key }}
     steps:
       - uses: actions/checkout@v7
+      - name: Test release policy
+        run: bash .github/scripts/test-release-gate.sh
+      - name: Test the package manifest
+        run: python3 -I .github/scripts/test_package.py
 
       - name: Set up Java 21
         uses: actions/setup-java@v6
@@ -82,9 +89,10 @@ jobs:
       # SHARDS is the number of cluster shards; this is the only place it is set.
       - name: Plan the test jobs
         id: plan
+        if: env.QUICK != 'true'
         env:
           SHARDS: 5
-          PROFILE: ${{ startsWith(github.ref, 'refs/tags/') && 'full' || 'fast' }}
+          PROFILE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'fast' || 'full' }}
         run: |
           set -euo pipefail
           {
@@ -99,7 +107,14 @@ jobs:
             python3 .github/scripts/shards.py tests --profile "${PROFILE}" --shards "${SHARDS}" --group cluster --shard "$k" > /dev/null
           done
 
+      - name: Fast unit tests
+        if: env.QUICK == 'true'
+        run: time make test MVN_FLAGS="-B -s .mvn-settings.xml"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Compile and package
+        if: env.QUICK != 'true'
         run: mvn -B -s .mvn-settings.xml clean package -DskipTests
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -110,7 +125,7 @@ jobs:
       # go-offline never sees, so one fast class runs here; the ls fails the job if that ever stops fetching it,
       # rather than leaving every shard to download it again.
       - name: Warm the Maven repository for the test jobs
-        if: steps.m2.outputs.cache-hit != 'true'
+        if: env.QUICK != 'true' && steps.m2.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mvn -B -s .mvn-settings.xml package -Pci-diagnostics,fast dependency:go-offline \
@@ -120,7 +135,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Save the Maven repository
-        if: steps.m2.outputs.cache-hit != 'true'
+        if: env.QUICK != 'true' && steps.m2.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.m2/repository
@@ -128,7 +143,7 @@ jobs:
 
       # A pull request's image-check job builds the container image from this jar.
       - name: Keep the engine jar for the image check
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/upload-artifact@v4
         with:
           name: image-jar
@@ -141,6 +156,7 @@ jobs:
   # -Dmaven.test.failure.ignore so a failing core-cluster class does not skip core-bridge (which depends on
   # core-cluster) and every module reports; the check step after it is where the job goes red.
   unit:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     needs: [compile]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -182,7 +198,7 @@ jobs:
           set -euo pipefail
           TESTS=$(python3 .github/scripts/shards.py tests --profile "${PROFILE}" --shards "${SHARDS}" --group unit)
           MVN_PROFILES=(-Pci-diagnostics); [ "${PROFILE}" = fast ] && MVN_PROFILES+=(-Pfast)
-          mvn -B -s .mvn-settings.xml clean test "${MVN_PROFILES[@]}" \
+          ./test-mvn -B -s .mvn-settings.xml clean test "${MVN_PROFILES[@]}" \
             --fail-at-end -Dmaven.test.failure.ignore=true \
             -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false
         env:
@@ -223,15 +239,16 @@ jobs:
   # core-cluster's cluster and process tests, one shard per runner. A tag build also runs the long replica process
   # tests here (about 30 minutes for the longest shard), hence the longer timeout.
   cluster:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     needs: [compile]
     strategy:
       # One shard failing must not cancel the others: every shard reports.
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.compile.outputs.matrix) }}
+        shard: ${{ fromJSON(needs.compile.outputs.matrix || '[1]') }}
     runs-on: ubuntu-latest
     # A hung test must fail the job, not hold the runner for six hours.
-    timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/') && 75 || 30 }}
+    timeout-minutes: ${{ needs.compile.outputs.profile == 'full' && 75 || 30 }}
     permissions:
       contents: read
       packages: read
@@ -268,7 +285,7 @@ jobs:
             --group cluster --shard "${{ matrix.shard }}")
           echo "${TESTS}" | tr ',' '\n'
           MVN_PROFILES=(-Pci-diagnostics); [ "${PROFILE}" = fast ] && MVN_PROFILES+=(-Pfast)
-          mvn -B -s .mvn-settings.xml clean test -pl core-cluster -am "${MVN_PROFILES[@]}" \
+          ./test-mvn -B -s .mvn-settings.xml clean test -pl core-cluster -am "${MVN_PROFILES[@]}" \
             --fail-at-end -Dmaven.test.failure.ignore=true \
             -Dtest="${TESTS}" -Dsurefire.failIfNoSpecifiedTests=false
         env:
@@ -307,7 +324,7 @@ jobs:
   # planned class exactly once. publish depends on it; it keeps the name `build` that the single job before the split
   # had. Runs even when a test job failed, so the gate is red rather than skipped.
   build:
-    needs: [compile, unit, cluster]
+    needs: [compile, unit, cluster, nightly-harness, nightly-shadow]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -316,9 +333,19 @@ jobs:
     steps:
       - name: Every test job passed
         env:
+          QUICK: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
+          if [ "$QUICK" = true ]; then
+            jq -e '.compile.result == "success" and .unit.result == "skipped" and .cluster.result == "skipped"' <<< "$RESULTS" || exit 1
+            exit 0
+          fi
+          # Main still runs all ordinary shards. The two long harnesses run before release.
+          if [ "$MAIN_PUSH" = true ]; then
+            RESULTS=$(jq 'del(."nightly-harness", ."nightly-shadow")' <<< "$RESULTS")
+          fi
           echo "${RESULTS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "${RESULTS}" | jq -e 'all(.[]; .result == "success")' > /dev/null || {
             echo "::error::a test job did not pass; its own log and jvm-diagnostics artifact say why"
@@ -326,8 +353,10 @@ jobs:
           }
 
       - uses: actions/checkout@v7
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
 
       - name: Fetch the test jobs' summaries
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/download-artifact@v4
         with:
           pattern: test-summary-*
@@ -335,6 +364,7 @@ jobs:
           merge-multiple: true
 
       - name: Every planned class ran exactly once
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         env:
           PROFILE: ${{ needs.compile.outputs.profile }}
           SHARDS: ${{ needs.compile.outputs.shards }}
@@ -343,11 +373,16 @@ jobs:
           python3 .github/scripts/shards.py verify --profile "${PROFILE}" --shards "${SHARDS}" --dir test-summaries \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Nightly harness: flagged tests that are too slow for the PR gate. Only on the schedule.
+  # Nightly harness: flagged tests that are too slow for the PR gate. On full runs.
+  # Every nightly step runs .github/scripts/nightly-step.sh: it empties the surefire reports, runs its -Dtest list and
+  # then .github/scripts/nightly-gate.py on the reports whether or not Maven failed: a skipped test (an assumption that
+  # did not hold), a flaky one, a listed class with no report or a Class#method that matched nothing fails the step,
+  # so a row that did not run is never reported green. Every nightly step runs even when an earlier one failed
+  # (!cancelled()), so one red row does not hide the rest; the job still fails when any step failed.
   nightly-harness:
     # compile: the key of the Maven repository this job restores.
     needs: [compile]
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: needs.compile.outputs.profile == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -376,37 +411,50 @@ jobs:
           sysctl net.core.rmem_max net.core.wmem_max
 
       - name: Nightly harness (100k restore, 1M sizing, large splice, long replica process tests, shadow equivalence, forged member snapshot)
-        run: >-
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics
-          -Dtest='CoreChunkedRestore100kClusterTest,CoreSnapshotSizingTest,ProductionShapeEquivalenceTest,SweepSurvivesRestoreClusterTest,SweepSurvivesLeaderChangeClusterTest,ReplicaAlignmentTrustTest,ReplicaReGenesisMatrixTest,ReplicaReGenesisStandbyWindowTest,ReplicaBootstrapTest,ReplicaPartialCopyTest,ReplicaHousekeepingTest,ReplicaBackupWindowTest,ReplicaReadyDoesNotFlapTest,ReplicaSelfCheckTest,ShadowEquivalenceClusterTest,OracleMismatchTest'
-          -Dsurefire.failIfNoSpecifiedTests=false
-          -Dcore.restore.100k=true -Dcore.sizing.million=true -Dcore.scenario.large=true
+        if: ${{ !cancelled() }}
+        run: |
+          TESTS='CoreChunkedRestore100kClusterTest,CoreSnapshotSizingTest,ProductionShapeEquivalenceTest,SweepSurvivesRestoreClusterTest,SweepSurvivesLeaderChangeClusterTest,ReplicaAlignmentTrustTest,ReplicaReGenesisMatrixTest,ReplicaReGenesisStandbyWindowTest,ReplicaBootstrapTest,ReplicaPartialCopyTest,ReplicaHousekeepingTest,ReplicaBackupWindowTest,ReplicaReadyDoesNotFlapTest,ReplicaSelfCheckTest,ShadowEquivalenceClusterTest,OracleMismatchTest'
+          bash .github/scripts/nightly-step.sh harness "${TESTS}" \
+            -Dcore.restore.100k=true -Dcore.sizing.million=true -Dcore.scenario.large=true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # The shadow equivalence story again with 100k open orders before the first toggle
       # (the default five-toggle story ran in the step above).
       - name: Nightly harness (shadow equivalence, 100k open orders)
-        run: >-
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics
-          -Dtest='ShadowEquivalenceClusterTest'
-          -Dsurefire.failIfNoSpecifiedTests=false
-          -Dcore.equivalence.100k=true
+        if: ${{ !cancelled() }}
+        run: |
+          TESTS='ShadowEquivalenceClusterTest'
+          bash .github/scripts/nightly-step.sh harness-equivalence-100k "${TESTS}" \
+            -Dcore.equivalence.100k=true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # On a failure only the failing classes' JVM logs (the ci-diagnostics profile), surefire reports and outputs
-      # are kept; the script says what it copies.
-      - name: Collect the failing test classes' JVM logs
-        if: failure()
-        run: bash .github/scripts/collect-jvm-diagnostics.sh
+      # A failing step collected its failing classes' JVM logs (the ci-diagnostics profile), surefire reports and
+      # outputs, the rigs' image diffs and member error logs into nightly-diagnostics/<step>/ itself
+      # (.github/scripts/nightly-step.sh): the next step empties the reports. A step that the job's timeout (or a
+      # cancel) cut off never reached that collection: its marker names it and the step below collects for it. Both
+      # steps run on always(), which also holds when the job is cancelled or timed out (GitHub runs always() steps
+      # after a cancellation; failure() steps it skips).
+      - name: Collect the diagnostics of a nightly step that was cut off
+        if: always()
+        run: |
+          marker=core-cluster/target/nightly-step-running
+          if [ -f "${marker}" ]; then
+            label=$(cat "${marker}")
+            echo "::error::nightly step ${label} did not finish: the job timed out or was cancelled"
+            rm -rf jvm-diagnostics
+            bash .github/scripts/collect-jvm-diagnostics.sh || true
+            mkdir -p nightly-diagnostics
+            mv jvm-diagnostics "nightly-diagnostics/${label}-cut-off" || true
+          fi
 
       - name: Upload the failing test classes' JVM logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: jvm-diagnostics-${{ github.job }}-${{ github.run_attempt }}
-          path: jvm-diagnostics/
+          path: nightly-diagnostics/
           if-no-files-found: ignore
           retention-days: 14
 
@@ -417,7 +465,7 @@ jobs:
   nightly-shadow:
     # compile: the key of the Maven repository this job restores.
     needs: [compile]
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: needs.compile.outputs.profile == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -447,11 +495,11 @@ jobs:
           sysctl net.core.rmem_max net.core.wmem_max
 
       - name: Nightly shadow (puller, leader gate, re-bootstrap, interop, external pull and producer rows, follower producer)
-        run: >-
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics
-          -Dtest='ShadowPullerClusterTest,LeaderDoesNotPullTest,ReplicaReBootstrapTest,MemberPullInteropTest,ShadowRestoreExternalDriverProcessTest#aStartupPullAndARunningPullerOnAnExternalDriverWithFixedEndpoints,ReplicaExternalDriverProcessTest#anExternalDriverReplicaPullsAtBootstrapAndExitsThreeToReBootstrap,ShadowRestoreExternalDriverProcessTest#theDesignatedFollowerOnAnExternalDriverWritesAnAlignedAndADriverKillMidWriteExitsOne,ShadowProducerNeverOnLeaderTest,ShadowProducerCrashSweepTest,ShadowProducerGuardTest,FollowerShadowWindowClusterTest,DualProducerLiveTest,DesignatedFollowerLateLeaderDetectionTest,EmbeddedDriverDirProcessTest,ShadowClusterRigDepositIdentityTest'
-          -Dsurefire.failIfNoSpecifiedTests=false
-          -Dcore.pull.external=true -Dcore.producer.external=true -Dcore.producer.guard.nightly=true
+        if: ${{ !cancelled() }}
+        run: |
+          TESTS='ShadowPullerClusterTest,LeaderDoesNotPullTest,ReplicaReBootstrapTest,MemberPullInteropTest,ShadowRestoreExternalDriverProcessTest#aStartupPullAndARunningPullerOnAnExternalDriverWithFixedEndpoints,ReplicaExternalDriverProcessTest#anExternalDriverReplicaPullsAtBootstrapAndExitsThreeToReBootstrap,ShadowRestoreExternalDriverProcessTest#theDesignatedFollowerOnAnExternalDriverWritesAnAlignedAndADriverKillMidWriteExitsOne,ShadowProducerNeverOnLeaderTest,ShadowProducerCrashSweepTest,ShadowProducerGuardTest,FollowerShadowWindowClusterTest,DualProducerLiveTest,DesignatedFollowerLateLeaderDetectionTest,EmbeddedDriverDirProcessTest,ShadowClusterRigDepositIdentityTest'
+          bash .github/scripts/nightly-step.sh shadow "${TESTS}" \
+            -Dcore.pull.external=true -Dcore.producer.external=true -Dcore.producer.guard.nightly=true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -459,46 +507,71 @@ jobs:
       # supplier loss, leader loss with the two named states, the replica killed and restarted, its disk lost, the
       # re-bootstrap; the external-driver load row; the load generator smoke and its election row.
       - name: Nightly shadow (replica under load and peer loss, load generator smoke)
-        run: >-
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics
-          -Dtest='ReplicaLagUnderLoadTest,SupplierLossUnderLoadTest,LeaderLossSupplierPromotionTest,ReplicaKillRestartUnderLoadTest,ReplicaWipePullBootstrapUnderLoadTest,ReBootstrapUnderLoadTest,ReplicaExternalDriverProcessTest#aReplicaOnAnExternalDriverStaysInsideTheTermUnderLoadAndExitsOneOnDriverLoss,CoreOrderLoadGeneratorSmokeTest'
-          -Dsurefire.failIfNoSpecifiedTests=false
-          -Dcore.lag.external=true -Dcore.loadgen.smoke=true
+        if: ${{ !cancelled() }}
+        run: |
+          TESTS='ReplicaLagUnderLoadTest,SupplierLossUnderLoadTest,LeaderLossSupplierPromotionTest,ReplicaKillRestartUnderLoadTest,ReplicaWipePullBootstrapUnderLoadTest,ReBootstrapUnderLoadTest,ReplicaExternalDriverProcessTest#aReplicaOnAnExternalDriverStaysInsideTheTermUnderLoadAndExitsOneOnDriverLoss,CoreOrderLoadGeneratorSmokeTest'
+          bash .github/scripts/nightly-step.sh shadow-load "${TESTS}" \
+            -Dcore.lag.external=true -Dcore.loadgen.smoke=true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Nightly shadow (follower producer, three members)
-        run: >-
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics
-          -Dtest='ShadowProducerRoleTest'
-          -Dsurefire.failIfNoSpecifiedTests=false
-          -Dcore.producer.members=3
+        if: ${{ !cancelled() }}
+        run: |
+          TESTS='ShadowProducerRoleTest'
+          bash .github/scripts/nightly-step.sh shadow-producer-three-members "${TESTS}" \
+            -Dcore.producer.members=3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # The member puller story with 100 000 accounts before the snapshot (a shadow of several MB); the default
       # three-member story and the three-member leader gate ran in the first step.
       - name: Nightly shadow (shadow puller, 100k accounts)
-        run: >-
-          mvn -B -s .mvn-settings.xml -pl core-cluster -am test -Pci-diagnostics
-          -Dtest='ShadowPullerClusterTest'
-          -Dsurefire.failIfNoSpecifiedTests=false
-          -Dcore.pull.100k=true
+        if: ${{ !cancelled() }}
+        run: |
+          TESTS='ShadowPullerClusterTest'
+          bash .github/scripts/nightly-step.sh shadow-puller-100k "${TESTS}" \
+            -Dcore.pull.100k=true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # On a failure only the failing classes' JVM logs (the ci-diagnostics profile), surefire reports and outputs
-      # are kept; the script says what it copies.
-      - name: Collect the failing test classes' JVM logs
-        if: failure()
-        run: bash .github/scripts/collect-jvm-diagnostics.sh
+      # The snapshot nightly legs (-Dsnapshot.nightly=true): the 100k restore per path (TAIL, SKIP, EQUAL) inside the
+      # ready budget, and the CM snapshot size gate with 1M resting GTD orders. In this job, not the harness job, for
+      # the timeout: the harness job runs close to its 120 minutes.
+      - name: Nightly shadow (snapshot legs, 100k restore and 1M CM snapshot size)
+        if: ${{ !cancelled() }}
+        run: |
+          TESTS='ShadowRestore100kClusterTest,CmSnapshotSizeClusterTest'
+          bash .github/scripts/nightly-step.sh shadow-snapshot-legs "${TESTS}" \
+            -Dsnapshot.nightly=true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # A failing step collected its failing classes' JVM logs (the ci-diagnostics profile), surefire reports and
+      # outputs, the rigs' image diffs and member error logs into nightly-diagnostics/<step>/ itself
+      # (.github/scripts/nightly-step.sh): the next step empties the reports. A step that the job's timeout (or a
+      # cancel) cut off never reached that collection: its marker names it and the step below collects for it. Both
+      # steps run on always(), which also holds when the job is cancelled or timed out (GitHub runs always() steps
+      # after a cancellation; failure() steps it skips).
+      - name: Collect the diagnostics of a nightly step that was cut off
+        if: always()
+        run: |
+          marker=core-cluster/target/nightly-step-running
+          if [ -f "${marker}" ]; then
+            label=$(cat "${marker}")
+            echo "::error::nightly step ${label} did not finish: the job timed out or was cancelled"
+            rm -rf jvm-diagnostics
+            bash .github/scripts/collect-jvm-diagnostics.sh || true
+            mkdir -p nightly-diagnostics
+            mv jvm-diagnostics "nightly-diagnostics/${label}-cut-off" || true
+          fi
 
       - name: Upload the failing test classes' JVM logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: jvm-diagnostics-${{ github.job }}-${{ github.run_attempt }}
-          path: jvm-diagnostics/
+          path: nightly-diagnostics/
           if-no-files-found: ignore
           retention-days: 14
 
@@ -507,11 +580,13 @@ jobs:
   # triaged findings go in .trivyignore.
   security:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
       - name: Trivy scan (dependencies + secrets)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scanners: vuln,secret
@@ -519,18 +594,8 @@ jobs:
           exit-code: 1
           ignore-unfixed: true
 
-  # Puts the shaded engine jar in S3 under its commit sha, so the demo box
-  # deploys by downloading rather than by compiling.
-  #
-  # Why the box does not build it: it is a 15 GB machine running the live money
-  # path with the matching engine busy-spinning on pinned cores, and a Maven
-  # build there takes RAM and CPU from it. And a bundle records the buildSha of
-  # the jar that wrote it, so replaying an old incident means booting that exact
-  # jar — which only works if it still exists somewhere other than a working
-  # tree that has since moved on.
-  #
-  # A job here rather than its own workflow so `needs` is a real gate: two
-  # workflows cannot depend on each other.
+  # Main publishes pinned Maven dependencies for downstream builds. Only verified
+  # version tags publish runtime jars and images.
   publish:
     # compile for the key of the Maven repository it restores (build already waits for it).
     needs: [compile, build, security]
@@ -539,19 +604,13 @@ jobs:
     # infrastructure turns main red for a reason unrelated to the code. Turn it on
     # with: gh variable set ARTIFACT_PUBLISH --body true
     if: github.event_name == 'push' && vars.ARTIFACT_PUBLISH == 'true'
-    # One publish at a time per repo, the next one queues. Serialising the writes
-    # is what keeps them ordered.
-    #
-    # Worth knowing the limit: GitHub keeps ONE pending run per group, so a third
-    # publish arriving while one runs and one waits displaces the waiting one.
-    # That is why the pointer move below is also written to only ever go forward,
-    # rather than trusting the queue to deliver in order.
     concurrency:
-      group: publish-${{ github.repository }}
+      group: publish-${{ github.repository }}-${{ github.ref }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read # verify main CI for release tags
       packages: write # deploys the core wire modules (core-common, core-cluster) to GitHub Packages
       id-token: write # OIDC: no long-lived AWS keys in this repo
     env:
@@ -613,32 +672,21 @@ jobs:
             }
           done
 
-      # Where this build belongs. A branch push is addressed by commit sha and is
-      # fetchable but not deployable in production; a tag push is addressed by
-      # the tag under releases/ and is the only thing the release channel will
-      # install. Both are published: replaying an old incident needs the commit
-      # build that produced its state, whether or not it was ever released.
-      - name: Work out where this build belongs
+      - name: Verify release tag and main CI
+        if: github.ref_type == 'tag'
         id: dest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            echo "prefix=${ARTIFACT}/releases/${TAG}" >> "$GITHUB_OUTPUT"
-            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-            echo "release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prefix=${ARTIFACT}/${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-            echo "tag=" >> "$GITHUB_OUTPUT"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          fi
-          # Stamped once here and reused, so the value in the manifest is the same
-          # one the pointer comparison sorts on. Two calls to date would be two
-          # different answers to "when was this built".
+          bash .github/scripts/release-gate.sh "$GITHUB_REF" "$GITHUB_SHA"
+          echo "prefix=${ARTIFACT}/releases/${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           echo "builtAt=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        if: steps.dest.outcome == 'success'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::675715936685:role/openexch-ci-artifact-publisher
           aws-region: eu-central-1
@@ -652,7 +700,7 @@ jobs:
       # per docs/RELEASING.md), which would otherwise leave the jar unable to say
       # which release it belongs to. Stamped here rather than guessed later.
       - name: Stamp the release version into the jar
-        if: steps.dest.outputs.release == 'true'
+        if: steps.dest.outcome == 'success'
         env:
           TAG: ${{ steps.dest.outputs.tag }}
         run: |
@@ -680,6 +728,7 @@ jobs:
           done
 
       - name: Publish
+        if: steps.dest.outcome == 'success'
         env:
           DEST: ${{ steps.dest.outputs.prefix }}
           TAG: ${{ steps.dest.outputs.tag }}
@@ -726,6 +775,7 @@ jobs:
       # that says yes. cluster-kit's first publish reported success having
       # uploaded nothing, and only the consumers' builds noticed.
       - name: Verify the uploads landed
+        if: steps.dest.outcome == 'success'
         env:
           DEST: ${{ steps.dest.outputs.prefix }}
         run: |
@@ -737,49 +787,14 @@ jobs:
             echo "$m round-tripped"
           done
 
-      # Branch pushes only. The pointer moves after the payload is verified
-      # readable, so "latest" can never name a prefix that is not fully there.
-      #
-      # Releases deliberately have NO pointer: the newest release is computed by
-      # listing the prefixes. A pointer would be moved by whichever run finished
-      # last, and two tags' runs can finish out of order, which would leave the
-      # release channel installing an older version than it had.
-      - name: Move the latest pointer
-        if: steps.dest.outputs.release == 'false'
-        env:
-          BUILT_AT: ${{ steps.dest.outputs.builtAt }}
-        run: |
-          set -euo pipefail
-
-          # Compare before writing. Serialising publishes makes them ordered in
-          # the common case, but a displaced pending run or a retried old one can
-          # still arrive late, and a pointer that went backwards would hand the
-          # box an older build than it already had. ISO-8601 UTC sorts
-          # lexicographically, so the string comparison IS a time comparison.
-          CURRENT=$(aws s3 cp "s3://${BUCKET}/${ARTIFACT}/latest" - 2>/dev/null || true)
-          if [ -n "$CURRENT" ] && [ "$CURRENT" != "${GITHUB_SHA}" ]; then
-            CURRENT_AT=$(aws s3 cp "s3://${BUCKET}/${ARTIFACT}/${CURRENT}/manifest.json" - \
-              2>/dev/null | jq -r '.builtAt // ""' || true)
-            if [ -n "$CURRENT_AT" ] && [ "$CURRENT_AT" \> "$BUILT_AT" ]; then
-              echo "latest already names ${CURRENT} built at ${CURRENT_AT}, which is newer than"
-              echo "this build (${BUILT_AT}); leaving the pointer alone."
-              exit 0
-            fi
-          fi
-
-          printf '%s' "${GITHUB_SHA}" > latest
-          aws s3 cp latest "s3://${BUCKET}/${ARTIFACT}/latest" \
-            --content-type text/plain --no-progress
-
       - name: Say what was published
+        if: steps.dest.outcome == 'success'
         env:
           DEST: ${{ steps.dest.outputs.prefix }}
         run: echo "published s3://${BUCKET}/${DEST}"
 
-      # The image job builds the container image from this exact jar: the one just verified in S3. Main only; a tag
-      # publishes no image.
       - name: Keep the published engine jar for the image job
-        if: github.ref == 'refs/heads/main'
+        if: steps.dest.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: image-jar
@@ -795,6 +810,7 @@ jobs:
       # com.openexchange.assets artifact. After the S3 steps so a Packages failure
       # cannot block the box artifact; still fails the job loudly.
       - name: Deploy core wire modules to GitHub Packages
+        if: github.ref == 'refs/heads/main'
         id: wire
         env:
           GITHUB_ACTOR: ${{ github.actor }}
@@ -817,7 +833,7 @@ jobs:
   # It runs beside the tests rather than after them: it publishes nothing, so it gates nothing.
   image-check:
     needs: [compile]
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -835,11 +851,11 @@ jobs:
       - name: Stage the build context
         run: cp LICENSE NOTICE image-context/
 
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build the image for linux/amd64 and linux/arm64 (not pushed)
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: image-context
           file: deploy/oci/Dockerfile
@@ -849,16 +865,13 @@ jobs:
           provenance: false
           sbom: false
 
-  # On main, after the publish job: the image is built from the very jar that job verified and published, pushed to
-  # the GitHub container registry under the full commit sha, given a build provenance attestation (keyless: an OIDC
-  # token per run, no signing key anywhere in CI), and `nightly` is moved to it. Gated by the publish job, so it runs
-  # only where publishing is switched on, and never for a tag or a fork.
+  # Build the release image from the exact jar verified above.
   image:
     needs: [publish]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # One image publish at a time; the nightly move below is also written to only ever go forward.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # Serialise publication of the same version.
     concurrency:
-      group: image-${{ github.repository }}
+      group: image-${{ github.repository }}-${{ github.ref }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -870,7 +883,6 @@ jobs:
     env:
       IMAGE: ghcr.io/openexch/core
     steps:
-      # Full history: the nightly move compares commits.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -896,11 +908,11 @@ jobs:
           cp LICENSE NOTICE image-context/
           echo "BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
 
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to the GitHub container registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -908,7 +920,7 @@ jobs:
 
       - name: Build and push the image for linux/amd64 and linux/arm64
         id: push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: image-context
           file: deploy/oci/Dockerfile
@@ -918,7 +930,9 @@ jobs:
           outputs: type=image,oci-mediatypes=true,push=true
           provenance: false
           sbom: false
-          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:${{ github.ref_name }}
           labels: |
             org.opencontainers.image.title=Open Exchange core
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -941,32 +955,6 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
-
-      # Same rule as the S3 latest pointer: never backwards. A displaced or retried older run can finish after a newer
-      # one, so nightly moves only when the commit it names now is an ancestor of this one (or it does not exist yet).
-      # A single-source imagetools create copies the index unchanged, so nightly carries the digest the attestation
-      # names; the last check proves it.
-      - name: Move nightly
-        env:
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          set -euo pipefail
-          CURRENT=$(docker buildx imagetools inspect --raw "${IMAGE}:nightly" 2>/dev/null \
-            | jq -r '.annotations["org.opencontainers.image.revision"] // ""' || true)
-          if [ -n "$CURRENT" ] && [ "$CURRENT" != "${GITHUB_SHA}" ]; then
-            if ! git cat-file -e "${CURRENT}^{commit}" 2>/dev/null \
-              || ! git merge-base --is-ancestor "$CURRENT" "${GITHUB_SHA}"; then
-              echo "nightly names ${CURRENT}, which is not an ancestor of ${GITHUB_SHA}; leaving it alone."
-              exit 0
-            fi
-          fi
-          docker buildx imagetools create --tag "${IMAGE}:nightly" "${IMAGE}@${DIGEST}"
-          MOVED=$(docker buildx imagetools inspect "${IMAGE}:nightly" --format '{{json .Manifest}}' | jq -r .digest)
-          [ "$MOVED" = "$DIGEST" ] || {
-            echo "::error::nightly is ${MOVED}, expected ${DIGEST}"
-            exit 1
-          }
-          echo "nightly -> ${IMAGE}@${DIGEST} (${GITHUB_SHA})"
 
       - name: Say what was pushed
         env:

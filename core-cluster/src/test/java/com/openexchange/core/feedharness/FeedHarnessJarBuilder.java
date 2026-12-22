@@ -65,7 +65,6 @@ public final class FeedHarnessJarBuilder {
         final long commitTime = Long.parseLong(MainTree.git(root, null, "log", "-1", "--format=%ct", "HEAD").trim());
         final boolean dirty = !MainTree.git(root, null, "status", "--porcelain").isBlank();
         final Map<String, String> work = MainTree.workingTree(root);
-        final Map<String, String> ref = MainTree.atRef(root, MainTree.MONEY_SCHEMA_REF);
         final Map<String, String> props = new LinkedHashMap<>();
         props.put("core_commit", commit);
         props.put("core_worktree_dirty", Boolean.toString(dirty));
@@ -76,9 +75,6 @@ public final class FeedHarnessJarBuilder {
         props.put("aeron_version", args[3]);
         props.put("sbe_version", args[4]);
         props.put("main_tree_id", MainTree.id(work));
-        props.put("main_tree_ref", MainTree.MONEY_SCHEMA_REF);
-        props.put("main_tree_ref_id", MainTree.id(ref));
-        props.put("main_tree_equals_ref", Boolean.toString(MainTree.diff(work, ref).isEmpty()));
         final StringBuilder p = new StringBuilder("# feed harness build properties\n");
         for (final Map.Entry<String, String> e : props.entrySet()) {
             p.append(e.getKey()).append('=').append(e.getValue()).append('\n');

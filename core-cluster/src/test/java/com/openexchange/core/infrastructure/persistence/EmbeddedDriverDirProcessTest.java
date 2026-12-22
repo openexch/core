@@ -43,6 +43,10 @@ import static org.junit.Assert.assertTrue;
  */
 public class EmbeddedDriverDirProcessTest {
 
+    static {
+        // ClusterConfig.create reads the key table and the member's REPLICA credential (required)
+    }
+
     private static final String ENGINE_MAIN = "com.openexchange.core.Main";
     private static final long CHILD_BOUND_MS = 5_000;
 
@@ -79,11 +83,11 @@ public class EmbeddedDriverDirProcessTest {
         try {
             final long cncInode = inode(driverDir);
             for (int attempt = 1; attempt <= 20; attempt++) {
-                final ClusterConfig cfg = ClusterConfig.create(0, List.of("localhost"), List.of("localhost"),
-                        freePort(), new CoreClusteredService(SnapshotModeSettings.defaults()));
+                final ClusterConfig cfg = ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 0, List.of("localhost"), List.of("localhost"),
+                        freePort(), base.resolve("state-" + attempt).toFile(),
+                        new CoreClusteredService(SnapshotModeSettings.defaults()));
                 cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
                 cfg.aeronDirectoryName(driverDir);
-                cfg.baseDir(base.resolve("state-" + attempt).toFile());
                 AutoCloseable took = null;
                 try {
                     if (control) {
@@ -231,7 +235,7 @@ public class EmbeddedDriverDirProcessTest {
                 + m.group());
     }
 
-    /** Control: a segment length below the log term refuses the boot with exit 1 and the text (Aeron would raise it). */
+    /** Control: a segment length below the log term refuses the boot with exit 78 and the text (Aeron would raise it). */
     @Test
     public void aSegmentLengthBelowTheLogTermRefusesTheBoot() throws Exception {
         final Path base = tmp("segrefuse");
@@ -240,7 +244,7 @@ public class EmbeddedDriverDirProcessTest {
         final Child member = child("segrefuse", base, base.resolve("aeron").toString(), profile);
         assertTrue("the member did not exit", member.process.waitFor(60, TimeUnit.SECONDS));
         final String out = Files.readString(member.log);
-        assertEquals(out, 1, member.process.exitValue());
+        assertEquals(out, 78, member.process.exitValue());
         assertTrue(out, out.contains("CORE BOOT GUARD: ARCHIVE_SEGMENT_LENGTH 1m below TRANSPORT_LOG_TERM_LENGTH 4m:"
                 + " Aeron would raise the log's segments to the term silently"));
         System.out.println("GREEN refusal: " + line(out, "ARCHIVE_SEGMENT_LENGTH"));
@@ -263,9 +267,10 @@ public class EmbeddedDriverDirProcessTest {
                 "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.util.zip=ALL-UNNAMED", "-Xmx512m", "-Daeron.threading.mode=SHARED",
                 "-Daeron.archive.threading.mode=SHARED", "-Daeron.archive.segment.file.length=1048576",
                 "-Daeron.dir=" + aeronDir, "-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp",
-                System.getProperty("java.class.path"), ENGINE_MAIN));
+                System.getProperty("java.class.path"), ENGINE_MAIN, "member"));
         final ProcessBuilder pb = new ProcessBuilder(cmd);
         final Map<String, String> e = pb.environment();
+        e.putAll(com.openexchange.core.KitTestSettings.MEMBER);
         e.put("BASE_DIR", state.toString());
         e.put("TRANSPORT_DRIVER_MODE", "embedded");
         e.put("TRANSPORT_IDLE_MODE", "backoff");
@@ -277,6 +282,9 @@ public class EmbeddedDriverDirProcessTest {
         e.put("CLUSTER_NODE", "0");
         e.put("CLUSTER_ADDRESSES", "localhost");
         e.put("CLUSTER_PORT_BASE", String.valueOf(portBase));
+        e.put("CLUSTER_PORT_STRIDE", "0");
+        // the member's own driver directory: where the derived name under -Daeron.dir used to put it
+        e.put("AERON_DIR", aeronDir + "-core-0-driver");
         e.put("CORE_NODE_PORT", String.valueOf(probePort));
         e.putAll(env);
         // an empty value in env means unset: the profile shape that sets nothing

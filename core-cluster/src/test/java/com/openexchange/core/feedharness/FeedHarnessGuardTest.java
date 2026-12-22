@@ -22,9 +22,9 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The harness stays out of every runtime path. No production source imports
- * the harness; the production classes and jar carry no harness class; the pump imports no archive client; the build's
- * production code equals {@code money_schema_ref}'s file for file (by tree id); and a built harness jar names the pins its
- * consumers check.
+ * the harness; the production classes and jar carry no harness class; the pump imports no archive client; the
+ * production code's identity ({@code main_tree_id}) is a content id anyone can recompute from a commit; and a built
+ * harness jar names the content ids its consumers check. Nothing here pins a commit: a production change needs no bump.
  */
 public class FeedHarnessGuardTest {
 
@@ -108,40 +108,43 @@ public class FeedHarnessGuardTest {
     }
 
     /**
-     * This build's production code is {@code money_schema_ref}'s, file for file. Compared by the pinned tree id,
-     * not by the commit: the commit is on a runtime branch, which a squash merge and a shallow CI clone do not carry.
+     * {@code main_tree_id} is the sha256 of the sorted {@code <path> <blob id>} lines and nothing else: consumers recompute
+     * it from a commit with the same function, so its definition is pinned here.
      */
     @Test
-    public void theMainTreeEqualsTheMoneySchemaRef() throws Exception {
-        final Map<String, String> work = MainTree.workingTree(root());
-        assertTrue("non-vacuous: the working tree has main files", work.size() > 100);
-        final String id = MainTree.id(work);
-        if (!MainTree.MONEY_SCHEMA_MAIN_TREE_ID.equals(id)) {
-            final String detail = MainTree.hasCommit(root(), MainTree.MONEY_SCHEMA_REF)
-                    ? "differing paths " + MainTree.diff(work, MainTree.atRef(root(), MainTree.MONEY_SCHEMA_REF))
-                    : "(" + MainTree.MONEY_SCHEMA_REF + " is not in this clone: git fetch origin "
-                            + MainTree.MONEY_SCHEMA_REF + " to list the paths)";
-            throw new AssertionError("src/main differs from " + MainTree.MONEY_SCHEMA_REF + ": tree id " + id
-                    + ", pinned " + MainTree.MONEY_SCHEMA_MAIN_TREE_ID + "; " + detail
-                    + ". A production change needs a money_schema_ref bump (both pins) first.");
-        }
+    public void theMainTreeIdIsTheSha256OfTheSortedPathBlobLines() {
+        final Map<String, String> tree = new java.util.HashMap<>();
+        tree.put("b/src/main/r/y.xml", "ccee8c9dd249f92899b9c3783a75992dc335317c");
+        tree.put("a/src/main/X.java", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        assertEquals(EXPECTED_TINY_ID, MainTree.id(new java.util.TreeMap<>(tree)));
+        tree.put("a/src/main/X.java", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5392");
+        assertTrue("a changed blob changes the id", !EXPECTED_TINY_ID.equals(MainTree.id(new java.util.TreeMap<>(tree))));
     }
+
+    /** {@code printf 'a/src/main/X.java e69de29...\nb/src/main/r/y.xml ccee8c9...\n' | sha256sum} (full ids above). */
+    static final String EXPECTED_TINY_ID = "050e834533ca7bf670bd39e68a574513899408effde76d73e72aab30ea443eca";
 
     /**
-     * The two pins name the same tree. Needs the commit: skipped (reported) in a clone without it, e.g. a shallow
-     * checkout; the feed-harness job (full history) gates its jar on
-     * {@code src/main} equal to the ref's ({@code main_tree_equals_ref}).
+     * The id the jar records for its working tree is the id anyone gets from the commit: {@link MainTree#atRef} of HEAD
+     * equals {@link MainTree#workingTree} while no production file differs from HEAD (a CI checkout; skipped, and
+     * reported, in a tree with uncommitted production changes).
      */
     @Test
-    public void thePinnedTreeIdIsTheMoneySchemaRefsTree() throws Exception {
-        org.junit.Assume.assumeTrue(MainTree.MONEY_SCHEMA_REF + " is not in this clone (shallow or squash-merged)",
-                MainTree.hasCommit(root(), MainTree.MONEY_SCHEMA_REF));
-        final Map<String, String> ref = MainTree.atRef(root(), MainTree.MONEY_SCHEMA_REF);
-        assertTrue("non-vacuous: the ref has main files", ref.size() > 100);
-        assertEquals(MainTree.MONEY_SCHEMA_MAIN_TREE_ID, MainTree.id(ref));
+    public void theWorkingTreesIdIsItsCommitsId() throws Exception {
+        final List<String> changed = new ArrayList<>();
+        for (final String line : MainTree.git(root(), null, "status", "--porcelain", "--untracked-files=all").split("\n")) {
+            if (line.length() > 3 && MainTree.isMain(line.substring(3))) {
+                changed.add(line.substring(3));
+            }
+        }
+        org.junit.Assume.assumeTrue("production files differ from HEAD: " + changed, changed.isEmpty());
+        final Map<String, String> work = MainTree.workingTree(root());
+        assertTrue("non-vacuous: the working tree has main files", work.size() > 100);
+        assertEquals(MainTree.atRef(root(), "HEAD"), work);
+        assertEquals(MainTree.id(MainTree.atRef(root(), "HEAD")), MainTree.id(work));
     }
 
-    /** The harness jar (when the feed-harness profile built it) names the pins of 2.3 and 9.2. */
+    /** The harness jar (when the feed-harness profile built it) names the content ids its consumers pin. */
     @Test
     public void aBuiltHarnessJarNamesItsPins() throws Exception {
         final Path jar = root().resolve("core-cluster/target/core-feed-harness.jar");
@@ -158,8 +161,8 @@ public class FeedHarnessGuardTest {
             assertEquals(FeedFiles.sha256Hex(Files.readAllBytes(root().resolve(
                     "core-common/src/main/resources/sbe/money-schema.xml"))), p.getProperty("money_schema_sha256"));
             assertEquals(FeedHarnessMain.JOURNAL_SCHEMA_SHA256, p.getProperty("me_journal_schema_sha256"));
-            assertEquals("true", p.getProperty("main_tree_equals_ref"));
-            assertEquals(MainTree.MONEY_SCHEMA_REF, p.getProperty("main_tree_ref"));
+            assertEquals(MainTree.id(MainTree.workingTree(root())), p.getProperty("main_tree_id"));
+            assertEquals("no commit pin in the jar", null, p.getProperty("main_tree_ref"));
             assertEquals("1.0.20261201232451.g738c837", p.getProperty("match_journal_version"));
             assertTrue("the jar carries match-common's schema 4", j.getEntry(FeedHarnessMain.JOURNAL_SCHEMA_RESOURCE) != null);
             assertTrue("and the production main", j.getEntry("com/openexchange/core/Main.class") != null);

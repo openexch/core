@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core;
 
-import com.openexchange.core.infrastructure.TransportConfig;
 import com.openexchange.core.infrastructure.persistence.AeronCluster;
+import com.openexchange.core.infrastructure.persistence.ClusterMembership;
 import com.openexchange.core.replica.CoreShadowReplicaMain;
 
 import java.util.Arrays;
 import java.util.Locale;
 
 /**
- * Entry point of the core jar. {@code java -jar core-cluster.jar} or {@code java -jar core-cluster.jar member} starts a
- * cluster node: a media driver (embedded by default) + archive + consensus module + clustered service on core-isolated
- * ports ({@code 9300+}) and dirs, idle mode BACKOFF by default, all config env-var-first (see {@code AeronCluster}).
+ * Entry point of the core jar. {@code java -jar core-cluster.jar member} starts a cluster node: a media driver + archive
+ * + consensus module + clustered service, all config env-var-first (see {@code AeronCluster}).
  * {@code java -jar core-cluster.jar replica} starts the shadow replica, a fourth process that is not a member.
  *
- * <p>{@code CORE_ROLE} ({@code -Dcore.role}) is an alias for images that cannot pass arguments; an argument and an
- * alias that disagree, an unknown role or a second argument are refused with exit 1 before anything starts.</p>
+ * <p>The role has no default. {@code CORE_ROLE} ({@code -Dcore.role}) is an alias for images that cannot pass
+ * arguments; no role at all, {@code CORE_ROLE} and {@code -Dcore.role} that disagree, an argument and an alias that
+ * disagree, an unknown role or a second argument are refused with exit 78 before anything starts. So is any
+ * {@code CORE_*} environment variable or {@code core.*} system property the jar does not read
+ * ({@link CoreSettingNames}).</p>
  */
 public final class Main {
 
@@ -34,12 +36,19 @@ public final class Main {
         com.openexchange.cluster.LogTimestamps.install();
         // Then: a deployment written for the retired names refuses before any setting is read.
         com.openexchange.core.config.RetiredSettings.refuseRetired("core-cluster.jar");
+        // Then: a CORE_* variable or core.* property this jar does not read (a misspelt name, another process's
+        // setting) refuses, naming it, before any setting is read.
+        com.openexchange.cluster.UnknownSettings.refuseUnknown("core-cluster.jar", CoreSettingNames.ENV_PREFIXES,
+                CoreSettingNames.PROPERTY_PREFIXES, CoreSettingNames.accepted());
         final Role role;
         try {
-            role = role(args, TransportConfig.envOrProp(ROLE_ENV, ROLE_PROPERTY, null));
+            // the members' check: CORE_ROLE and -Dcore.role both set and different is refused
+            role = role(args, ClusterMembership.agreed(ROLE_ENV, System.getenv(ROLE_ENV), ROLE_PROPERTY,
+                    System.getProperty(ROLE_PROPERTY)));
         } catch (final IllegalArgumentException refused) {
             System.err.println("FATAL: core-cluster.jar refused to start: " + refused.getMessage());
-            System.exit(1);
+            // a refused setting: exit 78, which the units never restart
+            System.exit(com.openexchange.cluster.EngineLifecycle.EXIT_CONFIG);
             return;
         }
         if (role == Role.REPLICA) {
@@ -52,7 +61,7 @@ public final class Main {
     /**
      * The role from the subcommand and the {@code CORE_ROLE} alias.
      *
-     * @throws IllegalArgumentException naming the conflict, the unknown value or the extra argument
+     * @throws IllegalArgumentException naming the missing role, the conflict, the unknown value or the extra argument
      */
     static Role role(final String[] args, final String alias) {
         if (args.length > 1) {
@@ -69,7 +78,11 @@ public final class Main {
         if (fromArg != null) {
             return fromArg;
         }
-        return fromAlias != null ? fromAlias : Role.MEMBER;
+        if (fromAlias == null) {
+            throw new IllegalArgumentException("the role is required: pass member or replica as the argument, or set "
+                    + ROLE_ENV);
+        }
+        return fromAlias;
     }
 
     private static Role parse(final String value, final String what) {

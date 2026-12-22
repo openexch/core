@@ -16,10 +16,22 @@ import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 public final class CoreMemberCompat {
 
     /**
-     * g2.0: money schema 12 (the wire floor and top), order journal 2 and snapshot layout v9 (a clean genesis). g1.1 was
-     * the first build after the member-compat genesis.
+     * g7.0 enforces the schema-declared 64-entry MeJournalTradeBatch cap at the replicated ingress fence. A g6 member
+     * would apply entries above the cap while a g7 member refuses the same logged frame, so g7 requires a clean
+     * genesis and cannot share a cluster, log or snapshot with g6.
+     * g6.0 requires a clean genesis for all behaviours. CREATE and AMEND now reserve fillable quantities by
+     * side. The distinct g5.0 routed protocol uses money schema 13 and cannot share this v12 generation.
+     * g4.0 starts from a clean genesis. A v12 behaviour-5 proposal refused by g3 can now install a recorded
+     * catalog. Reading an old log from the beginning could therefore change which deposits applied. Layout 9
+     * still serves behaviour 4 inside this generation, and layout 10 serves behaviour 5.
+     * g3.0: the ingress gate takes exactly one layout per version (root block, group entries and frame end exact; a
+     * longer block or a trailing byte is refused). The gate runs where every member applies the log, so a g2 build,
+     * which accepts a longer block and applies the command, and a g3 build, which refuses it, would apply the same log
+     * differently: they can never share a cluster, and g3 starts from a clean genesis (a g3 member refuses a g2 peer,
+     * log term or snapshot). Money schema 12 (the wire floor and top), order journal 2 and snapshot layout v9 as g2.0.
+     * g2.0 was money schema 12 at a clean genesis; g1.1 the first build after the member-compat genesis.
      */
-    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(2, 0);
+    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(7, 0);
 
     private CoreMemberCompat() {
     }

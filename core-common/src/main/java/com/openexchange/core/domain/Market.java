@@ -17,7 +17,13 @@ public record Market(int marketId, String symbol, Asset baseAsset, Asset quoteAs
 
     public static final Market[] ALL = {BTC_USD, ETH_USD, SOL_USD, XRP_USD, DOGE_USD};
 
-    private static final Market[] BY_ID = new Market[6];
+    /**
+     * The highest marketId the core runs: markets are 1..MAX_ID. The one source of that bound: the order engine's
+     * per-market arrays, the per-user positions, the order-entry gate and the CoreConfig validation derive from it.
+     */
+    public static final int MAX_ID = 5;
+
+    private static final Market[] BY_ID = new Market[MAX_ID + 1];
     static {
         for (Market m : ALL) {
             BY_ID[m.marketId] = m;

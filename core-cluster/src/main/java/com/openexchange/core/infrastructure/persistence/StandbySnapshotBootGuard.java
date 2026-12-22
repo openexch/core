@@ -25,16 +25,35 @@ public final class StandbySnapshotBootGuard {
     static final String PREFIX = "CORE BOOT GUARD: ";
     static final String ACCEPT_PROPERTY = "aeron.cluster.accept.standby.snapshots";
 
-    /** Boot refused; the node must not launch any Aeron component. */
+    /**
+     * Boot refused; the node must not launch any Aeron component. A refused setting ({@link #setting}) exits 78, which
+     * the units never restart; a refusal over what is on disk or running exits 1.
+     */
     public static final class Refused extends IllegalStateException {
         private static final long serialVersionUID = 1L;
+        private final int exitCode;
 
         Refused(final String message) {
             super(PREFIX + message);
+            this.exitCode = com.openexchange.cluster.EngineLifecycle.EXIT_FATAL;
         }
 
         Refused(final String message, final Throwable cause) {
+            this(message, cause, com.openexchange.cluster.EngineLifecycle.EXIT_FATAL);
+        }
+
+        private Refused(final String message, final Throwable cause, final int exitCode) {
             super(PREFIX + message, cause);
+            this.exitCode = exitCode;
+        }
+
+        /** A refused setting: exit 78. */
+        static Refused setting(final String message, final Throwable cause) {
+            return new Refused(message, cause, com.openexchange.cluster.EngineLifecycle.EXIT_CONFIG);
+        }
+
+        public int exitCode() {
+            return exitCode;
         }
     }
 
@@ -55,8 +74,9 @@ public final class StandbySnapshotBootGuard {
             throw new Refused("consensus module context has acceptStandbySnapshots=true");
         }
         if (Boolean.getBoolean(ACCEPT_PROPERTY)) {
-            throw new Refused("system property " + ACCEPT_PROPERTY + " is true; this engine never accepts"
-                    + " standby snapshots (unset it)");
+            // a setting, not the state of the cluster directory: exit 78
+            throw Refused.setting("system property " + ACCEPT_PROPERTY + " is true; this engine never accepts"
+                    + " standby snapshots (unset it)", null);
         }
         final File clusterDir = ctx.clusterDir();
         if (clusterDir == null) {

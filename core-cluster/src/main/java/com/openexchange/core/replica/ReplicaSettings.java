@@ -2,17 +2,18 @@
 package com.openexchange.core.replica;
 
 import com.openexchange.core.auth.CoreAuth;
+import com.openexchange.core.infrastructure.persistence.ClusterMembership;
 import com.openexchange.core.infrastructure.persistence.CoreLogApplier;
 import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.persistence.StatePaths;
 import com.openexchange.cluster.ClusterPorts;
 import com.openexchange.cluster.EngineLifecycle;
+import com.openexchange.cluster.auth.AuthKeyTable;
 import com.openexchange.cluster.auth.ClusterCredentials;
 import com.openexchange.cluster.auth.ClusterSessionClass;
 import com.openexchange.cluster.replica.MismatchDump;
 import com.openexchange.cluster.replica.ReplicaConfig;
 import com.openexchange.cluster.replica.ReplicaContexts;
-import io.aeron.CommonContext;
 import io.aeron.cluster.ClusterBackup;
 import org.agrona.SystemUtil;
 
@@ -26,7 +27,9 @@ import java.util.Objects;
 
 /**
  * Every replica setting with its
- * default, its range and its refusal text, in ONE table, parsed first in {@code CoreShadowReplicaMain} and refused
+ * default, its range and its refusal text, in ONE table ({@code CLUSTER_ADDRESSES}, {@code CLUSTER_PORT_BASE},
+ * {@code CLUSTER_REPLICA_SLOT} and {@code BASE_DIR} have no default: they are read with the members' reader,
+ * {@code ClusterMembership}, its ranges and its texts), parsed first in {@code CoreShadowReplicaMain} and refused
  * with the {@value #PREFIX} prefix before any Aeron component exists. The shared shadow keys ({@code SHADOW_RETAIN_N},
  * {@code SHADOW_FLOOR_MARGIN}, {@code SHADOW_DEEP_READ_PACE_MS}, {@code SHADOW_SCAN_PERIOD_MS},
  * {@code SHADOW_LOAD_TIMEOUT_MS}) are {@link SnapshotModeSettings}' with the member shadow ranges and texts.
@@ -35,15 +38,17 @@ import java.util.Objects;
  * ({@code REPLICA_MEMBER_BACKUP_WINDOW_MS}, default 11 000 = the members' session timeout + 1 s, {@code CFG:188-189})
  * is a setting: a cool-down or a query interval below {@code window + 1000} is a CRITICAL line, never a refusal.
  * Each setting is read as environment variable first, then system property, else its
- * default; {@code CORE_AUTH_CREDENTIAL} keeps the kit's order (system property first, {@code AuthPolicy}).</p>
+ * default; {@code CORE_AUTH_CREDENTIAL} and {@code CORE_AUTH_KEYS} are read from the environment only (the kit's rule: a
+ * set {@code -Dcore.auth.credential} or {@code -Dcore.auth.keys} is refused).</p>
  *
  * <p>Boot guards beyond the ranges: {@code REPLICA_BACKUP_SOURCE=FOLLOWER} with one member (the backup
  * agent would spin on a one-element publication group); {@code CLUSTER_REPLICA_ADDRESS} defaults to {@code localhost}
- * only when every member is local; the credential must claim class REPLICA; a replica port on a member's
+ * only when every member is local; the credential must claim class REPLICA; the key table is
+ * required and must hold a REPLICA key (the replica archive admits only its readers); a replica port on a member's
  * host must not be one of that member's ports, and no replica port may exceed 65535; when
  * {@code REPLICA_MEMBER_CADENCE_MS} is set, {@code REPLICA_READY_SHADOW_AGE_MS} must cover it plus
  * {@code REPLICA_VERIFY_WAIT_MS} (a dropped ALIGNED suspends STANDBY until the next equal compare); the mismatch dump
- * dir ({@code REPLICA_MISMATCH_DIR}) must be writable at boot.</p>
+ * dir ({@code BASE_DIR/mismatch}) must be writable at boot.</p>
  */
 public final class ReplicaSettings {
 
@@ -51,12 +56,32 @@ public final class ReplicaSettings {
     /** 2 x the query interval max (86 400 000) + the cool-down max (3 600 000). */
     public static final long MAX_VERIFY_WAIT_MS = 2 * 86_400_000L + 3_600_000L;
 
-    /** A refused setting: exit 1 through the lifecycle's {@code startupFailed}, before any Aeron component. */
+    /**
+     * A refused setting: exit 78 ({@code EngineLifecycle.EXIT_CONFIG}, never restarted: a restart cannot fix a
+     * setting), before any Aeron component, the same rule as the members.
+     */
     public static final class Refused extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 
+        private final int exitCode;
+
+        /** A refused setting: exit 78. */
         Refused(final String message, final Throwable cause) {
+            this(message, cause, EngineLifecycle.EXIT_CONFIG);
+        }
+
+        private Refused(final String message, final Throwable cause, final int exitCode) {
             super(PREFIX + message, cause);
+            this.exitCode = exitCode;
+        }
+
+        /** The state of the host (a directory that cannot be written), not a setting: exit 1. */
+        static Refused hostState(final String message, final Throwable cause) {
+            return new Refused(message, cause, EngineLifecycle.EXIT_FATAL);
+        }
+
+        public int exitCode() {
+            return exitCode;
         }
     }
 
@@ -75,6 +100,8 @@ public final class ReplicaSettings {
         /** The members' {@code aeron.cluster.id} (CFG never sets one: 0). */
         CLUSTER_ID("aeron.cluster.id"),
         CORE_AUTH_CREDENTIAL(CoreAuth.POLICY.credentialProperty()),
+        /** The members' key table: a member that lists or pulls from the replica archive proves a REPLICA key of it. */
+        CORE_AUTH_KEYS(CoreAuth.POLICY.keysProperty()),
         CORE_NODE_PORT("core.node.port"),
         /** The consensus channel's term, the members' setting and parser (kit {@code ConsensusChannel}, 1m). */
         TRANSPORT_CONSENSUS_TERM_LENGTH(com.openexchange.cluster.ConsensusChannel.PROPERTY),
@@ -126,8 +153,6 @@ public final class ReplicaSettings {
         REPLICA_VERIFY_WAIT_MS("replica.verify.wait.ms"),
         /** How long an oracle mismatch holds before exit 1; 0 holds until the operator stops the process. */
         REPLICA_MISMATCH_HOLD_MS("replica.mismatch.hold.ms"),
-        /** Where an oracle mismatch dumps both images and its report (default {@code BASE_DIR/mismatch}). */
-        REPLICA_MISMATCH_DIR("replica.mismatch.dir"),
         /** The cap per dumped image file in MiB; 0 writes the report only. */
         REPLICA_MISMATCH_DUMP_MAX_MB("replica.mismatch.dump.max.mb"),
         /** How long a history fence waits for the purge of its suspect shadows before exit 1. */
@@ -180,15 +205,20 @@ public final class ReplicaSettings {
             ClusterPorts.LOG_OFFSET, ClusterPorts.TRANSFER_OFFSET,
     };
 
-    /** The production source: env (non-empty) then system property; the credential in the kit's order. */
+    /**
+     * The production source: env (non-empty) then system property; the credential and the key table from the
+     * environment only (a set property is refused by {@link #credential()} and {@link #keyTable()}).
+     */
     static final SnapshotModeSettings.Source ENVIRONMENT = (env, prop) -> {
-        if (Key.CORE_AUTH_CREDENTIAL.name().equals(env)) {
-            final String p = System.getProperty(prop);
-            if (p != null && !p.isBlank()) {
-                return p;
-            }
-            final String e = System.getenv(env);
-            return e == null || e.isBlank() ? null : e;
+        if (Key.CORE_AUTH_CREDENTIAL.name().equals(env) || Key.CORE_AUTH_KEYS.name().equals(env)) {
+            return System.getenv(env);
+        }
+        if (Key.CLUSTER_PORT_BASE.name().equals(env) || Key.CLUSTER_REPLICA_SLOT.name().equals(env)
+                || Key.BASE_DIR.name().equals(env) || Key.TRANSPORT_DRIVER_MODE.name().equals(env)
+                || Key.TRANSPORT_IDLE_MODE.name().equals(env) || Key.CLUSTER_PORT_STRIDE.name().equals(env)
+                || Key.AERON_DIR.name().equals(env)) {
+            // the members' check: the environment and the property must agree (ClusterMembership.Refused, exit 78)
+            return ClusterMembership.agreed(env, System.getenv(env), prop, System.getProperty(prop));
         }
         return SnapshotModeSettings.Source.ENVIRONMENT.get(env, prop);
     };
@@ -204,12 +234,12 @@ public final class ReplicaSettings {
     private com.openexchange.cluster.ConsensusChannel consensusChannel;
     private String aeronDir;
     private File baseDir;
-    private File mismatchDir;
     private String catchupRcvbuf;
     private String catchupSndbuf;
     private String catchupRcvWnd;
     private String shadowTermLength;
     private ClusterCredentials credentials;
+    private AuthKeyTable archiveKeys;
     private SnapshotModeSettings shared;
     private ReplicaConfig config;
 
@@ -242,22 +272,23 @@ public final class ReplicaSettings {
     }
 
     /**
-     * The boot check of {@code REPLICA_MISMATCH_DIR}: created and a probe file written and removed, so a mismatch
+     * The boot check of {@code BASE_DIR/mismatch}: created and a probe file written and removed, so a mismatch
      * dump never meets a missing or read-only dir at the worst moment. Separate from {@link #parse} (which has no side
      * effect on the file system); {@link #enforce} runs it before any Aeron component. The check is the kit's
      * ({@link MismatchDump#requireWritable}); this adds the {@value #PREFIX} prefix.
      *
-     * @throws Refused {@code REPLICA_MISMATCH_DIR is not writable: <path>}
+     * @throws Refused {@code the mismatch directory is not writable: <path>}
      */
     public void requireMismatchDirWritable() {
         try {
             MismatchDump.requireWritable(config.mismatchDir());
         } catch (final IllegalArgumentException notWritable) {
-            throw new Refused(notWritable.getMessage(), notWritable.getCause());
+            // the state of the host: exit 1 (a malformed BASE_DIR is refused by parse, exit 78)
+            throw Refused.hostState(notWritable.getMessage(), notWritable.getCause());
         }
     }
 
-    /** {@code REPLICA_MISMATCH_DIR} as the kit resolves it ({@code BASE_DIR/mismatch} when unset). */
+    /** {@code BASE_DIR/mismatch}: the dumps of oracle mismatches, which are also the record a restart holds on. */
     public File mismatchDir() {
         return config.mismatchDir();
     }
@@ -265,13 +296,25 @@ public final class ReplicaSettings {
     // ------------------------------------------------------------------------------------------------ the table
 
     private void read() {
-        driverMode = choice(Key.TRANSPORT_DRIVER_MODE, "embedded", "external|embedded",
+        if (raw(Key.TRANSPORT_DRIVER_MODE) == null) {
+            // the members' rule: no default driver mode
+            throw new IllegalArgumentException(Key.TRANSPORT_DRIVER_MODE.name() + " is required (external|embedded)");
+        }
+        driverMode = choice(Key.TRANSPORT_DRIVER_MODE, null, "external|embedded",
                 v -> ReplicaConfig.DriverMode.valueOf(v.toUpperCase(Locale.ROOT)));
-        integer(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS, ReplicaConfig.DEFAULT_EXTERNAL_DRIVER_TIMEOUT_MS, 1,
-                86_400_000L);
+        // the kit's lifecycle requires it of every process (EngineLifecycle.install): no default here either
+        if (raw(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS) == null) {
+            throw new IllegalArgumentException(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS.name()
+                    + " is required (milliseconds, 1..86400000)");
+        }
+        integer(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS, 0, 1, 86_400_000L);
         // The replica shares the members' TRANSPORT_IDLE_MODE and runs every one of its agents, its embedded driver and
         // its archive on that mode: "sleep" is the 1 ms sleep of the members, not a backoff.
-        idleMode = choice(Key.TRANSPORT_IDLE_MODE, "backoff", "busy_spin|backoff|sleep", v -> {
+        if (raw(Key.TRANSPORT_IDLE_MODE) == null) {
+            // the members' rule: no default idle mode
+            throw new IllegalArgumentException(Key.TRANSPORT_IDLE_MODE.name() + " is required (busy_spin|backoff|sleep)");
+        }
+        idleMode = choice(Key.TRANSPORT_IDLE_MODE, null, "busy_spin|backoff|sleep", v -> {
             switch (v.toLowerCase(Locale.ROOT)) {
                 case "busy_spin":
                     return ReplicaConfig.IdleMode.BUSY_SPIN;
@@ -292,9 +335,13 @@ public final class ReplicaSettings {
             throw new IllegalArgumentException("REPLICA_BACKUP_SOURCE=FOLLOWER needs >= 2 members; use ANY");
         }
 
-        final long base = integer(Key.CLUSTER_PORT_BASE, 9300, 1, 65_529); // base + 6 (the probe) fits 65535
-        final long stride = integer(Key.CLUSTER_PORT_STRIDE, ClusterPorts.DEFAULT_STRIDE, 0, 10_000);
-        final long slot = integer(Key.CLUSTER_REPLICA_SLOT, 3, 0, 1000);
+        // the port base and the slot have no default: the members' reader, its ranges and its refusal texts
+        final long base = ClusterMembership.parsePortBase(raw(Key.CLUSTER_PORT_BASE)); // base + 6 fits 65535
+        numbers.put(Key.CLUSTER_PORT_BASE, base);
+        final long stride = ClusterMembership.parsePortStride(raw(Key.CLUSTER_PORT_STRIDE));
+        numbers.put(Key.CLUSTER_PORT_STRIDE, stride);
+        final long slot = ClusterMembership.parseReplicaSlot(raw(Key.CLUSTER_REPLICA_SLOT));
+        numbers.put(Key.CLUSTER_REPLICA_SLOT, slot);
         final long top = ClusterPorts.port((int)slot, (int)base, ClusterPorts.TRANSFER_OFFSET, (int)stride);
         if (top > 65_535) {
             throw new IllegalArgumentException("replica port " + top + " (CLUSTER_PORT_BASE=" + base + " + slot " + slot
@@ -311,11 +358,15 @@ public final class ReplicaSettings {
                 n -> Key.TRANSPORT_CONSENSUS_TERM_LENGTH.name().equals(n) ? raw(Key.TRANSPORT_CONSENSUS_TERM_LENGTH) : null);
 
         final String dir = raw(Key.AERON_DIR);
-        aeronDir = dir != null ? dir : CommonContext.getAeronDirectoryName() + "-core-replica" + slot + "-driver";
-        final String bd = raw(Key.BASE_DIR);
-        baseDir = bd != null ? new File(bd) : new File(System.getProperty("user.dir"), "core-replica" + slot);
+        if (dir == null) {
+            // the members' rule: no default driver directory
+            throw new IllegalArgumentException(Key.AERON_DIR.name() + " is required (the media driver directory)");
+        }
+        aeronDir = dir;
+        baseDir = ClusterMembership.parseBaseDir(raw(Key.BASE_DIR));
 
         credentials = credential();
+        archiveKeys = keyTable();
 
         final long window = integer(Key.REPLICA_MEMBER_BACKUP_WINDOW_MS, ReplicaConfig.DEFAULT_MEMBER_BACKUP_WINDOW_MS,
                 1000, 3_600_000L);
@@ -386,8 +437,6 @@ public final class ReplicaSettings {
         // the live oracle's settings: the kit's refusal texts, one source for both layers
         checked(Key.REPLICA_MISMATCH_HOLD_MS, ReplicaConfig.DEFAULT_MISMATCH_HOLD_MS,
                 ReplicaConfig::mismatchHoldRefusal);
-        final String md = raw(Key.REPLICA_MISMATCH_DIR);
-        mismatchDir = md != null ? new File(md) : null;
         checked(Key.REPLICA_MISMATCH_DUMP_MAX_MB, ReplicaConfig.DEFAULT_MISMATCH_DUMP_MAX_MB,
                 ReplicaConfig::mismatchDumpMaxMbRefusal);
         checked(Key.REPLICA_FENCE_PURGE_WAIT_MS, ReplicaConfig.DEFAULT_FENCE_PURGE_WAIT_MS,
@@ -547,7 +596,7 @@ public final class ReplicaSettings {
     }
 
     private List<String> hosts() {
-        return com.openexchange.core.infrastructure.persistence.ClusterMembership.parseHosts(raw(Key.CLUSTER_ADDRESSES));
+        return ClusterMembership.parseHosts(raw(Key.CLUSTER_ADDRESSES));
     }
 
     private static boolean local(final String host) {
@@ -593,27 +642,25 @@ public final class ReplicaSettings {
         }
     }
 
-    /** The kit's client start-up rule ({@code ClusterCredentials.requireFromEnvironment}, the same texts). */
+    /**
+     * The kit's client start-up rule ({@code CoreAuth.requireCredential}, class REPLICA) on this source's value of
+     * {@code CORE_AUTH_CREDENTIAL}: the environment only, a set {@code -Dcore.auth.credential} refused. Its texts name
+     * the environment variable only and never the value.
+     */
     private ClusterCredentials credential() {
-        final String env = CoreAuth.POLICY.credentialEnv();
-        final String prop = CoreAuth.POLICY.credentialProperty();
-        final String spec = raw(Key.CORE_AUTH_CREDENTIAL);
-        if (spec == null) {
-            throw new IllegalStateException(env + " (-D" + prop + ") is not set; this client cannot authenticate to the "
-                    + CoreAuth.POLICY.engine() + " cluster");
-        }
-        final ClusterCredentials c;
-        try {
-            c = ClusterCredentials.fromSpec(spec, env + " (-D" + prop + ")");
-        } catch (final IllegalArgumentException e) {
-            // the kit's message is complete and never carries the value; no cause, a printed stack trace shows it
-            throw new IllegalStateException(e.getMessage());
-        }
-        if (c.sessionClass() != ClusterSessionClass.REPLICA) {
-            throw new IllegalStateException(env + " claims class " + c.sessionClass() + " (keyId " + c.keyId()
-                    + "); this client must present [" + ClusterSessionClass.REPLICA + "]");
-        }
-        return c;
+        return CoreAuth.requireCredential(
+                name -> source.get(name, Key.CORE_AUTH_CREDENTIAL.property()), ClusterSessionClass.REPLICA);
+    }
+
+    /**
+     * The members' key table from this source's {@code CORE_AUTH_KEYS}: the environment only, a set
+     * {@code -Dcore.auth.keys} refused, a malformed entry refused by position and never by value. A missing or empty
+     * table, or one without a REPLICA key, is refused by the kit's builder ({@code ReplicaConfig.Builder.build}), which
+     * names the setting.
+     */
+    private AuthKeyTable keyTable() {
+        return AuthKeyTable.fromEnvironment(CoreAuth.POLICY,
+                name -> source.get(name, Key.CORE_AUTH_KEYS.property()));
     }
 
     // ------------------------------------------------------------------------------------------------ results
@@ -708,7 +755,9 @@ public final class ReplicaSettings {
                 .externalDriverTimeoutMs(numeric(Key.TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS))
                 .idleMode(idleMode)
                 .sourceType(sourceType)
-                .credentials(credentials.supplier())
+                .credentials(credentials.backupSupplier())
+                .archiveCredentials(credentials.archiveSupplier())
+                .archiveKeys(archiveKeys)
                 .memberBackupWindowMs(numeric(Key.REPLICA_MEMBER_BACKUP_WINDOW_MS))
                 .backupCooldownMs(numeric(Key.REPLICA_BACKUP_COOLDOWN_MS))
                 .backupResponseTimeoutMs(numeric(Key.REPLICA_BACKUP_RESPONSE_TIMEOUT_MS))
@@ -738,7 +787,6 @@ public final class ReplicaSettings {
                 .bootstrapWaitMs(numeric(Key.REPLICA_BOOTSTRAP_WAIT_MS))
                 .verifyWaitMs(numeric(Key.REPLICA_VERIFY_WAIT_MS))
                 .mismatchHoldMs(numeric(Key.REPLICA_MISMATCH_HOLD_MS))
-                .mismatchDir(mismatchDir)
                 .mismatchDumpMaxMb(intOf(Key.REPLICA_MISMATCH_DUMP_MAX_MB))
                 .fencePurgeWaitMs(numeric(Key.REPLICA_FENCE_PURGE_WAIT_MS))
                 .memberCadenceMs(numeric(Key.REPLICA_MEMBER_CADENCE_MS))

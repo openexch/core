@@ -134,9 +134,9 @@ public class OrderEngineMetricsTest {
         oe.applyMarketTick(1, 4, px + V3Rig.ONE, px - V3Rig.ONE, 0L, 0L, V3Rig.EPOCH, r.now);       // invalid (crossed)
         oe.applyMarketTick(1, 9, px - V3Rig.ONE, px + V3Rig.ONE, 0L, 0L, V3Rig.EPOCH + 1, r.now);   // epoch drop
         final Map<String, Long> m = scrapeAll(r.engine.metricsView());
-        assertEquals("labels follow the core's market count", com.openexchange.core.application.engine.order.OrderEngine.MARKETS,
+        assertEquals("label capacity", com.openexchange.core.application.engine.config.CoreConfigStateMachine.MAX_MARKETS,
                 OrderEngineMetrics.MARKET_LABELS.length);
-        assertEquals("five markets", 5, OrderEngineMetrics.MARKET_LABELS.length);
+        assertEquals("five markets", 5, r.engine.metricsView().marketCount());
         final String body = new CoreMetricsBody(new CoreNodeMetrics()).include(OrderEngineMetrics.of(r.engine.metricsView(), () -> 7L)).render();
         for (final String c : new String[] {"applied", "stale", "invalid", "epoch_drop", "unbound"}) {
             assertTrue("counter type of " + c, body.contains("# TYPE core_ticks_" + c + "_total counter"));

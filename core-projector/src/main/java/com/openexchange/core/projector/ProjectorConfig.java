@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.projector;
 
+import com.openexchange.core.config.IntegerSetting;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,9 +13,13 @@ import java.util.List;
  * position: everything here is connection shape. The resume high-water is read from Postgres
  * (MAX(journal_seq)) on every epoch, never from a file and never from the core.
  *
- * The money-journal stream id (4101), the archive default control stream id (10) and the IPC
- * channel are pinned literal (mirroring how the settlement bridge pins the ME journal's 4001 /
- * 4010) so the projector never has to depend on core-cluster.
+ * The money-journal stream id (4101) and the IPC channel are pinned literal (mirroring how the
+ * settlement bridge pins the ME journal's 4001 / 4010) so the projector never has to depend on
+ * core-cluster.
+ *
+ * <p>No connection setting has a default: the archive endpoints, the archive control stream id, the database URL and
+ * user, the metrics port and the local host are required, and a missing or malformed one refuses the start (exit
+ * 78). A number that does not parse is refused as {@code <NAME>=<value>: not an integer}.</p>
  */
 public final class ProjectorConfig {
 
@@ -73,6 +79,24 @@ public final class ProjectorConfig {
             final int metricsPort,
             final String localHost,
             final long gapUnfilledParkMs) {
+        this(journalArchiveEndpoints, archiveControlStreamId, postgresUrl, postgresUser, postgresPassword, haltOnGap,
+                metricsPort, localHost, gapUnfilledParkMs, new io.aeron.security.NullCredentialsSupplier());
+    }
+
+    final io.aeron.security.CredentialsSupplier archiveReader;
+
+    private ProjectorConfig(
+            final List<String> journalArchiveEndpoints,
+            final int archiveControlStreamId,
+            final String postgresUrl,
+            final String postgresUser,
+            final String postgresPassword,
+            final boolean haltOnGap,
+            final int metricsPort,
+            final String localHost,
+            final long gapUnfilledParkMs,
+            final io.aeron.security.CredentialsSupplier archiveReader) {
+        this.archiveReader = archiveReader;
         requireNoCredentialInUrl(postgresUrl);
         if (gapUnfilledParkMs <= 0) {
             throw new IllegalArgumentException("PROJECTOR_GAP_UNFILLED_PARK_MS must be > 0, got " + gapUnfilledParkMs);
@@ -90,18 +114,55 @@ public final class ProjectorConfig {
 
     public static ProjectorConfig fromEnv() {
         return new ProjectorConfig(
-                List.of(envOr("PROJECTOR_CORE_JOURNAL_ARCHIVES",
-                        "localhost:9301,localhost:9401,localhost:9501").split(",")),
-                Integer.parseInt(envOr("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "10")),
-                envOr("PROJECTOR_POSTGRES_URL", "jdbc:postgresql://localhost:5432/core"),
-                envOr("PROJECTOR_POSTGRES_USER", "core"),
+                List.of(required("PROJECTOR_CORE_JOURNAL_ARCHIVES",
+                        "the core members' archive control endpoints, host:port separated by commas").split(",")),
+                streamId("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", required("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID",
+                        "the core archive's control request stream id, 10 unless the members set another")),
+                required("PROJECTOR_POSTGRES_URL", "the JDBC URL of the projection database, no credential in it"),
+                required("PROJECTOR_POSTGRES_USER", "the projector's database login"),
                 // No default password: unset means Postgres auth fails loudly rather than shipping
                 // a baked-in credential. Also accepts PROJECTOR_POSTGRES_PASSWORD_FILE (secret mount).
                 secretOr("PROJECTOR_POSTGRES_PASSWORD", ""),
                 !"false".equalsIgnoreCase(envOr("PROJECTOR_HALT_ON_GAP", "true")),
-                Integer.parseInt(envOr("PROJECTOR_METRICS_PORT", "9601")),
-                envOr("PROJECTOR_LOCAL_HOST", "localhost"),
-                Long.parseLong(envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))));
+                port("PROJECTOR_METRICS_PORT", required("PROJECTOR_METRICS_PORT",
+                        "the /metrics and /health port, 0 for an ephemeral one")),
+                required("PROJECTOR_LOCAL_HOST", "the host the members' archives reply to"),
+                IntegerSetting.parseLong("PROJECTOR_GAP_UNFILLED_PARK_MS",
+                        envOr("PROJECTOR_GAP_UNFILLED_PARK_MS", Long.toString(DEFAULT_GAP_UNFILLED_PARK_MS))),
+                reader(System::getenv));
+    }
+
+    static io.aeron.security.CredentialsSupplier reader(java.util.function.Function<String, String> env) {
+        final com.openexchange.cluster.auth.ClusterCredentials credential;
+        try {
+            credential = com.openexchange.core.auth.CoreAuth.requireCredential(
+                    env, com.openexchange.cluster.auth.ClusterSessionClass.GATEWAY);
+        } catch (IllegalStateException refused) {
+            throw new IllegalArgumentException(refused.getMessage());
+        }
+        if (credential.keyId() != com.openexchange.core.auth.CoreAuth.MONEY_READER_ID) {
+            throw new IllegalArgumentException("CORE_AUTH_CREDENTIAL must use the dedicated Money Projector key");
+        }
+        return credential.archiveSupplier();
+    }
+
+    /** A stream id setting: an integer in 1..2^31-1. */
+    static int streamId(final String name, final String raw) {
+        final int id = IntegerSetting.parseInt(name, raw);
+        if (id < 1) {
+            throw new IllegalArgumentException(name + "=" + id + " is not a stream id (an integer in 1.."
+                    + Integer.MAX_VALUE + ")");
+        }
+        return id;
+    }
+
+    /** A port setting: an integer in 0..65535 (0 asks the kernel for a free one). */
+    static int port(final String name, final String raw) {
+        final int port = IntegerSetting.parseInt(name, raw);
+        if (port < 0 || port > 65_535) {
+            throw new IllegalArgumentException(name + "=" + port + " is not a port (an integer in 0..65535)");
+        }
+        return port;
     }
 
     /** The refusal of a PROJECTOR_POSTGRES_URL that may carry a credential; never contains any byte of the URL. */
@@ -126,6 +187,15 @@ public final class ProjectorConfig {
         }
     }
 
+    /** A setting with no default: unset or blank refuses the start (exit 78 through the settings phase). */
+    static String required(final String key, final String what) {
+        final String v = System.getenv(key);
+        if (v == null || v.isBlank()) {
+            throw new IllegalArgumentException(key + " is required (" + what + ")");
+        }
+        return v.trim();
+    }
+
     private static String envOr(final String key, final String fallback) {
         final String v = System.getenv(key);
         return v == null || v.isBlank() ? fallback : v;
@@ -142,7 +212,8 @@ public final class ProjectorConfig {
             try {
                 return Files.readString(Path.of(file)).trim();
             } catch (IOException e) {
-                throw new IllegalArgumentException("Cannot read " + key + "_FILE " + file + ": "
+                // the state of the host, not a setting: a startup failure, exit 1
+                throw new IllegalStateException("Cannot read " + key + "_FILE " + file + ": "
                         + e.getMessage(), e);
             }
         }

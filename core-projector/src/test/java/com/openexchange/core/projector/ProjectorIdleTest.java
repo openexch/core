@@ -33,6 +33,15 @@ public class ProjectorIdleTest {
     }
 
     @Test
+    public void anUnknownValueAtStartIsARefusedSettingWithExit78() {
+        final com.openexchange.core.config.SettingRefused e = assertThrows(com.openexchange.core.config.SettingRefused.class,
+                () -> com.openexchange.core.config.SettingRefused.read(() -> ProjectorIdle.parseMode("yield")));
+        assertEquals(78, e.exitCode());
+        assertEquals("setting refused: Invalid PROJECTOR_IDLE_MODE 'yield' (expected busy_spin|backoff|sleep)",
+                e.getMessage());
+    }
+
+    @Test
     public void anUnknownValueIsRefusedWithTheExactMessage() {
         for (final String bad : new String[] {"busy-spin", "spin", "yield", "true", " ", "sleep,backoff"}) {
             final IllegalArgumentException e = assertThrows(bad, IllegalArgumentException.class,

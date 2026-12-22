@@ -43,8 +43,15 @@ final class ReplicaChild {
     /** {@code java ... com.openexchange.core.Main <args>} with {@code env} on top of the scrubbed environment. */
     static ReplicaChild start(final Path dir, final String name, final Map<String, String> env,
                               final List<String> args) throws IOException {
+        return start(dir, name, env, List.of(), args);
+    }
+
+    /** As {@link #start(Path, String, Map, List)} with {@code jvmArgs} (system properties) before the class path. */
+    static ReplicaChild start(final Path dir, final String name, final Map<String, String> env,
+                              final List<String> jvmArgs, final List<String> args) throws IOException {
         final List<String> cmd = java();
         cmd.add("-XX:ErrorFile=" + dir.resolve(name + "-hs_err_pid%p.log"));
+        cmd.addAll(jvmArgs);
         cmd.addAll(List.of("-cp", System.getProperty("java.class.path"), MAIN));
         cmd.addAll(args);
         final ProcessBuilder pb = new ProcessBuilder(cmd);

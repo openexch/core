@@ -4,10 +4,12 @@ package com.openexchange.core.bridge;
 import java.util.Arrays;
 
 /**
- * Entry point of the core client tools jar ({@code core-bridge.jar}). Two subcommands:
+ * Entry point of the core client tools jar ({@code core-bridge.jar}). Three subcommands:
  * <ul>
  *   <li>{@code dump}: read-only ledger snapshot for the money check ({@link CoreDump}: 0 = JSON
  *       printed, 3 = snapshot timeout);</li>
+ *   <li>{@code order-dump}: read-only snapshot of every order, the money check's order side, with an ADMIN key
+ *       ({@link CoreOrderDump}: 0 = JSON printed, 3 = snapshot timeout, 4 = the core refused it);</li>
  *   <li>{@code set-money-journal on|off}: arm or disarm the money journal through the cluster log
  *       ({@link CoreSetMoneyJournal}).</li>
  * </ul>
@@ -17,7 +19,7 @@ import java.util.Arrays;
 public final class BridgeMain {
 
     static final int EXIT_USAGE = 64;
-    static final String USAGE = "usage: java -jar core-bridge.jar dump [...] | set-money-journal on|off";
+    static final String USAGE = "usage: java -jar core-bridge.jar dump | order-dump | set-money-journal on|off";
 
     public static void main(final String[] args) {
         // First, for every subcommand: a deployment written for the retired names refuses before any setting is read.
@@ -28,6 +30,9 @@ public final class BridgeMain {
     static int run(final String[] args) {
         if (args.length > 0 && "dump".equals(args[0])) {
             return CoreDump.run(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "order-dump".equals(args[0])) {
+            return CoreOrderDump.run(Arrays.copyOfRange(args, 1, args.length));
         }
         // The one WRITE tool here, and the only way to change that setting: it is replicated state,
         // so it travels through the log rather than through a node's environment.

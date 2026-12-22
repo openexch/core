@@ -143,11 +143,27 @@ public final class ArchiveJournalSource implements AutoCloseable {
             final String replayHost,
             final ErrorHandler errorHandler,
             final IdleStrategy idleStrategy) {
+        return connectFirstHealthy(archiveEndpoints, controlStreamId, journalStreamId, channelUri, replayStreamId,
+                aeronDirectoryName, replayHost, errorHandler, idleStrategy, new io.aeron.security.NullCredentialsSupplier());
+    }
+
+    public static ArchiveJournalSource connectFirstHealthy(
+            final List<String> archiveEndpoints,
+            final int controlStreamId,
+            final int journalStreamId,
+            final String channelUri,
+            final int replayStreamId,
+            final String aeronDirectoryName,
+            final String replayHost,
+            final ErrorHandler errorHandler,
+            final IdleStrategy idleStrategy,
+            final io.aeron.security.CredentialsSupplier credentials) {
         final String host = replayHost == null || replayHost.isBlank() ? "localhost" : replayHost.trim();
         Exception last = null;
         for (final String endpoint : archiveEndpoints) {
             try {
                 final AeronArchive.Context archiveContext = new AeronArchive.Context()
+                        .credentialsSupplier(credentials)
                         .aeronDirectoryName(aeronDirectoryName)
                         .controlRequestChannel("aeron:udp?endpoint=" + endpoint.trim())
                         .controlRequestStreamId(controlStreamId)

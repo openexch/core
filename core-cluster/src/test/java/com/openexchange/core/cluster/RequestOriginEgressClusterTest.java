@@ -46,8 +46,8 @@ import static org.junit.Assert.assertTrue;
  * this routing existed, every session's queue got a copy of every frame — session count was an egress
  * multiplier — and consumers client-filtered foreign acks.
  *
- * <p>Three clients. A and B are default-subscribed (CH_ALL — neither ever sends Subscribe);
- * C subscribes to only acks + settlements:</p>
+ * <p>Three clients. A and B subscribe to the four money channels (a session that never asks receives no
+ * broadcast); C subscribes to only acks + settlements:</p>
  * <ol>
  *   <li>A's Deposit: the DepositAck reaches A alone; the live BalanceUpdate reaches both.</li>
  *   <li>B's balance-snapshot query: entries + terminator reach B alone (the entries are ordinary
@@ -145,10 +145,8 @@ public class RequestOriginEgressClusterTest {
 
         final List<String> hosts = List.of("localhost");
         final CoreClusteredService service = new CoreClusteredService();
-        TestAuth.install();
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, baseDir, service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(baseDir);
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new); // never busy-spin
         cfg.errorHandler(Throwable::printStackTrace);
@@ -183,6 +181,13 @@ public class RequestOriginEgressClusterTest {
             clientB = connect(egressB, aeronDir, hosts);
             final AeronCluster a = clientA;
             final AeronCluster b = clientB;
+            // Ingress is ordered per session: A's Subscribe is applied before A's deposit. B's must be applied before
+            // A's deposit too, across sessions: B's own (empty) snapshot query answering proves it.
+            offer(a, encodeSubscribeMoneyChannels());
+            offer(b, encodeSubscribeMoneyChannels());
+            offer(b, encodeRequestBalanceSnapshot(0xB0L));
+            pumpUntil(() -> egressB.lastSnapshotEndCorrelation.get() == 0xB0L, "B subscribed", a, b);
+            egressB.snapshotEnds.set(0); // the warm-up reply is not one of the steps below
 
             // ---- (a) A's deposit: ack to A only, live BalanceUpdate to both ----
             offer(a, encodeDeposit(0xA1L, USER_A, Asset.USD.id(), FixedPoint.fromDouble(100.0)));
@@ -350,6 +355,13 @@ public class RequestOriginEgressClusterTest {
     }
 
     /** The bridge's real-world mask: acks + settlements, neither BALANCES nor SNAPSHOTS. */
+    private int encodeSubscribeMoneyChannels() {
+        subscribeEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
+                .correlationId(0L)
+                .channels().clear().acks(true).balances(true).settlements(true).snapshots(true);
+        return MessageHeaderEncoder.ENCODED_LENGTH + subscribeEnc.encodedLength();
+    }
+
     private int encodeSubscribeAcksAndSettlements() {
         subscribeEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
                 .correlationId(0L)

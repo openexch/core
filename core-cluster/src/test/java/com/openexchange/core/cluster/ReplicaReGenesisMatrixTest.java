@@ -209,9 +209,12 @@ public class ReplicaReGenesisMatrixTest {
     static final long REGENESIS_RUNNING = 0x3EED5EEDL;
 
     /**
-     * Whether the backup extends L into the new history depends on the old stop being a frame end of the new log, which
-     * the cluster's timer frames make a matter of timing: each run of the window-A shape is tried up to this many
-     * times (a fresh rig each), and a row that never reached it says so.
+     * The replica follows the new history only when one of its frames ends where L stopped at the re-genesis (a few
+     * hundred bytes past the stop read before the members were killed): at any other position the archive refuses to
+     * replay ({@code replayPosition=<P> ... does not point to a valid frame}, at every backup cycle after). The rig
+     * makes a frame end there ({@link ReplicaRig#frameEndAtTheReplicasLogStop}); a liveness tick between the frames it
+     * counts on can still move it. Each run of the window-A shape is tried up to this many times (a fresh rig each); a
+     * row that never reached it fails with the last attempt's positions and probe.
      */
     static final int WINDOW_A_ATTEMPTS = 3;
 
@@ -437,6 +440,7 @@ public class ReplicaReGenesisMatrixTest {
             final Member host2 = r.rig.followerOtherThan(leader2, null);
             r.story(host2, 4);
             if (follows) {
+                r.frameEndAtTheReplicasLogStop(cell);
                 while (r.commit() <= oldStop + 4096) {
                     r.traffic(30, 6);
                 }

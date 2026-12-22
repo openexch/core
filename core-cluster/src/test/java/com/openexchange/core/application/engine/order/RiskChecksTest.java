@@ -13,6 +13,7 @@ import static com.openexchange.core.application.engine.order.OrderRig.ONE;
 import static com.openexchange.core.application.engine.order.OrderRig.USD;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 
 /** (risk spec C1, C4, C5, C6, C9, C10, C13, C16, C17, C20; K11 row 7): the seven checks on log time. */
 public class RiskChecksTest {
@@ -228,6 +229,54 @@ public class RiskChecksTest {
         r.markNow();
         r.setRisk(r.riskConfig(0, 1));
         assertEquals("marketId 0 is INVALID for risk config (critic C10)", AdminResult.REJECTED, r.only(CoreEngineEvent.AdminAck.class).result());
+    }
+
+    @Test
+    public void priceCollarBpsAboveTenThousandIsInvalid() {
+        final OrderRig r = OrderRig.open();
+        final RiskConfigSetCommand wide = r.riskConfig(1, 1);
+        wide.priceCollarBps = MarketRisk.MAX_BPS + 1;
+        r.markNow();
+        r.setRisk(wide);
+        final CoreEngineEvent.AdminAck refused = r.only(CoreEngineEvent.AdminAck.class);
+        assertEquals(AdminResult.REJECTED, refused.result());
+        assertEquals(CoreRejectReason.INVALID.code(), refused.reason());
+        assertEquals(0, r.orders.market(1).configVersion);
+        final RiskConfigSetCommand edge = r.riskConfig(1, 1);
+        edge.priceCollarBps = MarketRisk.MAX_BPS;
+        r.markNow();
+        r.setRisk(edge);
+        assertEquals(AdminResult.ACCEPTED, r.first(CoreEngineEvent.AdminAck.class).result());
+        assertEquals(10_000, r.orders.market(1).priceCollarBps);
+    }
+
+    @Test
+    public void bpsIsExactAndNeverOverflows() {
+        final long last = 43_000_000_000_000L; // 4.3e13: (last / 10000) * Integer.MAX_VALUE is above Long.MAX_VALUE
+        assertEquals(last, OrderEngine.bps(last, MarketRisk.MAX_BPS));
+        assertEquals(last / 5, OrderEngine.bps(last, 2_000));
+        assertEquals("a product above Long.MAX_VALUE saturates, never wraps negative", Long.MAX_VALUE,
+                OrderEngine.bps(last, Integer.MAX_VALUE));
+        assertEquals(Long.MAX_VALUE, OrderEngine.bps(Long.MAX_VALUE, MarketRisk.MAX_BPS + 1));
+        assertEquals(Long.MAX_VALUE, OrderEngine.bps(Long.MAX_VALUE, MarketRisk.MAX_BPS));
+        assertEquals(0, OrderEngine.bps(last, 0));
+        assertEquals("floor: 9999 * 1 / 10000", 0, OrderEngine.bps(9_999, 1));
+        assertEquals(1, OrderEngine.bps(10_000, 1));
+        // exactness against the 128-bit product where it fits
+        for (final long v : new long[] {1L, 9_999L, 123_456_789L, last, Long.MAX_VALUE / 10_000L}) {
+            for (final int b : new int[] {1, 7, 2_000, 9_999, 10_000}) {
+                assertEquals(java.math.BigInteger.valueOf(v).multiply(java.math.BigInteger.valueOf(b))
+                        .divide(java.math.BigInteger.valueOf(10_000L)).longValueExact(), OrderEngine.bps(v, b));
+            }
+        }
+    }
+
+    @Test
+    public void bpsRefusesANegativeValueOrBps() {
+        assertThrows(IllegalArgumentException.class, () -> OrderEngine.bps(-1L, 100));
+        assertThrows(IllegalArgumentException.class, () -> OrderEngine.bps(Long.MIN_VALUE, 100));
+        assertThrows(IllegalArgumentException.class, () -> OrderEngine.bps(10_000L, -1));
+        assertThrows(IllegalArgumentException.class, () -> OrderEngine.bps(10_000L, Integer.MIN_VALUE));
     }
 
     @Test

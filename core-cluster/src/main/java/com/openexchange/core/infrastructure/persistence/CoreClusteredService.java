@@ -52,10 +52,13 @@ import java.util.concurrent.TimeUnit;
  * themselves) — and since schema v5 the drain also COALESCES consecutive same-type high-rate events
  * into one batch frame (see {@link SessionEgressQueue}), so a MeJournalTradeBatch worth of ingress leaves as a
  * handful of offers instead of hundreds; at low rate the queue holds one command's events and latency
- * is unchanged. A fixed-id
- * cluster timer drains as well, purely as the idle-path liveness belt for "a consumer unblocked but no
- * further ingress arrived" — it is never the normal path, which is what keeps this from repeating the
- * matching engine's 20 ms flush-timer latency mistake. Offers cannot be moved off this thread: Aeron's
+ * is unchanged. A per-term
+ * cluster timer, the egress drain backstop, drains as well, for "a consumer unblocked but no further ingress
+ * arrived": it is armed only while some queue still holds frames after a drain, never on an idle leader, and it is
+ * never the normal path, which is what keeps this from repeating the matching engine's 20 ms flush-timer latency
+ * mistake. A second leader timer, the liveness tick, appends one TimerEvent every {@code LIVENESS_TICK_MS} so the
+ * log and its cluster time keep moving while there is a leader (the replica's time-lag readiness reads that).
+ * Offers cannot be moved off this thread: Aeron's
  * {@code ClusteredServiceAgent.offer} rejects calls made from {@code doBackgroundWork},
  * {@code onStart}, {@code onRoleChange} and {@code onTerminate}.</p>
  */
@@ -72,6 +75,7 @@ public final class CoreClusteredService implements ClusteredService {
 
     {
         // The replicated registration decides; these are its leader-local transport effects.
+        applier.setConfigAppliedListener(this::onConfigApplied);
         applier.setTransportHooks(new CoreSbeDemuxer.TransportHooks() {
             public void onSessionRegistered(final long sessionId, final int channelMask, final boolean resumable) {
                 if (!isLeader || cluster == null) {
@@ -80,6 +84,7 @@ public final class CoreClusteredService implements ClusteredService {
                 refreshSessionsIfNeeded();
                 final SessionEgressQueue queue = egressBySessionId.get(sessionId);
                 if (queue != null) {
+                    bindScope(queue); // the user scope and the class's channels, then the registered mask within them
                     queue.subscribe(channelMask);
                     if (resumable) {
                         queue.markResumable();
@@ -135,8 +140,15 @@ public final class CoreClusteredService implements ClusteredService {
     ShadowRestore.Faults shadowFaults = ShadowRestore.Faults.NONE;
     /** Runtime-net control only: a watermark other than the floor (must trip watermarkIs). */
     java.util.function.LongSupplier prunerWatermarkOverride;
-    /** Test seam: the off-box retention mode of this member instead of the process setting (one JVM, three members). */
-    com.openexchange.cluster.OffBoxWatermark.Mode offBoxModeOverride;
+    /**
+     * Test seam: the off-box retention settings of this member instead of the process settings (one JVM, three
+     * members).
+     */
+    OffBoxOverride offBoxOverride;
+
+    /** The off-box retention settings a test gives one member: the mode and both alarm bounds, none defaulted. */
+    record OffBoxOverride(com.openexchange.cluster.OffBoxWatermark.Mode mode, long alarmBytes, long staleMs) {
+    }
     /**
      * Test seam: sees every frame the publisher emits on THIS member, before the leader
      * gate of {@link #enqueueEgress}, so a test can compare a restarted follower's event stream with the leader's for
@@ -182,25 +194,32 @@ public final class CoreClusteredService implements ClusteredService {
     private long pendingOutsideCallbackPosition = -1L;
 
     /**
-     * Idle-path drain timer. A CONSTANT id, recognised by value in {@link #onTimerEvent}, so every node
-     * identifies it deterministically after any recover/replay. This is the match#25/#26 lesson: a
-     * counter-allocated id desynced across switchovers and silently killed the flush chain. Rescheduling
-     * the same id is idempotent, so at most one drain timer exists cluster-wide.
-     */
-    /**
-     * Timer ids are per LEADERSHIP TERM: {@code BASE + leadershipTermId}. Aeron 1.53's consensus module counts,
+     * The three leader timers: the egress drain backstop, the liveness tick and the deadline sweep. Each id is
+     * recognised by its band in {@link #onTimerEvent} ({@link CoreLogApplier#timerKind}), so every node identifies it
+     * deterministically after any recover/replay; this is the match#25/#26 lesson (a counter-allocated id desynced
+     * across switchovers and silently killed the flush chain). Rescheduling the same id is idempotent, so at most one
+     * timer of each kind exists cluster-wide.
+     *
+     * <p>Timer ids are per LEADERSHIP TERM: {@code BASE + leadershipTermId * TIMER_ID_TERM_STRIDE}. Aeron 1.53's
+     * consensus module counts,
      * per correlationId, every TimerEvent a node consumes from the log while no timer with that id is pending
      * ({@code onReplayTimerEvent}: followers do this for every expiry, the leader only during replay/catch-up) and
      * silently swallows that many later {@code scheduleTimer} calls for the id ({@code onScheduleTimer}); the map is
      * never pruned. A fixed id is therefore poisoned on a node that was a follower for a while: after it becomes
      * leader its first re-arm is swallowed, {@code *Armed} stays true and the periodic timer is dead. A fresh id per
      * term starts at count 0 on the new leader, the same id is safe within the term (the live leader never feeds the
-     * counter), and the map grows by one key per term, not per tick. Anything at or above a base is that timer kind.
+     * counter), and the map grows by one key per term, not per tick. The rule binds all three kinds alike: each is
+     * armed only on the leader, only under the current term's id, only from a callback where scheduling is legal, and
+     * a flag cleared in onRoleChange means the next legal callback arms a fresh one. A kind that is armed only some
+     * of the time (the drain, the sweep) is still safe: whether it fires zero or many times in a term, only its own
+     * term's leader ever schedules that id, and that leader never replays its own term's events.</p>
      */
     private static final long EGRESS_DRAIN_TIMER_BASE = CoreLogApplier.EGRESS_DRAIN_TIMER_BASE;
+    private static final long LIVENESS_TIMER_BASE = CoreLogApplier.LIVENESS_TIMER_BASE;
     static final long SWEEP_TIMER_BASE = CoreLogApplier.SWEEP_TIMER_BASE;
     /** The ids term 0 would use; kept for the in-process service test. */
     static final long EGRESS_DRAIN_TIMER_ID = EGRESS_DRAIN_TIMER_BASE;
+    static final long LIVENESS_TIMER_ID = LIVENESS_TIMER_BASE;
     static final long SWEEP_TIMER_ID = SWEEP_TIMER_BASE;
     /** Current leadership term (from onNewLeadershipTermEvent, also seen during replay); -1 until known. */
     private long leadershipTermId = -1L;
@@ -220,9 +239,16 @@ public final class CoreClusteredService implements ClusteredService {
         if (shadowFaults.timerIdsFromTermZero) {
             return base; // Negative control only (the K3 shape): the term-0 id whatever the term
         }
-        return base + Math.max(0L, leadershipTermId) * TIMER_ID_TERM_STRIDE;
+        return CoreLogApplier.timerId(base, Math.max(0L, leadershipTermId)); // fails closed past the band
     }
-    private static final long EGRESS_DRAIN_BACKSTOP_MS = 10;
+    /** The drain backstop: armed only while some egress queue still holds frames after a drain. */
+    static final long EGRESS_DRAIN_BACKSTOP_MS = 10;
+    /**
+     * The liveness tick: one 64-byte TimerEvent per period on the leader, so a quiet log still advances. Bounded by
+     * the 1 s liveness contract the replica's time-lag readiness relies on (cluster-kit ReplicaReadiness, default
+     * REPLICA_READY_TIME_LAG_MS 3 s); about 128 B/s, 11 MB a day.
+     */
+    static final long LIVENESS_TICK_MS = 500;
     /** The ONE deadline sweep timer; constant id, re-armed every SWEEP_PERIOD_MS while the index is non-empty. */
 
     static final long SWEEP_PERIOD_MS = 100;
@@ -235,6 +261,9 @@ public final class CoreClusteredService implements ClusteredService {
     // (cluster.clientSessions() returns a JDK unmodifiable wrapper whose iterator() allocates).
     private final Long2ObjectHashMap<SessionEgressQueue> egressBySessionId = new Long2ObjectHashMap<>();
     private SessionEgressQueue[] egressQueues = new SessionEgressQueue[0];
+    /** Reads the user(s) a broadcast frame is about, for scoped sessions only (see {@link #enqueueEgress}). */
+    private final com.openexchange.core.infrastructure.publisher.BroadcastScope broadcastScope =
+            new com.openexchange.core.infrastructure.publisher.BroadcastScope();
     /** Peeks ingress frames for the transport-level messages handled or observed at this boundary. */
     private final MessageHeaderDecoder peekHeaderDecoder = new MessageHeaderDecoder();
     private final SubscribeDecoder subscribeDecoder = new SubscribeDecoder();
@@ -255,13 +284,15 @@ public final class CoreClusteredService implements ClusteredService {
     private boolean sessionsDirty = true;
     private boolean drainTimerArmed;
     private volatile long drainTimerFires;
+    private boolean livenessTimerArmed;
+    private volatile long livenessTimerFires;
     private volatile long resumableSessionsClosed;
     /** Every discard close on this node (written on the service thread only). */
     private volatile long discardClosesTotal;
 
     // Live egress instrumentation, published as Aeron counters so AeronStat (and therefore every bench
-    // run) can read them without touching this process. Updated only from the drain timer, never from
-    // the money path. Null when the driver refused them: diagnostics must never stop a node booting.
+    // run) can read them without touching this process. Updated only from the drain and liveness timers, never
+    // from the money path. Null when the driver refused them: diagnostics must never stop a node booting.
     private static final int EGRESS_COUNTER_TYPE_ID = 1_000_101;
     private static final long EGRESS_REPORT_INTERVAL_MS = 1_000;
     private boolean countersAttempted;
@@ -338,15 +369,6 @@ public final class CoreClusteredService implements ClusteredService {
         }
     }
 
-    /**
-     * This node's balance-feed conflation store, or null when the feed is off (the default). Written
-     * by this service thread on every LIVE balance update — on followers too, so the store is always
-     * current on every node — and published by the feed's own agent thread while this node leads.
-     * Node-local transport state like the egress queues: never replicated, never snapshotted. Must be
-     * set before the container launches, like the journal sink.
-     */
-    private com.openexchange.core.infrastructure.feed.BalanceConflationStore balanceFeed;
-
     /** The archive boot of this member (its /metrics series and loss flag); null in a rig without one. */
     private volatile CoreArchiveBoot archiveBoot;
 
@@ -358,14 +380,104 @@ public final class CoreClusteredService implements ClusteredService {
         this.archiveBoot = boot;
     }
 
+    // ---------------------------------------------------------------- config-status.json (node-local, decides nothing)
+
+    /**
+     * This member's config-status writer: its own thread writes {@code config-status.json} into the cluster directory
+     * from values the apply thread builds out of replicated state. Started in onStart before the snapshot load; null
+     * before that or when it could not start. Nothing in the cluster reads the file back.
+     */
+    private volatile com.openexchange.core.infrastructure.status.ConfigStatusWriter configStatusWriter;
+    /** The immutable copy for node probes, independent of the asynchronous file writer. */
+    private volatile com.openexchange.core.infrastructure.status.ConfigStatus recordedConfig;
+    /** Config-status values this thread could not hand over (no writer, or building the value threw). */
+    private volatile long configStatusDropped;
+    /** Failures of writers this member closed (onTerminate), so the counter never goes back. */
+    private volatile long configStatusClosedFailures;
+    /** Accepted config entries this thread has seen (apply thread only; tells a restore whether its tail applied one). */
+    private long configAppliedEntries;
+
+    /** Test seam: the writer this service hands its values to instead of the one onStart starts. */
+    void configStatusWriter(final com.openexchange.core.infrastructure.status.ConfigStatusWriter writer) {
+        this.configStatusWriter = writer;
+    }
+
+    com.openexchange.core.infrastructure.status.ConfigStatusWriter configStatusWriter() {
+        return configStatusWriter;
+    }
+
+    /**
+     * Failed or dropped config-status writes on this member: the writers' failures, values never handed over, and
+     * listener calls the engine caught.
+     */
+    long configStatusFailures() {
+        final com.openexchange.core.infrastructure.status.ConfigStatusWriter w = configStatusWriter;
+        return configStatusDropped + configStatusClosedFailures + (w == null ? 0L : w.failures())
+                + engine.configAppliedListenerFailures();
+    }
+
+    /**
+     * Apply thread, after an accepted config entry: the recorded config with that entry's position and cluster time,
+     * handed to the writer. Never throws into the apply (the engine is not affected by anything here).
+     */
+    private void onConfigApplied(final com.openexchange.core.domain.CoreConfigReportView recorded, final long logPosition,
+                                 final long timestamp) {
+        configAppliedEntries++;
+        submitConfigStatus(recorded, timestamp, logPosition);
+    }
+
+    /**
+     * After a snapshot load: the recorded config the image restored, when no tail entry of the load already applied
+     * one. The snapshot does not carry the entry that last changed the config, so {@code appliedAt} and
+     * {@code logPosition} are written as null (unknown), never as the image's own position or time.
+     */
+    private void submitRestoredConfigStatus() {
+        submitConfigStatus(engine.configReport(), null, null);
+    }
+
+    /** {@code timestamp} in the cluster's time unit, as the log carries it. */
+    private void submitConfigStatus(final com.openexchange.core.domain.CoreConfigReportView recorded, final Long timestamp,
+                                    final Long logPosition) {
+        com.openexchange.core.infrastructure.status.ConfigStatus status = null;
+        try {
+            status = com.openexchange.core.infrastructure.status.ConfigStatus.of(recorded, timestamp, logPosition);
+            recordedConfig = status;
+            if (status == null) {
+                return; // nothing recorded: a virgin member writes nothing
+            }
+            final com.openexchange.core.infrastructure.status.ConfigStatusWriter w = configStatusWriter;
+            if (w == null) {
+                configStatusDropped++;
+                return;
+            }
+            w.submit(status);
+        } catch (final Throwable t) {
+            // Clear the old value on a capture failure. A writer failure leaves the current copy intact.
+            recordedConfig = status;
+            configStatusDropped++;
+            System.err.println("[CONFIG-STATUS] not handed to the writer: " + t);
+        }
+    }
+
+    /** onStart, before the snapshot load: this member's writer on its cluster directory (loud, never fatal). */
+    private void startConfigStatusWriter(final Cluster cluster) {
+        if (configStatusWriter != null) {
+            return;
+        }
+        try {
+            configStatusWriter = com.openexchange.core.infrastructure.status.ConfigStatusWriter.start(
+                    cluster.context().clusterDir().toPath(), memberId(),
+                    () -> com.openexchange.cluster.BuildInfo.of(CoreClusteredService.class).build());
+        } catch (final Throwable t) {
+            System.err.println("CORE CRITICAL: the config-status writer did not start: no config-status.json on this"
+                    + " member: " + t);
+        }
+    }
+
     /** The archive boot's series, rendered per scrape (the loss gauge reads the flag file each time). */
     private String archiveBootMetrics() {
         final CoreArchiveBoot boot = archiveBoot;
         return boot == null ? "" : boot.metrics();
-    }
-
-    public void setBalanceFeed(com.openexchange.core.infrastructure.feed.BalanceConflationStore store) {
-        this.balanceFeed = store;
     }
 
     // What this node answers about ITSELF, for whatever supervises it. The
@@ -378,6 +490,7 @@ public final class CoreClusteredService implements ClusteredService {
     private com.openexchange.cluster.NodeEndpoint nodeEndpoint;
     /** The probe endpoint's port, computed and checked by {@code ClusterConfig.create}; 0 until then. */
     private volatile int nodeEndpointPort;
+    private volatile boolean externalDriver;
     private com.openexchange.cluster.ConsensusReadiness consensusReadiness;
     // Per-message service-thread cost (apply vs drain), per-template cost and the last snapshot's
     // size/timings, served as /metrics by the node endpoint. Plain writes on this thread only; see
@@ -451,6 +564,61 @@ public final class CoreClusteredService implements ClusteredService {
     /** Wired before launch by ClusterConfig with the instance its authorisation supplier returns. */
     public void sessionAuthorisation(final com.openexchange.cluster.auth.ClassAuthorisationService authorisation) {
         this.sessionAuthorisation = authorisation;
+    }
+
+    /**
+     * The readers that open a session to a peer's archive: the retention floor's read of the leader's log start, the
+     * running shadow puller with the leader's remote floor, and the startup pull (3b). ClusterConfig builds them around
+     * this member's REPLICA credential ({@code CORE_AUTH_CREDENTIAL}); the service hands them their inputs and never
+     * holds the credential.
+     */
+    interface PeerArchiveReaders {
+        /** {@code pruner} with its retention floor armed: a follower reads the leader's log start. */
+        com.openexchange.cluster.SnapshotLogPruner retentionFloor(com.openexchange.cluster.SnapshotLogPruner pruner,
+                                                                  com.openexchange.cluster.ClusterMemberPositions positions,
+                                                                  java.util.function.BooleanSupplier isLeader);
+
+        /** The member's shadow housekeeping: {@link MemberShadowHousekeeping}'s inputs but the credential. */
+        MemberShadowHousekeeping shadowHousekeeping(java.io.File clusterDir, io.aeron.archive.client.AeronArchive.Context archiveContext,
+                                                    int clusterId, SnapshotModeSettings settings,
+                                                    SnapshotModeCounters snapshotModeCounters,
+                                                    com.openexchange.cluster.shadow.ShadowCounters shadowCounters,
+                                                    com.openexchange.cluster.shadow.ShadowVerdicts verdicts,
+                                                    com.openexchange.cluster.shadow.ShadowHousekeeping.Counters counters,
+                                                    java.util.function.LongSupplier genesisId,
+                                                    org.agrona.ErrorHandler fatalErrors,
+                                                    com.openexchange.cluster.shadow.ShadowPullSettings pullSettings,
+                                                    String responseHost, java.util.function.BooleanSupplier leaderNow,
+                                                    String pullerThreadName);
+
+        /** The startup pull (3b): {@link ShadowRestore.StartupPull}'s inputs but the credential. */
+        ShadowRestore.StartupPull startupPull(com.openexchange.cluster.shadow.ShadowPullSettings settings,
+                                              String responseHost, java.util.function.BooleanSupplier leaderNow,
+                                              java.util.function.Consumer<String> status,
+                                              java.util.function.Consumer<com.openexchange.cluster.shadow.ShadowPuller> created);
+    }
+
+    // Wired before launch by ClusterConfig. Null only when the service runs without ClusterConfig (in-process tests):
+    // then the pruner refuses to arm, loudly, and the startup pull runs only when it is disabled.
+    private volatile PeerArchiveReaders peerArchiveReaders;
+
+    /** Wired before launch by ClusterConfig with the readers it built around this member's REPLICA credential. */
+    void peerArchiveReaders(final PeerArchiveReaders readers) {
+        this.peerArchiveReaders = java.util.Objects.requireNonNull(readers, "readers");
+    }
+
+    /** The readers ClusterConfig wired; null until it did. */
+    PeerArchiveReaders peerArchiveReaders() {
+        return peerArchiveReaders;
+    }
+
+    private PeerArchiveReaders requirePeerArchiveReaders() {
+        final PeerArchiveReaders r = peerArchiveReaders;
+        if (r == null) {
+            throw new IllegalStateException("no peer-archive readers: ClusterConfig.create wires them; a peer's"
+                    + " archive admits no session without this member's credential");
+        }
+        return r;
     }
 
     /** Wired before launch; the context owns the same-process consensus evidence. */
@@ -545,10 +713,11 @@ public final class CoreClusteredService implements ClusteredService {
     private volatile com.openexchange.cluster.time.ClusterTimeUnitSetting clusterTimeUnit;
     // The readiness reason of a named halt (cluster-time-unit) that the callback latch must not overwrite.
     private volatile String namedHaltReason;
-    // SWEEP_PERIOD_MS, EGRESS_DRAIN_BACKSTOP_MS and EGRESS_REPORT_INTERVAL_MS in cluster units, converted once at the
-    // bind.
+    // SWEEP_PERIOD_MS, EGRESS_DRAIN_BACKSTOP_MS, LIVENESS_TICK_MS and EGRESS_REPORT_INTERVAL_MS in cluster units,
+    // converted once at the bind.
     private long sweepPeriod;
     private long drainBackstop;
+    private long livenessTick;
     private long egressReportInterval;
 
     /** Set by {@code ClusterConfig.create} before launch: the configured cluster time unit, cross-checked at the bind. */
@@ -592,6 +761,7 @@ public final class CoreClusteredService implements ClusteredService {
             final com.openexchange.cluster.time.ClusterTime bound = applier.clusterTime();
             sweepPeriod = bound.millis(SWEEP_PERIOD_MS);
             drainBackstop = bound.millis(EGRESS_DRAIN_BACKSTOP_MS);
+            livenessTick = bound.millis(LIVENESS_TICK_MS);
             egressReportInterval = bound.millis(EGRESS_REPORT_INTERVAL_MS);
             System.out.println("[CLUSTER-TIME] bound " + reported + " from the " + source);
         }
@@ -666,23 +836,21 @@ public final class CoreClusteredService implements ClusteredService {
         this.idleStrategy = cluster.idleStrategy();
         this.isLeader = cluster.role() == Cluster.Role.LEADER;
         nodeMetrics.setRole(cluster.role().code());
-        livePublisher = new CoreEventPublisher(this::enqueueEgress, () -> originIsQuery,
-                balanceFeed != null ? balanceFeed::onBalanceUpdate
-                        : CoreEventPublisher.LiveBalanceTap.NONE);
+        livePublisher = new CoreEventPublisher(this::enqueueEgress, () -> originIsQuery);
         applier.setEventSink(livePublisher);
+        recordedConfig = null;
+        startConfigStatusWriter(cluster);
         if (snapshotImage != null) {
             // The container read the unit from the snapshot before onStart: bound (or the member halts) before the
             // image or a shadow tail is applied. Without a snapshot the first term event, which precedes every
             // session message and timer, binds it.
             bindClusterTime(cluster.timeUnit(), "snapshot");
             loadSnapshot(snapshotImage);
-            seedBalanceFeedFromSnapshot();
         }
         checkRestoredSessions(cluster);
         publishedGenesisId = new CoreShadowIdentity(engine).genesisId();
         capabilities = CoreMemberCompat.capabilities(memberCompat,
-                com.openexchange.core.infrastructure.TransportConfig.driverMode()
-                        == com.openexchange.core.infrastructure.TransportConfig.DriverMode.EXTERNAL);
+                externalDriver);
         publishRecorded();
         startNodeEndpoint();
         startDurability(cluster);
@@ -738,6 +906,10 @@ public final class CoreClusteredService implements ClusteredService {
      */
     private com.openexchange.core.infrastructure.metrics.CoreMetricsBody metricsBody() {
         return new com.openexchange.core.infrastructure.metrics.CoreMetricsBody(nodeMetrics)
+                .gauge("core_catalog_genesis_id", "Recorded catalog genesis or zero for fixed markets",
+                        () -> { final var s = recordedConfig; return s != null && s.behaviourVersion() >= 5 ? s.genesisId() : 0L; })
+                .gauge("core_catalog_assets", "Recorded catalog asset count or zero for fixed markets",
+                        () -> { final var s = recordedConfig; return s != null && s.behaviourVersion() >= 5 ? s.assets().size() : 0L; })
                 .gauge("core_accounts",
                         "Accounts in the ledger (never shrinks; a rejected command still creates its account)",
                         () -> engine.accountCount())
@@ -770,14 +942,26 @@ public final class CoreClusteredService implements ClusteredService {
                         () -> orderJournal == null ? -1 : orderJournal.lagAtSnapshotEvents())
                 .gauge("core_archive_replays_active", "Replays active on this member's archive (the replay-count probe)",
                         this::archiveReplaysActive)
+                .counter("core_config_status_writes_total",
+                        "config-status.json files this member wrote (after a snapshot load and each accepted config entry)",
+                        () -> { final var w = configStatusWriter; return w == null ? 0L : w.writes(); })
+                .counter("core_config_status_write_failures_total",
+                        "config-status.json writes that failed or were never handed to the writer (the cluster is not"
+                                + " affected; the file is stale until the next config entry)",
+                        this::configStatusFailures)
                 .counter("core_settle_faults_total",
                         "Settle legs that could not draw fully from their order hold (MUST be alerted on)",
                         engine::getSettleFaultCount)
                 .counter("core_exhausted_holds_reaped_total", "Fully drawn holds reaped from accounts",
                         engine::getExhaustedHoldsReaped)
                 .counter("core_drain_timer_fires_total",
-                        "Idle-path egress drain belt fires (leader only; a chain that stops advancing is match#25)",
+                        "Egress drain backstop fires (armed only while an egress queue holds frames after a drain;"
+                                + " still on an idle leader)",
                         () -> drainTimerFires)
+                .counter("core_liveness_timer_fires_total",
+                        "Liveness tick fires, every 500 ms of cluster time while there is a leader (a chain that stops"
+                                + " advancing is match#25)",
+                        () -> livenessTimerFires)
                 .counter("core_resumable_sessions_closed_total",
                         "Sessions closed at their egress queue ceiling instead of blocking the engine (every core session is resumable)",
                         () -> resumableSessionsClosed)
@@ -1108,19 +1292,18 @@ public final class CoreClusteredService implements ClusteredService {
 
             if (com.openexchange.cluster.SnapshotCadence.booleanFromEnv(
                     "SNAPSHOT_PRUNE_ENABLED", "snapshot.prune.enabled", true)) {
-                logPruner = new com.openexchange.cluster.SnapshotLogPruner(
-                        cluster.context().clusterDir(),
-                        cluster.context().archiveContext().clone(),
-                        cluster.aeron().countersReader(),
-                        clusterId,
-                        readiness::ready)
-                        // The retention floor (same as the matching engine): the purge never
-                        // passes a position another member may still need (RETENTION_FLOOR,
-                        // default apply; report only logs it).
-                        .reportWatermark(
-                                com.openexchange.cluster.ClusterMemberPositions.from(
-                                        cluster.aeron(), cluster.context()),
-                                () -> isLeader)
+                // The retention floor (same as the matching engine): the purge never passes a position another
+                // member may still need (RETENTION_FLOOR, default apply; report only logs it). A follower reads the
+                // leader's log start through the reader ClusterConfig built with this member's REPLICA credential.
+                logPruner = requirePeerArchiveReaders().retentionFloor(
+                        new com.openexchange.cluster.SnapshotLogPruner(
+                                cluster.context().clusterDir(),
+                                cluster.context().archiveContext().clone(),
+                                cluster.aeron().countersReader(),
+                                clusterId,
+                                readiness::ready),
+                        com.openexchange.cluster.ClusterMemberPositions.from(cluster.aeron(), cluster.context()),
+                        () -> isLeader)
                         // The off-box bound, in both snapshot modes: one more minimum on top of this member's own
                         // floor and the retention floor (RETENTION_OFFBOX, default off: no bound). It is a separate
                         // input of the pruner, so the ShadowFloor stays the pruner's watermark below.
@@ -1130,7 +1313,7 @@ public final class CoreClusteredService implements ClusteredService {
                     // newest group's payload kind: a FULL image answers P_cm (today's pruning, unchanged); a stub
                     // (shadow mode, the skip-window snapshot of an off node, or a mode switch) is purged only
                     // behind a restorable local shadow. The housekeeping runs on the pruner thread.
-                    shadowHousekeeping = new MemberShadowHousekeeping(cluster.context().clusterDir(),
+                    shadowHousekeeping = requirePeerArchiveReaders().shadowHousekeeping(cluster.context().clusterDir(),
                             cluster.context().archiveContext().clone(), clusterId, snapshotModeSettings, snapshotModeCounters,
                             shadowCounters, shadowVerdicts,
                             new com.openexchange.cluster.shadow.ShadowHousekeeping.Counters(),
@@ -1197,13 +1380,12 @@ public final class CoreClusteredService implements ClusteredService {
     /** This member's off-box watermark: engine core, its cluster id, and the genesis id the service thread publishes. */
     private com.openexchange.cluster.OffBoxWatermark offBoxWatermark(final java.io.File clusterDir, final int clusterId) {
         final java.util.function.LongSupplier genesis = () -> publishedGenesisId;
-        return offBoxModeOverride == null
+        return offBoxOverride == null
                 ? new com.openexchange.cluster.OffBoxWatermark(clusterDir,
                         com.openexchange.cluster.OffBoxWatermark.ENGINE_CORE, clusterId, genesis)
                 : new com.openexchange.cluster.OffBoxWatermark(clusterDir,
-                        com.openexchange.cluster.OffBoxWatermark.ENGINE_CORE, clusterId, genesis, offBoxModeOverride,
-                        com.openexchange.cluster.OffBoxWatermark.DEFAULT_ALARM_BYTES,
-                        com.openexchange.cluster.OffBoxWatermark.DEFAULT_STALE_MS);
+                        com.openexchange.cluster.OffBoxWatermark.ENGINE_CORE, clusterId, genesis, offBoxOverride.mode(),
+                        offBoxOverride.alarmBytes(), offBoxOverride.staleMs());
     }
 
     /**
@@ -1218,16 +1400,14 @@ public final class CoreClusteredService implements ClusteredService {
         try {
             final int clusterId = cluster.context().clusterId();
             final org.agrona.concurrent.status.CountersReader counters = cluster.aeron().countersReader();
-            final com.openexchange.cluster.OffBoxWatermark.Mode offBoxMode = offBoxModeOverride != null
-                    ? offBoxModeOverride : com.openexchange.cluster.OffBoxWatermark.modeSetting();
+            final com.openexchange.cluster.OffBoxWatermark.Mode offBoxMode = offBoxOverride != null
+                    ? offBoxOverride.mode() : com.openexchange.cluster.OffBoxWatermark.modeSetting();
             final com.openexchange.cluster.journal.JournalRetentionAgent agent =
                     new com.openexchange.cluster.journal.JournalRetentionAgent(cluster.context().clusterDir(),
                             cluster.context().archiveContext().clone(),
                             com.openexchange.cluster.journal.JournalReaders.ENGINE_CORE, clusterId,
                             () -> publishedGenesisId,
-                            com.openexchange.cluster.journal.JournalRetention.Settings.fromEnv(
-                                    com.openexchange.core.infrastructure.journal.CoreJournalProfiles.MONEY_NAME,
-                                    com.openexchange.core.infrastructure.journal.CoreJournalProfiles.ORDER_NAME),
+                            com.openexchange.core.infrastructure.journal.CoreJournalProfiles.retentionSettings(),
                             com.openexchange.core.infrastructure.journal.CoreJournalProfiles.ALL)
                             .offBox(offBoxMode, () -> {
                                 final int counterId = io.aeron.cluster.service.ClusterCounters.find(counters,
@@ -1245,6 +1425,15 @@ public final class CoreClusteredService implements ClusteredService {
                     + " of its money and order journal recordings: " + t);
             t.printStackTrace();
         }
+    }
+
+    /**
+     * Set by the node ({@code AeronCluster}) from its parsed {@code TRANSPORT_DRIVER_MODE} before launch: whether this
+     * member runs on an external media driver (a member capability). The service never reads the environment for it;
+     * a rig that does not set it runs on its own embedded driver.
+     */
+    public void externalDriver(final boolean external) {
+        this.externalDriver = external;
     }
 
     /** Set by {@code ClusterConfig.create} before launch: the port the probe endpoint binds. */
@@ -1303,8 +1492,12 @@ public final class CoreClusteredService implements ClusteredService {
      * detail line on every answer.
      */
     com.openexchange.cluster.NodeReadiness.Probe probe() {
-        final com.openexchange.cluster.NodeReadiness.Probe base =
+        final com.openexchange.cluster.NodeReadiness.Probe current =
                 withArchiveLoss(withJournalRetention(readiness.probe()));
+        final var config = recordedConfig;
+        final String risk = config == null ? "none" : config.riskDigest();
+        final var base = new com.openexchange.cluster.NodeReadiness.Probe(current.live(), current.ready(),
+                current.detail() + " riskSha256=" + risk);
         final com.openexchange.core.infrastructure.journal.OrderJournal j = orderJournal;
         if (j == null) {
             return base;
@@ -1463,14 +1656,7 @@ public final class CoreClusteredService implements ClusteredService {
         if (timestamp - lastEgressReport < egressReportInterval) {
             return;
         }
-        boolean anyPending = false;
-        for (int i = 0; i < egressQueues.length; i++) {
-            if (!egressQueues[i].isEmpty()) {
-                anyPending = true;
-                break;
-            }
-        }
-        if (!anyPending) {
+        if (!egressPending()) {
             return;
         }
         lastEgressReport = timestamp;
@@ -1515,9 +1701,8 @@ public final class CoreClusteredService implements ClusteredService {
         }
         sessionsDirty = true;
         drainEgress();
-        // Arm here as well as in onSessionMessage: a leader that has a session but has not yet been
-        // asked anything should already have its idle-path belt running.
         armDrainTimerIfNeeded();
+        armLivenessTimerIfNeeded();
         armSweepIfNeeded();
     }
 
@@ -1546,6 +1731,8 @@ public final class CoreClusteredService implements ClusteredService {
         egressBySessionId.remove(session.id());
         sessionsDirty = true;
         drainEgress();
+        armDrainTimerIfNeeded();
+        armLivenessTimerIfNeeded();
     }
 
     @Override
@@ -1672,6 +1859,7 @@ public final class CoreClusteredService implements ClusteredService {
             }
             drainEgress();
             armDrainTimerIfNeeded();
+            armLivenessTimerIfNeeded();
             armSweepIfNeeded();
             return;
         }
@@ -1717,6 +1905,7 @@ public final class CoreClusteredService implements ClusteredService {
                     System.nanoTime() - dispatchEndNs, header.position());
         }
         armDrainTimerIfNeeded();
+        armLivenessTimerIfNeeded();
         armSweepIfNeeded();
     }
 
@@ -1750,6 +1939,7 @@ public final class CoreClusteredService implements ClusteredService {
                 applier.onTimerEvent(correlationId, rf3(logPosition), timestamp);
             }
             drainEgress();
+            armDrainTimerIfNeeded();
             armSweepIfNeeded();
             return;
         }
@@ -1757,6 +1947,8 @@ public final class CoreClusteredService implements ClusteredService {
             applier.onTimerEvent(correlationId, logPosition, timestamp);
         }
         if (kind == CoreLogApplier.TIMER_DRAIN) {
+            // The backstop: a back-pressured consumer that freed up with no further ingress is drained here, and the
+            // chain continues only while something is still pending after this drain.
             drainTimerArmed = false;
             drainTimerFires++;
             final long drainStartNs = System.nanoTime();
@@ -1765,6 +1957,17 @@ public final class CoreClusteredService implements ClusteredService {
             updateEgressCounters();
             reportEgressPressure(timestamp);
             armDrainTimerIfNeeded();
+        } else if (kind == CoreLogApplier.TIMER_LIVENESS) {
+            // The log's heartbeat: the TimerEvent itself is the point. It also refreshes the egress counters and the
+            // metrics publication of an idle node (every member sees the event).
+            livenessTimerArmed = false;
+            livenessTimerFires++;
+            drainEgress();
+            updateEgressCounters();
+            reportEgressPressure(timestamp);
+            nodeMetrics.publish();
+            armDrainTimerIfNeeded();
+            armLivenessTimerIfNeeded();
         }
     }
 
@@ -1821,6 +2024,12 @@ public final class CoreClusteredService implements ClusteredService {
         } else {
             length = applier.serialize(buffer);
         }
+        // The cursor the image just serialized holds: same thread, no apply in between. A stub holds no feed state
+        // (and inside a skip window the live engine can be ahead of P_cm), so it reports none, like the hash.
+        final long feedCursor = stub ? com.openexchange.core.infrastructure.metrics.CoreNodeMetrics.UNKNOWN_FEED_CURSOR
+                : engine.metricsView().feedCursor();
+        final long feedEpoch = stub ? com.openexchange.core.infrastructure.metrics.CoreNodeMetrics.UNKNOWN_FEED_EPOCH
+                : engine.metricsView().feedBoundEpoch();
         final long serializedNs = System.nanoTime();
         // The CRC32C the envelope already carries over the payload; a stub carries no state, so no hash
         final long stateHash = stub ? com.openexchange.core.infrastructure.metrics.CoreNodeMetrics.UNKNOWN_HASH
@@ -1875,7 +2084,8 @@ public final class CoreClusteredService implements ClusteredService {
                 + " logPosition=" + cluster.logPosition() + " kind=" + (stub ? "stub" : "full")
                 + (inWindow ? " inSkipWindow=true" : "") + " shadow=" + shadow + " shadowSerializeMs=" + shadowMs);
         nodeMetrics.stampSnapshot(System.currentTimeMillis(), length, chunks, serializedNs - startNs,
-                offeredNs - serializedNs, recordedNs - offeredNs, cluster.logPosition(), stateHash);
+                offeredNs - serializedNs, recordedNs - offeredNs, cluster.logPosition(), stateHash, feedCursor,
+                feedEpoch);
 
         // The baseline for the next snapshot, on EVERY member and whoever asked for this one.
         snapshotCadence.snapshotTaken(cluster.logPosition(), System.nanoTime());
@@ -1978,12 +2188,13 @@ public final class CoreClusteredService implements ClusteredService {
             bindClusterTime(timeUnit, "term " + leadershipTermId + " event");
             applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit);
             // The log never goes idle while there is a leader. The new leader arms its
-            // drain belt at its own term's first log entry instead of waiting for the next ingress message, so a
-            // quiet cluster's cluster time keeps ticking every EGRESS_DRAIN_BACKSTOP_MS after an election (the
-            // replica's time-lag readiness reads it). Aeron refuses scheduleTimer inside onRoleChange
-            // (CSA:748-760, :1243-1249); this log callback is the first legal one after the gain, and the term id is
-            // already this term's. A follower (and any node replaying) is not leader: a no-op. Same id, same site.
-            armDrainTimerIfNeeded();
+            // liveness tick at its own term's first log entry instead of waiting for the next ingress message, so a
+            // quiet cluster's cluster time keeps ticking every LIVENESS_TICK_MS after an election (the replica's
+            // time-lag readiness reads it). Aeron refuses scheduleTimer inside onRoleChange (CSA:748-760,
+            // :1243-1249); this log callback is the first legal one after the gain, and the term id is already this
+            // term's. A follower (and any node replaying) is not leader: a no-op. Same id, same site. The drain
+            // backstop is not armed here: onRoleChange emptied every queue, so nothing is pending.
+            armLivenessTimerIfNeeded();
             // Money path, same shape: the deadline sweep is re-armed here too, so GTD and
             // deadline expiry never wait for the next ingress after a failover. A no-op while the index is empty, on
             // a follower, or when already armed. Same id (termTimerId(SWEEP_TIMER_BASE)), same site: no new timer.
@@ -2008,12 +2219,6 @@ public final class CoreClusteredService implements ClusteredService {
     private void applyOnRoleChange(Cluster.Role newRole) {
         this.isLeader = newRole == Cluster.Role.LEADER;
         nodeMetrics.setRole(newRole.code());
-        // The feed publishes only on the leader; a GAIN also queues a full-store sweep, which is the
-        // feed's natural baseline for consumers across the failover (the store itself is current on
-        // every node because the live tap runs during apply everywhere).
-        if (balanceFeed != null) {
-            balanceFeed.onRoleChange(isLeader);
-        }
         // A live role also means recovery is behind us; CANDIDATE withdraws
         // readiness, which is exactly when a rolling restart has to wait.
         readiness.roleChanged(newRole);
@@ -2028,12 +2233,17 @@ public final class CoreClusteredService implements ClusteredService {
             egressQueues[i].reset();
         }
         // Always re-arm from scratch. Only the leader really schedules (a follower's scheduleTimer is a
-        // no-op), and a timer does not survive a snapshot recover-into-leader, so clearing the flag
-        // guarantees the next legal callback arms exactly one fresh belt: the new term's NewLeadershipTermEvent
-        // (scheduling is refused inside onRoleChange itself), else the next onSessionMessage. This is match#26's fix:
-        // missing it leaves a leader whose idle-path drain never fires. The deadline sweep follows the
-        // same rule (K3-D): clear here, re-arm from the next legal callback while the index is non-empty.
+        // no-op). Pending timers live in the consensus module (its snapshot carries them and they survive a leader
+        // change, firing under their old term's id), but the armed flags are this node's own and never snapshotted,
+        // so clearing them guarantees the next legal callback arms exactly one fresh liveness tick under the new
+        // term's id: the new term's NewLeadershipTermEvent (scheduling is refused inside onRoleChange itself), else
+        // the next session callback. An old-term timer that still fires is harmless: its kind re-arms under the
+        // current id.
+        // This is match#26's fix: missing it leaves a leader whose log never ticks. The drain backstop and the
+        // deadline sweep follow the same rule (K3-D): clear here, re-arm from the next legal callback while egress is
+        // pending or the index is non-empty.
         drainTimerArmed = false;
+        livenessTimerArmed = false;
         sweepArmed = false;
     }
 
@@ -2090,6 +2300,12 @@ public final class CoreClusteredService implements ClusteredService {
         }
         if (nodeEndpoint != null) {
             nodeEndpoint.stop();
+        }
+        final com.openexchange.core.infrastructure.status.ConfigStatusWriter statusWriter = configStatusWriter;
+        if (statusWriter != null) {
+            configStatusWriter = null; // a later onStart starts a new writer
+            statusWriter.close(); // writes what is pending (bounded wait), then stops its thread
+            configStatusClosedFailures += statusWriter.failures(); // the count survives the writer
         }
         if (snapshotArchive != null) {
             try {
@@ -2161,6 +2377,14 @@ public final class CoreClusteredService implements ClusteredService {
      * refused like any other corruption; there is no legacy pass-through (clean genesis).
      */
     void restoreFromImage(final DirectBuffer image, final int imageLength) {
+        final long appliedBefore = configAppliedEntries;
+        restoreImage(image, imageLength);
+        if (configAppliedEntries == appliedBefore) {
+            submitRestoredConfigStatus(); // a tail that applied a config entry already handed over the newer value
+        }
+    }
+
+    private void restoreImage(final DirectBuffer image, final int imageLength) {
         try {
             // The envelope first (magic, version, length, CRC32C), then the first payload long decides.
             if (imageLength <= 0) {
@@ -2182,8 +2406,10 @@ public final class CoreClusteredService implements ClusteredService {
             // Until the first replayed frame the engine's position is the image's, P_cm
             applier.stampLogPosition(cluster == null ? 0L : cluster.logPosition());
             // The identity of the image this node now runs on: the bytes some member wrote at this position
+            // ... and the feed cursor it holds: read before any replayed frame can move it
             nodeMetrics.stampRestoredSnapshot(cluster == null ? -1L : cluster.logPosition(),
-                    snapshotStateHash(image, imageLength));
+                    snapshotStateHash(image, imageLength), engine.metricsView().feedCursor(),
+                    engine.metricsView().feedBoundEpoch());
             snapshotModeCounters.set(SnapshotModeCounters.C.RESTORE_PATH, SnapshotModeCounters.PATH_FULL);
             checkOrderJournalAfterFullRestore();
             final BalanceSnapshotCodec.Decoded decoded = applier.lastRestored();
@@ -2311,8 +2537,29 @@ public final class CoreClusteredService implements ClusteredService {
         } catch (final IllegalArgumentException ownEndpoint) {
             throw new ShadowRestore.Halt("FATAL shadow restore: " + ownEndpoint.getMessage(), ownEndpoint);
         }
-        return new ShadowRestore.StartupPull(ps, pullHost(), this::leaderNow, readiness::unavailable,
+        return startupPull(peerArchiveReaders, ps, pullHost(), this::leaderNow, readiness::unavailable,
                 p -> startupPuller = p);
+    }
+
+    /**
+     * The startup pull {@code readers} build. Without readers (a service without ClusterConfig) a disabled pull runs
+     * without them, nothing being presented to a peer; an enabled one halts the restore with a named refusal.
+     */
+    static ShadowRestore.StartupPull startupPull(final PeerArchiveReaders readers,
+                                                 final com.openexchange.cluster.shadow.ShadowPullSettings ps,
+                                                 final String responseHost,
+                                                 final java.util.function.BooleanSupplier leaderNow,
+                                                 final java.util.function.Consumer<String> status,
+                                                 final java.util.function.Consumer<com.openexchange.cluster.shadow.ShadowPuller> created) {
+        if (readers == null) {
+            if (!ps.enabled()) {
+                return ShadowRestore.StartupPull.disabled();
+            }
+            throw new ShadowRestore.Halt("FATAL shadow restore: SHADOW_PULL_SOURCES enables the startup pull but this"
+                    + " service has no peer-archive readers (ClusterConfig.create wires them): a source archive admits"
+                    + " no session without this member's credential");
+        }
+        return readers.startupPull(ps, responseHost, leaderNow, status, created);
     }
 
     /** The snapshot image as offered: the v4 payload written at the envelope's payload offset, then sealed. */
@@ -2327,31 +2574,15 @@ public final class CoreClusteredService implements ClusteredService {
     }
 
     /**
-     * Seed the balance-feed store from restored state. The snapshot codec writes balances straight
-     * into accounts (no sink events), so a node recovering from a snapshot would otherwise hold a
-     * feed store that knows only the keys the post-snapshot replay touches — and its
-     * leadership-gain sweep would be a PARTIAL baseline, the silently-wrong kind. Boot-time only,
-     * off the money path; replayed commands then overwrite through the live tap.
-     */
-    private void seedBalanceFeedFromSnapshot() {
-        final com.openexchange.core.infrastructure.feed.BalanceConflationStore feed = balanceFeed;
-        if (feed == null) {
-            return;
-        }
-        engine.forEachAccountByUserId(account -> {
-            final long userId = account.userId();
-            account.forEachNonZeroBalance((assetId, available, locked) ->
-                    feed.onBalanceUpdate(userId, assetId, available, locked));
-        });
-    }
-
-    /**
      * Reliable leader-only egress, called from inside the engine's apply: copy the encoded frame into
      * the destination queue(s) and return. Never offer here, because an inline offer means a
      * back-pressured consumer parks the whole deterministic thread.
      *
      * <p><b>Routing.</b> {@code BROADCAST} frames (live balance updates, settlements) are copied into
-     * every subscribed session's queue, as always. {@code ORIGIN} frames (acks, rejects, query replies)
+     * every session whose effective mask selects the channel (asked for AND entitled to by its class) and,
+     * for a session whose key is scoped to some users, only when the frame is about users that key may act for
+     * ({@link com.openexchange.core.infrastructure.publisher.BroadcastScope}). An any-user session costs one
+     * flag test; the frame's users are read once, and only when a scoped session wants it. {@code ORIGIN} frames (acks, rejects, query replies)
      * go ONLY to the session whose command is being applied — and go there UNCONDITIONALLY: the
      * Subscribe channel mask narrows broadcast streams, never the replies to a session's own commands
      * (you sent the command, you get its answer). Session count is no longer a multiplier on
@@ -2386,10 +2617,21 @@ public final class CoreClusteredService implements ClusteredService {
         }
         refreshSessionsIfNeeded();
         final SessionEgressQueue[] queues = egressQueues;
+        boolean subjectsRead = false;
         for (int i = 0; i < queues.length; i++) {
             final SessionEgressQueue queue = queues[i];
             if (!queue.wants(channel)) {
-                continue; // this session did not subscribe to this class of egress
+                continue; // not subscribed to this channel, or its class is not entitled to it
+            }
+            if (!queue.anyUser()) {
+                // A scoped key sees a frame only about users it may act for (BroadcastScope)
+                if (!subjectsRead) {
+                    broadcastScope.read(buffer, offset, length);
+                    subjectsRead = true;
+                }
+                if (!broadcastScope.visibleTo(queue.principal())) {
+                    continue;
+                }
             }
             if (!queue.append(buffer, offset, length)) {
                 appendAfterFreeingSpace(queue, buffer, offset, length);
@@ -2523,6 +2765,7 @@ public final class CoreClusteredService implements ClusteredService {
             SessionEgressQueue queue = egressBySessionId.get(session.id());
             if (queue == null || queue.session() != session) {
                 queue = new SessionEgressQueue(session, this::countDiscardClose);
+                bindScope(queue);
                 egressBySessionId.put(session.id(), queue);
             }
             rebuilt[i++] = queue;
@@ -2549,10 +2792,26 @@ public final class CoreClusteredService implements ClusteredService {
     }
 
     /**
+     * Bind a queue to its session's replicated authority (read only, never written here): the principal (user scope)
+     * and the channels its class is entitled to. A session the registry does not hold binds to no user and no channel.
+     * Called when a queue is created (its mask then empty: a new leader's queue receives no broadcast until the
+     * session registers again) and at every accepted registration, which then sets the registered mask.
+     */
+    private void bindScope(final SessionEgressQueue queue) {
+        final com.openexchange.core.application.engine.session.SessionAuthority a = engine.sessions().get(queue.sessionId());
+        if (a == null) {
+            queue.bindScope(com.openexchange.cluster.auth.ClusterPrincipal.NONE, 0);
+            return;
+        }
+        queue.bindScope(a.principal(),
+                com.openexchange.core.infrastructure.publisher.BroadcastScope.entitledChannels(a.sessionClass()));
+    }
+
+    /**
      * Arm the deadline sweep (K3-D): one timer, constant id, {@value #SWEEP_PERIOD_MS} ms ahead, leader
      * only, only while the index is non-empty, and only from a callback where scheduling is legal (the
-     * same rule as the drain belt). Rescheduling the same id is idempotent, so at most one sweep exists
-     * cluster-wide; a sweep armed before a snapshot may also be replayed by the consensus module after a
+     * same rule as the drain backstop and the liveness tick). Rescheduling the same id is idempotent, so at most one
+     * sweep exists cluster-wide; a sweep armed before a snapshot may also be replayed by the consensus module after a
      * restore, which is harmless because the sweep itself is idempotent (one-shot pops).
      */
     private void armSweepIfNeeded() {
@@ -2568,12 +2827,26 @@ public final class CoreClusteredService implements ClusteredService {
         sweepArmed = true;
     }
 
+    /** True while some session's egress queue still holds frames (the state the drain backstop exists for). */
+    private boolean egressPending() {
+        final SessionEgressQueue[] queues = egressQueues;
+        for (int i = 0; i < queues.length; i++) {
+            if (!queues[i].isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * Arm the idle-path drain belt. Leader only, and only from a callback where scheduling a timer is
-     * legal (Aeron allows it from onSessionMessage / onTimerEvent / onSessionOpen / onSessionClose).
+     * Arm the egress drain backstop, {@value #EGRESS_DRAIN_BACKSTOP_MS} ms ahead. Leader only, only while some queue
+     * still holds frames after the caller's drain (a back-pressured consumer), and only from a callback where
+     * scheduling a timer is legal (Aeron allows it from onSessionMessage / onTimerEvent / onSessionOpen /
+     * onSessionClose). Every callback that drains calls this after its drain, so whatever left frames pending arms it;
+     * an idle leader never does.
      */
     private void armDrainTimerIfNeeded() {
-        if (drainTimerArmed || !isLeader || cluster == null) {
+        if (drainTimerArmed || !isLeader || cluster == null || !egressPending()) {
             return;
         }
         final long deadline = applier.clusterTime().plus(cluster.time(), drainBackstop);
@@ -2582,6 +2855,22 @@ public final class CoreClusteredService implements ClusteredService {
             idleStrategy.idle();
         }
         drainTimerArmed = true;
+    }
+
+    /**
+     * Arm the liveness tick, {@value #LIVENESS_TICK_MS} ms ahead. Leader only, always (that is its job), and only from
+     * a callback where scheduling a timer is legal. Re-armed by its own fire, so it runs for the whole term.
+     */
+    private void armLivenessTimerIfNeeded() {
+        if (livenessTimerArmed || !isLeader || cluster == null) {
+            return;
+        }
+        final long deadline = applier.clusterTime().plus(cluster.time(), livenessTick);
+        idleStrategy.reset();
+        while (!cluster.scheduleTimer(termTimerId(LIVENESS_TIMER_BASE), deadline)) {
+            idleStrategy.idle();
+        }
+        livenessTimerArmed = true;
     }
 
     /**
@@ -2622,12 +2911,17 @@ public final class CoreClusteredService implements ClusteredService {
         return applier;
     }
 
-    /**
-     * How many times the idle-path drain belt has fired. Exposed for tests / diagnostics: a chain that
-     * stops advancing is the match#25 failure mode, so it is worth being able to assert on it.
-     */
+    /** How many times the egress drain backstop has fired (only while egress was pending). For tests / diagnostics. */
     public long drainTimerFires() {
         return drainTimerFires;
+    }
+
+    /**
+     * How many times the liveness tick has fired. Exposed for tests / diagnostics: a chain that stops advancing is
+     * the match#25 failure mode, so it is worth being able to assert on it.
+     */
+    public long livenessTimerFires() {
+        return livenessTimerFires;
     }
 
     /**

@@ -369,11 +369,9 @@ public class SweepSurvivesLeaderChangeClusterTest {
 
     private static Member boot(final int id, final List<String> hosts, final File tmp) {
         final Member m = new Member(id);
-        TestAuth.install();
         m.service = new CoreClusteredService();
-        m.cfg = ClusterConfig.create(id, hosts, hosts, PORT_BASE, m.service);
+        m.cfg = ClusterConfig.create(TestAuth.memberEnv(), id, hosts, hosts, PORT_BASE, new File(tmp, "node" + id), m.service);
         m.cfg.memberCompat(m.cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        m.cfg.baseDir(new File(tmp, "node" + id));
         m.driverDir = new File(tmp, "driver" + id).getAbsolutePath();
         m.cfg.aeronDirectoryName(m.driverDir);
         m.cfg.idleStrategySupplier(BackoffIdleStrategy::new);
@@ -613,7 +611,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
                 m.close();
             }
             IoUtil.delete(tmp, true);
-            System.clearProperty("cluster.port.stride");
+            com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
             System.clearProperty("core.node.port");
             ClusterPorts.resetStrideForTest();
         }

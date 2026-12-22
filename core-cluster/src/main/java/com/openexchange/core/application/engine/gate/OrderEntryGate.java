@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.gate;
 
+import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
+import com.openexchange.core.domain.Market;
 
 /**
  * The replicated order-entry gate (K5 item 3, hardening B4): one global switch (marketId 0) and one per
@@ -19,21 +21,29 @@ import com.openexchange.core.domain.GateState;
 public final class OrderEntryGate {
 
     public static final int GLOBAL = 0;
-    public static final int MARKETS = 5;
+    public static final int MARKETS = Market.MAX_ID; // behaviour 4
+    private static final int CAPACITY = CoreConfigStateMachine.MAX_MARKETS + 1;
     /** The highest GateReason code (ME_BEHAVIOR 8); a bit above it is refused on restore. */
     public static final int MAX_REASON_BIT = 8;
 
-    private final GateState[] state = new GateState[MARKETS + 1];
-    private final GateReason[] reason = new GateReason[MARKETS + 1];
-    private final int[] reasons = new int[MARKETS + 1];
+    private final GateState[] state = new GateState[CAPACITY];
+    private final GateReason[] reason = new GateReason[CAPACITY];
+    private final int[] reasons = new int[CAPACITY];
+
+    private final CoreConfigStateMachine config;
 
     public OrderEntryGate() {
+        this(new CoreConfigStateMachine());
+    }
+
+    public OrderEntryGate(final CoreConfigStateMachine config) {
+        this.config = config;
         reset();
     }
 
     /** Genesis: global SUSPENDED/GENESIS, every market OPEN/ADMIN. */
     public void reset() {
-        for (int m = 0; m <= MARKETS; m++) {
+        for (int m = 0; m < CAPACITY; m++) {
             state[m] = GateState.OPEN;
             reason[m] = GateReason.ADMIN;
             reasons[m] = 0;
@@ -43,8 +53,8 @@ public final class OrderEntryGate {
         reasons[GLOBAL] = 1 << GateReason.GENESIS.code();
     }
 
-    public static boolean validMarket(final int marketId) {
-        return marketId >= 0 && marketId <= MARKETS;
+    public boolean validMarket(final int marketId) {
+        return marketId >= 0 && marketId < config.marketSlots();
     }
 
     /** Does order entry for {@code marketId} pass? Requires the global gate AND the market gate OPEN. */

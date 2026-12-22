@@ -431,6 +431,46 @@ final class ReplicaRig implements AutoCloseable {
         }
     }
 
+    /**
+     * Grows a new history so that one of its frames ends exactly where the running replica's copy of the old log
+     * stopped. The backup resumes that recording at its stop, and the members' archive replays only from a frame
+     * boundary: at any other stop the replica never receives the new history. Call it while the new history is still
+     * below the stop.
+     */
+    void frameEndAtTheReplicasLogStop(final String what) {
+        rig.await(() -> probe().detail().contains(" liveRecording=none "), 30_000,
+                () -> what + ": the replica's log recording never stopped: " + probe().detail());
+        final long stop = replica.follower().recordedPosition();
+        long at = quietCommit();
+        while (stop - at > ALIGN_WITHIN) {
+            tool.deposits((int)((stop - at - ALIGN_WITHIN) / DEPOSIT_FRAME) + 1);
+            at = quietCommit();
+        }
+        // right after a frame, so the burst below ends before the next liveness tick (every 500 ms)
+        final long gap = stop - at;
+        int requests = 0;
+        while (requests < 4 && (gap - requests * REQUEST_FRAME) % DEPOSIT_FRAME != 0) {
+            requests++;
+        }
+        final long deposits = (gap - requests * REQUEST_FRAME) / DEPOSIT_FRAME;
+        if (requests == 4 || deposits < 1) {
+            throw new AssertionError(what + " precondition: no frames fill " + at + " to the log stop " + stop);
+        }
+        for (int i = 0; i < requests; i++) {
+            CoreRestoreRig.offer(gw.session, enc.buf, enc.orderEvents(0xA11L + i, 0, 1), rig.sessions());
+        }
+        tool.deposits((int)deposits);
+        rig.await(() -> commit() >= stop, 30_000, () -> what + ": the new history never reached " + stop);
+        System.out.println("[rig] " + what + ": the new history filled " + at + " to the replica's log stop " + stop
+                + " (" + requests + " requests, " + deposits + " deposits); a frame ends there: "
+                + Arrays.stream(rig.captureCommitted(rig.live().get(0)).positions()).anyMatch(p -> p == stop));
+    }
+
+    /** The log frames of one deposit and of one order events request, and the distance filled exactly with them. */
+    private static final int DEPOSIT_FRAME = 128;
+    private static final int REQUEST_FRAME = 96;
+    private static final int ALIGN_WITHIN = 1_024;
+
     // ---------------------------------------------------------------------------------------------- replica
 
     /** A replica child's probe port: what {@code ReplicaSettings} computes for slot 3 at stride 100 on {@code portBase}. */
@@ -453,13 +493,22 @@ final class ReplicaRig implements AutoCloseable {
                 .memberHosts(rig.hosts)
                 .portBase(rig.portBase)
                 .portStride(STRIDE)
+                // no default in the kit: the embedded driver and its client timeouts at the test values
+                .driverMode(ReplicaConfig.DriverMode.EMBEDDED)
+                .driverClientLivenessMs(Long.parseLong(
+                        com.openexchange.core.KitTestSettings.REPLICA.get("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS")))
+                .driverPublicationUnblockMs(Long.parseLong(
+                        com.openexchange.core.KitTestSettings.REPLICA.get("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS")))
                 .slot(slot)
                 .replicaAddress("localhost")
                 .baseDir(replicaBase(name))
                 .aeronDir(new File(rig.tmp, name + "-driver").getAbsolutePath())
                 .engineId(CoreLogApplier.ENGINE_ID_CORE)
                 .nodePort(freeTcp())
-                .credentials(TestAuth.credentials(SessionClass.REPLICA))
+                .credentials(TestAuth.credentialsOf(SessionClass.REPLICA).backupSupplier())
+                .archiveCredentials(TestAuth.credentialsOf(SessionClass.REPLICA).archiveSupplier())
+                .archiveKeys(com.openexchange.cluster.auth.AuthKeyTable.fromSpec(TestAuth.KEYS,
+                        com.openexchange.core.auth.CoreAuth.POLICY))
                 .backupQueryIntervalMs(12_000)
                 .shadowBufferMb(16)
                 .shadowTermLength("1m")
@@ -545,6 +594,87 @@ final class ReplicaRig implements AutoCloseable {
             return replica.follower().appliedPosition() >= commit && commit > 0;
         }, timeoutMs, () -> "the replica never caught up: applied=" + replica.follower().appliedPosition()
                 + " commit=" + commit() + " " + replica.readiness().probe().detail());
+    }
+
+    /**
+     * How long the log must stand still to count as idle. With no traffic the leader appends only its liveness tick,
+     * one 64 B timer frame every 500 ms.
+     */
+    static final long IDLE_MS = 50;
+
+    /**
+     * The commit position right after a frame was committed: every live member's commit counter reads one value that
+     * differs from the first value they all read here (or the log stood still for {@link #IDLE_MS}). The members'
+     * logs then end at that position, and with no traffic the next frame is a liveness tick (every 500 ms), so the
+     * caller acts right after this returns (a leader stopped then leaves every follower with the same log).
+     */
+    long quietCommit() {
+        final long[] seen = {Long.MIN_VALUE, -1, 0}; // {the first agreed value, the result, when it was first read}
+        rig.await(() -> {
+            long min = Long.MAX_VALUE;
+            long max = Long.MIN_VALUE;
+            for (final Member m : rig.live()) {
+                final long c = m.cfg.consensusModuleContext().commitPositionCounter().get();
+                min = Math.min(min, c);
+                max = Math.max(max, c);
+            }
+            if (min != max) {
+                return false;
+            }
+            final long now = System.currentTimeMillis();
+            if (seen[0] == Long.MIN_VALUE) {
+                seen[0] = min;
+                seen[2] = now;
+                return false;
+            }
+            if (min != seen[0] || now - seen[2] >= IDLE_MS) {
+                seen[1] = min;
+                return true;
+            }
+            return false;
+        }, 30_000, () -> "the members' commit positions never agreed after a commit: " + commitPositions()
+                + "; the last frames " + lastFrames());
+        return seen[1];
+    }
+
+    /** The last committed frames of a live member: kind, end position, and the timer id or session of each. */
+    String lastFrames() {
+        final List<LogFrame> frames = rig.captureCommitted(rig.live().get(0)).frames();
+        final StringBuilder sb = new StringBuilder();
+        for (final LogFrame f : frames.subList(Math.max(0, frames.size() - 12), frames.size())) {
+            sb.append(sb.length() == 0 ? "" : ", ").append(f.kind()).append('@').append(f.position())
+                    .append(f.kind() == FrameKind.TIMER_EVENT ? " timer " + f.correlationId()
+                            : f.kind() == FrameKind.SESSION_MESSAGE ? " session " + f.clusterSessionId() : "")
+                    .append(" t=").append(f.timestamp());
+        }
+        return sb.toString();
+    }
+
+    String commitPositions() {
+        final StringBuilder sb = new StringBuilder();
+        for (final Member m : rig.live()) {
+            sb.append(sb.length() == 0 ? "" : ", ").append(m.id).append('=')
+                    .append(m.cfg.consensusModuleContext().commitPositionCounter().get());
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Deposits in batches until every live member's commit position is past {@code position}; returns that commit
+     * position. A row that needs a log of some length makes it with traffic: an idle leader appends only its liveness
+     * tick (64 B every 500 ms), so waiting does not grow the log.
+     */
+    long depositUntilCommitPast(final long position) {
+        final long deadline = System.currentTimeMillis() + 120_000;
+        long commit;
+        while ((commit = commit()) <= position) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("the commit position never passed " + position + " with deposits: "
+                        + commitPositions());
+            }
+            tool.deposits(100);
+        }
+        return commit;
     }
 
     long commit() {

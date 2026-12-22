@@ -877,7 +877,7 @@ public final class CoreOrderLoadGenerator {
               --drain-ms N            wait for the last answers at most N ms (default 10000)
               --out DIR               summary.json and seconds.tsv (default results)
               --version               print the build sha
-            The GATEWAY credential is CORE_AUTH_CREDENTIAL (or -Dcore.auth.credential).""";
+            The GATEWAY credential is CORE_AUTH_CREDENTIAL, set in the environment.""";
 
     /**
      * The egress endpoint must be reachable from the cluster leader (match#151 class of bug:
@@ -916,6 +916,13 @@ public final class CoreOrderLoadGenerator {
         com.openexchange.core.auth.CoreCredentials adminCred = null;
         try {
             s = Settings.parse(args);
+        } catch (final Refused r) {
+            // the command line (flags), not a setting: the usage exit
+            System.err.println("core order loadgen: " + r.getMessage());
+            System.exit(2);
+            return;
+        }
+        try {
             try {
                 gw = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
             } catch (final IllegalArgumentException e) {
@@ -932,8 +939,9 @@ public final class CoreOrderLoadGenerator {
                 adminCred = credential("CORE_ADMIN_AUTH_CREDENTIAL", "--gate-open");
             }
         } catch (final Refused r) {
+            // a credential setting missing or malformed: a refused setting, exit 78
             System.err.println("core order loadgen: " + r.getMessage());
-            System.exit(2);
+            System.exit(com.openexchange.core.config.RetiredSettings.EXIT_CONFIG);
             return;
         }
         System.exit(run(s, gw, toolCred, adminCred));
@@ -1054,7 +1062,7 @@ public final class CoreOrderLoadGenerator {
                                         final com.openexchange.core.auth.CoreCredentials cred,
                                         final EgressListener listener) {
         return AeronCluster.connect(new AeronCluster.Context()
-                .credentialsSupplier(cred.supplier())
+                .credentialsSupplier(cred.sessionSupplier())
                 .messageTimeoutNs(TimeUnit.SECONDS.toNanos(10))
                 .newLeaderTimeoutNs(TimeUnit.SECONDS.toNanos(10))
                 .aeronDirectoryName(aeronDir)

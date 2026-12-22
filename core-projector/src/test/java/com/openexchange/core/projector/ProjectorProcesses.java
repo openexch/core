@@ -29,6 +29,13 @@ import static org.junit.Assert.assertTrue;
  */
 final class ProjectorProcesses implements AutoCloseable {
 
+    /**
+     * The settings cluster-kit's lifecycle requires of every process ({@code EngineLifecycle.install}), none with a
+     * default, at the deploy values: every projector child gets them.
+     */
+    static final Map<String, String> KIT = Map.of("ENGINE_SHUTDOWN_TIMEOUT_MS", "4000", "ENGINE_FATAL_EXIT_GRACE_MS",
+            "5000", "TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "30000");
+
     final List<Process> processes = new ArrayList<>();
     private final List<Path> dirs = new ArrayList<>();
     private Path pgData;
@@ -149,12 +156,14 @@ final class ProjectorProcesses implements AutoCloseable {
 
     /**
      * The packaged migrations, in deploy order: the tables (V001), the movements view (V002),
-     * retention (V003), the requestId columns (V004) and the microsecond cluster time (V005, which renames what V001 to
-     * V003 created and refuses a history that holds a time, so it runs on the empty database).
+     * retention (V003), the requestId columns (V004), the microsecond cluster time (V005, which renames what V001 to
+     * V003 created and refuses a history that holds a time, so it runs on the empty database) and the money check's read
+     * role (V006).
      */
     static final List<String> PROJECTOR_MIGRATIONS = List.of("V001__money_journal.sql",
             "V002__balance_movements_view.sql", "V003__money_history_retention.sql",
-            "V004__money_journal_request_id.sql", "V005__cluster_time_us.sql");
+            "V004__money_journal_request_id.sql", "V005__cluster_time_us.sql", "V006__money_check_reader.sql",
+            "V007__catalog_identity.sql");
 
     /** A further database {@code name} on the running throwaway cluster, with the packaged migrations applied. */
     void createDatabase(final String name) throws Exception {
@@ -381,7 +390,9 @@ final class ProjectorProcesses implements AutoCloseable {
     Source startRetainingSource(final int initial, final Path clusterDir, final long genesisId) throws Exception {
         final Path base = dir("projector-src-");
         return startSource(base, base.resolve("archive"), ProjectorProcesses.freePort(), initial, false,
-                List.of("-Djournal.retention.money=readers", "-Djournal.retention.poll.ms=1000"),
+                List.of("-Djournal.retention.money=readers", "-Djournal.retention.required.readers.money=money-projector",
+                        "-Djournal.retention.poll.ms=1000", "-Djournal.retention.pass.timeout.ms=10000",
+                        "-Djournal.retention.alarm.bytes=2147483648", "-Djournal.retention.stale.ms=3600000"),
                 List.of(clusterDir.toString(), String.valueOf(genesisId)));
     }
 
@@ -507,8 +518,10 @@ final class ProjectorProcesses implements AutoCloseable {
         final Map<String, String> env = pb.environment();
         env.remove(ProjectorDriver.MODE_ENV);
         env.remove(ProjectorDriver.AERON_DIR_ENV);
-        env.remove("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS");
+        env.putAll(KIT);
+        env.put("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "10");
         env.put("PROJECTOR_POSTGRES_USER", "core");
+        env.put("CORE_AUTH_CREDENTIAL", "2147483647:GATEWAY:" + "ab".repeat(32));
         env.put("PROJECTOR_METRICS_PORT", String.valueOf(freePort()));
         env.put("PROJECTOR_LOCAL_HOST", "localhost");
         env.putAll(extraEnv);

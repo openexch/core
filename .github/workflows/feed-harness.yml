@@ -4,17 +4,18 @@ name: Feed harness
 # serve, story and the journal fixtures) and publishes it as an asset of ONE fixed prerelease, tagged
 # feed-harness:
 #   releases/download/feed-harness/core-feed-harness-<sha>.jar (+ .sha256)
-# cluster-tools pins that jar by sha256 (dependencies.lock feed_harness_*; scripts/fetch-deps.sh --harness).
-# The jar is never in a release manifest and never deployed to a box.
+# cluster-tools pins that jar by content: its sha256, the money schema sha256 and the main_tree_id it carries
+# (dependencies.lock feed_harness_*; scripts/fetch-deps.sh --harness). The jar is never in a release manifest
+# and never deployed to a box.
 #
-# Run it by hand (Actions > Feed harness > Run workflow, on the commit to publish) when cluster-tools needs
+# Run it by hand (Actions > Feed harness > Run workflow, on main or a main commit) when cluster-tools needs
 # a new pin. One fixed tag keeps the Releases page to real versions only.
 #
 # Gates before publishing:
+#   - the commit is on main's history: the jar's core_commit can always be checked out and rebuilt, and its
+#     main_tree_id recomputed (no branch has to stay alive for a pin to mean something);
 #   - the jar is built twice (the second after clean) and must hash the same (reproducible);
-#   - its META-INF/feed-harness.properties must say main_tree_equals_ref=true (src/main equals the
-#     money_schema_ref that cluster-tools pins; a production change needs a money_schema_ref bump first)
-#     and core_worktree_dirty=false;
+#   - its META-INF/feed-harness.properties must say core_worktree_dirty=false and name this commit;
 #   - plain `java -jar ... version` and `random` must run with no JVM flag;
 #   - an asset that already exists for this commit must hold the same bytes (a pin names its bytes).
 
@@ -35,7 +36,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0   # FeedHarnessJarBuilder reads HEAD's commit time and git ls-tree of money_schema_ref
+          fetch-depth: 0   # FeedHarnessJarBuilder reads HEAD's commit time; the gate below reads main's history
+
+      - name: Refuse a commit that is not on main
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main \
+            || { echo "::error::${GITHUB_SHA} is not on main's history; only main commits publish a harness jar"; exit 1; }
 
       - name: Set up Java 21
         uses: actions/setup-java@v6
@@ -70,7 +77,7 @@ jobs:
           set -euo pipefail
           JAR=core-cluster/target/core-feed-harness.jar
           java -jar "$JAR" version | tee props.txt
-          grep -qx 'main_tree_equals_ref=true' props.txt || { echo "::error::src/main differs from money_schema_ref"; exit 1; }
+          grep -qE '^main_tree_id=[0-9a-f]{64}$' props.txt || { echo "::error::the jar names no main_tree_id"; exit 1; }
           grep -qx 'core_worktree_dirty=false' props.txt || { echo "::error::built from a dirty tree"; exit 1; }
           grep -qx "core_commit=${GITHUB_SHA}" props.txt || { echo "::error::the jar names another commit"; exit 1; }
           mkdir -p smoke && java -jar "$JAR" random 1 1000 smoke && (cd smoke && sha256sum -c SHA256SUMS)

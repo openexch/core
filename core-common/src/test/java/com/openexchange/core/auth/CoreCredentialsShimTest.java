@@ -25,7 +25,7 @@ public class CoreCredentialsShimTest {
 
     @After
     public void clear() {
-        System.clearProperty(CoreCredentials.PROPERTY);
+        System.clearProperty(CoreAuth.POLICY.credentialProperty());
     }
 
     /** A guard, not a RED: the constants are inlined at compile time, so no stub shim can make it fail. */
@@ -34,9 +34,7 @@ public class CoreCredentialsShimTest {
         assertEquals(1, CoreCredentials.VERSION);
         assertEquals(32, CoreCredentials.SECRET_LENGTH);
         assertEquals(38, CoreCredentials.ENCODED_LENGTH);
-        assertEquals("core.auth.credential", CoreCredentials.PROPERTY);
         assertEquals("CORE_AUTH_CREDENTIAL", CoreCredentials.ENV);
-        assertEquals(CoreAuth.POLICY.credentialProperty(), CoreCredentials.PROPERTY);
         assertEquals(CoreAuth.POLICY.credentialEnv(), CoreCredentials.ENV);
     }
 
@@ -54,8 +52,11 @@ public class CoreCredentialsShimTest {
         for (String[] r : rows) {
             final CoreCredentials c = CoreCredentials.fromSpec(r[0]);
             assertEquals(r[0], r[1], HexFormat.of().formatHex(c.encode()));
-            assertArrayEquals(c.encode(), c.supplier().encodedCredentials());
-            assertEquals(0, c.supplier().onChallenge(new byte[3]).length);
+            // every supplier presents the six-byte hello (version 2, class, key id), never the secret
+            final String hello = "02" + r[1].substring(2, 12);
+            assertEquals(hello, HexFormat.of().formatHex(c.backupSupplier().encodedCredentials()));
+            assertEquals(hello, HexFormat.of().formatHex(c.archiveSupplier().encodedCredentials()));
+            assertEquals(hello, HexFormat.of().formatHex(c.sessionSupplier().encodedCredentials()));
             assertArrayEquals(ClusterCredentials.fromSpec(r[0]).encode(), c.encode());
         }
         for (String bad : new String[] {"1:TOOL", "1:NOBODY:" + SA, "1:9:" + SA, "1:0:" + SA, "1:UNSET:" + SA,
@@ -84,14 +85,18 @@ public class CoreCredentialsShimTest {
         assertEquals(SessionClass.REPLICA, new CoreCredentials(SessionClass.REPLICA, 7, secret).sessionClass());
     }
 
+    /** The environment only: a set {@code -Dcore.auth.credential} (any value, blank included) is refused. */
     @Test
-    public void fromEnvironmentReadsThePropertyThenTheEnv() {
+    public void fromEnvironmentRefusesASetProperty() {
         // A developer shell that carries CORE_AUTH_CREDENTIAL would otherwise turn this red
         org.junit.Assume.assumeTrue(System.getenv(CoreCredentials.ENV) == null);
         assertNull(CoreCredentials.fromEnvironment());
-        System.setProperty(CoreCredentials.PROPERTY, "3:BRIDGE:" + SA);
-        assertEquals(SessionClass.BRIDGE, CoreCredentials.fromEnvironment().sessionClass());
-        System.setProperty(CoreCredentials.PROPERTY, "  ");
-        assertNull(CoreCredentials.fromEnvironment());
+        for (final String value : new String[] {"3:BRIDGE:" + SA, "  "}) {
+            System.setProperty(CoreAuth.POLICY.credentialProperty(), value);
+            final IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    CoreCredentials::fromEnvironment);
+            org.junit.Assert.assertTrue(e.getMessage(), e.getMessage().startsWith("-Dcore.auth.credential is set"));
+            org.junit.Assert.assertFalse(e.getMessage(), e.getMessage().contains(SA));
+        }
     }
 }

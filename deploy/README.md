@@ -26,16 +26,17 @@ The external media driver unit, `aeronmd@.service`, ships with cluster-tools (`d
 
    | File | Scope | Holds |
    |---|---|---|
-   | `cluster.env` | the same on every host (members and replica) | `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, the four archive durability settings (`ARCHIVE_FILE_SYNC_LEVEL`, `ARCHIVE_HOST_RESTART_VERIFY`, `ARCHIVE_HOST_RESTART_MIN_SEGMENTS`, `ARCHIVE_EVIDENCE_MAX_BYTES`, required), `CLUSTER_TIME_UNIT` (required by the members and the replica), transport settings |
+   | `cluster.env` | the same on every host (members and replica) | `CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `TRANSPORT_IDLE_MODE` (all three required), the four archive durability settings (`ARCHIVE_FILE_SYNC_LEVEL`, `ARCHIVE_HOST_RESTART_VERIFY`, `ARCHIVE_HOST_RESTART_MIN_SEGMENTS`, `ARCHIVE_EVIDENCE_MAX_BYTES`, required), `CLUSTER_TIME_UNIT` (required by the members and the replica), the cluster-kit settings (required, no default: the lifecycle bounds `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS`, `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` and the driver client timeouts for every process; the member watchdogs `ENGINE_*`, the retention floor `RETENTION_*` and the journal retention `JOURNAL_RETENTION_*` for the members; see `env/cluster.env.example`), transport settings |
    | `member.env` | this host | `CLUSTER_NODE` (and `CORE_NODE_PORT` only as an optional override) |
    | `host.env` | this host | `JAVA_HEAP`, `CPU_SET`, `JAVA_OPTS` |
-   | `secrets.env` | root:root 0600 | `CORE_AUTH_KEYS` (systemd reads it before dropping privileges) |
+   | `secrets.env` | root:root 0600 | `CORE_AUTH_KEYS` (the same table on every member and on the replica) and `CORE_AUTH_CREDENTIAL`, this member's own `keyId:REPLICA:secretHex`, a REPLICA key of that table that no other member uses (required: the member presents it to its peers' archives; unset, another class or not in the table refuses the boot with 78). systemd reads it before dropping privileges |
 
 5. `systemctl enable --now core-member.service` (or `core-member-embedded.service`; the two conflict).
    Enabling the external unit also links it into `aeronmd@core.service.wants/`.
 
 The replica host carries the same `cluster.env` plus `/etc/openexchange/core-replica/{replica.env,host.env,secrets.env}`
-(`CLUSTER_REPLICA_SLOT`, `CLUSTER_REPLICA_ADDRESS`, optionally `CORE_NODE_PORT`; `CORE_AUTH_CREDENTIAL` of class REPLICA).
+(`CLUSTER_REPLICA_SLOT`, `CLUSTER_REPLICA_ADDRESS`, optionally `CORE_NODE_PORT`; in `secrets.env` the members' `CORE_AUTH_KEYS`, required, and the replica's own
+`CORE_AUTH_CREDENTIAL` of class REPLICA).
 
 ## Ports
 
@@ -51,8 +52,15 @@ accepted only when it equals the rule's number (any other value refuses the boot
   only once its `cnc.dat` exists. When the driver stops or dies, systemd stops the member; when systemd restarts the
   driver, the member comes back with it (the member is `WantedBy=` its driver). Stopping only the member keeps it
   stopped. Stopping the driver stops both.
-- Embedded: the driver runs inside the JVM; no driver unit.
-- `core-launch` sets `TRANSPORT_DRIVER_MODE` from the unit and refuses an env file that says otherwise.
+- Embedded: the driver runs inside the JVM; no driver unit. Its directory is the third argument of the unit's
+  `ExecStart` (`core-launch member embedded <dir>`), which is no driver unit's, so a host `aeronmd` left running is
+  never taken over. It is an argument, not `Environment=AERON_DIR`, because systemd lets an `EnvironmentFile=`
+  override the unit's own `Environment=`: an `AERON_DIR` in `cluster.env` would silently move the embedded engine
+  onto another directory. `core-launch` refuses (78) an `AERON_DIR` in the environment that differs from the
+  argument, and exports the argument as `AERON_DIR`.
+- External units set `Environment=AERON_DIR` to their driver's directory; the engine has no default for it.
+- `core-launch` sets `TRANSPORT_DRIVER_MODE` from the unit and refuses an env file that says otherwise; the engine
+  refuses a `-Dtransport.driver.mode` or `-Dcore.role` in `JAVA_OPTS` that disagrees with it (exit 78).
 - `Restart=on-failure` with a backoff from 2 s to 60 s; exit 78 (a refused setting) is not restarted, exit 0 (the
   cluster was terminated) is not restarted, 143 (SIGTERM) is a clean stop.
 
@@ -75,11 +83,14 @@ CPUQuota=400%
 ```sh
 docker build -f deploy/oci/Dockerfile --build-context deploy=deploy -t openexchange/core <dir with core-cluster.jar, LICENSE, NOTICE>
 docker run --read-only --tmpfs /tmp --shm-size 1g -v core-state:/var/lib/openexchange/core \
+    -e BASE_DIR=/var/lib/openexchange/core \
     --env-file cluster.env --env-file member.env --env-file host.env --env-file secrets.env \
-    openexchange/core member embedded
+    openexchange/core member embedded /dev/shm/aeron-core
 ```
 
-The image runs as uid 10001 with a read-only root; state lives on the `/var/lib/openexchange/core` volume. For the
+The image runs as uid 10001 with a read-only root; state lives on the `/var/lib/openexchange/core` volume, which the
+run names as `BASE_DIR`; the embedded driver's directory on the container's tmpfs is the last argument (the image
+sets no setting). For the
 external driver, run the cluster-tools image's `aeronmd` as a sidecar: the member shares its network namespace
 (`--network container:<driver>`) and its driver directory (a shared tmpfs volume, `AERON_DIR` in both), and is
 started with `member external`.
@@ -99,9 +110,19 @@ gh attestation verify oci://ghcr.io/openexch/core:<sha> -R openexch/core
 ## Tests
 
 - `deploy/render-verify.sh [--cluster-tools <checkout>] [--self-test]`: renders a 3-member cluster and the replica
-  host at stride 0 and 100, then checks unit identity across hosts, the port rule, the restart and driver wiring,
+  host at stride 0 and 100 (`cluster.env` from `env/cluster.env.example`), then checks unit identity across hosts,
+  that `cluster.env` carries every required cluster-kit setting, the port rule, the restart and driver wiring,
   `systemd-analyze verify` on every unit, and the launcher (syntax, shellcheck, its refusals). `--self-test` feeds
   each check a broken render and requires it to fail with its message.
 - `deploy/oci/smoke.sh --jar <core-cluster.jar> [--cluster-tools-image <image>]`: builds the image and starts a
   one-member cluster in it until `/health` answers 200; with the cluster-tools image it also runs the member on an
   external driver sidecar and requires the member to exit non-zero when the driver is killed.
+
+### Archive authentication
+
+Upgrade members, replica, projectors, bundle tools and Console configuration together. Generate a new key set before starting the upgraded services. Do not load it on earlier members.
+
+* Member replication and archive listings use the member or replica REPLICA key. The replica's backup queries prove its key through a challenge, and its own archive admits only REPLICA keys of `CORE_AUTH_KEYS`, which the replica needs too. A member and a replica of different releases cannot complete a backup query with each other: replace them together.
+* Set CORE_ARCHIVE_READER_KEY_IDS on each member to the comma-separated GATEWAY key IDs of the Money Projector and each history projector. An empty list admits no journal readers. Archive read access covers the shared catalog and replay, including both journals.
+* Reserve GATEWAY key ID 2147483647 for the Money Projector. Supply its own CORE_AUTH_CREDENTIAL to that process. Core excludes this key from consensus ingress. History projectors keep their individual cluster keys.
+* Use a private network and isolate each media driver directory. Archive challenge authentication does not encrypt recordings or traffic. Only local clients get the per-process owner credential.

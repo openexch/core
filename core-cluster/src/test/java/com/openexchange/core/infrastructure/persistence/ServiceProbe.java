@@ -51,6 +51,40 @@ public final class ServiceProbe {
         return ServiceThreadProbes.run(service, () -> image(service), timeoutMs);
     }
 
+    /**
+     * A running member's log position and image, read together on its service thread between callbacks: the image is
+     * the state at exactly that position (the frame end of the last log frame the service saw). A position read on
+     * another thread says nothing about the bytes of an image encoded before or after it.
+     */
+    public static ServiceThreadProbes.At positionAndImage(final CoreClusteredService service, final long timeoutMs) {
+        return ServiceThreadProbes.positionAndImage(service, timeoutMs);
+    }
+
+    /** A running member's log position, read on its service thread. */
+    public static long logPositionOnServiceThread(final CoreClusteredService service, final long timeoutMs) {
+        return ServiceThreadProbes.logPosition(service, timeoutMs);
+    }
+
+    /** {@link ServiceThreadProbes#arm}: the image at the first log frame callback at or after {@code atLeast}. */
+    public static ServiceThreadProbes.Armed armCapture(final CoreClusteredService service, final long atLeast,
+                                                       final long timeoutMs) {
+        return ServiceThreadProbes.arm(service, atLeast, timeoutMs);
+    }
+
+    /** Drops the member's armed capture, if any. */
+    public static void disarmCapture(final CoreClusteredService service) {
+        ServiceThreadProbes.disarm(service);
+    }
+
+    /**
+     * Runs {@code read} on a running member's service thread between callbacks (as {@link #imageOnServiceThread}), so a
+     * read of the engine's state never races an apply.
+     */
+    public static <T> T onServiceThread(final CoreClusteredService service,
+                                        final java.util.concurrent.Callable<T> read, final long timeoutMs) {
+        return ServiceThreadProbes.run(service, read, timeoutMs);
+    }
+
     /** The service's {@code cluster.logPosition()}: in {@code onTakeSnapshot} the position of the SNAPSHOT action. */
     public static long logPosition(final CoreClusteredService service) {
         return ((io.aeron.cluster.service.Cluster)field(service, "cluster")).logPosition();
@@ -187,10 +221,15 @@ public final class ServiceProbe {
     }
 
     /** 11.6 runtime second net: the pruner gets this watermark instead of the ShadowFloor. */
-    /** This member's off-box retention mode at its next start, instead of the process setting. */
+    /**
+     * This member's off-box retention mode at its next start, instead of the process setting, with the test
+     * settings' alarm bounds ({@code RETENTION_OFFBOX_ALARM_BYTES}, {@code RETENTION_OFFBOX_STALE_MS}).
+     */
     public static void offBoxMode(final CoreClusteredService service,
                                   final com.openexchange.cluster.OffBoxWatermark.Mode mode) {
-        service.offBoxModeOverride = mode;
+        service.offBoxOverride = new CoreClusteredService.OffBoxOverride(mode,
+                Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("RETENTION_OFFBOX_ALARM_BYTES")),
+                Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("RETENTION_OFFBOX_STALE_MS")));
     }
 
     /** The off-box watermark wired into this member's pruner; null while the pruner is not started. */
@@ -326,9 +365,27 @@ public final class ServiceProbe {
 
     // ------------------------------------------------------------------------------------------
 
+    /** Config-status values this member handed to its writer (-1 when it has no writer). */
+    public static long configStatusSubmitted(final CoreClusteredService service) {
+        final com.openexchange.core.infrastructure.status.ConfigStatusWriter w = service.configStatusWriter();
+        return w == null ? -1L : w.submitted();
+    }
+
+    /** Whether this member's config-status writer has nothing waiting or being written. */
+    public static boolean configStatusIdle(final CoreClusteredService service) {
+        final com.openexchange.core.infrastructure.status.ConfigStatusWriter w = service.configStatusWriter();
+        return w != null && w.idle();
+    }
+
     /** Whether the replicated money-journal switch is on in this member's engine. */
     public static boolean journalEnabled(final CoreClusteredService service) {
         return service.engine().isMoneyJournalEnabled();
+    }
+
+    /** Whether the service's money journal writer has connected to the archive (false when no journal is set). */
+    public static boolean moneyJournalWriterConnected(final CoreClusteredService service) {
+        return service.engine().moneyJournal() instanceof com.openexchange.core.infrastructure.journal.MoneyJournal journal
+                && journal.writerConnected();
     }
 
     /**

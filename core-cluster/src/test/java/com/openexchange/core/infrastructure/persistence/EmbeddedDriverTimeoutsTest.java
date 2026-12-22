@@ -11,15 +11,18 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 
 /**
- * The embedded member driver's client liveness and publication unblock timeouts are settings with defaults
+ * The embedded driver's client liveness and publication unblock timeouts are required settings, no default
  * ({@code TRANSPORT_DRIVER_CLIENT_LIVENESS_MS}, {@code TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS}): the boot guard parses
  * and range-checks them before any driver starts, and refuses an unblock timeout at or below the liveness (Aeron's own
  * rule, which would otherwise fail later inside the driver launch).
  */
 public class EmbeddedDriverTimeoutsTest {
 
+    /** The embedded driver's two client timeouts at their test values (required, no default), then {@code pairs}. */
     private static Function<String, String> env(final String... pairs) {
         final Map<String, String> m = new HashMap<>();
+        m.put("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS", "5000");
+        m.put("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS", "10000");
         for (int i = 0; i < pairs.length; i += 2) {
             m.put(pairs[i], pairs[i + 1]);
         }
@@ -76,11 +79,18 @@ public class EmbeddedDriverTimeoutsTest {
     }
 
     @Test
-    public void theDefaultsKeepFiveAndTenSeconds() {
+    public void anUnsetTimeoutIsRefused() {
+        final Map<String, String> m = new HashMap<>();
+        m.put("TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS", "10000");
+        assertEquals("CORE BOOT GUARD: TRANSPORT_DRIVER_CLIENT_LIVENESS_MS is required: 1000..600000 ms",
+                refusal(m::get));
+        m.clear();
+        m.put("TRANSPORT_DRIVER_CLIENT_LIVENESS_MS", "5000");
+        assertEquals("CORE BOOT GUARD: TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS is required: 2000..1200000 ms",
+                refusal(m::get));
         final StubModeBootGuard.Transport t = StubModeBootGuard.enforceTransport(env(), new FakeKernel(1L << 30, 1L << 30));
         assertEquals(new com.openexchange.core.infrastructure.TransportConfig.DriverTimeouts(5_000, 10_000),
                 t.driverTimeouts());
-        assertEquals(com.openexchange.core.infrastructure.TransportConfig.DriverTimeouts.defaults(), t.driverTimeouts());
     }
 
     @Test

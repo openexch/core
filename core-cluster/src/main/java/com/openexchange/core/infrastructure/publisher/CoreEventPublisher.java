@@ -16,7 +16,6 @@ import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.Account;
-import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.CoreConfigReportView;
 import com.openexchange.core.domain.OrderEventRecords;
 import com.openexchange.core.infrastructure.generated.AdminAckEncoder;
@@ -94,22 +93,6 @@ public final class CoreEventPublisher implements CoreEventSink {
         void emit(MutableDirectBuffer buffer, int offset, int length, int channel, Routing routing);
     }
 
-    /**
-     * Optional second sink for LIVE balance updates only — the balance-feed side-channel's intake.
-     * Called from {@link #onBalanceUpdate} precisely when the emission is a live ({@code BROADCAST})
-     * update, never for snapshot-reply entries: a query reply is one session's answer, not a change.
-     * Decoded values rather than bytes, because the tap's consumer conflates by (userId, assetId)
-     * and re-encodes on its own thread. Like {@link Egress}, this is a signal — the publisher stays
-     * transport-free; wiring lives at the service/runtime boundary. Runs during apply on EVERY node
-     * (followers too), deliberately: the feed's store stays current everywhere, so a follower that
-     * gains leadership can replay it as a feed baseline.
-     */
-    public interface LiveBalanceTap {
-        LiveBalanceTap NONE = (userId, assetId, available, locked) -> { };
-
-        void onLiveBalance(long userId, int assetId, long available, long locked);
-    }
-
     // Egress channels. These mirror the EgressChannels bit set in money-schema.xml and are the unit a
     // session subscribes to. Classification lives here because this is the only class that knows which
     // encoder it just used; the engine stays free of transport concepts.
@@ -127,11 +110,8 @@ public final class CoreEventPublisher implements CoreEventSink {
     public static final int CH_DISPATCH = 1 << 5;
     /** v6: AdmissionState (gate and breaker changes). */
     public static final int CH_CONTROL = 1 << 6;
-    /**
-     * What a session gets when it never subscribes or registers: the four pre-v6 channels. The three
-     * v6 streams are opt-in (RegisterSession), so a v5-era tool never receives the order firehose.
-     */
-    public static final int CH_ALL = CH_ACKS | CH_BALANCES | CH_SETTLEMENTS | CH_SNAPSHOTS;
+    // A session that never registers or subscribes receives no broadcast (SessionEgressQueue); who may receive
+    // which broadcast is BroadcastScope's (class entitlement and user scope).
 
     /**
      * One encode buffer for every frame. 256 B fitted every v5 frame; the OrderSnapshotBatch (106) carries up to
@@ -192,17 +172,9 @@ public final class CoreEventPublisher implements CoreEventSink {
     private final HoldSnapshotEntryEncoder holdSnapshotEntryEncoder = new HoldSnapshotEntryEncoder();
     private final HoldSnapshotEndEncoder holdSnapshotEndEncoder = new HoldSnapshotEndEncoder();
 
-    /** See {@link LiveBalanceTap}: fed live balance updates; {@code NONE} when no feed is wired. */
-    private final LiveBalanceTap liveBalanceTap;
-
     public CoreEventPublisher(Egress egress, BooleanSupplier queryReplyContext) {
-        this(egress, queryReplyContext, LiveBalanceTap.NONE);
-    }
-
-    public CoreEventPublisher(Egress egress, BooleanSupplier queryReplyContext, LiveBalanceTap liveBalanceTap) {
         this.egress = egress;
         this.queryReplyContext = queryReplyContext;
-        this.liveBalanceTap = liveBalanceTap;
     }
 
     @Override
@@ -224,15 +196,11 @@ public final class CoreEventPublisher implements CoreEventSink {
     /**
      * Live updates are the shared firehose ({@code BROADCAST}); the same frames streamed as a
      * balance-snapshot reply are for the asker only ({@code ORIGIN}). {@link #queryReplyContext}
-     * separates the two — see the class doc. Only the live branch feeds {@link #liveBalanceTap}:
-     * snapshot-reply entries must never enter the side-channel feed.
+     * separates the two — see the class doc.
      */
     @Override
     public void onBalanceUpdate(long userId, int assetId, long available, long locked) {
         final boolean queryReply = queryReplyContext.getAsBoolean();
-        if (!queryReply) {
-            liveBalanceTap.onLiveBalance(userId, assetId, available, locked);
-        }
         balanceUpdateEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .userId(userId).assetId(assetId).available(available).locked(locked);
         flush(balanceUpdateEncoder.encodedLength(), CH_BALANCES,
@@ -590,7 +558,7 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .asOfLogPosition(asOfLogPosition);
         int lines = 0;
         if (account != null) {
-            for (int assetId = 0; assetId < Asset.count(); assetId++) {
+            for (int assetId = 0; assetId < account.assetCount(); assetId++) {
                 if (account.available(assetId) != 0L || account.locked(assetId) != 0L) {
                     lines++;
                 }
@@ -598,7 +566,7 @@ public final class CoreEventPublisher implements CoreEventSink {
         }
         final UserBalancesEncoder.BalancesEncoder g = userBalancesEncoder.balancesCount(lines);
         if (account != null) {
-            for (int assetId = 0; assetId < Asset.count(); assetId++) {
+            for (int assetId = 0; assetId < account.assetCount(); assetId++) {
                 final long available = account.available(assetId);
                 final long locked = account.locked(assetId);
                 if (available != 0L || locked != 0L) {

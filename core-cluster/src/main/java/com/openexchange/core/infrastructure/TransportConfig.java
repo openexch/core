@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure;
 
-import io.aeron.CommonContext;
+import com.openexchange.core.infrastructure.persistence.ClusterMembership;
 import org.agrona.concurrent.BackoffIdleStrategy;
 import org.agrona.concurrent.BusySpinIdleStrategy;
 import org.agrona.concurrent.IdleStrategy;
@@ -13,38 +13,82 @@ import java.util.function.Supplier;
  * Transport-layer configuration for the core's Aeron media driver and channels. Read
  * env-var-first with a system-property fallback.
  *
- * <p><b>Default idle mode is BACKOFF, not busy-spin</b> — the opposite of the matching engine's
- * default. The core co-resides with the live matching engine on one box; a busy-spin core would peg cores
- * and starve the money stack. Backoff parks when idle. A future dedicated deployment opts into
- * {@code TRANSPORT_IDLE_MODE=busy_spin}. A small host (a demo box with a few vCPUs) sets
- * {@code TRANSPORT_IDLE_MODE=sleep}: every agent sleeps 1 ms when idle, the same strategy as the matching engine's
- * {@code sleep}, trading up to 1 ms of wake-up latency for near-zero idle CPU.</p>
+ * <p>The driver mode, the idle mode and the driver directory have no default. {@code TRANSPORT_IDLE_MODE=backoff}
+ * parks when idle (a host shared with other engines); {@code busy_spin} is for dedicated cores; {@code sleep} (a small
+ * host with a few vCPUs) sleeps 1 ms when idle, the same strategy as the matching engine's {@code sleep}, trading up
+ * to 1 ms of wake-up latency for near-zero idle CPU.</p>
  */
 public final class TransportConfig {
 
     public enum DriverMode { EXTERNAL, EMBEDDED }
+
+    public enum DriverThreading { DEDICATED, SHARED, SHARED_NETWORK }
+
+    /** Members only. External media drivers choose their own threading independently. */
+    public static DriverThreading driverThreading(final java.util.function.Function<String, String> env) {
+        final String key = "TRANSPORT_DRIVER_THREADING";
+        final String property = "transport.driver.threading";
+        final String value = ClusterMembership.agreed(key, env.apply(key), property, System.getProperty(property));
+        if (value == null) {
+            return DriverThreading.DEDICATED;
+        }
+        try {
+            return DriverThreading.valueOf(value.toUpperCase(java.util.Locale.ROOT));
+        } catch (final IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid " + key + " (expected dedicated|shared|shared_network)");
+        }
+    }
 
     public enum IdleMode { BUSY_SPIN, BACKOFF, SLEEP }
 
     private TransportConfig() {
     }
 
-    /** Driver mode. Defaults to EMBEDDED (single-process dev convenience for the core). */
+    public static final String DRIVER_MODE_ENV = "TRANSPORT_DRIVER_MODE";
+    public static final String DRIVER_MODE_PROPERTY = "transport.driver.mode";
+    public static final String IDLE_MODE_ENV = "TRANSPORT_IDLE_MODE";
+    public static final String IDLE_MODE_PROPERTY = "transport.idle.mode";
+    public static final String AERON_DIR_ENV = "AERON_DIR";
+    public static final String AERON_DIR_PROPERTY = "aeron.driver.dir";
+
+    /**
+     * Driver mode: {@code TRANSPORT_DRIVER_MODE} (or {@code transport.driver.mode}), required, no default; the
+     * environment and the property both set and different is refused.
+     */
     public static DriverMode driverMode() {
-        final String value = envOrProp("TRANSPORT_DRIVER_MODE", "transport.driver.mode", "embedded");
+        return driverMode(System.getenv(DRIVER_MODE_ENV), System.getProperty(DRIVER_MODE_PROPERTY));
+    }
+
+    /** {@link #driverMode()} from the raw environment and property values (null when unset). */
+    static DriverMode driverMode(final String envValue, final String propertyValue) {
+        final String value = ClusterMembership.agreed(DRIVER_MODE_ENV, envValue, DRIVER_MODE_PROPERTY, propertyValue);
+        if (value == null) {
+            throw new IllegalArgumentException(DRIVER_MODE_ENV + " is required (external|embedded)");
+        }
         try {
-            return DriverMode.valueOf(value.trim().toUpperCase());
+            return DriverMode.valueOf(value.toUpperCase(java.util.Locale.ROOT));
         } catch (final IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "Invalid TRANSPORT_DRIVER_MODE/transport.driver.mode '" + value + "' (expected external|embedded)");
         }
     }
 
-    /** Idle profile. Defaults to BACKOFF so the core never busy-spins on a shared box. */
+    /**
+     * Idle profile: {@code TRANSPORT_IDLE_MODE} (or {@code transport.idle.mode}), required, no default; the
+     * environment and the property both set and different is refused.
+     */
     public static IdleMode idleMode() {
-        final String value = envOrProp("TRANSPORT_IDLE_MODE", "transport.idle.mode", "backoff");
+        return idleMode(System.getenv(IDLE_MODE_ENV), System.getProperty(IDLE_MODE_PROPERTY));
+    }
+
+    /** {@link #idleMode()} from the raw environment and property values (null when unset). */
+    static IdleMode idleMode(final String envValue, final String propertyValue) {
+        final String value = ClusterMembership.agreed(IDLE_MODE_ENV, envValue, IDLE_MODE_PROPERTY, propertyValue);
+        if (value == null) {
+            throw new IllegalArgumentException(IDLE_MODE_ENV + " is required (busy_spin|backoff|sleep)");
+        }
         try {
-            return IdleMode.valueOf(value.trim().toUpperCase());
+            return IdleMode.valueOf(value.toUpperCase(java.util.Locale.ROOT));
         } catch (final IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "Invalid TRANSPORT_IDLE_MODE/transport.idle.mode '" + value + "' (expected busy_spin|backoff|sleep)");
@@ -64,14 +108,21 @@ public final class TransportConfig {
     }
 
     /**
-     * aeron.dir this process uses to reach its media driver (external mode / explicit override).
-     * Term buffers here are ephemeral by design (transport-only state, not the money record); this
-     * defaulting onto tmpfs is intentional and does not need the durability warning that the
-     * cluster/archive state dir gets (see {@code AeronCluster.pathLooksEphemeral}).
+     * {@code AERON_DIR} (or {@code aeron.driver.dir}), required, no default: the media driver directory of this member,
+     * the host aeronmd's with the external driver and the member's own with the embedded one. Term buffers here are
+     * transport state only, never the money record, so tmpfs is the right place for it.
      */
-    public static String aeronDir(final int nodeId) {
-        return envOrProp("AERON_DIR", "aeron.driver.dir",
-                CommonContext.getAeronDirectoryName() + "-core-" + nodeId + "-driver");
+    public static String aeronDir() {
+        return aeronDir(System.getenv(AERON_DIR_ENV), System.getProperty(AERON_DIR_PROPERTY));
+    }
+
+    /** {@link #aeronDir()} from the raw environment and property values (null when unset). */
+    static String aeronDir(final String envValue, final String propertyValue) {
+        final String value = ClusterMembership.agreed(AERON_DIR_ENV, envValue, AERON_DIR_PROPERTY, propertyValue);
+        if (value == null) {
+            throw new IllegalArgumentException(AERON_DIR_ENV + " is required (the media driver directory)");
+        }
+        return value;
     }
 
     public static String networkInterface() {
@@ -80,7 +131,8 @@ public final class TransportConfig {
     }
 
     public static int mtuLength() {
-        return Integer.parseInt(envOrProp("TRANSPORT_MTU", "transport.mtu", "8192"));
+        return com.openexchange.core.config.IntegerSetting.parseInt("TRANSPORT_MTU",
+                envOrProp("TRANSPORT_MTU", "transport.mtu", "8192"));
     }
 
     public static String termLength() {
@@ -99,7 +151,17 @@ public final class TransportConfig {
      * Small/co-located hosts set this down (snapshots are ~6MB); default 64m preserves prod.
      */
     public static String snapshotTermLength() {
-        return envOrProp("TRANSPORT_SNAPSHOT_TERM_LENGTH", "transport.snapshot.term.length", "64m");
+        final String value = envOrProp("TRANSPORT_SNAPSHOT_TERM_LENGTH", "transport.snapshot.term.length", "64m");
+        // checked here, in the settings phase: Aeron would refuse it only when the first snapshot opens its channel
+        try {
+            io.aeron.logbuffer.LogBufferDescriptor.checkTermLength(
+                    (int) Math.min(Integer.MAX_VALUE, org.agrona.SystemUtil.parseSize("TRANSPORT_SNAPSHOT_TERM_LENGTH",
+                            value.trim())));
+        } catch (final RuntimeException e) {
+            throw new IllegalArgumentException("TRANSPORT_SNAPSHOT_TERM_LENGTH '" + value + "' is not a term length"
+                    + " (a power of two in 64k..1g)", e);
+        }
+        return value.trim();
     }
 
     /** {@code TRANSPORT_LOG_TERM_LENGTH}. */
@@ -326,8 +388,6 @@ public final class TransportConfig {
     public static final String DRIVER_CLIENT_LIVENESS_MS = "TRANSPORT_DRIVER_CLIENT_LIVENESS_MS";
     /** {@code TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS}: the embedded driver's publication unblock timeout. */
     public static final String DRIVER_PUBLICATION_UNBLOCK_MS = "TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS";
-    public static final long DEFAULT_DRIVER_CLIENT_LIVENESS_MS = 5_000;
-    public static final long DEFAULT_DRIVER_PUBLICATION_UNBLOCK_MS = 10_000;
     static final long MIN_DRIVER_CLIENT_LIVENESS_MS = 1_000;
     static final long MAX_DRIVER_CLIENT_LIVENESS_MS = 600_000;
     static final long MIN_DRIVER_PUBLICATION_UNBLOCK_MS = 2_000;
@@ -342,22 +402,19 @@ public final class TransportConfig {
      */
     public record DriverTimeouts(long clientLivenessMs, long publicationUnblockMs) {
 
-        /** The defaults: 5000 and 10000 ms. */
-        public static DriverTimeouts defaults() {
-            return new DriverTimeouts(DEFAULT_DRIVER_CLIENT_LIVENESS_MS, DEFAULT_DRIVER_PUBLICATION_UNBLOCK_MS);
-        }
-
         /**
-         * {@code TRANSPORT_DRIVER_CLIENT_LIVENESS_MS} (default 5000, 1000..600000) and
-         * {@code TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS} (default 10000, 2000..1200000, above the liveness).
+         * {@code TRANSPORT_DRIVER_CLIENT_LIVENESS_MS} (1000..600000) and {@code TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS}
+         * (2000..1200000, above the liveness), both required: neither has a default (the kit requires them of the
+         * replica's embedded driver; a member and the replica read them from the same cluster.env in either driver
+         * mode).
          *
          * @throws IllegalArgumentException naming the setting, its range or the liveness it must exceed
          */
         public static DriverTimeouts parse(final java.util.function.Function<String, String> env) {
-            final long liveness = millis(env, DRIVER_CLIENT_LIVENESS_MS, DEFAULT_DRIVER_CLIENT_LIVENESS_MS,
-                    MIN_DRIVER_CLIENT_LIVENESS_MS, MAX_DRIVER_CLIENT_LIVENESS_MS);
-            final long unblock = millis(env, DRIVER_PUBLICATION_UNBLOCK_MS, DEFAULT_DRIVER_PUBLICATION_UNBLOCK_MS,
-                    MIN_DRIVER_PUBLICATION_UNBLOCK_MS, MAX_DRIVER_PUBLICATION_UNBLOCK_MS);
+            final long liveness = millis(env, DRIVER_CLIENT_LIVENESS_MS, MIN_DRIVER_CLIENT_LIVENESS_MS,
+                    MAX_DRIVER_CLIENT_LIVENESS_MS);
+            final long unblock = millis(env, DRIVER_PUBLICATION_UNBLOCK_MS, MIN_DRIVER_PUBLICATION_UNBLOCK_MS,
+                    MAX_DRIVER_PUBLICATION_UNBLOCK_MS);
             if (unblock <= liveness) {
                 throw new IllegalArgumentException(DRIVER_PUBLICATION_UNBLOCK_MS + " " + unblock + " must exceed "
                         + DRIVER_CLIENT_LIVENESS_MS + " " + liveness + " (Aeron refuses the driver otherwise)");
@@ -372,10 +429,10 @@ public final class TransportConfig {
         }
 
         private static long millis(final java.util.function.Function<String, String> env, final String name,
-                                   final long defaultMs, final long min, final long max) {
+                                   final long min, final long max) {
             final String v = env.apply(name);
             if (v == null || v.isBlank()) {
-                return defaultMs;
+                throw new IllegalArgumentException(name + " is required: " + min + ".." + max + " ms");
             }
             final long ms;
             try {

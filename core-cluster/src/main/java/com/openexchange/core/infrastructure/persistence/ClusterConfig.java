@@ -32,13 +32,13 @@ import org.agrona.concurrent.NoOpLock;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import com.openexchange.core.infrastructure.TransportConfig;
 
 /**
  * Cluster configuration builder (Real Logic Aeron sample, forked for the core). Directory
  * names are isolated with an {@code -core-} / {@code aeron-core-} prefix so the core's embedded
- * driver and state never collide with the co-resident matching engine. Threading modes stay DEDICATED
- * but the actual idle strategy is overridden at runtime via {@link #idleStrategySupplier}; the core
- * defaults to BACKOFF (see {@code TransportConfig}) so it does not busy-spin on a shared box.
+ * driver and state never collide with the co-resident matching engine. The member's embedded
+ * driver and archive use the configured threading mode. Idle strategies are set independently.
  */
 public final class ClusterConfig {
 
@@ -73,6 +73,7 @@ public final class ClusterConfig {
     private com.openexchange.cluster.MemberCompat.Refusal memberCompatRefusal =
             com.openexchange.cluster.MemberCompat.NOT_INSTALLED;
     private ClusteredService clusteredService;
+    private com.openexchange.cluster.auth.ClusterCredentials peerCredentials;
 
     ClusterConfig(
             final int memberId,
@@ -93,7 +94,13 @@ public final class ClusterConfig {
         this.clusteredServiceContexts = clusteredServiceContexts;
     }
 
+    /**
+     * @param env the lookup of the member's credential ({@code CORE_AUTH_CREDENTIAL}): {@code System::getenv} in
+     *            production, a map of its own for an in-process test member; a set {@code -Dcore.auth.credential} is
+     *            refused either way
+     */
     public static ClusterConfig create(
+            final java.util.function.Function<String, String> env,
             final int startingMemberId,
             final int memberId,
             final List<String> ingressHostnames,
@@ -112,13 +119,30 @@ public final class ClusterConfig {
         // (exit 78) before any Aeron component.
         final com.openexchange.cluster.time.ClusterTimeUnitSetting timeUnit =
                 com.openexchange.cluster.time.ClusterTimeUnitSetting.fromEnv();
+        // The node-local key table (CORE_AUTH_KEYS from env only), parsed once: a malformed table or a set
+        // -Dcore.auth.keys refuses the boot before any launch (exit 78; the message never carries a value). Then this
+        // member's own credential (CORE_AUTH_CREDENTIAL from env only, class REPLICA, required, a key of that table):
+        // what it presents to its peers' archives. Unset, another class, not in the table or a set
+        // -Dcore.auth.credential refuses the boot (an IllegalArgumentException: exit 78 in the node's settings phase);
+        // the message never carries the secret.
+        final com.openexchange.cluster.auth.AuthKeyTable authKeys;
+        try {
+            authKeys = com.openexchange.cluster.auth.AuthKeyTable.fromEnvironment(
+                    com.openexchange.core.auth.CoreAuth.POLICY, java.util.Objects.requireNonNull(env, "env"));
+        } catch (final IllegalStateException setProperty) {
+            // no cause; the kit's fixed text names the property and the variable, never a value
+            throw new IllegalArgumentException(setProperty.getMessage());
+        }
+        final com.openexchange.cluster.auth.ClusterCredentials peerCredentials =
+                com.openexchange.core.auth.CoreAuth.requireMemberCredential(
+                        java.util.Objects.requireNonNull(env, "env"), authKeys);
 
         final String clusterMembers = clusterMembers(startingMemberId, ingressHostnames, clusterHostnames, portBase);
 
-        // Media driver dir (term buffers / IPC counters): intentionally left on Aeron's OS default
-        // (typically /dev/shm), even in production. Term buffers are transport-only, ephemeral by
-        // design: losing them on restart is expected and harmless. Do NOT redirect this one to durable
-        // storage; it is NOT the money record.
+        // Media driver dir (term buffers / IPC counters): a member started by AeronCluster replaces this with its
+        // required AERON_DIR (aeronDirectoryName); only in-process rigs keep this name under Aeron's directory. Term
+        // buffers are transport-only, ephemeral by design: losing them on restart is expected and harmless. Do NOT
+        // redirect this one to durable storage; it is NOT the money record.
         final String aeronDirName = CommonContext.getAeronDirectoryName() + "-core-" + memberId + "-driver";
         // Cluster/archive state dir (the money ledger's consensus snapshot + log, set via #baseDir):
         // THIS is the thing that must survive a power loss. See AeronCluster.getBaseDir/BASE_DIR (env
@@ -128,9 +152,10 @@ public final class ClusterConfig {
         final String ingressHostname = ingressHostnames.get(memberId - startingMemberId);
         final String hostname = clusterHostnames.get(memberId - startingMemberId);
 
+        final TransportConfig.DriverThreading threading = TransportConfig.driverThreading(env);
         final MediaDriver.Context mediaDriverContext = new MediaDriver.Context()
                 .aeronDirectoryName(aeronDirName)
-                .threadingMode(ThreadingMode.DEDICATED)
+                .threadingMode(ThreadingMode.valueOf(threading.name()))
                 .termBufferSparseFile(false)
                 .conductorIdleStrategy(new org.agrona.concurrent.BusySpinIdleStrategy())
                 .senderIdleStrategy(new org.agrona.concurrent.BusySpinIdleStrategy())
@@ -147,10 +172,16 @@ public final class ClusterConfig {
                 .nakMulticastMaxBackoffNs(1_000_000)
                 .retransmitUnicastDelayNs(100_000);
 
+        // The client this member's archive opens to a peer's archive for every replication (log catch-up, snapshot
+        // replication): it presents this member's REPLICA credential.
         final AeronArchive.Context replicationArchiveContext = new AeronArchive.Context()
-                .controlResponseChannel("aeron:udp?endpoint=" + hostname + ":0");
+                .controlResponseChannel("aeron:udp?endpoint=" + hostname + ":0")
+                .credentialsSupplier(peerCredentials.archiveSupplier());
 
+        final CoreArchiveAccess access = new CoreArchiveAccess(authKeys, env.apply("CORE_ARCHIVE_READER_KEY_IDS"));
         final Archive.Context archiveContext = new Archive.Context()
+                .authenticatorSupplier(() -> access)
+                .authorisationServiceSupplier(() -> access::allowed)
                 .aeronDirectoryName(aeronDirName)
                 .archiveDir(new File(baseDir, ARCHIVE_SUB_DIR))
                 .controlChannel(udpChannel(memberId, hostname, portBase))
@@ -158,7 +189,9 @@ public final class ClusterConfig {
                 .localControlChannel("aeron:ipc?term-length=16m")
                 .replicationChannel("aeron:udp?endpoint=" + hostname + ":0")
                 .recordingEventsEnabled(false)
-                .threadingMode(ArchiveThreadingMode.DEDICATED)
+                // Archive has no separate network mode.
+                .threadingMode(threading == TransportConfig.DriverThreading.DEDICATED
+                        ? ArchiveThreadingMode.DEDICATED : ArchiveThreadingMode.SHARED)
                 .catalogCapacity(1024 * 1024)
                 // ARCHIVE_SEGMENT_LENGTH (default max(64m, log term)); the boot guard refused a bad value already
                 .segmentFileLength(
@@ -170,6 +203,7 @@ public final class ClusterConfig {
                         .maxConcurrentReplays());
 
         final AeronArchive.Context aeronArchiveContext = new AeronArchive.Context()
+                .credentialsSupplier(access.owner())
                 .lock(NoOpLock.INSTANCE)
                 .controlRequestChannel(archiveContext.localControlChannel())
                 .controlRequestStreamId(archiveContext.localControlStreamId())
@@ -202,13 +236,14 @@ public final class ClusterConfig {
                 .maxConcurrentSessions(50)
                 // The clock of the configured unit; the service binds the unit the log reports and cross-checks it.
                 .clusterClock(timeUnit.newClock());
-        // Every session authenticates against the node-local key table (-Dcore.auth.keys /
-        // CORE_AUTH_KEYS); the minted principal rides the SessionOpen log event to every member. An unset table
-        // rejects every session, loudly, by design. The one kit copy of the authenticator with the core
-        // policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a fail-closed window
+        // Every session authenticates against the node-local key table (CORE_AUTH_KEYS); the minted principal rides
+        // the SessionOpen log event to every member. An unset table rejects every session, loudly, by design. The one
+        // kit copy of the authenticator with the core policy (classes 1..7, users=* or an id list; a malformed table fails the boot), and a fail-closed window
         // for Aeron's shared backup session id (-1) that outlives the session timeout (review DEFECT-1).
-        consensusModuleContext.authenticatorSupplier(() -> new com.openexchange.cluster.auth.ClusterAuthenticator(
-                com.openexchange.cluster.auth.AuthKeyTable.fromEnvironment(com.openexchange.core.auth.CoreAuth.POLICY),
+        // The table and the member credential were parsed above, before any context.
+        final var ingressKeys = authKeys.withoutKey(com.openexchange.core.auth.CoreAuth.MONEY_READER_ID);
+        consensusModuleContext.authenticatorSupplier(() -> com.openexchange.cluster.auth.ClusterAuthenticator.forSessions(
+                ingressKeys,
                 com.openexchange.cluster.auth.ClusterAuthenticator.DEFAULT_MAX_PENDING,
                 () -> com.openexchange.cluster.auth.ClusterAuthenticator.backupWindowMsFor(
                         consensusModuleContext.sessionTimeoutNs())));
@@ -227,6 +262,9 @@ public final class ClusterConfig {
             engineService.readinessConsensus(consensusModuleContext);
             engineService.sessionAuthorisation(authorisation);
             engineService.clusterTimeUnit(timeUnit);
+            // the retention floor's read of the leader's log start, the shadow puller (startup and running) and the
+            // leader's remote floor: built here around this member's REPLICA credential; the service gets the readers
+            engineService.peerArchiveReaders(peerArchiveReaders(peerCredentials.archiveSupplier()));
         }
 
         final List<ClusteredServiceContainer.Context> serviceContexts = new ArrayList<>();
@@ -259,8 +297,17 @@ public final class ClusterConfig {
                 memberId, ingressHostname, hostname, mediaDriverContext, archiveContext,
                 aeronArchiveContext, consensusModuleContext, serviceContexts);
         config.clusteredService = clusteredService;
+        config.peerCredentials = peerCredentials;
         config.applyMemberCompat();
         return config;
+    }
+
+    /**
+     * This member's REPLICA credential ({@code CORE_AUTH_CREDENTIAL}), presented to its peers' archives: replication,
+     * the boot's peer log-start read, the catch-up watchdog, the retention floor, the shadow puller and remote floor.
+     */
+    public com.openexchange.cluster.auth.ClusterCredentials peerCredentials() {
+        return peerCredentials;
     }
 
     /**
@@ -289,23 +336,73 @@ public final class ClusterConfig {
         }
     }
 
+    /** The readers of a peer's archive, each presenting {@code credentials} (this member's REPLICA credential). */
+    static CoreClusteredService.PeerArchiveReaders peerArchiveReaders(
+            final io.aeron.security.CredentialsSupplier credentials) {
+        java.util.Objects.requireNonNull(credentials, "credentials");
+        return new CoreClusteredService.PeerArchiveReaders() {
+            @Override
+            public com.openexchange.cluster.SnapshotLogPruner retentionFloor(
+                    final com.openexchange.cluster.SnapshotLogPruner pruner,
+                    final com.openexchange.cluster.ClusterMemberPositions positions,
+                    final java.util.function.BooleanSupplier isLeader) {
+                return pruner.reportWatermark(positions, isLeader, credentials);
+            }
+
+            @Override
+            public MemberShadowHousekeeping shadowHousekeeping(
+                    final File clusterDir, final io.aeron.archive.client.AeronArchive.Context archiveContext,
+                    final int clusterId, final SnapshotModeSettings settings,
+                    final SnapshotModeCounters snapshotModeCounters,
+                    final com.openexchange.cluster.shadow.ShadowCounters shadowCounters,
+                    final com.openexchange.cluster.shadow.ShadowVerdicts verdicts,
+                    final com.openexchange.cluster.shadow.ShadowHousekeeping.Counters counters,
+                    final java.util.function.LongSupplier genesisId, final org.agrona.ErrorHandler fatalErrors,
+                    final com.openexchange.cluster.shadow.ShadowPullSettings pullSettings, final String responseHost,
+                    final java.util.function.BooleanSupplier leaderNow, final String pullerThreadName) {
+                return new MemberShadowHousekeeping(clusterDir, archiveContext, clusterId, settings,
+                        snapshotModeCounters, shadowCounters, verdicts, counters, genesisId, fatalErrors, pullSettings,
+                        responseHost, credentials, leaderNow, pullerThreadName);
+            }
+
+            @Override
+            public ShadowRestore.StartupPull startupPull(
+                    final com.openexchange.cluster.shadow.ShadowPullSettings settings, final String responseHost,
+                    final java.util.function.BooleanSupplier leaderNow,
+                    final java.util.function.Consumer<String> status,
+                    final java.util.function.Consumer<com.openexchange.cluster.shadow.ShadowPuller> created) {
+                return new ShadowRestore.StartupPull(settings, responseHost, credentials, leaderNow, status, created);
+            }
+        };
+    }
+
+    /**
+     * The member's layout with its state directory ({@code BASE_DIR}): the archive and the cluster directory under it.
+     * There is no fallback directory: the caller names it.
+     */
     public static ClusterConfig create(
+            final java.util.function.Function<String, String> env,
             final int nodeId,
             final List<String> ingressHostnames,
             final List<String> clusterHostnames,
             final int portBase,
+            final File stateDir,
             final ClusteredService clusteredService,
             final ClusteredService... additionalServices) {
-        return create(0, nodeId, ingressHostnames, clusterHostnames, portBase,
-                new File(System.getProperty("user.dir")), clusteredService, additionalServices);
+        final ClusterConfig config = create(env, 0, nodeId, ingressHostnames, clusterHostnames, portBase,
+                java.util.Objects.requireNonNull(stateDir, "stateDir"), clusteredService, additionalServices);
+        config.baseDir(stateDir);
+        return config;
     }
 
     public static ClusterConfig create(
+            final java.util.function.Function<String, String> env,
             final int nodeId,
             final List<String> hostnames,
             final int portBase,
+            final File stateDir,
             final ClusteredService clusteredService) {
-        return create(nodeId, hostnames, hostnames, portBase, clusteredService);
+        return create(env, nodeId, hostnames, hostnames, portBase, stateDir, clusteredService);
     }
 
     /**

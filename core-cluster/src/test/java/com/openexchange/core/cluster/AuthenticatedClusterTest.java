@@ -156,15 +156,13 @@ public class AuthenticatedClusterTest {
 
     @Test
     public void sessionsAreAuthenticatedClassedScopedAndRegistered() throws Exception {
-        TestAuth.install();
         final File tmp = new File(System.getProperty("java.io.tmpdir"), "core-auth-" + PORT_BASE);
         IoUtil.delete(tmp, true);
         final String aeronDir = new File(tmp, "driver").getAbsolutePath();
         final List<String> hosts = List.of("localhost");
         final CoreClusteredService service = new CoreClusteredService();
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, new File(tmp, "node0"), service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(new File(tmp, "node0"));
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);
         cfg.errorHandler(Throwable::printStackTrace);

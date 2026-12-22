@@ -13,7 +13,7 @@ import com.openexchange.core.application.engine.order.OrderEventRing;
 import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.application.engine.order.UserRisk;
 import com.openexchange.core.application.engine.session.SessionAuthority;
-import com.openexchange.core.domain.Asset;
+import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.cluster.SnapshotLayouts;
@@ -36,8 +36,9 @@ import org.agrona.MutableDirectBuffer;
  * v8 was the v7 layout with 320-byte order records in section 2, the pending clientOrderId of a replace window
  * appended, and 192-byte money-schema v11 OrderEvent records in section 14; v7 was the v6 layout with the wire ceiling
  * in section 8; v6 was the v5 layout plus section 13, the limits record, and section 14, the order-event replay ring;
- * v9 is written by behaviour 4, the only behaviour and the only layout this build carries; v4 to v8 are retired and
- * refused; an image recorded under any other behaviour is refused):</b></p>
+ * v9 is written by behaviour 4 and before genesis. Behaviour 5 writes v10, with the same header and the same
+ * sections except that CORE_CONFIG moves from 8 to 0. It is read first, before allocating the account and position
+ * arrays. Its asset count fixes the account width and market count + 1 fixes the risk and gate widths.</b></p>
  * <pre>
  *   [layoutTag          : long]   // LAYOUT_V9_TAG (-9)
  *   [lastAppliedTradeId : long]
@@ -98,6 +99,8 @@ public final class BalanceSnapshotCodec {
      * v8 (the v9 cutover is a clean genesis).
      */
     public static final long LAYOUT_V9_TAG = -9L;
+    public static final long LAYOUT_V10_TAG = -10L;
+    public static final short SECTION_CATALOG = 0;
 
     public static final short SECTION_ACCOUNTS = 1;
     public static final short SECTION_ORDERS = 2;
@@ -168,15 +171,15 @@ public final class BalanceSnapshotCodec {
         long peekEventSeq(DirectBuffer src, int payloadOffset, int payloadLength);
     }
 
-    private static final Layout V9 = new Layout() {
+    private record BalanceLayout(long tag) implements Layout {
         @Override
         public int write(final CoreEngine engine, final MutableDirectBuffer dst, final int offset) {
-            return serializeV9(engine, dst, offset);
+            return writePayload(engine, dst, offset, tag);
         }
 
         @Override
         public Decoded read(final DirectBuffer src, final int offset, final int length, final CoreEngine engine) {
-            return deserializeV9(src, offset, length, engine);
+            return readPayload(src, offset, length, engine, tag);
         }
 
         @Override
@@ -186,17 +189,12 @@ public final class BalanceSnapshotCodec {
             }
             return src.getLong(payloadOffset + EVENT_SEQ_OFFSET);
         }
-    };
+    }
 
-    /**
-     * The layouts this build carries. v9 is written by behaviour 4, the only behaviour this build runs (an image taken
-     * before the genesis CoreConfig is written in the layout of the behaviour the genesis records, see
-     * {@link #layoutBehavior}). The next layout joins as the current one with the behaviour version that adopts it, and
-     * v9 becomes the previous one: read, and still written below that behaviour.
-     */
+    /** The original layout stays byte-for-byte identical for behaviour 4 and pre-genesis images. */
     public static final SnapshotLayouts<Layout> LAYOUTS = SnapshotLayouts.<Layout>of("balance snapshot")
-            .current(9, LAYOUT_V9_TAG,
-                    com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, V9)
+            .current(10, LAYOUT_V10_TAG, CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION, new BalanceLayout(LAYOUT_V10_TAG))
+            .previous(9, LAYOUT_V9_TAG, CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, new BalanceLayout(LAYOUT_V9_TAG))
             .retired(8, LAYOUT_V8_TAG)
             .retired(7, LAYOUT_V7_TAG)
             .retired(6, LAYOUT_V6_TAG)
@@ -288,7 +286,7 @@ public final class BalanceSnapshotCodec {
     }
 
     /**
-     * The cluster time unit a v9 payload's header names, without decoding the image (a self-check binds its scratch
+     * The cluster time unit a v9 or v10 payload's header names, without decoding the image (a self-check binds its scratch
      * engine to it). A payload too short for the header, of another layout, or with a byte that is not a unit is
      * refused by name.
      */
@@ -297,7 +295,7 @@ public final class BalanceSnapshotCodec {
             throw new IllegalStateException("balance snapshot payload too short for its cluster time unit: " + length);
         }
         final long tag = src.getLong(offset);
-        if (tag != LAYOUT_V9_TAG) {
+        if (tag != LAYOUT_V9_TAG && tag != LAYOUT_V10_TAG) {
             throw new IllegalStateException("balance snapshot layout tag " + tag + " carries no cluster time unit byte");
         }
         return unitOf(src.getByte(offset + UNIT_OFFSET));
@@ -316,10 +314,10 @@ public final class BalanceSnapshotCodec {
         }
     }
 
-    private static int serializeV9(CoreEngine engine, MutableDirectBuffer dst, int offset) {
+    private static int writePayload(CoreEngine engine, MutableDirectBuffer dst, int offset, long tag) {
         final int[] pos = {offset};
 
-        dst.putLong(pos[0], LAYOUT_V9_TAG);
+        dst.putLong(pos[0], tag);
         pos[0] += 8;
         dst.putLong(pos[0], engine.getLastAppliedTradeId());
         pos[0] += 8;
@@ -340,20 +338,22 @@ public final class BalanceSnapshotCodec {
         dst.putByte(pos[0], unitByte(engine));
         pos[0] += 1;
 
-        // Sections, ascending by id: 1 ACCOUNTS, 2 ORDERS, 3 USER_RISK, 4 MARKET_STATE, 5 GATES, 6 REQUEST_IDS,
-        // 9 SESSIONS on this build; 7 and 8 land with their slices.
+        // Sections are strictly ascending, with the config first on v10.
         final boolean withConfig = engine.coreConfig().recorded() != null;
         final boolean withFeed = withConfig; // Sections 10 to 12 iff a CoreConfig is recorded
         dst.putInt(pos[0], (withConfig ? 8 : 7) + (withFeed ? 3 : 0) + 2); // 10, 11, 12 together; 13 and 14 always
         pos[0] += 4;
+        if (tag == LAYOUT_V10_TAG) {
+            pos[0] = writeCoreConfigSection(engine, dst, pos[0], SECTION_CATALOG);
+        }
         pos[0] = writeAccountsSection(engine, dst, pos[0]);
         pos[0] = writeOrdersSection(engine, dst, pos[0]);
         pos[0] = writeUserRiskSection(engine, dst, pos[0]);
         pos[0] = writeMarketStateSection(engine, dst, pos[0]);
         pos[0] = writeGatesSection(engine, dst, pos[0]);
         pos[0] = writeRequestsSection(engine, dst, pos[0]);
-        if (withConfig) {
-            pos[0] = writeCoreConfigSection(engine, dst, pos[0]); // Only when a config is recorded
+        if (withConfig && tag == LAYOUT_V9_TAG) {
+            pos[0] = writeCoreConfigSection(engine, dst, pos[0], SECTION_CORE_CONFIG);
         }
         pos[0] = writeSessionsSection(engine, dst, pos[0]);
         if (withFeed) {
@@ -443,7 +443,7 @@ public final class BalanceSnapshotCodec {
     }
 
     private static int writeAccountsSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
-        final int assets = Asset.count();
+        final int assets = engine.coreConfig().assetCount();
         final int[] pos = {start};
         dst.putShort(pos[0], SECTION_ACCOUNTS);
         pos[0] += 2;
@@ -551,7 +551,7 @@ public final class BalanceSnapshotCodec {
         return p;
     }
 
-    /** Section 3: per-user risk, ascending userId, UserRisk.SNAPSHOT_BYTES each. */
+    /** Section 3: per-user risk, ascending userId, one position per catalog slot. */
     private static int writeUserRiskSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
         final int[] pos = {start};
         dst.putShort(pos[0], SECTION_USER_RISK);
@@ -567,7 +567,7 @@ public final class BalanceSnapshotCodec {
             dst.putInt(pos[0], u.secCount); pos[0] += 4;
             dst.putLong(pos[0], u.minBucket); pos[0] += 8;
             dst.putInt(pos[0], u.minCount); pos[0] += 4;
-            for (int m = 0; m < UserRisk.MARKET_SLOTS; m++) {
+            for (int m = 0; m < engine.coreConfig().marketSlots(); m++) {
                 dst.putLong(pos[0], u.position[m]); pos[0] += 8;
             }
         });
@@ -581,8 +581,8 @@ public final class BalanceSnapshotCodec {
         dst.putShort(p, SECTION_MARKET_STATE); p += 2;
         final int lengthSlot = p; p += 4;
         final int bodyStart = p;
-        dst.putInt(p, UserRisk.MARKET_SLOTS); p += 4;
-        for (int id = 0; id < UserRisk.MARKET_SLOTS; id++) {
+        dst.putInt(p, engine.coreConfig().marketSlots()); p += 4;
+        for (int id = 0; id < engine.coreConfig().marketSlots(); id++) {
             final MarketRisk m = engine.orders().market(id);
             dst.putLong(p, m.configVersion); p += 8;
             dst.putLong(p, m.minQuantity); p += 8;
@@ -644,11 +644,11 @@ public final class BalanceSnapshotCodec {
         for (int i = 0; i < count; i++) {
             final CoreOrder o = oe.orders().acquire();
             pos = readOrder(src, pos, o);
-            if (o.marketId < 1 || o.marketId > OrderEngine.MARKETS) {
+            if (o.marketId < 1 || o.marketId >= engine.coreConfig().marketSlots()) {
                 // review Q4: restoreOrder indexes the trigger book by marketId before the restore invariants run; an
                 // out-of-range market is refused here (admission keeps it in range on every behaviour)
                 throw new IllegalStateException("balance snapshot ORDERS section: order " + o.orderId + " market " + o.marketId
-                        + " outside [1, " + OrderEngine.MARKETS + "]");
+                        + " outside [1, " + (engine.coreConfig().marketSlots() - 1) + "]");
             }
             oe.restoreOrder(o);
         }
@@ -659,16 +659,22 @@ public final class BalanceSnapshotCodec {
         int pos = start;
         final int count = src.getInt(pos);
         pos += 4;
-        if (count < 0 || (long) count * UserRisk.SNAPSHOT_BYTES != limit - pos) {
+        if (count < 0 || (long) count * UserRisk.snapshotBytes(engine.coreConfig().marketSlots()) != limit - pos) {
             throw new IllegalStateException("balance snapshot USER_RISK section declares " + count + " users");
         }
+        long previousUser = 0;
         for (int i = 0; i < count; i++) {
-            final UserRisk u = engine.orders().userOrCreate(src.getLong(pos)); pos += 8;
+            final long userId = src.getLong(pos); pos += 8;
+            if (userId <= previousUser) {
+                throw new IllegalStateException("balance snapshot USER_RISK: expected unique, ascending positive user IDs");
+            }
+            previousUser = userId;
+            final UserRisk u = engine.orders().userOrCreate(userId);
             u.secBucket = src.getLong(pos); pos += 8;
             u.secCount = src.getInt(pos); pos += 4;
             u.minBucket = src.getLong(pos); pos += 8;
             u.minCount = src.getInt(pos); pos += 4;
-            for (int m = 0; m < UserRisk.MARKET_SLOTS; m++) {
+            for (int m = 0; m < engine.coreConfig().marketSlots(); m++) {
                 u.position[m] = src.getLong(pos); pos += 8;
             }
         }
@@ -679,8 +685,21 @@ public final class BalanceSnapshotCodec {
         int pos = start;
         final int count = src.getInt(pos);
         pos += 4;
-        if (count != UserRisk.MARKET_SLOTS || (long) count * MarketRisk.SNAPSHOT_BYTES != limit - pos) {
+        if (count != engine.coreConfig().marketSlots() || (long) count * MarketRisk.SNAPSHOT_BYTES != limit - pos) {
             throw new IllegalStateException("balance snapshot MARKET_STATE section declares " + count + " markets");
+        }
+        // Every slot's risk record passes the same check a RiskConfigSet does before any slot is installed: an image
+        // with a collar or slippage outside [0, MarketRisk.MAX_BPS] (or any other invalid field) is refused.
+        for (int id = 0, r = pos; id < count; id++, r += MarketRisk.SNAPSHOT_BYTES) {
+            final int priceCollarBps = src.getInt(r + 96);
+            final int marketBuySlippageBps = src.getInt(r + 112);
+            if (!MarketRisk.valid(src.getLong(r + 8), src.getLong(r + 16), src.getLong(r + 24), src.getLong(r + 32),
+                    priceCollarBps, src.getInt(r + 100), src.getInt(r + 104), src.getInt(r + 108), src.getLong(r + 40),
+                    marketBuySlippageBps)) {
+                throw new IllegalStateException("balance snapshot MARKET_STATE section: market " + id
+                        + " carries an invalid risk record (priceCollarBps " + priceCollarBps + ", marketBuySlippageBps "
+                        + marketBuySlippageBps + "; MarketRisk.valid)");
+            }
         }
         for (int id = 0; id < count; id++) {
             final MarketRisk m = engine.orders().market(id);
@@ -741,9 +760,9 @@ public final class BalanceSnapshotCodec {
         pos += 4;
         final int bodyStart = pos;
         final OrderEntryGate gate = engine.gate();
-        dst.putInt(pos, OrderEntryGate.MARKETS + 1);
+        dst.putInt(pos, engine.coreConfig().marketSlots());
         pos += 4;
-        for (int m = 0; m <= OrderEntryGate.MARKETS; m++) {
+        for (int m = 0; m < engine.coreConfig().marketSlots(); m++) {
             dst.putInt(pos, m);
             pos += 4;
             dst.putByte(pos, (byte) gate.state(m).code());
@@ -930,10 +949,10 @@ public final class BalanceSnapshotCodec {
      * Section 8 CORE_CONFIG: configVersion, behaviorVersion, genesisId, maxWireVersion (layout v7), then markets and
      * assets ascending by id, fixed-size rows.
      */
-    private static int writeCoreConfigSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
+    private static int writeCoreConfigSection(CoreEngine engine, MutableDirectBuffer dst, int start, short id) {
         final com.openexchange.core.domain.commands.CoreConfigCommand c = engine.coreConfig().recorded();
         int p = start;
-        dst.putShort(p, SECTION_CORE_CONFIG); p += 2;
+        dst.putShort(p, id); p += 2;
         final int lengthSlot = p; p += 4;
         final int bodyStart = p;
         dst.putLong(p, c.configVersion); p += 8;
@@ -990,8 +1009,7 @@ public final class BalanceSnapshotCodec {
         c.reset();
         c.configVersion = src.getLong(pos); pos += 8;
         c.behaviorVersion = src.getLong(pos); pos += 8;
-        // This build runs behaviour 4 only: an image recorded under any other behaviour is refused here, before anything
-        // of it is installed (a 1 to 3 image comes from a log this build never replays; a later one needs a later jar)
+        // An unsupported behaviour is refused before installing the catalog.
         final long behavior = c.behaviorVersion;
         if (java.util.Arrays.stream(engine.coreConfig().supportedBehaviorVersions()).noneMatch(v -> v == behavior)) {
             throw new IllegalStateException("balance snapshot CORE_CONFIG records behaviour " + behavior
@@ -1006,7 +1024,7 @@ public final class BalanceSnapshotCodec {
             throw new IllegalStateException("balance snapshot CORE_CONFIG: " + wire);
         }
         final int nm = src.getInt(pos); pos += 4;
-        if (nm < 0 || (long) nm * CORE_MARKET_BYTES > limit - pos) {
+        if (nm < 0 || nm > CoreConfigStateMachine.MAX_MARKETS || (long) nm * CORE_MARKET_BYTES > limit - pos - 4) {
             throw new IllegalStateException("balance snapshot CORE_CONFIG declares " + nm + " markets");
         }
         c.markets = new com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef[nm];
@@ -1022,7 +1040,7 @@ public final class BalanceSnapshotCodec {
             c.markets[i] = new com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef(id, symbol, base, quote, tick, min, max, lot);
         }
         final int na = src.getInt(pos); pos += 4;
-        if (na < 0 || (long) na * CORE_ASSET_BYTES != limit - pos) {
+        if (na < 0 || na > CoreConfigStateMachine.MAX_ASSETS || (long) na * CORE_ASSET_BYTES != limit - pos) {
             throw new IllegalStateException("balance snapshot CORE_CONFIG declares " + na + " assets");
         }
         c.assets = new com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef[na];
@@ -1121,17 +1139,18 @@ public final class BalanceSnapshotCodec {
         return decoded;
     }
 
-    private static Decoded deserializeV9(DirectBuffer src, int offset, int length, CoreEngine engine) {
+    private static Decoded readPayload(DirectBuffer src, int offset, int length, CoreEngine engine, long expectedTag) {
         final int end = offset + length;
         int pos = offset;
         if (length < 8 + 7 * 8 + 1 + 1 + 4) {
-            throw new IllegalStateException("balance snapshot payload too short for the v9 layout: " + length);
+            throw new IllegalStateException("balance snapshot payload too short for the v" + (-expectedTag) + " layout: " + length);
         }
         final long tag = src.getLong(pos);
         pos += 8;
-        if (tag != LAYOUT_V9_TAG) {
-            throw new IllegalStateException("balance snapshot layout tag " + tag + " handed to the v9 reader");
+        if (tag != expectedTag) {
+            throw new IllegalStateException("balance snapshot layout tag " + tag + " handed to the v" + (-expectedTag) + " reader");
         }
+        final boolean catalogFirst = tag == LAYOUT_V10_TAG;
         final long lastAppliedTradeId = src.getLong(pos);
         pos += 8;
         final long consumePosition = src.getLong(pos);
@@ -1170,7 +1189,10 @@ public final class BalanceSnapshotCodec {
         }
         int accounts = 0;
         int holds = 0;
-        int previousId = 0;
+        if (catalogFirst && sectionCount != 13) {
+            throw new IllegalStateException("balance snapshot v10 requires a catalog and all 13 sections");
+        }
+        int previousId = catalogFirst ? -1 : 0;
         boolean feedSection = false;
         boolean linkSection = false;
         boolean haltsSection = false;
@@ -1193,6 +1215,9 @@ public final class BalanceSnapshotCodec {
                         + " runs past the payload (" + (end - pos) + " left)");
             }
             final int sectionEnd = pos + sectionLength;
+            if (catalogFirst && id != (s <= 6 ? s : s + 2)) {
+                throw new IllegalStateException("balance snapshot v10 missing or misplaced section at index " + s);
+            }
             switch (id) {
                 case SECTION_ACCOUNTS: {
                     final int[] counts = readAccountsSection(src, pos, sectionEnd, engine);
@@ -1241,6 +1266,7 @@ public final class BalanceSnapshotCodec {
                     }
                     break;
                 }
+                case SECTION_CATALOG:
                 case SECTION_CORE_CONFIG: {
                     final int endPos = readCoreConfigSection(src, pos, sectionEnd, engine);
                     if (endPos != sectionEnd) {
@@ -1328,7 +1354,7 @@ public final class BalanceSnapshotCodec {
         int pos = start;
         final int count = src.getInt(pos);
         pos += 4;
-        if (count < 0 || limit - pos < count * 10) {
+        if (count != engine.coreConfig().marketSlots() || limit - pos < count * 10) {
             throw new IllegalStateException("balance snapshot GATES section declares " + count + " gates");
         }
         engine.gate().reset();
@@ -1341,7 +1367,7 @@ public final class BalanceSnapshotCodec {
             pos += 1;
             final int reasons = src.getInt(pos);
             pos += 4;
-            if (!OrderEntryGate.validMarket(marketId) || state == null || reason == null) {
+            if (marketId != i || !engine.gate().validMarket(marketId) || state == null || reason == null) {
                 throw new IllegalStateException("balance snapshot GATES section: market " + marketId
                         + " state/reason bytes this build does not know");
             }
@@ -1404,7 +1430,7 @@ public final class BalanceSnapshotCodec {
             final Account account = engine.getOrCreateAccount(userId);
             final int numAssets = src.getInt(pos);
             pos += 4;
-            if (numAssets < 0 || numAssets > Asset.count() || limit - pos < numAssets * 16 + 4) {
+            if (numAssets != engine.coreConfig().assetCount() || limit - pos < numAssets * 16 + 4) {
                 throw new IllegalStateException("balance snapshot ACCOUNTS section: account " + userId
                         + " declares " + numAssets + " assets");
             }
@@ -1417,7 +1443,7 @@ public final class BalanceSnapshotCodec {
             }
             final int numHolds = src.getInt(pos);
             pos += 4;
-            if (numHolds < 0 || limit - pos < numHolds * HOLD_BYTES) {
+            if (numHolds < 0 || limit - pos < (long) numHolds * HOLD_BYTES) {
                 throw new IllegalStateException("balance snapshot ACCOUNTS section: account " + userId
                         + " declares " + numHolds + " holds");
             }
@@ -1428,6 +1454,9 @@ public final class BalanceSnapshotCodec {
                 pos += 4;
                 final long remaining = src.getLong(pos);
                 pos += 8;
+                if (!engine.coreConfig().validAsset(assetId)) {
+                    throw new IllegalStateException("balance snapshot ACCOUNTS hold asset " + assetId + " outside catalog");
+                }
                 account.restoreHold(orderId, assetId, remaining);
             }
             holdTotal += numHolds;

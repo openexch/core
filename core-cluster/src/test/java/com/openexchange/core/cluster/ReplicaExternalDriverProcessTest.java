@@ -2,6 +2,7 @@
 package com.openexchange.core.cluster;
 
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
+import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.cluster.replica.ReplicaContexts;
 import com.openexchange.cluster.shadow.LogicalShadow;
 import com.openexchange.cluster.shadow.ShadowCatalog;
@@ -84,7 +85,7 @@ public class ReplicaExternalDriverProcessTest {
     private static final long VERIFY_WAIT_MS = 36_000;
     private static final String CREDENTIAL = "8:REPLICA:" + "88".repeat(32);
     private static final long CLIENT_DRIVER_TIMEOUT_MS = 10_000; // Aeron's client default, Aeron.Context
-    private static final long FATAL_GRACE_MS = 5_000; // EngineLifecycle.DEFAULT_FATAL_EXIT_GRACE_MS
+    private static final long FATAL_GRACE_MS = 5_000; // ENGINE_FATAL_EXIT_GRACE_MS of KitTestSettings
     private static final long DRIVER_CLIENT_LIVENESS_NS = TimeUnit.SECONDS.toNanos(30);
     /** Both drivers refuse an unblock timeout at or below the client liveness. */
     private static final long DRIVER_UNBLOCK_NS = TimeUnit.SECONDS.toNanos(60);
@@ -590,10 +591,9 @@ public class ReplicaExternalDriverProcessTest {
 
     private static Map<String, String> replicaEnv(final Driver driver, final Path state, final int nodePort,
                                                   final String mode, final int portBase) {
-        final Map<String, String> env = new HashMap<>();
+        final Map<String, String> env = new HashMap<>(com.openexchange.core.KitTestSettings.REPLICA);
         env.put("TRANSPORT_DRIVER_MODE", mode);
         env.put("AERON_DIR", driver.dir.toString());
-        env.put("TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS", "30000");
         env.put("TRANSPORT_IDLE_MODE", "backoff");
         env.put("CLUSTER_ADDRESSES", "localhost,localhost,localhost");
         env.put("CLUSTER_PORT_BASE", Integer.toString(portBase));
@@ -602,6 +602,7 @@ public class ReplicaExternalDriverProcessTest {
         env.put("CLUSTER_REPLICA_ADDRESS", "localhost");
         env.put("BASE_DIR", state.toString());
         env.put("CORE_AUTH_CREDENTIAL", CREDENTIAL);
+        env.put("CORE_AUTH_KEYS", TestAuth.KEYS);
         env.put("CORE_NODE_PORT", Integer.toString(nodePort));
         env.put("REPLICA_BACKUP_QUERY_INTERVAL_MS", "12000");
         env.put("REPLICA_SHADOW_BUFFER_MB", "16");
@@ -753,7 +754,9 @@ public class ReplicaExternalDriverProcessTest {
                     .errorHandler(t -> System.out.println("[external-driver] test-JVM Aeron client: " + t)));
             archive = AeronArchive.connect(new AeronArchive.Context().aeron(aeron).ownsAeronClient(false)
                     .controlRequestChannel(ReplicaContexts.LOCAL_CONTROL_CHANNEL)
-                    .controlResponseChannel(ReplicaContexts.LOCAL_CONTROL_CHANNEL));
+                    .controlResponseChannel(ReplicaContexts.LOCAL_CONTROL_CHANNEL)
+                    // not the replica's own process: a REPLICA reader of its archive (list and replay)
+                    .credentialsSupplier(TestAuth.credentialsOf(SessionClass.REPLICA).archiveSupplier()));
         }
 
         /**

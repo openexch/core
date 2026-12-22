@@ -144,13 +144,11 @@ public class CmSnapshotSizeClusterTest {
         IoUtil.delete(tmp, true);
         System.setProperty("cluster.port.stride", Integer.toString(ClusterPorts.SHARED_HOST_STRIDE));
         ClusterPorts.resetStrideForTest();
-        TestAuth.install();
         final TimerPerOrderControlService service = new TimerPerOrderControlService();
         final List<String> hosts = List.of("localhost");
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, hosts, portBase, service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, hosts, portBase, new File(tmp, "node0"), service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
         final String driverDir = new File(tmp, "driver").getAbsolutePath();
-        cfg.baseDir(new File(tmp, "node0"));
         cfg.aeronDirectoryName(driverDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);
         cfg.errorHandler(Throwable::printStackTrace);
@@ -212,7 +210,7 @@ public class CmSnapshotSizeClusterTest {
         } finally {
             CloseHelper.quietCloseAll(archive, aeron, client, container, driver);
             IoUtil.delete(tmp, true);
-            System.clearProperty("cluster.port.stride");
+            com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
             ClusterPorts.resetStrideForTest();
         }
     }

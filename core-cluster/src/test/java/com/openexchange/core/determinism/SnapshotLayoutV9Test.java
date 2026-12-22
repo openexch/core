@@ -171,9 +171,9 @@ public class SnapshotLayoutV9Test {
         final byte[] image = image(story());
         new UnsafeBuffer(image).putLong(0, BalanceSnapshotCodec.LAYOUT_V8_TAG);
         assertRefused(image, "balance snapshot layout v8 (tag -8) refused: older than the previous layout;"
-                + " this build reads only v9");
+                + " this build reads only v10 and v9");
         new UnsafeBuffer(image).putLong(0, BalanceSnapshotCodec.LAYOUT_V7_TAG);
-        assertRefused(image, "reads only v9");
+        assertRefused(image, "reads only v10 and v9");
     }
 
     /** Section 1: one account, every asset's pair, then one 20-byte record per hold (the seven orders' own). */
@@ -252,6 +252,44 @@ public class SnapshotLayoutV9Test {
             BalanceSnapshotCodec.deserialize(new UnsafeBuffer(copy), 0, copy.length, restored);
             assertEquals(good, restored.coreConfig().recordedMaxWireVersion());
         }
+    }
+
+    /** Section 8 after its four longs and the market count: the first market record starts with its marketId. */
+    private static final int FIRST_MARKET_ID_IN_SECTION_8 = 4 * 8 + 4;
+
+    @Test
+    public void aCorruptMarketIdIsRefusedBeforeAnythingIsInstalled() {
+        final byte[] image = image(story());
+        final int at = section(image, BalanceSnapshotCodec.SECTION_CORE_CONFIG)[0] + FIRST_MARKET_ID_IN_SECTION_8;
+        assertEquals("the story's first market", 1, new UnsafeBuffer(image).getInt(at));
+        for (final int bad : new int[] {6, Integer.MAX_VALUE - 1, Integer.MAX_VALUE}) {
+            final byte[] copy = image.clone();
+            new UnsafeBuffer(copy).putInt(at, bad);
+            assertRefused(copy, "balance snapshot CORE_CONFIG: marketId " + bad + " above 5");
+        }
+    }
+
+    /** Section 4 after its market count: slot {@code id}'s record; its priceCollarBps sits after 12 longs. */
+    private static int collarAt(final byte[] image, final int id) {
+        return section(image, BalanceSnapshotCodec.SECTION_MARKET_STATE)[0] + 4
+                + id * com.openexchange.core.application.engine.order.MarketRisk.SNAPSHOT_BYTES + 12 * 8;
+    }
+
+    @Test
+    public void aCollarOutsideZeroToTenThousandBpsInAnImageIsRefused() {
+        final byte[] image = image(story());
+        final int at = collarAt(image, 1);
+        final int recorded = new UnsafeBuffer(image).getInt(at);
+        assertTrue("the story's market 1 collar is a valid bps value: " + recorded, recorded >= 0 && recorded <= 10_000);
+        for (final int bad : new int[] {10_001, Integer.MAX_VALUE, -1, Integer.MIN_VALUE}) {
+            final byte[] copy = image.clone();
+            new UnsafeBuffer(copy).putInt(at, bad);
+            assertRefused(copy, "balance snapshot MARKET_STATE section: market 1 carries an invalid risk record "
+                    + "(priceCollarBps " + bad);
+        }
+        final byte[] edge = image.clone();
+        new UnsafeBuffer(edge).putInt(at, 10_000);
+        restore(edge); // exactly 100% is a valid collar
     }
 
     /** The ACCEPT that raises the ceiling: the recorded config, one version on, with {@code to} as its ceiling. */

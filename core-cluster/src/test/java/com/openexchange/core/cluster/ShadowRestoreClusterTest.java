@@ -98,7 +98,7 @@ public class ShadowRestoreClusterTest {
             cycle(rig, leader, f, tool, "R4", "EQUAL");
 
             // C6: the image oracle must be able to fail
-            RestoreDrillDryRun.nc("dry-11.2-image-oracle", "images never became equal", () ->
+            RestoreDrillDryRun.nc("dry-11.2-image-oracle", "images differ at equal log position", () ->
                     rig.awaitImagesEqual(f, leader, 3_000, bytes -> {
                         final byte[] flipped = bytes.clone();
                         flipped[flipped.length / 2] ^= 1;

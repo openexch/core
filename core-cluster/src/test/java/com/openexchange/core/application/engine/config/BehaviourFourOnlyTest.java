@@ -38,9 +38,8 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The core runs behaviour 4 and nothing else: the genesis records 4 directly (behaviours 1, 2, 3 and 5 are INVALID at
- * ADOPT), no behaviour runs before the genesis CoreConfig (every money and order command is refused and nothing moves),
- * and a snapshot that records any other behaviour is refused at restore.
+ * Behaviour 4 remains available alongside the recorded catalog. Before ADOPT, every money and order
+ * command is refused. A snapshot that records an unsupported behaviour is refused at restore.
  */
 public class BehaviourFourOnlyTest {
 
@@ -65,8 +64,8 @@ public class BehaviourFourOnlyTest {
     // ---------------------------------------------------------------- the production jar
 
     @Test
-    public void theProductionJarRunsBehaviourFourOnly() {
-        assertArrayEquals(new int[] {4}, CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS);
+    public void theProductionJarSupportsBothGenesisBehaviours() {
+        assertArrayEquals(new int[] {4, 5}, CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS);
         assertEquals(4L, CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION);
         final CoreEngine e = engine(new RecordingCoreSink());
         assertFalse("nothing recorded at boot", e.configured());
@@ -76,8 +75,8 @@ public class BehaviourFourOnlyTest {
     // ---------------------------------------------------------------- the genesis CoreConfig
 
     @Test
-    public void aGenesisAtBehaviourOneTwoThreeOrFiveIsInvalid() {
-        for (final long behaviour : new long[] {1L, 2L, 3L, 5L}) {
+    public void aGenesisAtBehaviourOneTwoThreeOrSixIsInvalid() {
+        for (final long behaviour : new long[] {1L, 2L, 3L, 6L}) {
             final RecordingCoreSink sink = new RecordingCoreSink();
             final CoreEngine e = engine(sink);
             e.applyCoreConfig(V3Genesis.config(1L, behaviour), NOW);
@@ -411,7 +410,7 @@ public class BehaviourFourOnlyTest {
         // control: the image as written restores
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, length, engine(new RecordingCoreSink()));
 
-        for (final long behaviour : new long[] {1L, 2L, 3L, 5L}) {
+        for (final long behaviour : new long[] {1L, 2L, 3L, 6L}) {
             final byte[] patched = image.clone();
             new UnsafeBuffer(patched).putLong(behaviourAt, behaviour);
             final CoreEngine b = engine(new RecordingCoreSink());

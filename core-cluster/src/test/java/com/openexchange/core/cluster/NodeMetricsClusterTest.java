@@ -60,10 +60,8 @@ public class NodeMetricsClusterTest {
         final String aeronDir = new File(tmp, "driver").getAbsolutePath();
         final List<String> hosts = List.of("localhost");
         final CoreClusteredService service = new CoreClusteredService();
-        TestAuth.install();
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, new File(tmp, "node0"), service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(new File(tmp, "node0"));
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);
         cfg.errorHandler(Throwable::printStackTrace);
@@ -136,7 +134,11 @@ public class NodeMetricsClusterTest {
             assertEquals(0, value(body, "core_application_callback_failed"));
             assertTrue(body, value(body, "core_log_position") > 0);
             assertEquals(-1, value(body, "core_snapshot_last_bytes"));
-            assertTrue(body, value(body, "core_timer_drain_seconds_count") >= 1);
+            // The drain backstop fires only while egress is pending (a client that keeps up leaves it still), so its
+            // histogram is exported but may be empty; the liveness tick's counter is exported alongside it.
+            assertTrue(body, value(body, "core_timer_drain_seconds_count") >= 0);
+            assertTrue(body, value(body, "core_drain_timer_fires_total") >= 0);
+            assertTrue(body, value(body, "core_liveness_timer_fires_total") >= 0);
             System.out.println("[TEST] apply p-max " + doubleValue(body, "core_apply_dispatch_seconds_max") * 1e6
                     + " us, mean " + doubleValue(body, "core_apply_dispatch_seconds_sum")
                     / value(body, "core_apply_dispatch_seconds_count") * 1e6 + " us over "

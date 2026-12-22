@@ -145,7 +145,7 @@ public class OffBoxWithShadowFloorClusterTest {
                     + " (P1=" + p1 + "), follower " + g.id + " log start " + rig.logStart(g) + " (shadow floor "
                     + shadowFloor + ")");
         } finally {
-            System.clearProperty("retention.recheck.max.ms");
+            com.openexchange.core.KitTestSettings.restore("retention.recheck.max.ms");
         }
     }
 

@@ -61,7 +61,7 @@ public class OrderJournalDriverLossProcessTest {
 
     @Before
     public void defaultStride() {
-        System.clearProperty("cluster.port.stride");
+        com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
         ClusterPorts.resetStrideForTest();
     }
 
@@ -198,9 +198,10 @@ public class OrderJournalDriverLossProcessTest {
             this.portBase = portBase;
             this.probePort = portBase + com.openexchange.cluster.ClusterPorts.NODE_ENDPOINT_OFFSET; // node 0, stride 0
             this.external = external;
-            this.layout = ClusterConfig.create(0, List.of("localhost"), List.of("localhost"), portBase,
+            // ClusterConfig.create requires the member's key table and REPLICA credential (the child gets them as
+            // environment, KitTestSettings.MEMBER)
+            this.layout = ClusterConfig.create(TestAuth.memberEnv(), 0, List.of("localhost"), List.of("localhost"), portBase, base.resolve("state").toFile(),
                     new TimerPerOrderControlService());
-            layout.baseDir(base.resolve("state").toFile());
             layout.aeronDirectoryName(clientDir());
         }
 
@@ -239,15 +240,15 @@ public class OrderJournalDriverLossProcessTest {
                 cmd.add("-Daeron.dir=" + shm.resolve("aeron"));
             }
             cmd.addAll(jvmArgs);
-            cmd.addAll(List.of("-Dcore.auth.keys=" + TestAuth.KEYS, "-Dsnapshot.interval.minutes=0",
+            cmd.addAll(List.of("-Dsnapshot.interval.minutes=0",
                     "-XX:ErrorFile=" + base.resolve("hs_err_pid%p.log"), "-cp", System.getProperty("java.class.path"),
-                    mainClass));
+                    mainClass, "member"));
             final ProcessBuilder pb = new ProcessBuilder(cmd);
             final Map<String, String> env = pb.environment();
+            env.putAll(com.openexchange.core.KitTestSettings.MEMBER);
             env.put("BASE_DIR", base.resolve("state").toString());
-            if (external) {
-                env.put("AERON_DIR", shm.toString());
-            }
+            // external: the driver process's directory; embedded: the member's own, where the test's clients look
+            env.put("AERON_DIR", clientDir());
             env.put("TRANSPORT_DRIVER_MODE", external ? "external" : "embedded");
             env.put("TRANSPORT_IDLE_MODE", "backoff");
             env.put("TRANSPORT_LOG_TERM_LENGTH", "4m");
@@ -258,6 +259,7 @@ public class OrderJournalDriverLossProcessTest {
             env.put("CLUSTER_NODE", "0");
             env.put("CLUSTER_ADDRESSES", "localhost");
             env.put("CLUSTER_PORT_BASE", String.valueOf(portBase));
+            env.put("CLUSTER_PORT_STRIDE", "0");
             env.put("CORE_NODE_PORT", String.valueOf(probePort));
             env.put("SNAPSHOT_MODE", "off");
             engine = pb.redirectErrorStream(true).redirectOutput(logFile().toFile()).start();
@@ -301,9 +303,12 @@ public class OrderJournalDriverLossProcessTest {
             return aeron;
         }
 
+        /** A reader of the child's archive: a client of another process presents the member's REPLICA credential. */
         AeronArchive archive() {
             if (archive == null) {
-                archive = AeronArchive.connect(layout.aeronArchiveContext().clone().aeron(aeron()).ownsAeronClient(false));
+                archive = AeronArchive.connect(layout.aeronArchiveContext().clone()
+                        .credentialsSupplier(layout.peerCredentials().archiveSupplier())
+                        .aeron(aeron()).ownsAeronClient(false));
                 closeables.add(archive);
             }
             return archive;

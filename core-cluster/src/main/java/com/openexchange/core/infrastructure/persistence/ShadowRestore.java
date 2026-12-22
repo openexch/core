@@ -246,21 +246,39 @@ final class ShadowRestore {
 
     /**
      * What the startup pull (3b) needs: the {@code SHADOW_PULL_*} rows (disabled: 3b is skipped), this node's host
-     * for the listing clients' response channel, the service's role, a readiness detail sink and a hook that sees
-     * the puller (the host exports its counters).
+     * for the listing clients' response channel, what the puller presents to a source archive (this member's REPLICA
+     * credential; required when the pull is enabled, null when it is disabled), the service's role, a readiness
+     * detail sink and a hook that sees the puller (the host exports its counters).
+     *
+     * <p>An opaque handle: it has no accessor, so the service that receives it from ClusterConfig's readers cannot
+     * reach the credential; only this class reads its fields.</p>
      */
-    record StartupPull(ShadowPullSettings settings, String responseHost, java.util.function.BooleanSupplier leaderNow,
-                       Consumer<String> status, Consumer<ShadowPuller> created) {
-        StartupPull {
-            Objects.requireNonNull(settings, "settings");
-            Objects.requireNonNull(responseHost, "responseHost");
-            Objects.requireNonNull(leaderNow, "leaderNow");
-            Objects.requireNonNull(status, "status");
-            Objects.requireNonNull(created, "created");
+    static final class StartupPull {
+        private final ShadowPullSettings settings;
+        private final String responseHost;
+        private final io.aeron.security.CredentialsSupplier credentials;
+        private final java.util.function.BooleanSupplier leaderNow;
+        private final Consumer<String> status;
+        private final Consumer<ShadowPuller> created;
+
+        StartupPull(final ShadowPullSettings settings, final String responseHost,
+                    final io.aeron.security.CredentialsSupplier credentials,
+                    final java.util.function.BooleanSupplier leaderNow, final Consumer<String> status,
+                    final Consumer<ShadowPuller> created) {
+            this.settings = Objects.requireNonNull(settings, "settings");
+            this.responseHost = Objects.requireNonNull(responseHost, "responseHost");
+            if (settings.enabled()) {
+                Objects.requireNonNull(credentials,
+                        "credentials: a source archive admits no listing or replication session without one");
+            }
+            this.credentials = credentials;
+            this.leaderNow = Objects.requireNonNull(leaderNow, "leaderNow");
+            this.status = Objects.requireNonNull(status, "status");
+            this.created = Objects.requireNonNull(created, "created");
         }
 
         static StartupPull disabled() {
-            return new StartupPull(ShadowPullSettings.disabled(), "localhost", () -> false, t -> { }, p -> { });
+            return new StartupPull(ShadowPullSettings.disabled(), "localhost", null, () -> false, t -> { }, p -> { });
         }
     }
 
@@ -465,7 +483,7 @@ final class ShadowRestore {
             // 3b. PULL (only with sources configured): one bounded startup pull, then one repeat of rules 1-3
             String pulled = "disabled: " + ShadowPullSettings.SOURCES + " empty";
             Loaded journalBehindSkip = sel.journalBehindSkip();
-            if (sel.chosen() == null && pull.settings().enabled()) {
+            if (sel.chosen() == null && pull.settings.enabled()) {
                 final ShadowPuller.Report report = pull(aeron, pCm, logStart, stub.genesisId());
                 pulled = report.text();
                 if (report.kind() == ShadowPuller.Report.Kind.VERIFIED) {
@@ -630,49 +648,52 @@ final class ShadowRestore {
     }
 
     /**
-     * 3b: one startup pull on this (the onStart) thread with its own clients, closed after. The target ranks an
+     * 3b: one startup pull on a recovery worker. onStart waits for client cleanup before rescanning. The target ranks an
      * ALIGNED at exactly P_cm first (EQUAL), then the newest with {@code logStart <= P_s < P_cm} (a TAIL base), then
      * the newest above P_cm (a SKIP base, judged by rule 2 after). {@code SHADOW_PULL_STARTUP_WAIT_MS} from now is the
      * one bound: a replication still in flight at the deadline is stopped and purged.
      */
     private ShadowPuller.Report pull(final Aeron aeron, final long pCm, final long logStart, final long genesisId) {
-        final ShadowPullSettings ps = pull.settings();
+        final ShadowPullSettings ps = pull.settings;
         final long t0 = clock.nanoTime();
         final long deadlineNs = t0 + TimeUnit.MILLISECONDS.toNanos(ps.startupWaitMs());
         final String detail = "restore: pulling a shadow for P_cm=" + pCm + " from " + ps.sources();
-        pull.status().accept(detail);
+        pull.status.accept(detail);
         System.out.println("[shadow restore] 3b " + detail + " (deadline " + ps.startupWaitMs() + " ms, log start "
                 + logStart + ")");
         final ShadowPuller.Target target = alias -> alias.logPosition() == pCm ? 0
                 : alias.logPosition() >= logStart && alias.logPosition() < pCm ? 1
                 : alias.logPosition() > pCm ? 2 : -1;
         final io.aeron.archive.client.AeronArchive.Context ctx = in.archiveContext().clone();
-        final ShadowPuller puller = new ShadowPuller(aeron, ctx, CoreLogApplier.ENGINE_ID_CORE, in.clusterId(),
-                () -> genesisId, pull.leaderNow(), pull.responseHost(), ps, verdicts, shadowCounters, clock,
-                TimeUnit.MILLISECONDS.toNanos(settings.loadTimeoutMs()), Thread.currentThread().getName());
-        pull.created().accept(puller);
         final org.agrona.concurrent.AgentInvoker invoker = aeron.conductorAgentInvoker();
-        try {
-            final ShadowPuller.Report report = puller.pullOnce(target, deadlineNs, () -> {
-                if (invoker != null) {
-                    invoker.invoke();
-                }
-            });
-            final long ms = TimeUnit.NANOSECONDS.toMillis(clock.nanoTime() - t0);
-            if (report.kind() == ShadowPuller.Report.Kind.VERIFIED) {
-                pull.status().accept("restore: pulled shadow " + report.pulled().alias().format() + " from "
-                        + report.pulledFrom());
-                System.out.println("[shadow restore] 3b pulled shadow " + report.pulled().alias().format() + " from "
-                        + report.pulledFrom() + " in " + ms + " ms (" + report.text() + ")"
-                        + (ms > settings.readyBudgetMs() ? "; above SNAPSHOT_RESTORE_READY_BUDGET_MS="
-                        + settings.readyBudgetMs() + " (a measurement, not a limit)" : ""));
-            } else {
-                System.out.println("[shadow restore] 3b nothing pulled in " + ms + " ms: " + report.text());
+        final ShadowPuller.Report report = RecoveryWorker.run(active -> {
+            final ShadowPuller puller = new ShadowPuller(aeron, ctx, CoreLogApplier.ENGINE_ID_CORE, in.clusterId(),
+                    () -> genesisId, pull.leaderNow, pull.responseHost, pull.credentials, ps, verdicts, shadowCounters,
+                    clock,
+                    TimeUnit.MILLISECONDS.toNanos(settings.loadTimeoutMs()), Thread.currentThread().getName());
+            try (puller) {
+                pull.created.accept(puller);
+                // Archive itself can invoke the conductor while waiting. Give this worker
+                // exclusive use of the invoker until the service resumes.
+                return puller.pullOnce(target, deadlineNs, () -> {
+                    if (invoker != null) {
+                        invoker.invoke();
+                    }
+                }, active);
             }
-            return report;
-        } finally {
-            puller.close();
+        });
+        final long ms = TimeUnit.NANOSECONDS.toMillis(clock.nanoTime() - t0);
+        if (report.kind() == ShadowPuller.Report.Kind.VERIFIED) {
+            pull.status.accept("restore: pulled shadow " + report.pulled().alias().format() + " from "
+                    + report.pulledFrom());
+            System.out.println("[shadow restore] 3b pulled shadow " + report.pulled().alias().format() + " from "
+                    + report.pulledFrom() + " in " + ms + " ms (" + report.text() + ")"
+                    + (ms > settings.readyBudgetMs() ? "; above SNAPSHOT_RESTORE_READY_BUDGET_MS="
+                    + settings.readyBudgetMs() + " (a measurement, not a limit)" : ""));
+        } else {
+            System.out.println("[shadow restore] 3b nothing pulled in " + ms + " ms: " + report.text());
         }
+        return report;
     }
 
     // ------------------------------------------------------------------------------------------- candidates
@@ -897,7 +918,7 @@ final class ShadowRestore {
         final TailEgressSink sink = new TailEgressSink();
         final long[] frames = {0};
         final ClusterLogListener adapter = tailListener(term, frames);
-        applier.setEventSink(new CoreEventPublisher(sink, () -> false, CoreEventPublisher.LiveBalanceTap.NONE));
+        applier.setEventSink(new CoreEventPublisher(sink, () -> false));
         final long startNs = clock.nanoTime();
         final long timeoutNs = TimeUnit.MILLISECONDS.toNanos(settings.tailReplayTimeoutMs());
         final long deadlineNs = startNs + timeoutNs;
@@ -972,6 +993,15 @@ final class ShadowRestore {
         return term[0];
     }
 
+    /** The direct archive reader bypasses Aeron's service-container validator, including at virtual genesis. */
+    static void checkTailVersion(final int appVersion) {
+        final var own = CoreMemberCompat.own();
+        final var recorded = com.openexchange.cluster.MemberCompat.fromAppVersion(appVersion);
+        if (!own.compatibleWith(recorded)) {
+            throw new Halt("FATAL shadow restore: log term " + recorded + " incompatible with " + own);
+        }
+    }
+
     /** The listener a tail replays through: every entry to the applier, every term event checked first (6.4, G28). */
     ClusterLogListener tailListener(final long[] term, final long[] frames) {
         return new ClusterLogListener() {
@@ -1015,6 +1045,7 @@ final class ShadowRestore {
                                                  final long timestamp, final long termBaseLogPosition,
                                                  final int leaderMemberId, final int logSessionId,
                                                  final TimeUnit timeUnit, final int appVersion) {
+                checkTailVersion(appVersion);
                 // G28: the live service sets its term id from every term event (ACS onNewLeadershipTermEvent)
                 if (!faults.tailTermUpdateOff) {
                     term[0] = leadershipTermId;

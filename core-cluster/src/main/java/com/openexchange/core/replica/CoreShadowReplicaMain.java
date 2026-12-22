@@ -51,14 +51,18 @@ public final class CoreShadowReplicaMain {
     /** Runs the replica until it stops, then exits through the kit's {@link EngineLifecycle}. Never returns normally. */
     public static void run() {
         // A fault goes to the log at ERROR; that a watchdog was armed, and with which bounds, is information.
-        final EngineLifecycle lifecycle = EngineLifecycle.install("Core replica", msg -> log.error("%s", msg),
+        final EngineLifecycle lifecycle = com.openexchange.core.config.LifecycleSettings.install("Core replica", msg -> log.error("%s", msg),
                 msg -> log.info("%s", msg));
         try {
             run(lifecycle);
         } catch (final Throwable t) {
             // a refused archive durability setting or cluster time unit: exit 78 with its one line (the first recorded
             // stop wins, so startupFailed below prints the trace and keeps 78)
-            if (t instanceof com.openexchange.cluster.ArchiveBoot.Refused refused) {
+            if (t instanceof ReplicaSettings.Refused refused) {
+                // a refused replica setting (already printed by the guard): exit 78, never restarted; the state of
+                // the host (an unwritable mismatch dir): exit 1
+                lifecycle.fatal(refused.exitCode(), refused.getMessage());
+            } else if (t instanceof com.openexchange.cluster.ArchiveBoot.Refused refused) {
                 lifecycle.fatal(refused.exitCode(), refused.line());
             } else if (t instanceof com.openexchange.cluster.time.ClusterTimeUnitSetting.Refused refused) {
                 lifecycle.fatal(refused.exitCode(), refused.getMessage());
@@ -70,7 +74,7 @@ public final class CoreShadowReplicaMain {
     }
 
     private static void run(final EngineLifecycle lifecycle) {
-        // Settings first: a bad value is refused with the boot guard prefix and exit 1 before anything launches.
+        // Settings first: a bad value is refused with the boot guard prefix and exit 78 before anything launches.
         final ReplicaSettings settings = ReplicaSettings.enforce();
         for (final String line : settings.storageWarnings()) {
             log.warn("%s", line);

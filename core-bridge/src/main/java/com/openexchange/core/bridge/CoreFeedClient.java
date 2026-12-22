@@ -90,8 +90,8 @@ final class CoreFeedClient implements AutoCloseable, EgressListener {
         final DelegatingListener holder = new DelegatingListener();
         final AeronCluster cluster = AeronCluster.connect(new AeronCluster.Context()
                 // The core authenticates every session. The bridge presents its BRIDGE key
-                // (CORE_AUTH_CREDENTIAL / -Dcore.auth.credential); without one the connect is rejected.
-                .credentialsSupplier(requireCredentials().supplier())
+                // (CORE_AUTH_CREDENTIAL, environment only); without one the connect is rejected.
+                .credentialsSupplier(requireCredentials().sessionSupplier())
                 .aeronDirectoryName(aeronDirectoryName)
                 // mtu MUST match the core cluster ingress (TransportConfig.mtuLength(), default 8192)
                 // and every other core client (8k). At the default 1408 a full
@@ -130,7 +130,7 @@ final class CoreFeedClient implements AutoCloseable, EgressListener {
         final com.openexchange.core.auth.CoreCredentials c = com.openexchange.core.auth.CoreCredentials.fromEnvironment();
         if (c == null) {
             throw new IllegalStateException("Core credentials missing: set " + com.openexchange.core.auth.CoreCredentials.ENV
-                    + " (or -D" + com.openexchange.core.auth.CoreCredentials.PROPERTY + ") to keyId:BRIDGE:secretHex");
+                    + " to keyId:BRIDGE:secretHex");
         }
         if (c.sessionClass() != com.openexchange.core.infrastructure.generated.SessionClass.BRIDGE) {
             throw new IllegalStateException("the bridge must present a BRIDGE credential, got " + c.sessionClass());

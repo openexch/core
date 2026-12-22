@@ -227,12 +227,10 @@ public class ReleaseBacklogRestoreClusterTest {
     }
 
     private static Node boot(final List<String> hosts, final File baseDir, final String aeronDir) {
-        TestAuth.install();
         final CoreClusteredService service = new CoreClusteredService();
         // the jar ships {4}: no seam needed
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, baseDir, service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(baseDir);
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);
         cfg.errorHandler(Throwable::printStackTrace);
@@ -333,15 +331,18 @@ public class ReleaseBacklogRestoreClusterTest {
             assertTrue("ADMIN OPEN accepted once the epoch is bound", opened);
             final Capture toolCap = new Capture();
             tool = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.TOOL), toolCap);
+            // The dispatch stream reaches only FORWARDER and TOOL sessions: the TOOL is this test's dispatch witness.
+            register(tool, SessionClass.TOOL);
+            toolCap.await(tool, f -> f.startsWith("ADMINACK ref=80"), "the TOOL RegisterSession must be acked");
             offer(tool, deposit(9));
             final Capture gwCap = new Capture();
             gateway = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.GATEWAY), gwCap);
             register(gateway, SessionClass.GATEWAY);
             gwCap.await(gateway, f -> f.startsWith("ADMINACK ref=80"), "the GATEWAY RegisterSession must be acked");
             offer(gateway, create(9));
-            gwCap.await(gateway, f -> f.startsWith("DISPATCH seq=1 id=1/0 kind=CREATE"), "the CREATE dispatch");
+            toolCap.await(tool, f -> f.startsWith("DISPATCH seq=1 id=1/0 kind=CREATE"), "the CREATE dispatch");
             offer(bridge, ack(2, 1, 9, 101));
-            gwCap.await(gateway, f -> f.startsWith("DISPATCH seq=2 id=1/0 kind=RELEASE_ID scope=UP_TO"), "the M6 UP_TO release");
+            toolCap.await(tool, f -> f.startsWith("DISPATCH seq=2 id=1/0 kind=RELEASE_ID scope=UP_TO"), "the M6 UP_TO release");
 
             final File clusterDir = node.cfg.consensusModuleContext().clusterDir();
             final long snapshotDeadline = System.currentTimeMillis() + 30_000;

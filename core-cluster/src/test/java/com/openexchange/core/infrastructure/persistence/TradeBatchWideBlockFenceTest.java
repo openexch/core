@@ -7,21 +7,15 @@ import org.junit.Test;
 import java.util.HexFormat;
 import java.util.List;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Finding, pinned (found while building {@link AdversarialFrameFuzzTest}). The frame gate admits any root
- * blockLength at or above the generated minimum and any group entry block at or above the generated one, and the
- * generated decoders honour the frame's own dimensions. The MeJournalTradeBatch (62) handler validates the raw
- * {@code takerIsBuy} bytes at the GENERATED offsets ({@code BLOCK_LENGTH} + group header + i x generated entry block)
- * instead of the frame's, so for a frame with a wider block the check reads other bytes than the decoder applies:
- * a poisoned flag can pass (and is applied as SELL, money moving the other way), and a valid batch can be dropped
- * because an unrelated price or quantity byte is not 0/1.
- *
- * <p>Both tests state the fence contract (K5: an invalid raw enum byte is a decode reject; the raw check covers
- * exactly the bytes the decoder will read). They FAIL at 182c86c.</p>
+ * Finding, pinned (found while building {@link AdversarialFrameFuzzTest}): with a gate that admitted a wider root or
+ * entry block, the MeJournalTradeBatch (62) handler checked the raw {@code takerIsBuy} bytes at the generated offsets
+ * while the decoder read the frame's own, so a poisoned flag could pass and a valid batch could be dropped. The gate
+ * now takes exactly the layout of the header's version: a 62 in a wider block, valid or poisoned, is refused as a
+ * frame shape before any byte of it is read, and nothing of it applies.
  */
 public class TradeBatchWideBlockFenceTest {
 
@@ -66,29 +60,34 @@ public class TradeBatchWideBlockFenceTest {
         final FrameReplica r = dispatched(wide);
         final String hex = HexFormat.of().formatHex(wide);
         assertEquals("no apply fault", 0, r.demuxer.applyErrorCount());
-        assertEquals("invalid takerIsBuy bytes 7 and 9 must be a decode reject; frame " + hex + " applied as " + r.rendered(0),
-                1, r.demuxer.decodeRejectCount());
+        assertEquals("a wider block is refused as a frame shape; frame " + hex + " applied as " + r.rendered(0),
+                1, r.demuxer.frameShapeRejectCount());
         assertEquals("no trade of a poisoned batch is applied", 0, r.engine.getLastAppliedTradeId());
         assertEquals("the cursor did not move", 1L, r.engine.feed().lastAppliedJournalSeq());
         final List<String> emitted = r.rendered(booted().eventCount());
         for (final String e : emitted) {
             // the poisoned exactly-next entry latches the feed (5.4); nothing else is emitted
-            assertTrue("only the latch is emitted: " + emitted, e.startsWith("ADMISSION") || e.startsWith("FEEDLATCH")
-                    || e.startsWith("ORDERFAULT kind=FEED_HALT"));
+            assertTrue("only the refusal answer: " + emitted, e.startsWith("ORDERREJECT corr=0 u=0 order=0 market=0 ref=62"
+                    + " reason=INVALID"));
         }
     }
 
     @Test
-    public void validBatchInAWiderBlockAppliesLikeTheCanonicalOne() {
+    public void aValidBatchInAWiderBlockIsRefusedAndTheCanonicalOneApplies() {
         final byte[] canonical = canonicalBatch();
-        final byte[] wide = FrameMutator.widen(canonical, 16);
         final FrameReplica plain = dispatched(canonical);
-        final FrameReplica widened = dispatched(wide);
         assertEquals("the canonical batch applies", 0, plain.demuxer.decodeRejectCount());
-        assertEquals("the gate admitted the wider block (block >= minimum); the raw check must read the same bytes the "
-                + "decoder applies, so the valid batch is not dropped; frame " + HexFormat.of().formatHex(wide),
-                0, widened.demuxer.decodeRejectCount());
-        assertEquals(plain.rendered(0), widened.rendered(0));
-        assertArrayEquals(plain.image(), widened.image());
+        assertEquals(3L, plain.engine.feed().lastAppliedJournalSeq());
+        for (final byte[] wide : List.of(FrameMutator.widen(canonical, 16), FrameMutator.widen(canonical, 8, 0),
+                FrameMutator.widen(canonical, 0, 1))) {
+            final FrameReplica widened = dispatched(wide);
+            final String hex = HexFormat.of().formatHex(wide);
+            assertEquals("refused as a frame shape: " + hex, 1, widened.demuxer.frameShapeRejectCount());
+            assertEquals("nothing applied: " + hex, 1L, widened.engine.feed().lastAppliedJournalSeq());
+            assertEquals(0, widened.engine.getLastAppliedTradeId());
+            widened.dispatchRaw(new UnsafeBuffer(canonical), 0, canonical.length, 0, 1_000L);
+            assertEquals("the canonical batch still applies after the refusal", 3L,
+                    widened.engine.feed().lastAppliedJournalSeq());
+        }
     }
 }

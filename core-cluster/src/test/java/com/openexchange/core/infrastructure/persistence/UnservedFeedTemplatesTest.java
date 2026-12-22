@@ -242,9 +242,11 @@ public class UnservedFeedTemplatesTest {
         CoreEngineEvent.OrderReject rej = r.onlyReject();
         assertEquals(CoreRejectReason.UNREGISTERED_SESSION, rej.reason());
         assertEquals(5, rej.correlationId());
-        for (final int len : new int[] {r.release(1, 0, 0), r.engineConfig(0)}) {
+        // each frame is built right before its dispatch: the two share the rig's buffer
+        for (final java.util.function.IntSupplier frame
+                : List.<java.util.function.IntSupplier>of(() -> r.release(1, 0, 0), () -> r.engineConfig(0))) {
             r.markNow();
-            r.dispatch(bridge, len);
+            r.dispatch(bridge, frame.getAsInt());
             assertEquals(CoreRejectReason.UNREGISTERED_SESSION, r.onlyReject().reason());
         }
         assertEquals(0, r.demuxer.unhandledTemplateCount());
@@ -279,37 +281,30 @@ public class UnservedFeedTemplatesTest {
     }
 
     /**
-     * Verifier addition: the wide-block variants of a 67 are pinned here. A 67 re-encoded with a wider root block and
-     * wider entries is judged by the frame's own dimensions: a valid one is served (the cursor takes its journalSeq), a
-     * poisoned entry in the wide layout is a decode reject, never a read at the generated offsets.
+     * A 67 re-encoded with a wider root block or wider entries is not this version's layout: it is refused as a frame
+     * shape before any field is read, nothing of it applies (the cursor stays), the feed session gets no answer, and the
+     * canonical frame of the same entry still applies afterwards.
      */
     @Test
-    public void wideBlockReleaseFramesAreJudgedByTheirOwnDimensions() {
+    public void wideBlockReleaseFramesAreRefusedAsAFrameShape() {
         final Rig r = new Rig().booted();
         final long bridge = r.registered(60, SessionClass.BRIDGE);
+        r.markNow();
         final int len = r.release(3, 1, 2, 2);
         final byte[] canonical = new byte[len];
         r.buf.getBytes(0, canonical);
-        final byte[] wide = widen(canonical, 16, 8); // root 44 -> 60, entries 22 -> 30
-        final UnsafeBuffer w = new UnsafeBuffer(new byte[wide.length + 64]);
-        w.putBytes(0, wide);
-        r.demuxer.dispatch(bridge, w, 0, wide.length, TS);
-        assertEquals("a valid wide 67 is served", 2L, r.engine.feed().lastAppliedJournalSeq());
-        assertEquals(0, r.demuxer.decodeRejectCount());
-        // the next entry (journalSeq 3), its LAST entry's result byte poisoned at the wide layout's offset (root 60, entry 30)
-        final long seq = HEADER + MeCommandReleaseEncoder.journalSeqEncodingOffset();
-        w.putLong((int) seq, 3L, java.nio.ByteOrder.LITTLE_ENDIAN);
-        final int lastEntry = HEADER + 60 + 4 + 2 * 30;
-        w.putByte(lastEntry + MeCommandReleaseEncoder.ReleasesEncoder.resultEncodingOffset(), (byte) 3);
-        r.demuxer.dispatch(bridge, w, 0, wide.length, TS);
-        assertEquals("poison in the wide layout is seen", 1, r.demuxer.decodeRejectCount());
-        assertEquals("nothing of the poisoned entry applied", 2L, r.engine.feed().lastAppliedJournalSeq());
-        // the same bytes with the count claiming one more entry than the frame holds: frame-bounds reject
-        w.putByte(lastEntry + MeCommandReleaseEncoder.ReleasesEncoder.resultEncodingOffset(), (byte) 0);
-        w.putShort(HEADER + 60 + 2, (short) 4, java.nio.ByteOrder.LITTLE_ENDIAN);
-        r.demuxer.dispatch(bridge, w, 0, wide.length, TS);
-        assertEquals(2, r.demuxer.decodeRejectCount());
-        assertEquals(2L, r.engine.feed().lastAppliedJournalSeq());
+        int refused = 0;
+        for (final int[] widths : new int[][] {{16, 8}, {16, 0}, {0, 8}, {1, 0}, {0, 1}}) {
+            final byte[] wide = widen(canonical, widths[0], widths[1]);
+            final UnsafeBuffer w = new UnsafeBuffer(new byte[wide.length + 64]);
+            w.putBytes(0, wide);
+            r.demuxer.dispatch(bridge, w, 0, wide.length, TS);
+            assertEquals("root +" + widths[0] + ", entries +" + widths[1], ++refused, r.demuxer.frameShapeRejectCount());
+            assertEquals("nothing applied", 1L, r.engine.feed().lastAppliedJournalSeq());
+        }
+        assertEquals(List.of(), r.events());
+        r.demuxer.dispatch(bridge, new UnsafeBuffer(canonical), 0, canonical.length, TS);
+        assertEquals("the canonical frame is served", 2L, r.engine.feed().lastAppliedJournalSeq());
         assertEquals(0, r.demuxer.unhandledTemplateCount());
         assertEquals(0, r.demuxer.applyErrorCount());
     }

@@ -75,7 +75,6 @@ public class FeedHarnessClusterTest {
         if (tmp != null) {
             IoUtil.delete(tmp, true);
         }
-        System.clearProperty(CoreAuth.POLICY.keysProperty());
         FeedHarnessSeams.clear();
         STORY_DIRS.forEach(d -> IoUtil.delete(d.toFile(), true));
         STORY_DIRS.clear();
@@ -85,7 +84,6 @@ public class FeedHarnessClusterTest {
     Map<String, String> cluster(final int n, final int portBase, final String keys) throws Exception {
         System.setProperty("cluster.port.stride", Integer.toString(ClusterPorts.SHARED_HOST_STRIDE));
         ClusterPorts.resetStrideForTest();
-        System.setProperty(CoreAuth.POLICY.keysProperty(), keys);
         tmp = new File(System.getProperty("java.io.tmpdir"), "s9h-t1-" + portBase);
         IoUtil.delete(tmp, true);
         final List<String> hosts = new ArrayList<>();
@@ -94,9 +92,9 @@ public class FeedHarnessClusterTest {
         }
         for (int i = 0; i < n; i++) {
             final Member m = new Member(i);
-            m.cfg = ClusterConfig.create(i, hosts, hosts, portBase, new CoreClusteredService());
+            m.cfg = ClusterConfig.create(Map.of(CoreAuth.POLICY.keysEnv(), keys,
+                    CoreAuth.POLICY.credentialEnv(), T1Keys.MEMBER)::get, i, hosts, hosts, portBase, new File(tmp, "node" + i), new CoreClusteredService());
             m.cfg.memberCompat(m.cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-            m.cfg.baseDir(new File(tmp, "node" + i));
             m.cfg.aeronDirectoryName(new File(tmp, "driver" + i).getAbsolutePath());
             m.cfg.idleStrategySupplier(BackoffIdleStrategy::new);
             m.cfg.errorHandler(Throwable::printStackTrace);
@@ -320,19 +318,23 @@ public class FeedHarnessClusterTest {
                         "--add-opens", "java.base/java.nio=ALL-UNNAMED", "--add-opens", "java.base/java.util.zip=ALL-UNNAMED",
                         "-Xmx384m", "-Daeron.dir=" + new File(tmp, "core" + i + "-driver")));
                 if (coreJar != null) {
-                    cmd.addAll(List.of("-jar", coreJar));
+                    cmd.addAll(List.of("-jar", coreJar, "member"));
                 } else {
-                    cmd.addAll(List.of("-cp", cp, "com.openexchange.core.Main"));
+                    cmd.addAll(List.of("-cp", cp, "com.openexchange.core.Main", "member"));
                 }
                 final ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true)
                         .redirectOutput(new File(tmp, "core" + i + ".log"));
                 final Map<String, String> e = pb.environment();
+                e.putAll(com.openexchange.core.KitTestSettings.MEMBER);
                 e.put("CLUSTER_NODE", Integer.toString(i));
                 e.put("CLUSTER_ADDRESSES", "localhost,localhost,localhost");
                 e.put("CLUSTER_PORT_BASE", Integer.toString(base));
                 e.put("CLUSTER_PORT_STRIDE", "100");
+                e.put("TRANSPORT_DRIVER_MODE", "embedded");
+                e.put("AERON_DIR", new File(tmp, "core" + i + "-driver") + "-core-" + i + "-driver");
                 e.put("BASE_DIR", new File(tmp, "core" + i).getAbsolutePath());
                 e.put("CORE_AUTH_KEYS", T1Keys.table(true));
+                e.put("CORE_AUTH_CREDENTIAL", T1Keys.MEMBER);
                 e.put("CORE_NODE_PORT", Integer.toString(ClusterPorts.port(i, base, ClusterPorts.NODE_ENDPOINT_OFFSET, 100)));
                 e.put("TRANSPORT_IDLE_MODE", "backoff");
                 e.put("TRANSPORT_DRIVER_THREADING", "shared");

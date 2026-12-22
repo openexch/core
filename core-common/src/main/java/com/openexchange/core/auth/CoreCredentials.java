@@ -16,7 +16,6 @@ public final class CoreCredentials {
     public static final int VERSION = ClusterCredentials.VERSION;
     public static final int SECRET_LENGTH = ClusterCredentials.SECRET_LENGTH;
     public static final int ENCODED_LENGTH = ClusterCredentials.ENCODED_LENGTH;
-    public static final String PROPERTY = "core.auth.credential";
     public static final String ENV = "CORE_AUTH_CREDENTIAL";
 
     private final ClusterCredentials kit;
@@ -46,7 +45,12 @@ public final class CoreCredentials {
         return new CoreCredentials(ClusterCredentials.fromSpec(spec, setting));
     }
 
-    /** From {@code -Dcore.auth.credential}, else {@code CORE_AUTH_CREDENTIAL}; null when neither is set. */
+    /**
+     * From the environment variable {@code CORE_AUTH_CREDENTIAL}; null when it is unset or blank.
+     *
+     * @throws IllegalArgumentException a set {@code -Dcore.auth.credential} (the kit refuses it: it would put the
+     *                                  secret on the command line) or a malformed value; never the value in the text
+     */
     public static CoreCredentials fromEnvironment() {
         final ClusterCredentials c = ClusterCredentials.fromEnvironment(CoreAuth.POLICY);
         return c == null ? null : new CoreCredentials(c);
@@ -62,9 +66,19 @@ public final class CoreCredentials {
         return kit.encode();
     }
 
-    /** The Aeron client-side supplier: presents these bytes, refuses challenges (v1). */
-    public CredentialsSupplier supplier() {
-        return kit.supplier();
+    /** Backup queries ({@code ClusterBackup}) only: proves the key through the backup challenge. */
+    public CredentialsSupplier backupSupplier() {
+        return kit.backupSupplier();
+    }
+
+    /** Archive control sessions only: proves the key through the archive challenge. */
+    public CredentialsSupplier archiveSupplier() {
+        return kit.archiveSupplier();
+    }
+
+    /** Normal cluster sessions only: proves the key through the session challenge. */
+    public CredentialsSupplier sessionSupplier() {
+        return kit.sessionSupplier();
     }
 
     public SessionClass sessionClass() {

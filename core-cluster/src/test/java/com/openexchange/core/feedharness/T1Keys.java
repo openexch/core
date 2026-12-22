@@ -23,6 +23,8 @@ public final class T1Keys {
     public static final String GATEWAY = "5:GATEWAY:" + hex("55");
     public static final String FORWARDER = "6:FORWARDER:" + hex("66");
     public static final String TREASURY = "9:TREASURY:" + hex("99");
+    /** The members' own REPLICA credential ({@code CORE_AUTH_CREDENTIAL}), presented to their peers' archives. */
+    public static final String MEMBER = "12:REPLICA:" + hex("cc");
 
     private T1Keys() {
     }
@@ -31,7 +33,7 @@ public final class T1Keys {
     public static String table(final boolean withBridge0) {
         final StringBuilder sb = new StringBuilder();
         for (final String k : new String[] {ADMIN, TOOL, withBridge0 ? BRIDGE0 : null, BRIDGE1, BRIDGE_B, GATEWAY, FORWARDER,
-                TREASURY}) {
+                TREASURY, MEMBER}) {
             if (k != null) {
                 sb.append(sb.length() == 0 ? "" : ";").append(k).append("::users=*");
             }

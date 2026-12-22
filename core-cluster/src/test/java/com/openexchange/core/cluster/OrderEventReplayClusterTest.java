@@ -91,6 +91,9 @@ public class OrderEventReplayClusterTest {
             assertTrue("a follower took over", next.id != leader.id);
             System.out.println("[replay] leader " + leader.id + " killed, new leader " + next.id);
 
+            // the request is offered once: only when this session has followed the new leader
+            gateway.awaitOnTheLeader();
+
             // ask the new leader for everything above event 10, in pages of 7, following the cursor
             long cursor = 10;
             int requests = 0;

@@ -216,7 +216,7 @@ public class CoreConfigWireTest {
         assertEquals(1, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.applyErrorCount());
         assertNull(r.engine.coreConfig().recorded());
-        assertTrue(r.events().isEmpty());
+        assertOnlyTheRefusalAnswer(r.events());
     }
 
     @Test
@@ -233,6 +233,14 @@ public class CoreConfigWireTest {
         assertEquals(1, r.demuxer.decodeRejectCount());
         assertEquals(0, r.demuxer.applyErrorCount());
         assertNull(r.engine.coreConfig().recorded());
-        assertTrue(r.events().isEmpty());
+        assertOnlyTheRefusalAnswer(r.events());
+    }
+
+    /** The one event of a refused frame on the trusted path: the gate's OrderReject INVALID naming CoreConfig. */
+    private static void assertOnlyTheRefusalAnswer(final java.util.List<com.openexchange.core.determinism.CoreEngineEvent> events) {
+        assertEquals(events.toString(), 1, events.size());
+        assertTrue(events.toString(), events.get(0) instanceof com.openexchange.core.determinism.CoreEngineEvent.OrderReject o
+                && o.reason() == com.openexchange.core.domain.CoreRejectReason.INVALID
+                && o.refTemplateId() == CoreConfigEncoder.TEMPLATE_ID && o.userId() == 0L);
     }
 }

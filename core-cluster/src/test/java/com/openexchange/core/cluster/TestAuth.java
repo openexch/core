@@ -17,9 +17,10 @@ import java.util.HexFormat;
 
 /**
  * The test key table (K6 v1) and the client-side helpers every in-process cluster test uses: one key per
- * session class, a TREASURY key scoped to user 7 only, and a RegisterSession encoder. {@link #install()}
- * publishes the table through the same system property the production launcher reads, so
- * {@code ClusterConfig.create} installs the real authenticator in tests.
+ * session class, a TREASURY key scoped to user 7 only, and a RegisterSession encoder. An in-process member gets the
+ * table ({@code CORE_AUTH_KEYS}) and its own credential from {@link #memberEnv()}, its environment, so
+ * {@code ClusterConfig.create} installs the real authenticator in tests. Neither is ever a system property: the kit
+ * refuses both.
  */
 public final class TestAuth {
 
@@ -32,6 +33,8 @@ public final class TestAuth {
     private static final String SECRET_TREASURY_ANY = "77".repeat(32);
     /** The replica's key (class REPLICA = 7, BackupQuery only). */
     private static final String SECRET_REPLICA = "88".repeat(32);
+    /** The members' own key (class REPLICA too, but not the replica's: a member never presents the replica's key). */
+    private static final String SECRET_MEMBER = "99".repeat(32);
 
     /** keyId:class:secret:identity:users=... (A16: any-user scope is the explicit users=*) */
     public static final String KEYS = String.join(";",
@@ -42,33 +45,53 @@ public final class TestAuth {
             "5:GATEWAY:" + SECRET_GATEWAY + "::users=*",
             "6:FORWARDER:" + SECRET_FORWARDER + "::users=*",
             "7:TREASURY:" + SECRET_TREASURY_ANY + "::users=*",
-            "8:REPLICA:" + SECRET_REPLICA + "::users=*");
+            "8:REPLICA:" + SECRET_REPLICA + "::users=*",
+            "9:REPLICA:" + SECRET_MEMBER + "::users=*");
+
+    /**
+     * The members' own credential ({@code CORE_AUTH_CREDENTIAL}, class REPLICA, a key of {@link #KEYS}): what an
+     * in-process member presents to its peers' archives. Key 9, never the replica's key 8: the test members share
+     * key 9; a deployment gives each member a key of its own.
+     */
+    public static final String MEMBER_CREDENTIAL = "9:REPLICA:" + SECRET_MEMBER;
+
+    /**
+     * An in-process member's environment: the key table, {@code CORE_AUTH_KEYS}, and its own credential,
+     * {@code CORE_AUTH_CREDENTIAL}, and nothing else.
+     */
+    public static final java.util.Map<String, String> MEMBER_ENV =
+            java.util.Map.of(CoreAuth.POLICY.keysEnv(), KEYS, CoreAuth.POLICY.credentialEnv(), MEMBER_CREDENTIAL);
+
+    /** {@link #MEMBER_ENV} as the lookup {@code ClusterConfig.create} takes. */
+    public static java.util.function.Function<String, String> memberEnv() {
+        return MEMBER_ENV::get;
+    }
+
+    /** {@link #MEMBER_CREDENTIAL} as credentials. */
+    public static CoreCredentials memberCredentials() {
+        return CoreCredentials.fromSpec(MEMBER_CREDENTIAL);
+    }
 
     private TestAuth() {
     }
 
-    /** Publish the test key table where ClusterConfig reads it. Idempotent. */
-    public static void install() {
-        System.setProperty(CoreAuth.POLICY.keysProperty(), KEYS);
-    }
-
     public static CredentialsSupplier credentials(final SessionClass sessionClass) {
-        return credentialsOf(sessionClass).supplier();
+        return credentialsOf(sessionClass).sessionSupplier();
     }
 
     /** The TREASURY key scoped to user 7 only (RED-F18). */
     public static CredentialsSupplier treasuryForUser7() {
-        return new CoreCredentials(SessionClass.TREASURY, 4, HexFormat.of().parseHex(SECRET_TREASURY_7)).supplier();
+        return new CoreCredentials(SessionClass.TREASURY, 4, HexFormat.of().parseHex(SECRET_TREASURY_7)).sessionSupplier();
     }
 
     /** A key the table does not hold. */
     public static CredentialsSupplier unknownKey() {
-        return new CoreCredentials(SessionClass.ADMIN, 99, HexFormat.of().parseHex("99".repeat(32))).supplier();
+        return new CoreCredentials(SessionClass.ADMIN, 99, HexFormat.of().parseHex("99".repeat(32))).sessionSupplier();
     }
 
     /** The right key presented under the wrong class. */
     public static CredentialsSupplier wrongClass() {
-        return new CoreCredentials(SessionClass.ADMIN, 2, HexFormat.of().parseHex(SECRET_TOOL)).supplier();
+        return new CoreCredentials(SessionClass.ADMIN, 2, HexFormat.of().parseHex(SECRET_TOOL)).sessionSupplier();
     }
 
     public static CoreCredentials credentialsOf(final SessionClass sessionClass) {

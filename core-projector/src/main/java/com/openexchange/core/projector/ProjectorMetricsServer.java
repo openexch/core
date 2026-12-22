@@ -8,16 +8,23 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Minimal Prometheus {@code /metrics} + JSON {@code /health} endpoint for the money projector.
- * JDK-built-in HTTP server on its own daemon thread, mirroring the settlement bridge's metrics
- * server: zero dependencies, reads {@link ProjectorState}'s volatile single-writer fields.
- * {@code /health} flips to 503 the instant the projector halts on a detected gap.
+ * The local agent reads {@link ProjectorState}'s volatile fields through a bounded HTTP worker pool.
+ * {@code /health} flips to 503 the instant the projector halts on a detected gap. Each route answers only {@code GET} of
+ * exactly its path with no query and no body: another method is 405, another path 404, a query or a body 400.
  */
 public final class ProjectorMetricsServer {
 
+    private static final int WORKERS = 2;
+    private static final int QUEUE_CAPACITY = 16;
+
     private final ProjectorState state;
+    private ThreadPoolExecutor workers;
     private HttpServer server;
 
     public ProjectorMetricsServer(final ProjectorState state) {
@@ -26,26 +33,42 @@ public final class ProjectorMetricsServer {
 
     /** Starts the server. Port 0 binds an OS-assigned ephemeral port; read it back via {@link #port()}. */
     public void start(final int port) throws IOException {
-        server = HttpServer.create(new InetSocketAddress(port), 0);
-        server.createContext("/metrics", this::handleMetrics);
-        server.createContext("/health", this::handleHealth);
-        server.setExecutor(runnable -> {
-            final Thread t = new Thread(runnable, "projector-metrics-http");
-            t.setDaemon(true);
-            t.start();
-        });
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        // Exactly the path, GET, no query, no body (the kit's ExactGet, the members' and the replica's gate too).
+        com.openexchange.cluster.ExactGet.route(server, "/metrics", this::handleMetrics);
+        com.openexchange.cluster.ExactGet.route(server, "/health", this::handleHealth);
+        workers = newWorkers();
+        server.setExecutor(workers);
         server.start();
         System.out.println("[PROJECTOR] metrics /metrics + /health on port " + port());
     }
 
+    static ThreadPoolExecutor newWorkers() {
+        // Reject excess work instead of running it on the HTTP dispatcher.
+        return new ThreadPoolExecutor(WORKERS, WORKERS, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(QUEUE_CAPACITY),
+                Thread.ofPlatform().daemon().name("projector-metrics-http-", 0).factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    InetSocketAddress address() {
+        return server.getAddress();
+    }
+
     /** The actual bound port, resolving a requested port 0 to the ephemeral port the OS picked. */
     public int port() {
-        return server.getAddress().getPort();
+        return address().getPort();
     }
 
     public void stop() {
         if (server != null) {
-            server.stop(0);
+            try {
+                server.stop(0);
+            } finally {
+                if (workers != null) {
+                    workers.shutdownNow();
+                }
+            }
         }
     }
 
@@ -74,7 +97,7 @@ public final class ProjectorMetricsServer {
     String render() {
         final StringBuilder sb = new StringBuilder(1024);
         gauge(sb, "projector_halted",
-                "1 if the projector is parked (a gap on every source, a payload conflict, a refused version), else 0",
+                "1 if the projector is parked (a gap on every source, a payload conflict, a refused record), else 0",
                 state.halted ? 1 : 0);
         gauge(sb, "projector_pg_connected", "1 if the projector's last Postgres flush/connect succeeded, else 0",
                 state.connectedToPg ? 1 : 0);
@@ -95,7 +118,8 @@ public final class ProjectorMetricsServer {
                 "Gaps on one source answered by reading the next source before parking",
                 state.sourceSwitches);
         counter(sb, "projector_version_refusals_total",
-                "Records of a money journal version or layout this projector does not read - MUST stay 0",
+                "Records of a money journal schema, template, version or layout this projector does not read"
+                        + " - MUST stay 0",
                 state.versionRefusals);
         counter(sb, "projector_gaps_detected_total",
                 "Dense journalSeq gaps detected (a lost money movement) - MUST stay 0; alert on any increase",
@@ -117,6 +141,7 @@ public final class ProjectorMetricsServer {
                 "Bytes recorded in the followed journal recording not yet delivered to the projector; "
                         + "sustained >0 while rows_projected is flat = the projector is behind",
                 state.sourceBacklogBytes);
+        gauge(sb, "projector_journal_genesis_id", "Core genesis bound to this cursor", state.genesisId);
         gauge(sb, "projector_last_journal_seq",
                 "journalSeq of the last record durably committed to Postgres", state.lastJournalSeq);
         gauge(sb, "projector_epoch_high_water",

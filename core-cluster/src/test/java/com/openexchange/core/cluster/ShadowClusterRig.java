@@ -8,6 +8,7 @@ import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
+import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
@@ -38,6 +39,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -317,6 +319,16 @@ final class ShadowClusterRig implements AutoCloseable {
         }
 
         /**
+         * Waits until this session follows the member that leads now (the NewLeaderEvent arrived and the ingress
+         * publication to it is connected). Before that an offer goes to the old leader's publication, which still
+         * accepts for a while after that member died, and the message is lost.
+         */
+        void awaitOnTheLeader() {
+            await(() -> notConnectedToTheLeader() == null, OP_TIMEOUT_MS,
+                    () -> "the session never followed the leader: " + notConnectedToTheLeader());
+        }
+
+        /**
          * Null when this session can carry a re-offer: a live member is LEADER, the session's leader is that member
          * (its NewLeaderEvent arrived) and the ingress publication to it is connected. Otherwise why not.
          */
@@ -441,8 +453,24 @@ final class ShadowClusterRig implements AutoCloseable {
         }
     }
 
+    /**
+     * Every member's error handler also appends to {@code <tmpdir>/rig-errors/<rig>-<portBase>/member-<id>.log}, outside
+     * the rig's directory (deleted at close), so a failed CI step can collect them.
+     */
+    static final File ERROR_LOG_ROOT = new File(System.getProperty("java.io.tmpdir"), "rig-errors");
+
+    private static synchronized void appendError(final File log, final Throwable error) {
+        log.getParentFile().mkdirs();
+        try (PrintStream out = new PrintStream(new java.io.FileOutputStream(log, true), true,
+                java.nio.charset.StandardCharsets.UTF_8)) {
+            out.println(java.time.Instant.now() + " " + Thread.currentThread().getName());
+            error.printStackTrace(out);
+        } catch (final java.io.IOException e) {
+            System.err.println("[rig] cannot append to " + log + ": " + e);
+        }
+    }
+
     void boot(final Member m) {
-        TestAuth.install();
         m.service = m.settings == null ? new CoreClusteredService() : new CoreClusteredService(m.settings);
         ServiceProbe.swapFailFast(m.service, () -> m.halts.add("failFast at " + System.currentTimeMillis()));
         if (m.faults.length > 0) {
@@ -454,12 +482,15 @@ final class ShadowClusterRig implements AutoCloseable {
         if (m.beforeLaunch != null) {
             m.beforeLaunch.accept(m.service);
         }
-        m.cfg = ClusterConfig.create(m.id, hosts, hosts, portBase, m.service);
+        m.cfg = ClusterConfig.create(TestAuth.memberEnv(), m.id, hosts, hosts, portBase, m.baseDir, m.service);
         m.cfg.memberCompat(m.cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        m.cfg.baseDir(m.baseDir);
         m.cfg.aeronDirectoryName(m.driverDir);
         m.cfg.idleStrategySupplier(BackoffIdleStrategy::new);
-        m.cfg.errorHandler(Throwable::printStackTrace);
+        final File errorLog = new File(new File(ERROR_LOG_ROOT, tmp.getName()), "member-" + m.id + ".log");
+        m.cfg.errorHandler(error -> {
+            error.printStackTrace();
+            appendError(errorLog, error);
+        });
         System.out.println("[rig] member " + m.id + " boots with leader heartbeat timeout " + leaderHeartbeatTimeoutMs
                 + " ms (core.rig.heartbeat.ms default " + DEFAULT_LEADER_HEARTBEAT_TIMEOUT_MS + "), snapshot term "
                 + System.getProperty(SNAPSHOT_TERM_LENGTH_PROPERTY));
@@ -532,7 +563,7 @@ final class ShadowClusterRig implements AutoCloseable {
         System.setOut(originalOut);
         System.setErr(originalErr);
         IoUtil.delete(tmp, true);
-        System.clearProperty("cluster.port.stride");
+        com.openexchange.core.KitTestSettings.restore("cluster.port.stride");
         System.clearProperty("core.node.port");
         System.clearProperty("snapshot.interval.minutes");
         if (ownsSnapshotTermLength) {
@@ -986,9 +1017,23 @@ final class ShadowClusterRig implements AutoCloseable {
         return out;
     }
 
+    /**
+     * The recording id of {@code m}'s log. A member that has just booted has none until it joins its first term, so
+     * this waits (bounded) for it. It does not go through {@link #await}, whose {@link #duringAwait} steps call this.
+     */
     long logRecordingId(final Member m) {
-        try (RecordingLog log = new RecordingLog(m.clusterDir(), false)) {
-            return log.findLastTermRecordingId();
+        final long deadline = System.currentTimeMillis() + OP_TIMEOUT_MS;
+        while (true) {
+            try (RecordingLog log = new RecordingLog(m.clusterDir(), false)) {
+                final long recordingId = log.findLastTermRecordingId();
+                if (recordingId != Aeron.NULL_VALUE) {
+                    return recordingId;
+                }
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("member " + m.id + " has no log recording after " + OP_TIMEOUT_MS + " ms");
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
         }
     }
 
@@ -1073,6 +1118,19 @@ final class ShadowClusterRig implements AutoCloseable {
         final long recorded = a.archive().getRecordingPosition(recording);
         final long to = recorded < 0 ? commit : Math.min(commit, recorded);
         return TestShadowProducer.captureLog(a.aeron(), a.archive(), recording, 0, to);
+    }
+
+    /**
+     * The committed frames of {@code m}'s log in ({@code from}, {@code to}]: {@code from} must be a frame end, and
+     * {@code to} is capped at the member's commit and recorded positions.
+     */
+    RecordedLog captureCommitted(final Member m, final long from, final long to) {
+        final TestShadowProducer.MemberArchive a = memberArchive(m);
+        final long recording = logRecordingId(m);
+        final long commit = m.cfg.consensusModuleContext().commitPositionCounter().get();
+        final long recorded = a.archive().getRecordingPosition(recording);
+        final long end = Math.min(to, recorded < 0 ? commit : Math.min(commit, recorded));
+        return TestShadowProducer.captureLog(a.aeron(), a.archive(), recording, from, end);
     }
 
     TestShadowProducer producer(final Member m) {
@@ -1210,11 +1268,25 @@ final class ShadowClusterRig implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------- oracles
 
     /**
-     * Polls until the two members' snapshot images are byte equal on two consecutive reads. Each image is encoded on
-     * its member's service thread between applies ({@link ServiceProbe#imageOnServiceThread}): an encode from this
-     * thread can write into the live engine (the order event ring's first-touch chunk replaced the one the apply had
-     * just written: a member's first ring record read as zeros for good). The two members still apply independently,
-     * so equality at rest is what is asserted.
+     * How long an armed capture may see no log frame on either member before the log is taken to be at rest: ten
+     * sweep periods ({@code CoreClusteredService.SWEEP_PERIOD_MS}, 100) and two liveness ticks (500).
+     */
+    static final long CAPTURE_REST_MS = 1_000;
+
+    /**
+     * The two members' snapshot images are byte equal at one log position. Each image is read with its log position in
+     * one step on its member's service thread ({@link ServiceProbe#positionAndImage}, between applies: an encode from
+     * this thread can write into the live engine), and two images are compared only at EQUAL positions: bytes that
+     * differ there fail at once with the diff (the money oracle); different positions are not comparable yet.
+     *
+     * <p>The log of a cluster with live request ids never rests (the leader appends a sweep timer every 100 ms) and an
+     * encode takes longer than that, so two independent reads almost never meet at one position. Each round therefore
+     * reads both positions, arms the member that is ahead to capture its image right after the first log frame
+     * callback past its own position ({@code from}), then arms the other member at the same {@code from}: both apply
+     * the same log, so both capture at the same frame. The arm is refused (and the round repeated) only when the
+     * member behind overtook the one ahead between the two arms. When neither member sees a frame within
+     * {@link #CAPTURE_REST_MS} the log is at rest (no deadline left to sweep, no traffic), and then two plain reads
+     * meet at the commit position once both have applied it.</p>
      */
     void awaitImagesEqual(final Member a, final Member b, final long timeoutMs) {
         awaitImagesEqual(a, b, timeoutMs, bytes -> bytes);
@@ -1223,43 +1295,125 @@ final class ShadowClusterRig implements AutoCloseable {
     /** As {@link #awaitImagesEqual(Member, Member, long)} with {@code tamperA} applied to a's bytes (a negative control). */
     void awaitImagesEqual(final Member a, final Member b, final long timeoutMs,
                           final java.util.function.UnaryOperator<byte[]> tamperA) {
-        final byte[][] last = new byte[2][];
-        final RuntimeException[] race = new RuntimeException[1];
-        final int[] stable = {0};
-        await(() -> {
+        final long started = System.currentTimeMillis();
+        final long deadline = started + timeoutMs;
+        String last = "no read yet";
+        int rounds = 0;
+        while (true) {
+            rounds++;
             try {
-                final byte[] ia = tamperA.apply(ServiceProbe.imageOnServiceThread(a.service, ShadowClusterRig.IMAGE_PROBE_MS));
-                final byte[] ib = ServiceProbe.imageOnServiceThread(b.service, ShadowClusterRig.IMAGE_PROBE_MS);
-                last[0] = ia;
-                last[1] = ib;
-                if (Arrays.equals(ia, ib)) {
-                    return ++stable[0] >= 2;
+                final ServiceThreadProbes.At[] pair = imagesAtOneFrame(a, b, deadline);
+                if (pair == null) {
+                    last = "round " + rounds + ": no common frame (an arm was overtaken or a member did not reach it)";
+                } else if (pair[0].position() != pair[1].position()) {
+                    last = "round " + rounds + ": positions " + pair[0].position() + " vs " + pair[1].position();
+                } else {
+                    final long p = pair[0].position();
+                    final byte[] ia = tamperA.apply(pair[0].image());
+                    final byte[] ib = pair[1].image();
+                    if (!Arrays.equals(ia, ib)) {
+                        throw new AssertionError("member " + a.id + " and member " + b.id
+                                + " images differ at equal log position " + p + " (sizes " + ia.length + " vs "
+                                + ib.length + "): " + imageDiff(ia, ib));
+                    }
+                    System.out.println("[image-oracle] member " + a.id + " == member " + b.id + " at log position " + p
+                            + " (" + ia.length + " B) after " + rounds + " round(s), "
+                            + (System.currentTimeMillis() - started) + " ms");
+                    return;
                 }
-            } catch (final RuntimeException racing) {
-                // a read torn by a concurrent apply: not equal yet
-                race[0] = racing;
+            } catch (final IllegalStateException notCycling) {
+                // a member that is not running its service thread (not started yet, restarting): no read this round
+                last = "round " + rounds + ": " + notCycling.getMessage();
             }
-            stable[0] = 0;
-            return false;
-        }, timeoutMs, () -> "member " + a.id + " and member " + b.id + " images never became equal (sizes "
-                + (last[0] == null ? -1 : last[0].length) + " vs " + (last[1] == null ? -1 : last[1].length)
-                + (race[0] == null ? "" : ", last read error " + race[0]) + ")"
-                + (last[0] == null || last[1] == null ? "" : ": " + imageDiff(last[0], last[1])));
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("member " + a.id + " and member " + b.id + " images never became equal: no"
+                        + " common log position within " + timeoutMs + " ms (" + last + ")");
+            }
+            pumpMs(10);
+        }
     }
 
-    private static final String[] IMAGE_HEADER_FIELDS = {"layoutTag", "lastAppliedTradeId", "consumePosition",
+    /**
+     * One round of {@link #awaitImagesEqual}: both members' images captured at one frame, or both read at rest, or
+     * null when the round found no common frame.
+     */
+    private ServiceThreadProbes.At[] imagesAtOneFrame(final Member a, final Member b, final long deadline) {
+        final long pa = ServiceProbe.logPositionOnServiceThread(a.service, IMAGE_PROBE_MS);
+        final long pb = ServiceProbe.logPositionOnServiceThread(b.service, IMAGE_PROBE_MS);
+        final boolean aLeads = pa >= pb;
+        final Member lead = aLeads ? a : b;
+        final Member lag = aLeads ? b : a;
+        try {
+            final ServiceThreadProbes.Armed leadArm = ServiceProbe.armCapture(lead.service, Math.max(pa, pb) + 1,
+                    IMAGE_PROBE_MS);
+            final ServiceThreadProbes.Armed lagArm = ServiceProbe.armCapture(lag.service, leadArm.from(), IMAGE_PROBE_MS);
+            if (lagArm.from() != leadArm.from()) {
+                return null; // the member behind overtook the one ahead between the two arms
+            }
+            final long restAt = System.currentTimeMillis() + CAPTURE_REST_MS;
+            await(() -> leadArm.result().isDone() && lagArm.result().isDone()
+                            || System.currentTimeMillis() > deadline
+                            || !leadArm.result().isDone() && !lagArm.result().isDone()
+                            && System.currentTimeMillis() > restAt,
+                    Math.max(0, deadline - System.currentTimeMillis()) + 5_000, "image capture");
+            if (leadArm.result().isDone() && lagArm.result().isDone()) {
+                final ServiceThreadProbes.At atLead = captured(lead, leadArm);
+                final ServiceThreadProbes.At atLag = captured(lag, lagArm);
+                return aLeads ? new ServiceThreadProbes.At[] {atLead, atLag}
+                        : new ServiceThreadProbes.At[] {atLag, atLead};
+            }
+            if (leadArm.result().isDone() || lagArm.result().isDone()) {
+                return null; // one member reached the frame, the other not before the deadline
+            }
+        } finally {
+            ServiceProbe.disarmCapture(a.service);
+            ServiceProbe.disarmCapture(b.service);
+        }
+        // no frame on either member for CAPTURE_REST_MS: the log rests, a plain read of each is at its last position
+        return new ServiceThreadProbes.At[] {ServiceProbe.positionAndImage(a.service, IMAGE_PROBE_MS),
+                ServiceProbe.positionAndImage(b.service, IMAGE_PROBE_MS)};
+    }
+
+    private static ServiceThreadProbes.At captured(final Member m, final ServiceThreadProbes.Armed armed) {
+        try {
+            return armed.result().join();
+        } catch (final java.util.concurrent.CompletionException | java.util.concurrent.CancellationException e) {
+            throw new IllegalStateException("member " + m.id + " capture at " + armed.from() + " failed: " + e, e);
+        }
+    }
+
+    /** The v9 payload header's eight long fields, in the order {@code BalanceSnapshotCodec} writes them. */
+    static final String[] IMAGE_HEADER_FIELDS = {"layoutTag", "lastAppliedTradeId", "consumePosition",
             "journalSeq", "lastLogTime", "nextOrderId", "eventSeq", "dispatchSeq"};
 
+    /** Payload offsets of the v9 header, anchored on the codec's own {@code UNIT_OFFSET} (flags, unit, then count). */
+    static final int IMAGE_UNIT_OFFSET = BalanceSnapshotCodec.UNIT_OFFSET;
+    static final int IMAGE_FLAGS_OFFSET = IMAGE_UNIT_OFFSET - 1;
+    static final int IMAGE_SECTION_COUNT_OFFSET = IMAGE_UNIT_OFFSET + 1;
+    static final int IMAGE_SECTIONS_OFFSET = IMAGE_SECTION_COUNT_OFFSET + 4;
+
     /**
-     * Where two enveloped v9 images differ: the payload header fields by name (a vs b), then each section whose
-     * bytes differ, with its first differing offset inside the section. Diagnostic text for a failed equality.
+     * Where two enveloped v9 images differ: the envelope's payload length, the payload header fields by name (a vs b),
+     * each section whose bytes differ with its first differing offset inside the section, and the envelope's CRC32C
+     * trailer. The envelope is the kit's {@code SnapshotEnvelope} (a {@code HEADER_LENGTH} header with the payload
+     * length at byte 8, the payload, a {@code TRAILER_LENGTH} CRC32C). Diagnostic text for a failed equality; both
+     * images are also written to an {@code image-diff-*} directory under the temp dir.
      */
     static String imageDiff(final byte[] a, final byte[] b) {
+        if (IMAGE_HEADER_FIELDS.length * 8 != IMAGE_FLAGS_OFFSET) {
+            throw new IllegalStateException("the v9 header names " + IMAGE_HEADER_FIELDS.length + " long fields, the codec"
+                    + " puts flags at " + IMAGE_FLAGS_OFFSET);
+        }
         final StringBuilder out = new StringBuilder();
-        final java.nio.ByteBuffer ba = java.nio.ByteBuffer.wrap(a).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        final java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        final java.nio.ByteBuffer ba = java.nio.ByteBuffer.wrap(a).order(java.nio.ByteOrder.nativeOrder());
+        final java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.nativeOrder());
         final int base = com.openexchange.cluster.SnapshotEnvelope.payloadOffset();
         try {
+            final int lenA = ba.getInt(8);
+            final int lenB = bb.getInt(8);
+            if (lenA != lenB) {
+                out.append("payloadLength ").append(lenA).append(" vs ").append(lenB).append("; ");
+            }
             for (int i = 0; i < IMAGE_HEADER_FIELDS.length; i++) {
                 final long va = ba.getLong(base + 8 * i);
                 final long vb = bb.getLong(base + 8 * i);
@@ -1267,15 +1421,24 @@ final class ShadowClusterRig implements AutoCloseable {
                     out.append(IMAGE_HEADER_FIELDS[i]).append(' ').append(va).append(" vs ").append(vb).append("; ");
                 }
             }
-            int pa = base + 8 * IMAGE_HEADER_FIELDS.length;
-            if (a[pa] != b[pa]) {
-                out.append("flags ").append(a[pa]).append(" vs ").append(b[pa]).append("; ");
+            if (a[base + IMAGE_FLAGS_OFFSET] != b[base + IMAGE_FLAGS_OFFSET]) {
+                out.append("flags ").append(a[base + IMAGE_FLAGS_OFFSET]).append(" vs ")
+                        .append(b[base + IMAGE_FLAGS_OFFSET]).append("; ");
             }
-            pa += 1;
-            final int count = ba.getInt(pa);
-            pa += 4;
+            if (a[base + IMAGE_UNIT_OFFSET] != b[base + IMAGE_UNIT_OFFSET]) {
+                out.append("clusterTimeUnit ").append(a[base + IMAGE_UNIT_OFFSET]).append(" vs ")
+                        .append(b[base + IMAGE_UNIT_OFFSET]).append("; ");
+            }
+            final int countA = ba.getInt(base + IMAGE_SECTION_COUNT_OFFSET);
+            final int countB = bb.getInt(base + IMAGE_SECTION_COUNT_OFFSET);
+            if (countA != countB) {
+                out.append("sectionCount ").append(countA).append(" vs ").append(countB).append("; ");
+            }
+            final int endA = base + lenA;
+            final int endB = base + lenB;
+            int pa = base + IMAGE_SECTIONS_OFFSET;
             int pb = pa;
-            for (int s = 0; s < count && pa + 6 <= a.length && pb + 6 <= b.length; s++) {
+            for (int s = 0; s < Math.min(countA, countB) && pa + 6 <= endA && pb + 6 <= endB; s++) {
                 final short ida = ba.getShort(pa);
                 final int la = ba.getInt(pa + 2);
                 final short idb = bb.getShort(pb);
@@ -1295,8 +1458,21 @@ final class ShadowClusterRig implements AutoCloseable {
                 pa += 6 + la;
                 pb += 6 + lb;
             }
+            if (pa != endA || pb != endB) {
+                out.append("sections end at ").append(pa - base).append('/').append(pb - base)
+                        .append(", payload length ").append(lenA).append('/').append(lenB).append("; ");
+            }
+            final int crcA = ba.getInt(endA);
+            final int crcB = bb.getInt(endB);
+            if (crcA != crcB) {
+                out.append("crc32c 0x").append(Integer.toHexString(crcA)).append(" vs 0x")
+                        .append(Integer.toHexString(crcB)).append("; ");
+            }
         } catch (final RuntimeException torn) {
-            out.append("unparsed: ").append(torn);
+            out.append("unparsed: ").append(torn).append("; ");
+        }
+        if (out.length() == 0) {
+            return out.toString();
         }
         try {
             final java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("image-diff-");
@@ -1306,6 +1482,6 @@ final class ShadowClusterRig implements AutoCloseable {
         } catch (final java.io.IOException e) {
             out.append("images not written: ").append(e);
         }
-        return out.length() == 0 ? "no difference found" : out.toString();
+        return out.toString();
     }
 }

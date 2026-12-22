@@ -29,6 +29,10 @@ import static org.junit.Assert.assertTrue;
  */
 public class RecordingLogStandbyGuardTest {
 
+    static {
+        // ClusterConfig.create reads the key table and the member's REPLICA credential (required)
+    }
+
     private static final String PROP = "aeron.cluster.accept.standby.snapshots";
     private static final String ENDPOINT = "localhost:20599";
 
@@ -60,9 +64,8 @@ public class RecordingLogStandbyGuardTest {
     }
 
     private ClusterConfig config(final Path base) throws Exception {
-        final ClusterConfig cc = ClusterConfig.create(0, List.of("localhost"), freePort(),
+        final ClusterConfig cc = ClusterConfig.create(com.openexchange.core.cluster.TestAuth.memberEnv(), 0, List.of("localhost"), freePort(), base.toFile(),
                 new CoreClusteredService());
-        cc.baseDir(base.toFile());
         return cc;
     }
 
@@ -178,13 +181,16 @@ public class RecordingLogStandbyGuardTest {
                 "--add-opens=java.base/java.nio=ALL-UNNAMED",
                 "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens=java.base/java.util.zip=ALL-UNNAMED",
                 "-cp", System.getProperty("java.class.path"),
-                "com.openexchange.core.Main");
+                "com.openexchange.core.Main", "member");
+        pb.environment().putAll(com.openexchange.core.KitTestSettings.MEMBER);
         pb.environment().put("BASE_DIR", base.toString());
         pb.environment().put("AERON_DIR", base.resolve("aeron-driver").toString());
         pb.environment().put("CLUSTER_NODE", "0");
         pb.environment().put("CLUSTER_ADDRESSES", "localhost");
         pb.environment().put("CLUSTER_PORT_BASE", String.valueOf(freePort()));
-        pb.environment().remove("TRANSPORT_DRIVER_MODE");
+        pb.environment().put("CLUSTER_PORT_STRIDE", "0");
+        pb.environment().put("TRANSPORT_DRIVER_MODE", "embedded");
+        pb.environment().put("TRANSPORT_IDLE_MODE", "backoff");
         return pb.redirectErrorStream(true).redirectOutput(log.toFile()).start();
     }
 

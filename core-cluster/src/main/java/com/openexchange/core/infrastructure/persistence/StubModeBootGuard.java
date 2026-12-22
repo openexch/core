@@ -92,7 +92,7 @@ public final class StubModeBootGuard {
             }
         } catch (final IllegalArgumentException ownEndpoint) {
             final StandbySnapshotBootGuard.Refused refused =
-                    new StandbySnapshotBootGuard.Refused(ownEndpoint.getMessage(), ownEndpoint);
+                    StandbySnapshotBootGuard.Refused.setting(ownEndpoint.getMessage(), ownEndpoint);
             System.err.println(refused.getMessage());
             throw refused;
         }
@@ -164,12 +164,12 @@ public final class StubModeBootGuard {
                 final com.openexchange.cluster.SocketBufferProbe.Result r =
                         com.openexchange.cluster.SocketBufferProbe.rcvbuf(kernel, rcv);
                 if (r.refused()) {
-                    throw new IllegalArgumentException(r.refusalText());
+                    throw hostState(r.refusalText());
                 }
                 final com.openexchange.cluster.SocketBufferProbe.Result s =
                         com.openexchange.cluster.SocketBufferProbe.sndbuf(kernel, snd);
                 if (s.refused()) {
-                    throw new IllegalArgumentException(s.refusalText());
+                    throw hostState(s.refusalText());
                 }
                 System.out.println("[BOOT-GUARD] log channel " + log.uri() + " " + log.windowLine() + ": " + r.line()
                         + "; " + s.line());
@@ -182,15 +182,27 @@ public final class StubModeBootGuard {
             System.out.println("[BOOT-GUARD] " + consensus.line() + " (" + consensus.uri() + ")");
             return new Transport(log, activeMs, segment, timeouts);
         } catch (final IllegalArgumentException bad) {
-            final StandbySnapshotBootGuard.Refused refused = new StandbySnapshotBootGuard.Refused(bad.getMessage(), bad);
+            final StandbySnapshotBootGuard.Refused refused =
+                    StandbySnapshotBootGuard.Refused.setting(bad.getMessage(), bad);
             System.err.println(refused.getMessage());
             throw refused;
         } catch (final java.io.IOException unverifiable) {
+            // not a setting: the host could not run the probe (exit 1)
             final StandbySnapshotBootGuard.Refused refused = new StandbySnapshotBootGuard.Refused(
                     "the log socket buffer probe could not open a scratch UDP socket: " + unverifiable, unverifiable);
             System.err.println(refused.getMessage());
             throw refused;
         }
+    }
+
+    /**
+     * What the kernel grants (net.core.rmem_max / wmem_max below the asked socket buffer) is the state of the host, not
+     * a setting: printed, exit 1 like any startup failure.
+     */
+    private static StandbySnapshotBootGuard.Refused hostState(final String text) {
+        final StandbySnapshotBootGuard.Refused refused = new StandbySnapshotBootGuard.Refused(text);
+        System.err.println(refused.getMessage());
+        return refused;
     }
 
     /** {@code host:port} of an {@code aeron:udp?endpoint=host:port} channel, or null. */
@@ -212,12 +224,12 @@ public final class StubModeBootGuard {
         try {
             settings = SnapshotModeSettings.parse(source);
         } catch (final IllegalArgumentException badSetting) {
-            throw new StandbySnapshotBootGuard.Refused(badSetting.getMessage(), badSetting);
+            throw StandbySnapshotBootGuard.Refused.setting(badSetting.getMessage(), badSetting);
         }
         if (settings.mode() == SnapshotMode.SHADOW && pruneEnabled && !settings.floorEnabled()) {
             if (!Boolean.getBoolean(UNCHECKED_PROPERTY)) {
-                throw new StandbySnapshotBootGuard.Refused("SNAPSHOT_MODE=shadow needs ShadowFloor on the pruner or"
-                        + " SNAPSHOT_PRUNE_ENABLED=false");
+                throw StandbySnapshotBootGuard.Refused.setting("SNAPSHOT_MODE=shadow needs ShadowFloor on the pruner or"
+                        + " SNAPSHOT_PRUNE_ENABLED=false", null);
             }
             System.err.println("[BOOT-GUARD] CRITICAL: SNAPSHOT_MODE=shadow with SHADOW_FLOOR_ENABLED=false let through by "
                     + UNCHECKED_PROPERTY + "=true (test only): this node may purge log below a stub it cannot restore");

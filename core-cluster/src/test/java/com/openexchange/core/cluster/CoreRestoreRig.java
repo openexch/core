@@ -105,7 +105,6 @@ final class CoreRestoreRig {
      * before launch) so a refused restore is recorded instead of killing the surefire fork.
      */
     static Node boot(final File baseDir, final String aeronDir, final Runnable failFast) {
-        TestAuth.install();
         final CoreClusteredService service = new CoreClusteredService();
         try {
             final Field f = CoreClusteredService.class.getDeclaredField("failFast");
@@ -115,9 +114,8 @@ final class CoreRestoreRig {
             throw new IllegalStateException("cannot swap the failFast seam", e);
         }
         final List<String> hosts = List.of("localhost");
-        final ClusterConfig cfg = ClusterConfig.create(0, hosts, PORT_BASE, service);
+        final ClusterConfig cfg = ClusterConfig.create(TestAuth.memberEnv(), 0, hosts, PORT_BASE, baseDir, service);
         cfg.memberCompat(cfg.memberCompat(), com.openexchange.cluster.MemberCompat.testRefusal("rig"));
-        cfg.baseDir(baseDir);
         cfg.aeronDirectoryName(aeronDir);
         cfg.idleStrategySupplier(BackoffIdleStrategy::new);
         cfg.errorHandler(Throwable::printStackTrace);
@@ -513,6 +511,8 @@ final class CoreRestoreRig {
         long lastAckAtUs;
         String lastAckStatus;
         String firstReject;
+        /** Every OrderReject as {@code "ref=<template> reason=<reason> corr=<correlationId>"}, in arrival order. */
+        final List<String> rejectTexts = new CopyOnWriteArrayList<>();
         long lastDepositAckCorr = -1;
         /** The highest deposit ack correlation id (a replayed ack of an older deposit does not lower it). */
         long maxDepositAckCorr = -1;
@@ -564,8 +564,10 @@ final class CoreRestoreRig {
                 case OrderRejectDecoder.TEMPLATE_ID:
                     reject.wrapAndApplyHeader(buffer, offset, header);
                     rejects++;
+                    rejectTexts.add("ref=" + reject.refTemplateId() + " reason=" + reject.reason() + " corr="
+                            + reject.correlationId());
                     if (firstReject == null) {
-                        firstReject = "REJECT ref=" + reject.refTemplateId() + " reason=" + reject.reason() + " corr=" + reject.correlationId();
+                        firstReject = "REJECT " + rejectTexts.get(rejectTexts.size() - 1);
                     }
                     break;
                 case MeDispatchDecoder.TEMPLATE_ID:

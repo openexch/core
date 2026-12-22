@@ -36,7 +36,8 @@ public final class BridgeConfig {
         final String egressEndpoint = envOr("BRIDGE_CORE_EGRESS_ENDPOINT", "127.0.0.1:9394");
         return new BridgeConfig(
                 List.of(envOr("BRIDGE_CORE_CLUSTER_ADDRESSES", "127.0.0.1").split(",")),
-                Integer.parseInt(envOr("BRIDGE_CORE_PORT_BASE", "9300")),
+                com.openexchange.core.config.IntegerSetting.parseInt("BRIDGE_CORE_PORT_BASE",
+                        envOr("BRIDGE_CORE_PORT_BASE", "9300")),
                 egressEndpoint,
                 envOr("BRIDGE_LOCAL_HOST", hostOf(egressEndpoint)));
     }

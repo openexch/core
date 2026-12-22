@@ -53,6 +53,8 @@ public final class MoneyJournal implements MoneyJournalSink {
     private final JournalWithdrawEncoder withdrawEncoder = new JournalWithdrawEncoder();
     private final JournalSettleEncoder settleEncoder = new JournalSettleEncoder();
 
+    /** Set by the writer agent once its recorded publication is open (the archive connect succeeded). */
+    private volatile boolean writerConnected;
     private volatile long appendedEvents;
     /** Entries that hit a full ring at least once (backpressure EVENTS, not spin iterations). */
     private volatile long backpressureEvents;
@@ -61,6 +63,20 @@ public final class MoneyJournal implements MoneyJournalSink {
         final ByteBuffer byteBuffer =
                 ByteBuffer.allocateDirect(ringCapacityBytes + RingBufferDescriptor.TRAILER_LENGTH);
         this.ringBuffer = new OneToOneRingBuffer(new UnsafeBuffer(byteBuffer));
+    }
+
+    /** Whether the writer agent has connected to the archive and opened its recorded publication. */
+    public boolean writerConnected() {
+        return writerConnected;
+    }
+
+    /**
+     * Called by the writer agent, on its own thread: {@code true} right after its recorded publication is open,
+     * {@code false} when a connect attempt starts or fails, when the publication turns unusable, and on close, so
+     * a reconnect never reports the previous connection.
+     */
+    void writerConnected(final boolean connected) {
+        writerConnected = connected;
     }
 
     /** The ring the {@link MoneyJournalWriterAgent} drains. */

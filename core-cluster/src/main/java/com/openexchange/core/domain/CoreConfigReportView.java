@@ -31,6 +31,20 @@ public interface CoreConfigReportView {
 
     int gateReasons();
 
+    /** The replicated money-journal switch (SetMoneyJournal). */
+    boolean moneyJournalEnabled();
+
+    /** The ME binding the feed recorded (FRESH, then BUMPs); boundMeEpoch 0 while unbound. */
+    long boundMeEpoch();
+
+    long meConfigVersion();
+
+    long meBehaviorVersion();
+
+    long meLedgerCapacity();
+
+    int meMaxWireVersion();
+
     int marketCount();
 
     int marketId(int index);
@@ -58,6 +72,20 @@ public interface CoreConfigReportView {
     long maxNotional(int index);
 
     long riskConfigVersion(int index);
+
+    // The rest of the market's replicated RiskConfigSet record (not on the RequestCoreConfig reply; config-status.json)
+
+    int priceCollarBps(int index);
+
+    int maxOrdersPerSec(int index);
+
+    int maxOrdersPerMin(int index);
+
+    int maxOpenOrders(int index);
+
+    long maxPositionPerMarket(int index);
+
+    int marketBuySlippageBps(int index);
 
     int marketGateStateCode(int index);
 
