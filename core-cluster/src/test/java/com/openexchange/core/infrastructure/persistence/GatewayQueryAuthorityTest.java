@@ -139,6 +139,34 @@ public class GatewayQueryAuthorityTest {
         assertEquals(List.of(new CoreEngineEvent.UserBalances(556L, 3L, true, "")), ask(r, gateway, frames.userBalances(556L, 3L)));
     }
 
+    // ---------------------------------------------------------------- balance and hold snapshots (8, 9)
+
+    /** Both snapshots list every user, so a key limited to some users gets a refusal and no row. */
+    @Test
+    public void balanceAndHoldSnapshotsNeedAnAnyUserKey() {
+        final V3Rig r = twoFundedUsers();
+        for (final SessionClass cls : new SessionClass[] {SessionClass.ADMIN, SessionClass.TOOL}) {
+            final long scoped = session(r, 60 + cls.value(), cls, 1L);
+            assertRejected(ask(r, scoped, frames.balanceSnapshot(81L)), 8, CoreRejectReason.NOT_OWNER, 81L);
+            assertRejected(ask(r, scoped, frames.holdSnapshot(91L)), 9, CoreRejectReason.NOT_OWNER, 91L);
+            final long any = session(r, 80 + cls.value(), cls);
+            assertTrue("every funded row and the end", ask(r, any, frames.balanceSnapshot(82L)).size() > 2);
+            assertTrue("the hold and the end", ask(r, any, frames.holdSnapshot(92L)).size() >= 2);
+        }
+    }
+
+    // ---------------------------------------------------------------- pending dispatches (65)
+
+    /** The replay lists every user's pending orders, so a forwarder key limited to some users gets a refusal and no row. */
+    @Test
+    public void thePendingDispatchReplayNeedsAnAnyUserKey() {
+        final V3Rig r = twoFundedUsers();
+        final long scoped = registered(r, 61, SessionClass.FORWARDER, 2L);
+        assertRejected(ask(r, scoped, frames.pendingDispatch(651L, 0L, 16)), 65, CoreRejectReason.NOT_OWNER, 651L);
+        final long any = registered(r, 62, SessionClass.FORWARDER);
+        assertEquals("user 1's pending order and the end", 2, ask(r, any, frames.pendingDispatch(652L, 0L, 16)).size());
+    }
+
     // ---------------------------------------------------------------- class table, registration, any-user rule
 
     @Test

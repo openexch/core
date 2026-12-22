@@ -17,6 +17,16 @@ debit draws only on the order's hold, never on the available balance. Members of
 replay a log written by g8 (or the reverse) and the generations cannot share a cluster. Keep earlier data
 with a compatible build. The wire schemas and snapshot layouts are unchanged.
 
+The same generation also changes these rules, each decided when the log is applied:
+
+- A deposit to a user id that is not positive is refused with `OrderReject` reason `INVALID` naming the Deposit
+  template; no account, remembered request or journal record is written.
+- Deposits and withdrawals no longer use up `requestPerUserCap`. The cap counts a user's create, cancel and amend
+  requests. Money requests are still remembered for the request TTL and have no cap of their own.
+- `RequestBalanceSnapshot` and `RequestHoldSnapshot` need an ADMIN or TOOL key with `users=*`, and
+  `RequestPendingDispatch` a FORWARDER key with `users=*`. A key limited to listed users gets `NOT_OWNER`.
+  The key a genesis or a tool uses to read the snapshots therefore has to be written with `users=*`.
+
 ## Trade batch ingress compatibility
 
 Member generation **g7.0** introduced a fresh genesis ID, cluster directory and archive.
@@ -240,18 +250,21 @@ shadow puller (startup and running) and the leader's remote floor. The bundle ca
 (`com.openexchange.core.infrastructure.persistence.BundleCaptureMain`) presents the same setting from its staging
 archive to the member's archive; unset, malformed or of another class, it exits 78 before anything is opened.
 
-The member archive checks it: `REPLICA` keys and the keys named in `CORE_ARCHIVE_READER_KEY_IDS` read, every other
-request from outside the member is refused.
+The member archive authenticates every session by challenge and proof against `CORE_AUTH_KEYS`. `REPLICA` keys, and the
+`GATEWAY` keys listed in `CORE_ARCHIVE_READER_KEY_IDS`, may list and replay recordings and nothing else. A recording
+holds every user's records, so each of these keys needs `users=*`: a member refuses the boot (exit 78) on one limited to
+listed users and names its key id. Only the member's own process owns the archive, with a credential drawn at each
+start. Any other session is refused, and a peer whose credential is missing or not in the table fails with a
+configuration error, not as an unreachable peer.
 
 Refused requests and unreadable frames do not end the member, however often a client repeats them.
 `core_archive_refused_requests_total` counts the requests the archive refused and reported (not authorised, on another
 connection's session, or on no session) and the control sessions it ended (login rejected or too late).
 `core_malformed_client_frames_total` counts the frames of the archive's control stream, the cluster's ingress and its
 consensus stream that could not be read, and the connect requests whose response channel or client name cannot be used;
-with the
-embedded driver, `core_driver_refused_channels_total` counts the channels the member's own media driver refused. Each
-kind is logged at most every 10 seconds. `core_aeron_errors_total` counts the member's own errors; it leaves these
-out, as does the exit after 200 consecutive identical errors. Text a client sent is logged on one line, cut to
+with the embedded driver, `core_driver_refused_channels_total` counts the channels the member's own media driver
+refused. Each kind is logged at most every 10 seconds. `core_aeron_errors_total` counts the member's own errors; it
+leaves these out, as does the exit after 200 consecutive identical errors. Text a client sent is logged on one line, cut to
 300 characters, with every character outside printable ASCII replaced.
 
 Aeron also keeps each distinct error in a buffer of its own in the mark files, 1 MB each, and prints an error with its
@@ -260,9 +273,16 @@ start sets): its log has every error of the member itself. The buffers can fill 
 log and `core_aeron_errors_total`, not the buffers.
 
 A member never runs on without one of its agents (archive, consensus module, service container, media driver, journal
-writer). A Java `Error` in one of them, an `OutOfMemoryError` for example, halts the process at once with exit 4 and one line
-naming the agent and the error; nothing is closed first. An agent whose thread ends for any other reason is a fatal
+writer). A Java `Error` in one of them, an `OutOfMemoryError` for example, halts the process at once with exit 4 and
+one line naming the agent and the error; nothing is closed first. An agent whose thread ends for any other reason is a fatal
 fault (exit 1). The deploy units restart both.
+
+### Network trust
+
+Authentication is per session. Traffic between members, replicas, archives and clients is neither encrypted nor signed
+per message, so the cluster network and every host that can reach an ingress, consensus, log or archive port are
+trusted. Run the members on a private network, open each port only to the hosts that need it, and keep each media
+driver directory private to its service. Untrusted clients connect to a gateway, never to a member.
 
 ### Log retention and catch-up
 
@@ -589,7 +609,7 @@ java -jar core-loadgen/target/core-loadgen.jar \
 
 - Identity: every CreateOrder, CancelOrder and Deposit carries a fresh 128-bit requestId (the core rejects a create without one); the clientOrderId is the requestId; the correlationId is the slot number.
 - Elections: on a NewLeader event, or when an answer is older than `--reoffer-after-ms` (default 2000, the heartbeat timeout plus one election), the unanswered commands are offered once more with the same ids. The core answers a command it already applied with its stored decision (`duplicate` set) and applies nothing; such answers are counted as `replayed`. A command still unanswered when the run drains is `unanswered` and the run exits 1.
-- The user-count rule: the core keeps 256 requestId decisions per user for 15 minutes, and the ramp's creates and the two `--prefund` deposits per user take requestIds from the same cap, so the run needs `--users` >= ceil((2 x rate x 900 + open orders) / (256 - deposits)), deposits 2 with `--prefund` and 0 without (7032 at 1000 slots/s with no ramp and no prefunding, 7481 with the default 100000 open orders and `--prefund`); below it the generator refuses to start rather than measure `TOO_MANY_PENDING_REQUESTS`.
+- The user-count rule: the core keeps 256 order requestId decisions per user for 15 minutes, and the ramp's creates count against it. The generator also reserves two decisions per user for the `--prefund` deposits, which the core no longer counts, so its minimum is slightly high with `--prefund`: the run needs `--users` >= ceil((2 x rate x 900 + open orders) / (256 - deposits)), deposits 2 with `--prefund` and 0 without (7032 at 1000 slots/s with no ramp and no prefunding, 7481 with the default 100000 open orders and `--prefund`); below it the generator refuses to start rather than measure `TOO_MANY_PENDING_REQUESTS`.
 - Measurement: create and cancel to their OrderAck from the slot's scheduled time (a stall is never hidden), the warm-up (`--warmup`) excluded; `summary.json` (build sha, settings, counts, rejects by reason, percentiles, the leader's `core_log_position` growth when `--metrics-url` is given) and `seconds.tsv` (per-second maxima) under `--out`.
 - Optional: `--prefund` deposits to every user through a TOOL session (`CORE_TOOL_AUTH_CREDENTIAL`), `--gate-open` opens the global gate through an ADMIN session (`CORE_ADMIN_AUTH_CREDENTIAL`). `--aeron-dir` attaches to an external aeronmd, otherwise an embedded driver runs with `--idle busy_spin|backoff`. A bad setting exits 2 with one line naming the flag; `--help` lists them.
 - In a test JVM the same `CoreOrderLoadGenerator.Session` runs against a rig's sessions (`tick` on the polling thread, the session as the egress listener).

@@ -316,6 +316,8 @@ public final class CoreSbeDemuxer {
     private static final boolean[] PRE_REGISTRATION = new boolean[256];
     /** Templates whose body carries a userId the session's scope must allow. */
     private static final boolean[] USER_SCOPED = new boolean[256];
+    /** Queries whose answer covers every user, so only a key that may act for any user may send them. */
+    private static final boolean[] ALL_USERS = new boolean[256];
     /** Templates that start with a correlationId (echoed on the ORIGIN reject). */
     private static final boolean[] HAS_CORRELATION = new boolean[256];
 
@@ -363,6 +365,10 @@ public final class CoreSbeDemuxer {
                 RequestOrderSnapshotDecoder.TEMPLATE_ID, RequestUserBalancesDecoder.TEMPLATE_ID}) {
             USER_SCOPED[t] = true;
         }
+        ALL_USERS[RequestOrderEventsDecoder.TEMPLATE_ID] = true;
+        ALL_USERS[RequestBalanceSnapshotDecoder.TEMPLATE_ID] = true;
+        ALL_USERS[RequestHoldSnapshotDecoder.TEMPLATE_ID] = true;
+        ALL_USERS[RequestPendingDispatchDecoder.TEMPLATE_ID] = true;
         // v7: 66 FeedHalt and 76 FeedLatchClear start with a correlationId; 67 and 68 do not (correlationIdOf = 0).
         for (final int t : new int[] {1, 2, 7, 8, 9, 32, 50, 51, 52, 53, 54, 55, 56, 65, 66, 70, 71, 72, 73, 74, 75, 76, 77,
                 80}) {
@@ -538,9 +544,10 @@ public final class CoreSbeDemuxer {
                     return;
                 }
             }
-            // The order-event replay is exchange-wide (every user's events), so only a key that may act for any user
-            // may read it; a user-scoped key owns no such stream.
-            if (templateId == RequestOrderEventsDecoder.TEMPLATE_ID && !authority.principal().anyUser()) {
+            // The order-event replay, the balance snapshot, the hold snapshot and the pending dispatch replay are
+            // exchange-wide (every user's rows), so only a key that may act for any user may read them; a
+            // user-scoped key owns no such stream.
+            if (ALL_USERS[templateId] && !authority.principal().anyUser()) {
                 engine.rejectUnauthorised(templateId, correlationIdOf(templateId), 0L, CoreRejectReason.NOT_OWNER, 0L);
                 return;
             }

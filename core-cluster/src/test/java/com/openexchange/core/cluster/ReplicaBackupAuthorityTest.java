@@ -33,8 +33,8 @@ import static org.junit.Assert.assertTrue;
 /**
  * Who may BackupQuery the core. Three members with the production {@code ClusterConfig} (the
  * kit authenticator and, with the replica, the core class table) and an in-JVM {@code ClusterBackup} built by
- * {@link ReplicaContexts} on its own embedded driver, one credential per leg, a full member backup window between
- * legs (MBAT's {@code WINDOW_GAP_MS} pattern) and a query interval above the window:
+ * {@link ReplicaContexts} on its own embedded driver, one credential per leg, a pause past the members'
+ * session timeout between legs:
  *
  * <pre>
  * (a) no credential   no onBackupResponse in 10 s; the authenticators' rejectedCount grows
