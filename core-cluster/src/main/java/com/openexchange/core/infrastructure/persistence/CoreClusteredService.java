@@ -1346,16 +1346,19 @@ public final class CoreClusteredService implements ClusteredService {
                     // the producer's slot is the cluster member id (cluster.memberId() is still -1 in onStart: the
                     // consensus context names it); the witness alarm is wired with it, whether or not this node produces
                     final io.aeron.cluster.ConsensusModule.Context cctx = consensusContext;
-                    if (snapshotMode == SnapshotMode.SHADOW && cctx != null && cctx.clusterMembers() != null) {
-                        final int members = io.aeron.cluster.ClusterMember.parse(cctx.clusterMembers()).length;
-                        // the attestation every member publishes, and the floor a leader purges behind while it
-                        // holds no shadow of its own (it never pulls): SHADOW_LEADER_REMOTE_FLOOR
+                    if (cctx != null && cctx.clusterMembers() != null) {
                         final java.util.Map<String, Integer> memberOfArchive = new java.util.HashMap<>();
                         for (final io.aeron.cluster.ClusterMember cm
                                 : io.aeron.cluster.ClusterMember.parse(cctx.clusterMembers())) {
                             memberOfArchive.put(cm.archiveEndpoint(), cm.id());
                         }
-                        shadowHousekeeping.leaderRemoteFloor(cctx.clusterMemberId(), memberOfArchive);
+                        shadowHousekeeping.members(cctx.clusterMemberId(), memberOfArchive);
+                    }
+                    if (snapshotMode == SnapshotMode.SHADOW && cctx != null && cctx.clusterMembers() != null) {
+                        final int members = io.aeron.cluster.ClusterMember.parse(cctx.clusterMembers()).length;
+                        // the attestation every member publishes, and the floor a leader purges behind while it
+                        // holds no shadow of its own (it never pulls): SHADOW_LEADER_REMOTE_FLOOR
+                        shadowHousekeeping.leaderRemoteFloor(cctx.clusterMemberId());
                         shadowHousekeeping.producer(new MemberShadowHousekeeping.ProducerWiring(cctx.clusterMemberId(),
                                 members,
                                 shadowProducer::onWriteResult, shadowFaults.writerFactory, shadowFaults.sweepOff,

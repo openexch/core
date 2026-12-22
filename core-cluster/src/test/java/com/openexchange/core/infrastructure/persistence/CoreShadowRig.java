@@ -230,7 +230,7 @@ final class CoreShadowRig {
     static ShadowImageBuffer image(final Arm arm) {
         final int n = arm.container.serialize(arm.buffer);
         final ShadowImageBuffer image = new ShadowImageBuffer(
-                new UnsafeBuffer(ByteBuffer.allocateDirect(ShadowHeader.LENGTH + Math.max(1, n))));
+                new UnsafeBuffer(ByteBuffer.allocateDirect(ShadowImageBuffer.OVERHEAD + Math.max(1, n))));
         image.payloadView().putBytes(0, arm.buffer, 0, n);
         image.setPayloadLength(n);
         return image;

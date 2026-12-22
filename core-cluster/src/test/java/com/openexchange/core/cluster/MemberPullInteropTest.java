@@ -3,10 +3,8 @@ package com.openexchange.core.cluster;
 
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
-import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Who;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Written;
 import com.openexchange.cluster.replica.ReplicaConfig;
-import com.openexchange.cluster.shadow.ProducerKind;
 import com.openexchange.cluster.shadow.ShadowKind;
 import com.openexchange.cluster.testkit.RecordedLog;
 import org.junit.Test;
@@ -100,8 +98,7 @@ public class MemberPullInteropTest {
             // the second producer's copy appears on the peer f2 (built from f1's unpurged log: one committed log);
             // f1 holds the replica's copy at P_cm2 VERIFIED and pulls this one from its peer as the second witness
             final RecordedLog log = r.rig.captureCommitted(f1);
-            final Written second = r.rig.producer(f2).produce(new Who(ProducerKind.FOLLOWER, 700), log, p2);
-            assertTrue(second.toString(), second.ok());
+            final Written second = r.rig.ownShadow(f2, log, p2);
             final com.openexchange.cluster.shadow.ShadowEntry source = r.rig.scan(f2).entry(second.recordingId());
             r.rig.await(() -> ShadowPullerClusterTest.copyOf(r.rig.scan(f1), source) != null, 2 * PERIOD_MS + 30_000,
                     () -> "member " + f1.id + " never pulled the second producer's copy at P_cm2=" + p2 + " from its"

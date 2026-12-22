@@ -319,6 +319,11 @@ public final class ServiceProbe {
         return hk == null ? null : hk.puller();
     }
 
+    /** Which copies this node counts as straight from their producer's own archive. */
+    public static com.openexchange.cluster.shadow.ShadowOrigins shadowOrigins(final CoreClusteredService service) {
+        return ((MemberShadowHousekeeping)field(service, "shadowHousekeeping")).origins();
+    }
+
     /** A floor, retention or housekeeping counter by its metric name; -1 while the floor is not wired. */
     public static long housekeeping(final CoreClusteredService service, final String metricName) {
         final MemberShadowHousekeeping hk = (MemberShadowHousekeeping)field(service, "shadowHousekeeping");

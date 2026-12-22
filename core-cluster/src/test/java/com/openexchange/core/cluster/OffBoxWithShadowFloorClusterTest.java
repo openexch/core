@@ -2,14 +2,11 @@
 package com.openexchange.core.cluster;
 
 import com.openexchange.cluster.OffBoxWatermark;
-import com.openexchange.cluster.shadow.ProducerKind;
 import com.openexchange.cluster.testkit.RecordedLog;
 import com.openexchange.core.cluster.ShadowClusterRig.Client;
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
-import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Who;
-import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Written;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -37,7 +34,6 @@ public class OffBoxWithShadowFloorClusterTest {
     private static final int SEGMENT = StubStory.SEGMENT;
     /** A position inside the first segment: a member bounded by it purges nothing. */
     private static final long X_LOW = 1_000;
-    private static int nextProducerId = 900;
 
     private static String sources(final ShadowClusterRig rig, final Member m) {
         final List<Member> others = new ArrayList<>(rig.members);
@@ -94,14 +90,12 @@ public class OffBoxWithShadowFloorClusterTest {
                 }
             });
 
-            // two producers' ALIGNED shadows at both snapshots on a follower: the followers attest, and the
+            // each follower's own ALIGNED shadow at both snapshots, pulled by the other: the followers attest, and the
             // leader's shadow floor (the remote floor) becomes P1
             final RecordedLog log = rig.captureCommitted(f);
-            for (int producer = 0; producer < 2; producer++) {
-                final Who who = new Who(ProducerKind.FOLLOWER, nextProducerId++);
+            for (final Member producer : new Member[] {f, g}) {
                 for (final long p : new long[] {p1, p2}) {
-                    final Written w = rig.producer(f).produce(who, log, p);
-                    assertTrue(w.toString(), w.ok());
+                    rig.ownShadow(producer, log, p);
                 }
             }
             rig.await(() -> ServiceProbe.housekeeping(leader.service, "shadow_leader_remote_floor_position") == p1,
