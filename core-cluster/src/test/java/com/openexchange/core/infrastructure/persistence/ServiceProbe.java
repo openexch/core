@@ -261,6 +261,11 @@ public final class ServiceProbe {
         return p == null ? null : p.lastError();
     }
 
+    /** The purge passes this member's pruner has completed since it started. */
+    public static long prunerPasses(final CoreClusteredService service) {
+        return ((com.openexchange.cluster.SnapshotLogPruner)field(service, "logPruner")).prunesRun();
+    }
+
     public static void prunerWatermarkOverride(final CoreClusteredService service,
                                                final java.util.function.LongSupplier watermark) {
         service.prunerWatermarkOverride = watermark;
