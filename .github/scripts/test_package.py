@@ -22,8 +22,8 @@ spec.loader.exec_module(package)
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 SCHEMA = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
-          b'<sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe" id="2" version="12"/>\n')
-CLUSTER = {"provides": {"money-wire": 12, "order-journal": 2, "core-behaviour": 5, "aeron-protocol": 1},
+          b'<sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe" id="2" version="14"/>\n')
+CLUSTER = {"provides": {"money-wire": 14, "order-journal": 2, "core-behaviour": 5, "aeron-protocol": 1},
            "settings": ["CORE_ROLE", "CORE_AUTH_KEYS"]}
 PROJECTOR = {"provides": {"money-read-db": 2}, "settings": []}
 BRIDGE = {"provides": {"bridge-cli": 1}, "settings": []}
@@ -56,7 +56,7 @@ class Package:
         self.interfaces = os.path.join(tmp, "interfaces.json")
         with open(self.interfaces, "w") as f:
             f.write(requires if isinstance(requires, str) else
-                    json.dumps({"requires": requires if requires is not None else {"core-behaviour": [4, 5]}}))
+                    json.dumps({"requires": requires if requires is not None else {"core-behaviour": [5, 5]}}))
 
 
 def fake_describe(outputs):
@@ -98,14 +98,14 @@ class ManifestContract2Test(unittest.TestCase):
         return err.getvalue()
 
     def test_writes_contract_2_from_the_jars_and_interfaces_json(self):
-        m = manifest(Package(self.tmp.name, {"core-behaviour": [4, 5], "aeron-protocol": [1, 1]}))
+        m = manifest(Package(self.tmp.name, {"core-behaviour": [5, 5], "aeron-protocol": [1, 1]}))
         self.assertEqual(["contract", "repo", "sha", "shortSha", "ref", "tag", "channel", "version", "builtAt",
                           "runId", "provides", "requires", "moneySchemaSha256", "settings", "artifacts"], list(m))
         self.assertEqual(2, m["contract"])
         self.assertEqual({"aeron-protocol": 1, "bridge-cli": 1, "core-behaviour": 5, "market-catalog": 1,
-                          "money-read-db": 2, "money-wire": 12, "order-journal": 2, "reserved-position-limit": 1},
+                          "money-read-db": 2, "money-wire": 14, "order-journal": 2, "reserved-position-limit": 1},
                          m["provides"])
-        self.assertEqual({"aeron-protocol": [1, 1], "core-behaviour": [4, 5]}, m["requires"])
+        self.assertEqual({"aeron-protocol": [1, 1], "core-behaviour": [5, 5]}, m["requires"])
         self.assertEqual(hashlib.sha256(SCHEMA).hexdigest(), m["moneySchemaSha256"])
         self.assertEqual(["CORE_AUTH_KEYS", "CORE_ROLE"], m["settings"])
         self.assertEqual(4, len(m["artifacts"]))
@@ -142,23 +142,23 @@ class ManifestContract2Test(unittest.TestCase):
         self.assertIn("must be exactly", self.refused(Package(tmp, '{"requires": {}, "provides": {}}')))
         tmp = tempfile.mkdtemp(dir=self.tmp.name)
         self.assertIn("twice", self.refused(
-            Package(tmp, '{"requires": {"core-behaviour": [4, 5], "core-behaviour": [4, 4]}}')))
+            Package(tmp, '{"requires": {"core-behaviour": [5, 5], "core-behaviour": [4, 4]}}')))
 
     def test_refuses_an_unknown_interface_a_jar_provides(self):
-        cluster = dict(CLUSTER, provides=dict(CLUSTER["provides"], **{"money-wires": 12}))
+        cluster = dict(CLUSTER, provides=dict(CLUSTER["provides"], **{"money-wires": 14}))
         self.assertIn("unknown interface 'money-wires'", self.refused(
             Package(self.tmp.name),
             {package.CLUSTER_JAR: cluster, package.PROJECTOR_JAR: PROJECTOR, package.BRIDGE_JAR: BRIDGE}))
 
     def test_refuses_two_jars_disagreeing(self):
-        projector = {"provides": {"money-read-db": 2, "money-wire": 11}, "settings": []}
-        self.assertIn("money-wire is provided as 12 and as 11", self.refused(
+        projector = {"provides": {"money-read-db": 2, "money-wire": 13}, "settings": []}
+        self.assertIn("money-wire is provided as 14 and as 13", self.refused(
             Package(self.tmp.name),
             {package.CLUSTER_JAR: CLUSTER, package.PROJECTOR_JAR: projector, package.BRIDGE_JAR: BRIDGE}))
 
     def test_refuses_a_money_schema_of_another_version_than_the_codecs(self):
-        self.assertIn("the codecs speak money-wire 12",
-                      self.refused(Package(self.tmp.name, schema=SCHEMA.replace(b'version="12"', b'version="13"'))))
+        self.assertIn("the codecs speak money-wire 14",
+                      self.refused(Package(self.tmp.name, schema=SCHEMA.replace(b'version="14"', b'version="15"'))))
 
     def test_refuses_a_description_that_is_not_one_strict_line(self):
         for bad in ('{"provides": {}}\n', '{"provides": {}, "settings": [], "features": []}\n',
