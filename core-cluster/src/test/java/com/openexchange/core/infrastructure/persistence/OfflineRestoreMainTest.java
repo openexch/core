@@ -60,6 +60,8 @@ public class OfflineRestoreMainTest {
         V3Genesis.adopt(writer.engine(), 1);
         Files.write(dir.resolve("snapshot.bin"), image(writer));
         final byte[] principal = SessionedLog.principalOf(SessionClass.BRIDGE);
+        final byte[] term = java.nio.ByteBuffer.allocate(4).putInt(CoreMemberCompat.own().appVersion()).array();
+        writer.onNewLeadershipTermEvent(17, 192, 192, java.util.concurrent.TimeUnit.MICROSECONDS, CoreMemberCompat.own().appVersion());
         writer.onSessionOpen(17, 256, 256, principal);
         final var header = new MessageHeaderEncoder();
         final var buffer = new ExpandableArrayBuffer();
@@ -79,12 +81,13 @@ public class OfflineRestoreMainTest {
         }
         final byte[] witness = MessageDigest.getInstance("SHA-256").digest(image(writer));
         try (var out = new DataOutputStream(Files.newOutputStream(dir.resolve("replay.bin")))) {
-            out.writeBytes("OER1");
+            out.writeBytes("OER2");
             out.writeLong(128);
             out.writeLong(bind ? 512 : 384);
             out.writeByte(2);
-            out.writeInt(bind ? 3 : 2);
+            out.writeInt(bind ? 4 : 3);
             out.write(witness);
+            callback(out, 5, 192, term);
             callback(out, 1, 256, principal);
             callback(out, 3, 384, register);
             if (bind) {
@@ -130,13 +133,14 @@ public class OfflineRestoreMainTest {
             final byte[] snapshot = image(writer);
             Files.write(dir.resolve("snapshot.bin"), snapshot);
             try (var out = new DataOutputStream(Files.newOutputStream(dir.resolve("replay.bin")))) {
-                out.writeBytes("OER1");
+                out.writeBytes("OER2");
                 out.writeLong(128);
                 out.writeLong(256);
                 out.writeByte(2);
                 out.writeInt(1);
-                out.write(MessageDigest.getInstance("SHA-256").digest(snapshot));
-                callback(out, 5, 256, new byte[0]);
+                writer.onNewLeadershipTermEvent(17, 256, 256, java.util.concurrent.TimeUnit.MICROSECONDS, 0);
+                out.write(MessageDigest.getInstance("SHA-256").digest(image(writer)));
+                callback(out, 5, 256, new byte[4]);
             }
             if (leg == 0) {
                 final String report = OfflineRestoreMain.verify(dir);
@@ -154,7 +158,30 @@ public class OfflineRestoreMainTest {
         final String report = OfflineRestoreMain.verify(dir);
         assertTrue(report, report.contains(expected));
         assertTrue(report, report.contains("\"journalSeq\":1"));
-        assertTrue(report, report.contains("\"events\":3"));
+        assertTrue(report, report.contains("\"events\":4"));
+    }
+
+    /** The leader's build is replicated state: an export that does not carry it cannot be replayed. */
+    @Test public void refusesATermWithoutItsAppVersionAndTheFormatThatHadNone() throws Exception {
+        final Path dir = temp.getRoot().toPath();
+        export(dir, true);
+        final var log = dir.resolve("replay.bin");
+        final byte[] bytes = Files.readAllBytes(log);
+        final byte[] first = bytes.clone();
+        first[3] = '1';
+        Files.write(log, first);
+        assertThrows(IOException.class, () -> OfflineRestoreMain.verify(dir));
+        // the first callback is the term: kind 1, position 8, timestamp 8, id 8, length 4, then its four bytes
+        final int head = 4 + 8 + 8 + 1 + 4 + 32;
+        final byte[] without = new byte[bytes.length - 4];
+        System.arraycopy(bytes, 0, without, 0, head + 29);
+        System.arraycopy(bytes, head + 33, without, head + 29, bytes.length - head - 33);
+        without[head + 28] = 0;
+        Files.write(log, without);
+        assertEquals("a term needs its app version",
+                assertThrows(IOException.class, () -> OfflineRestoreMain.verify(dir)).getMessage());
+        Files.write(log, bytes);
+        OfflineRestoreMain.verify(dir);
     }
 
     @Test public void unboundEvenWithValidWitnessFails() throws Exception {
