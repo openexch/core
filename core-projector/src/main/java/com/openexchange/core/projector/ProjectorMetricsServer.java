@@ -144,6 +144,16 @@ public final class ProjectorMetricsServer {
                 "Bytes recorded in the followed journal recording not yet delivered to the projector; "
                         + "sustained >0 while rows_projected is flat = the projector is behind",
                 state.sourceBacklogBytes);
+        gauge(sb, "projector_core_session_connected",
+                "1 while the projector's own core session is open and registered, else 0: without it a start check waits"
+                        + " for the money part",
+                state.coreConnected ? 1 : 0);
+        gauge(sb, "projector_start_checks_open", "Start checks the core announced as open", state.startChecksOpen);
+        counter(sb, "projector_start_check_reports_total", "Answers sent to the core's open start checks",
+                state.startCheckReports);
+        counter(sb, "projector_start_check_unanswered_total",
+                "Answers not given because the money database could not be read or cannot tell: the exchange stays closed",
+                state.startCheckReadFailures);
         gauge(sb, "projector_journal_genesis_id", "Core genesis bound to this cursor", state.genesisId);
         gauge(sb, "projector_last_journal_seq",
                 "journalSeq of the last record durably committed to Postgres", state.lastJournalSeq);

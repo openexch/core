@@ -109,6 +109,23 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
             SELECT p.through_seq, p.max_before_us FROM money_journal_pruned p
             WHERE p.singleton AND p.through_seq + 1 = (SELECT MIN(j.journal_seq) FROM money_journal j)
             """;
+    /**
+     * For each time, in order: the greatest journalSeq of a stored movement from before it, then the retention mark and
+     * the first stored journalSeq. One statement, so one snapshot. Record times never fall along the sequence, so the
+     * walk down the key ends at the first row that matches. An opening balance has no time and never matches; the
+     * movement that caused it does.
+     */
+    private static final String HIGHEST_BEFORE = """
+            SELECT (SELECT j.journal_seq FROM money_journal j WHERE j.cluster_time_us < t.before_us
+                    ORDER BY j.journal_seq DESC LIMIT 1),
+                   COALESCE(p.through_seq, 0), COALESCE(p.max_before_us, 0),
+                   (SELECT MIN(j.journal_seq) FROM money_journal j)
+            FROM unnest(?::bigint[]) WITH ORDINALITY AS t(before_us, n)
+            LEFT JOIN money_journal_pruned p ON p.singleton ORDER BY t.n
+            """;
+    /** {@link #highestBefore}: retention deleted what would answer. */
+    static final long CANNOT_TELL = -1;
+
     /** SQLSTATE undefined_table: a schema older than V003 has no retention mark, so nothing was deleted by it. */
     private static final String UNDEFINED_TABLE = "42P01";
     /** SQLSTATE insufficient_privilege: the mark exists and this login may not read it (V003 applied as another role). */
@@ -503,6 +520,43 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
             }
         }
         return out;
+    }
+
+    /**
+     * For each time: the highest journalSeq this database holds, or held before retention deleted it, of a movement
+     * recorded before that time; 0 when there is none, {@link #CANNOT_TELL} when retention deleted movements that may be
+     * from after it. Throws when the database cannot be read; it never answers from anything but one read.
+     */
+    long[] highestBefore(final long[] timesUs) throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(HIGHEST_BEFORE)) {
+            final Long[] times = new Long[timesUs.length];
+            for (int i = 0; i < times.length; i++) {
+                times[i] = timesUs[i];
+            }
+            ps.setArray(1, conn.createArrayOf("bigint", times));
+            final long[] out = new long[timesUs.length];
+            int n = 0;
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    final long stored = rs.getLong(1); // 0 when NULL: no stored movement is from before the time
+                    final long through = rs.getLong(2);
+                    final boolean markFits = through == 0 || rs.getLong(4) == through + 1;
+                    if (!markFits) {
+                        out[n] = CANNOT_TELL; // the mark and the rows do not describe one history
+                    } else if (stored > 0 || through == 0) {
+                        out[n] = stored;
+                    } else {
+                        out[n] = rs.getLong(3) <= timesUs[n] ? through : CANNOT_TELL;
+                    }
+                    n++;
+                }
+            }
+            if (n != out.length) {
+                throw new SQLException("asked for " + out.length + " times, " + n + " answered");
+            }
+            return out;
+        }
     }
 
     /**

@@ -18,7 +18,7 @@ import java.io.IOException;
  * Runs on the media driver {@link ProjectorDriver} selects: by default a lightweight embedded driver (own /dev/shm
  * dir, SHARED threading - the projector is backoff-idle by nature, it must never busy-spin on the shared box), in
  * production the external aeronmd at AERON_DIR ({@code PROJECTOR_DRIVER_MODE=external}); then one
- * {@link ProjectorAgent} thread and the metrics server. A setting it cannot use exits 78, no active external driver
+ * {@link ProjectorAgent} thread, the {@link CoreSession} thread that answers the core's start checks and the metrics server. A setting it cannot use exits 78, no active external driver
  * within the driver wait exits 1, both before anything starts. Then the money schema ({@link ProjectorSchema}): the packaged
  * migrations the database does not record yet are applied; a database that disagrees with this jar refuses the start
  * (exit 78). Resumable purely from the Postgres high-water: safe to kill and restart at any time. One projector writes
@@ -32,6 +32,8 @@ public final class ProjectorMain {
     static final String NAME = "money-projector";
     /** Bound on the agent's stop after the stop cause, below the lifecycle's default 4 s shutdown timeout. */
     private static final long AGENT_JOIN_MS = 3_000;
+    /** The core session's stop, which runs beside the agent's: what is left of it once the agent is down. */
+    private static final long CORE_JOIN_MS = 500;
 
     public static void main(final String[] args) {
         // First: every line this process writes starts with its time (ISO-8601, UTC, milliseconds).
@@ -70,6 +72,7 @@ public final class ProjectorMain {
         final ProjectorConfig config = SettingRefused.read(ProjectorConfig::fromEnv);
         final ProjectorDriver driverSettings = SettingRefused.read(ProjectorDriver::fromEnv);
         final ProjectorIdle.Mode idleMode = SettingRefused.read(ProjectorIdle::fromEnv);
+        final CoreSessionSettings coreSettings = SettingRefused.read(CoreSessionSettings::fromEnv);
         final boolean external = driverSettings.mode == ProjectorDriver.Mode.EXTERNAL;
         System.out.println("[PROJECTOR] driver mode " + driverSettings);
         System.out.println("[PROJECTOR] idle mode " + idleMode.name().toLowerCase(java.util.Locale.ROOT) + " ("
@@ -114,6 +117,8 @@ public final class ProjectorMain {
         ProjectorMetricsServer metricsServer = null;
         Thread thread = null;
         ProjectorAgent agent = null;
+        CoreSession coreSession = null;
+        Thread coreThread = null;
         try {
             // Embedded: the projector's own driver, closed below. External: none; the aeronmd is not ours to close,
             // and each epoch's archive client connects to it at AERON_DIR.
@@ -138,6 +143,13 @@ public final class ProjectorMain {
             thread.setDaemon(false);
             thread.start();
 
+            // Its own thread: the projection never waits for the core, and a parked projector still answers a check.
+            coreSession = new CoreSession(coreSettings, config.localHost, aeronDirectoryName, state,
+                    store::highestBefore, aeronErrors);
+            coreThread = new Thread(coreSession, "money-projector-core");
+            coreThread.setDaemon(true);
+            coreThread.start();
+
             metricsServer = new ProjectorMetricsServer(state);
             try {
                 metricsServer.start(config.metricsPort);
@@ -151,7 +163,7 @@ public final class ProjectorMain {
             // waited for a close() nobody called, docker killed the JVM at 10 s, 137).
             lifecycle.awaitStop();
         } finally {
-            close(agent, thread, metricsServer, driver, store, dataSource);
+            close(coreSession, coreThread, agent, thread, metricsServer, driver, store, dataSource);
         }
         // SIGTERM: returns, and the JVM exits with the signal's status (143). A fatal fault: halts with its status.
         lifecycle.finish();
@@ -183,9 +195,13 @@ public final class ProjectorMain {
         return java.sql.DriverManager.getConnection(config.postgresUrl, p);
     }
 
-    private static void close(final ProjectorAgent agent, final Thread thread, final ProjectorMetricsServer metricsServer,
+    private static void close(final CoreSession coreSession, final Thread coreThread, final ProjectorAgent agent, final Thread thread, final ProjectorMetricsServer metricsServer,
                               final MediaDriver driver, final PostgresMoneyJournalStore store,
                               final HikariDataSource dataSource) {
+        if (coreSession != null) {
+            coreSession.stop();
+            coreThread.interrupt();
+        }
         if (agent != null) {
             agent.stop();
             // Wakes the agent out of a blocking archive connect (AeronArchive.connect waits up to its message
@@ -194,6 +210,13 @@ public final class ProjectorMain {
             thread.interrupt();
             try {
                 thread.join(AGENT_JOIN_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (coreThread != null) {
+            try {
+                coreThread.join(CORE_JOIN_MS); // before the driver its client runs on
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

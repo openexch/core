@@ -523,6 +523,8 @@ final class ProjectorProcesses implements AutoCloseable {
         env.put("PROJECTOR_CORE_GENESIS_ID", "71");
         env.put("PROJECTOR_POSTGRES_USER", "core");
         env.put("CORE_AUTH_CREDENTIAL", "2147483647:GATEWAY:" + "ab".repeat(32));
+        env.put("PROJECTOR_CORE_INGRESS_ENDPOINTS", "0=localhost:1"); // no core: the projection does not need one
+        env.put("PROJECTOR_CORE_SESSION_CREDENTIAL", "9001:PROJECTOR:" + "cd".repeat(32));
         env.put("PROJECTOR_METRICS_PORT", String.valueOf(freePort()));
         env.put("PROJECTOR_LOCAL_HOST", "localhost");
         env.putAll(extraEnv);
