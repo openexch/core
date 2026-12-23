@@ -56,7 +56,9 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         r.markNow();
         final int roll = rng.nextInt(108);
         final boolean done;
-        if (roll < 4) {
+        if (rng.nextInt(100) < (works() ? 3 : 15)) {
+            done = opHaltOrReopen();
+        } else if (roll < 4) {
             opText = "DEPOSIT";
             deposit(1 + rng.nextInt(USERS), rng.nextBoolean() ? USD : BTC, (1 + rng.nextInt(1_000)) * ONE);
             done = true;
@@ -98,6 +100,71 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
             }
         }
         verify();
+        if (i % 20 == 0 || !works() || stopsWait) {
+            restoreIsTheSameState();
+        }
+    }
+
+    /** The image of this moment restores (every restore check passes), writes the same bytes and derives the same indexes. */
+    private void restoreIsTheSameState() {
+        final byte[] image = SyntheticSnapshotTest.bytes(r.engine);
+        final com.openexchange.core.application.engine.CoreEngine back = SyntheticSnapshotTest.restore(image);
+        if (!java.util.Arrays.equals(image, SyntheticSnapshotTest.bytes(back))
+                || back.orders().waitingIcebergCount() != r.orders.waitingIcebergCount()
+                || back.orders().working(MKT) != works()) {
+            throw fail("the restored engine is another state");
+        }
+    }
+
+    // ---------------------------------------------------------------- halt and reopen
+
+    /** Close market 1 by its breaker, its gate or the GLOBAL gate, one more of them while it is closed, or release one. */
+    private boolean opHaltOrReopen() {
+        final boolean before = works();
+        final boolean[] closed = {breaker, marketGate, globalGate};
+        int which = rng.nextInt(3);
+        final boolean close = before || rng.nextInt(3) == 0;
+        for (int k = 0; k < 3 && closed[which] == close; k++) {
+            which = (which + 1) % 3;
+        }
+        if (closed[which] == close) {
+            return false; // all three closed already
+        }
+        final List<Long> waiting = new ArrayList<>();
+        r.orders.orders().forEachByOrderId(o -> {
+            if (waits(o)) {
+                waiting.add(o.orderId);
+            }
+        });
+        opText = (close ? "CLOSE " : "RELEASE ") + new String[] {"breaker", "market gate", "GLOBAL gate"}[which];
+        if (which == 0) {
+            breaker = close;
+            r.orders.applyCircuitBreaker(corr++, MKT, close, r.now);
+        } else {
+            if (which == 1) {
+                marketGate = close;
+            } else {
+                globalGate = close;
+            }
+            r.engine.applyOrderEntryGate(corr++, which == 1 ? MKT : 0, close ? com.openexchange.core.domain.GateState.SUSPENDED
+                    : com.openexchange.core.domain.GateState.OPEN, com.openexchange.core.domain.GateReason.ADMIN, r.now);
+        }
+        final boolean reopened = !before && works();
+        final List<Long> sent = new ArrayList<>();
+        for (final CoreEngineEvent.MeDispatch d : all(CoreEngineEvent.MeDispatch.class)) {
+            sent.add(d.omsOrderId());
+        }
+        if (!sent.equals(reopened ? waiting : List.of())) {
+            throw fail("a reopening sends the next slice of the waiting icebergs in ascending orderId and nothing else: expected "
+                    + (reopened ? waiting : "none") + ", got " + sent);
+        }
+        if (reopened) {
+            reopenings++;
+            refilledByAReopening += waiting.size();
+            stopsWait = true;
+            waitTradeId = lastTradeId;
+        }
+        return true;
     }
 
     private boolean opLimit() {
@@ -182,6 +249,10 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         final CreateOrderCommand c = r.limit(u, MKT, side, px, qty);
         c.orderType = OrderEngine.TYPE_ICEBERG;
         c.displayQty = display;
+        if (rng.nextInt(4) == 0) {
+            c.timeInForce = OrderEngine.TIF_GTD;
+            c.expiresAtUs = r.now + 500 + rng.nextInt(6_000);
+        }
         opText = "ICEBERG u=" + u + " side=" + side + " px=" + px + " qty=" + qty + " display=" + display;
         final CoreOrder o = admit(c, side == 0 ? USD : BTC, side == 0 ? FixedPoint.multiply(px, qty) : qty, OrderStatus.PENDING_NEW);
         if (o == null) {
@@ -224,7 +295,10 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         final long b = Math.max(90 * ONE, Math.min(110 * ONE, bid + (rng.nextInt(5) - 2) * HALF));
         final long a = b + (1 + rng.nextInt(4)) * HALF;
         final long v = ver + 1;
-        opText = "TICK ver=" + v + " bid=" + b + " ask=" + a;
+        final boolean traded = rng.nextInt(3) == 0;
+        final long tradeId = traded ? lastTradeId + 1 : rng.nextBoolean() ? lastTradeId : 0L;
+        final boolean judged = works() && (!stopsWait || Math.max(lastTradeId, tradeId) > waitTradeId);
+        opText = "TICK ver=" + v + " bid=" + b + " ask=" + a + " trade=" + tradeId;
         final List<Long> fire = new ArrayList<>();
         final Map<Long, Long> arm = new HashMap<>();
         final Map<Long, Long> budget = new HashMap<>();
@@ -241,7 +315,9 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
             final long q = buy ? a : b;
             boolean fires = false;
             long newArm = o.trailingArmPrice;
-            if (o.orderType == OrderEngine.TYPE_TRAILING_STOP) {
+            if (!judged) {
+                fires = false; // neither fires nor moves its extreme
+            } else if (o.orderType == OrderEngine.TYPE_TRAILING_STOP) {
                 if (o.trailingArmPrice == 0) {
                     newArm = q;
                 } else if (buy ? q < o.trailingArmPrice : q > o.trailingArmPrice) {
@@ -260,7 +336,16 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
             }
         });
         final long triggeredBefore = r.orders.triggeredCount();
-        r.tick(MKT, b, a, v);
+        r.orders.applyMarketTick(MKT, v, b, a, tradeId == 0 ? 0L : b, tradeId, com.openexchange.core.determinism.V3Genesis.GENESIS_ID, r.now);
+        if (traded) {
+            lastTradeId = tradeId;
+        }
+        if (judged) {
+            stopsWait = false;
+        }
+        if (reopenings > 0) {
+            firedAfterAReopening += fire.size();
+        }
         bid = b;
         ask = a;
         ver = v;
@@ -346,11 +431,11 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
 
     /** What a fill must leave behind; captured before the trade. */
     private record Pre(long id, int type, long remaining, long slice, long hidden, long display, int attempt, long leg,
-                       boolean cancelPending, long price, int side, boolean quarantined) {
+                       boolean cancelPending, long price, int side, boolean quarantined, boolean expiring) {
         static Pre of(final CoreOrder o) {
             return new Pre(o.orderId, o.orderType, o.remainingQty, o.sliceRemainingQty, o.hiddenQty, o.displayQty, o.attempt,
                     o.currentLegId, o.has(CoreOrder.F_CANCEL_PENDING), o.price, o.side,
-                    o.has(CoreOrder.F_QUARANTINED));
+                    o.has(CoreOrder.F_QUARANTINED), o.has(CoreOrder.F_EXPIRY_REQUESTED));
         }
     }
 
@@ -379,6 +464,9 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
                 }
                 px = s.price + rng.nextInt((int) ((b.price - s.price) / HALF) + 1) * HALF;
             }
+            if (marketChild(b) && px > b.protectionPrice || marketChild(s) && px < s.protectionPrice) {
+                continue; // the ME never trades a market order beyond the worst price of its create
+            }
             long qmax = Math.min(tradeable(b), tradeable(s));
             if (marketChild(b)) {
                 final long unit = FixedPoint.multiply(px, CENT);
@@ -387,7 +475,8 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
             if (qmax < CENT) {
                 continue;
             }
-            final long qty = CENT * (1 + rng.nextInt((int) (qmax / CENT)));
+            // in a halt mostly all of it, so that slices run out and icebergs wait
+            final long qty = !works() && rng.nextInt(4) != 0 ? qmax / CENT * CENT : CENT * (1 + rng.nextInt((int) (qmax / CENT)));
             final boolean takerIsBuy = rng.nextBoolean();
             final long tradeId = r.engine.getLastAppliedTradeId() + 1;
             final Pre pb = Pre.of(b);
@@ -402,6 +491,7 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
                     + count(CoreEngineEvent.SettleRejected.class) != 0) {
                 throw fail("a fill inside both holds and both slices settles cleanly, got " + r.events());
             }
+            lastTradeId = Math.max(lastTradeId, tradeId); // a settled trade is the market's last trade as well
             afterFill(pb, qty);
             afterFill(ps, qty);
             return true;
@@ -423,12 +513,19 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
                 if (o != null) {
                     throw fail("iceberg " + p.id + " slice exhausted while CANCEL_PENDING: CANCELLED now (3.4)");
                 }
-                orderEvent(p.id, EventKind.CANCELLED);
+                orderEvent(p.id, p.expiring ? EventKind.EXPIRED : EventKind.CANCELLED);
                 return;
             }
             if (p.quarantined) {
                 if (o == null || o.sliceRemainingQty != 0 || o.hiddenQty != p.hidden || o.has(CoreOrder.F_DISPATCH_PENDING)) {
                     throw fail("a quarantined iceberg " + p.id + " keeps its hidden quantity and sends no slice");
+                }
+                return;
+            }
+            if (!works()) {
+                if (o == null || !waits(o) || o.hiddenQty != p.hidden || o.currentLegId != 0 || o.oldLegId != p.leg
+                        || o.attempt != p.attempt || trading() != 0) {
+                    throw fail("iceberg " + p.id + " keeps its hidden quantity and sends nothing in a closed market");
                 }
                 return;
             }
@@ -461,12 +558,26 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         if (open.isEmpty()) {
             return false;
         }
-        final CoreOrder o = open.get(rng.nextInt(open.size()));
+        final List<CoreOrder> waitingNow = live(SyntheticFuzzHarness::waits);
+        final List<CoreOrder> from = waitingNow.isEmpty() || rng.nextBoolean() ? open : waitingNow;
+        final CoreOrder o = from.get(rng.nextInt(from.size()));
         final long id = o.orderId;
         final boolean armed = o.status == ST_PENDING_TRIGGER;
         final boolean mint = o.currentLegId != 0 && !o.has(CoreOrder.F_DISPATCH_PENDING);
-        opText = "CANCEL order=" + id + (armed ? " (armed)" : "");
-        r.cancel(o.userId, id);
+        final boolean waiting = waits(o);
+        final int asset = o.holdAssetId;
+        final long user = o.userId;
+        final long lockedAfter = r.engine.account(user).locked(asset) - r.engine.account(user).holdRemaining(id);
+        opText = "CANCEL order=" + id + (armed ? " (armed)" : waiting ? " (waiting)" : "");
+        r.cancel(user, id);
+        if (waiting) {
+            gone(id, EventKind.CANCELLED);
+            if (trading() != 0 || r.engine.account(user).locked(asset) != lockedAfter) {
+                throw fail("cancel of a waiting iceberg ends it here and releases its hold, got " + r.events());
+            }
+            endedWhileWaiting++;
+            return true;
+        }
         if (armed) {
             gone(id, EventKind.CANCELLED);
             // behaviour 4: no trading command; the core-side terminal mints the order's ORDER release (attempt 0)
@@ -517,7 +628,8 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         final long at = r.now + dt;
         final List<Long> expiring = new ArrayList<>();
         r.orders.orders().forEachByOrderId(o -> {
-            if (o.status == ST_PENDING_TRIGGER && !o.has(CoreOrder.F_QUARANTINED) && o.expiresAtUs > 0 && o.expiresAtUs <= at) { // quarantine freezes
+            if ((o.status == ST_PENDING_TRIGGER || waits(o)) && !o.has(CoreOrder.F_QUARANTINED) && o.expiresAtUs > 0
+                    && o.expiresAtUs <= at) { // quarantine freezes
                 expiring.add(o.orderId);
             }
         });

@@ -2,6 +2,7 @@
   "requires": {
     "aeron-protocol": [1, 1],
     "core-behaviour": [4, 5],
+    "market-worst-price-bound": [1, 1],
     "money-wire": [12, 12]
   }
 }

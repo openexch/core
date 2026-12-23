@@ -145,6 +145,8 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
     /** {@code host:port} of each member's archive endpoint to its member id (a marker is bound to its source). */
     private volatile java.util.Map<String, Integer> memberOfArchive = java.util.Map.of();
     private com.openexchange.cluster.shadow.RemoteFloor remoteFloor;
+    /** Which copies came from their producer's own archive (the witness rule); null: no members table, none did. */
+    private volatile com.openexchange.cluster.shadow.ShadowOrigins origins;
 
     /**
      * @param genesisId the engine's recorded genesis nonce as the service last published it (0 before ADOPT)
@@ -199,13 +201,31 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
                 this::logStartPosition, counters);
     }
 
+    /**
+     * The members table: whose archive each source is (before {@link #producer} and before the pruner starts).
+     *
+     * @param memberOfArchive each member's archive endpoint ({@code host:port}, as the members table spells it) to its
+     *                        member id
+     */
+    MemberShadowHousekeeping members(final int memberId, final java.util.Map<String, Integer> memberOfArchive) {
+        this.memberOfArchive = java.util.Map.copyOf(memberOfArchive);
+        this.origins = new com.openexchange.cluster.shadow.ShadowOrigins(memberId, memberOfArchive);
+        floor.origins(origins);
+        return this;
+    }
+
+    /** The witness rule's record; null before {@link #members}. */
+    com.openexchange.cluster.shadow.ShadowOrigins origins() {
+        return origins;
+    }
+
     /** Wires the follower producer (before the pruner starts); shadow mode with {@code SHADOW_PRODUCER} enabled only. */
     MemberShadowHousekeeping producer(final ProducerWiring wiring) {
         this.producerWiring = wiring;
         if (wiring != null && settings.mode() == SnapshotMode.SHADOW
                 && settings.anchorRule() == ShadowFloor.AnchorRule.TWO_PRODUCERS && !wiring.witnessAlarmOff()) {
             witnessAlarm = new com.openexchange.cluster.shadow.WitnessAlarm(
-                    TimeUnit.MILLISECONDS.toNanos(settings.witnessAlarmMs()));
+                    TimeUnit.MILLISECONDS.toNanos(settings.witnessAlarmMs()), origins);
         }
         return this;
     }
@@ -213,15 +233,11 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
     /**
      * Wires the attestation and the leader's remote floor for cluster member {@code memberId} (before the pruner
      * starts). Effective in shadow mode with {@code SHADOW_LEADER_REMOTE_FLOOR=true}; the listing also needs
-     * {@code SHADOW_PULL_SOURCES} (without sources a leader keeps its local floor, as before).
-     *
-     * @param memberOfArchive each member's archive endpoint ({@code host:port}, as the members table spells it) to its
-     *                        member id: a listed marker counts only when it names the member whose archive it is in
+     * {@code SHADOW_PULL_SOURCES} (without sources a leader keeps its local floor, as before). After {@link #members}:
+     * a listed marker counts only when it names the member whose archive it is in.
      */
-    MemberShadowHousekeeping leaderRemoteFloor(final int memberId,
-                                               final java.util.Map<String, Integer> memberOfArchive) {
+    MemberShadowHousekeeping leaderRemoteFloor(final int memberId) {
         this.remoteFloorMemberId = memberId;
-        this.memberOfArchive = java.util.Map.copyOf(memberOfArchive);
         return this;
     }
 
@@ -316,6 +332,7 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
                 clock,
                 TimeUnit.MILLISECONDS.toNanos(settings.loadTimeoutMs()), pullerThreadName);
         p.deferredSource(() -> leaderArchiveEndpoint.get());
+        p.origins(origins);
         puller = p;
         p.start();
         System.out.println("[SHADOW-PULL] puller started: sources=" + pullSettings.sources() + " periodMs="
@@ -343,7 +360,7 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
             // never purges below P_cm on one): the followers' floors carry the alarm; leading starts a fresh window
             if (alarm.holding()) {
                 witnessAlarm = new com.openexchange.cluster.shadow.WitnessAlarm(
-                        TimeUnit.MILLISECONDS.toNanos(settings.witnessAlarmMs()));
+                        TimeUnit.MILLISECONDS.toNanos(settings.witnessAlarmMs()), origins);
             }
         } else if (alarm != null) {
             final com.openexchange.cluster.shadow.WitnessAlarm.Result r = alarm.observe(clock.nanoTime(), scan);
@@ -378,13 +395,14 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
         final com.openexchange.cluster.shadow.ShadowProducerSettings ps = settings.producerSettings();
         final com.openexchange.cluster.shadow.ShadowImageBuffer image = new com.openexchange.cluster.shadow.ShadowImageBuffer(
                 new org.agrona.concurrent.UnsafeBuffer(java.nio.ByteBuffer.allocateDirect(
-                        ps.bufferBytes() + com.openexchange.cluster.shadow.ShadowHeader.LENGTH)));
+                        ps.bufferBytes() + com.openexchange.cluster.shadow.ShadowImageBuffer.OVERHEAD)));
         writerArchive = AeronArchive.connect(archiveContext.clone());
         final com.openexchange.cluster.shadow.ShadowWriter writer = (w.writerFactory() == null
                 ? WriterFactory.PRODUCTION : w.writerFactory()).create(archive.context().aeron(), writerArchive, producer,
                 new com.openexchange.core.replica.ApplierSelfCheck("[SHADOW-PRODUCER]"), ps.termLength(), clock,
                 TimeUnit.MILLISECONDS.toNanos(ps.connectTimeoutMs()), TimeUnit.MILLISECONDS.toNanos(ps.offerTimeoutMs()),
                 TimeUnit.MILLISECONDS.toNanos(ps.recordTimeoutMs()), maxSeq + 1, maxPos, shadowCounters);
+        writer.origins(origins);
         final com.openexchange.cluster.shadow.ShadowWriterThread thread =
                 new com.openexchange.cluster.shadow.ShadowWriterThread(writer, w.listener(), this::onWriterError,
                         shadowCounters);
@@ -444,7 +462,8 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
         if (attests) {
             housekeeping.attestor(new com.openexchange.cluster.shadow.FloorAttestor(archive,
                     CoreLogApplier.ENGINE_ID_CORE, clusterId, genesis, memberId,
-                    settings.anchorRule() == ShadowFloor.AnchorRule.TWO_PRODUCERS ? 2 : 1, clock, timeoutNs, counters));
+                    settings.anchorRule() == ShadowFloor.AnchorRule.TWO_PRODUCERS ? 2 : 1, clock, timeoutNs, counters,
+                    origins));
             if (pullSettings.enabled() && remoteFloor == null) {
                 remoteFloor = new com.openexchange.cluster.shadow.RemoteFloor(archive.context().aeron(),
                         CoreLogApplier.ENGINE_ID_CORE, clusterId, genesisId, memberId, pullSettings.sources(),

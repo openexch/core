@@ -70,7 +70,7 @@ public class TriggerLifecycleTest {
         t.tick(99 * ONE, PX); // both fire
         final List<CoreEngineEvent.MeDispatch> sent = t.dispatches();
         assertEquals("precondition: two children, got " + t.r.events(), 2, sent.size());
-        t.assertChild("replay MARKET child", sent.get(0), stop, 1, BUY, TriggerRig.WIRE_MARKET, 0L, ONE,
+        t.assertChild("replay MARKET child", sent.get(0), stop, 1, BUY, TriggerRig.WIRE_MARKET, 105 * ONE, ONE,
                 t.holdRemaining(1, stop));
         t.assertChild("replay LIMIT child", sent.get(1), stopLimit, 1, BUY, TriggerRig.WIRE_LIMIT, 97 * ONE, 2 * ONE, 0L);
 

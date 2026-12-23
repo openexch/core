@@ -62,6 +62,7 @@ final class OrderRig {
     static OrderRig open() {
         final OrderRig r = new OrderRig();
         r.engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        r.engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         return r;
     }
 
@@ -74,6 +75,7 @@ final class OrderRig {
                 com.openexchange.core.determinism.V3Genesis.GENESIS_CONFIG_VERSION,
                 com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION), meCapacity);
         r.engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        r.engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         return r;
     }
 
@@ -81,6 +83,7 @@ final class OrderRig {
     static OrderRig open(final com.openexchange.core.domain.commands.CoreConfigCommand genesis) {
         final OrderRig r = new OrderRig(genesis);
         r.engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        r.engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         return r;
     }
 

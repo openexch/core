@@ -41,6 +41,9 @@ import java.util.Map;
  *   <li>{@link #produceBackwardShift}: content {@code S(y)} under a header that says {@code P_s = x < y}. Detected by
  *       W1 (6.3) when {@code y} has a later millisecond; with the same millisecond W1 cannot see it and only the
  *       frame-level equivalence (11.1) does: {@code final image differs from baseline}.</li>
+ *   <li>{@link #produceRelabelled}: the sealed payload of {@code S(x)} under a header that says {@code P_s = y}: the
+ *       image block names {@code x}, refused {@code LABEL_MISMATCH}. The two shifts above and below go through the
+ *       writer, which seals the wrong position into the block too: the known limit of an unkeyed digest.</li>
  *   <li>{@link #produceForwardShift}: content {@code S(x)} under a header that says {@code P_s = y > x}. Nothing in
  *       detects it (6.3); 11.1 only. Prevented structurally (hard rule 12.13).</li>
  *   <li>{@link #produceForeignGenesis}: STRICT identity, {@code GENESIS_MISMATCH}.</li>
@@ -216,6 +219,37 @@ public final class TestShadowProducer {
         return write("FORWARD_SHIFT", who, log, x, y, null);
     }
 
+    /**
+     * The digested payload of {@code S(x)} as its writer sealed it, recorded under a header that says {@code P_s = y}:
+     * what a copy looks like when only its label changed. Refused {@code LABEL_MISMATCH} by every full read.
+     */
+    public Written produceRelabelled(final Who who, final RecordedLog log, final long x, final long y) {
+        return raw("RELABELLED", who, log, x, y, ShadowHeader.VERSION);
+    }
+
+    /** A recording of format version 1 at {@code p}: no image block, the header says version 1. */
+    public Written produceOldFormat(final Who who, final RecordedLog log, final long p) {
+        return raw("OLD_FORMAT", who, log, p, p, 1);
+    }
+
+    private Written raw(final String label, final Who who, final RecordedLog log, final long contentPosition,
+                        final long headerPosition, final int version) {
+        final int appVersion = appVersionOf(log);
+        final Arm content = new Arm(appVersion).genesis();
+        log.replay(-1, contentPosition, content.container);
+        requireAt(content, contentPosition, "content");
+        final Arm header = new Arm(appVersion).genesis();
+        log.replay(-1, headerPosition, header.container);
+        requireAt(header, headerPosition, "header");
+        final byte[] image = content.image();
+        final ShadowIdentitySource id = CoreShadowRig.identityOf(content.applier);
+        final long recordingId = com.openexchange.cluster.shadow.RawShadows.write(aeron, archive, clusterId, who.kind(),
+                who.id(), content.container.cursor(), header.container.cursor(), id, image, version,
+                CoreShadowRig.SHADOW_TERM);
+        return new Written(label, null, headerPosition, contentPosition, header.container.cursor().clusterTime(),
+                content.applier.engine().getLastLogTime(), recordingId, image.length, id.genesisId());
+    }
+
     /** Genuine content under another cluster's genesis nonce: STRICT identity answers {@code GENESIS_MISMATCH}. */
     public Written produceForeignGenesis(final Who who, final RecordedLog log, final long p, final long foreignGenesis) {
         if (foreignGenesis <= 0) {
@@ -321,7 +355,8 @@ public final class TestShadowProducer {
             throw new IllegalStateException("segment file " + segment + " not found");
         }
         // header message (FRAME_LENGTH) + the first chunk's 32 byte data header, then 64 bytes into the payload
-        final long offset = ShadowHeader.FRAME_LENGTH + 32 + 64;
+        final long offset = ShadowHeader.FRAME_LENGTH + 32
+                + com.openexchange.cluster.shadow.ShadowImageBlock.LENGTH + 64;
         try (RandomAccessFile f = new RandomAccessFile(segment, "rw")) {
             f.seek(offset);
             final int b = f.read();

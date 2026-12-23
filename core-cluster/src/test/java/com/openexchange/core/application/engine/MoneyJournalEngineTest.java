@@ -106,6 +106,7 @@ public class MoneyJournalEngineTest {
         engine.setEventSink(new RecordingCoreSink());
         V3Genesis.boot(engine, TS);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         journal = new RecordingJournal();
         // The sink is node-local and always wired; arming is a replicated command (see armJournal).
         engine.setMoneyJournalSink(journal);

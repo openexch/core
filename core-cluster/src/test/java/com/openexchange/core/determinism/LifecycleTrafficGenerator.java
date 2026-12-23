@@ -26,8 +26,11 @@ import java.util.TreeSet;
  */
 public final class LifecycleTrafficGenerator {
 
-    /** Of seeds 1..400 all stay in step with the engine at behaviour 4; 9 alone also covers every path the mix test names. */
-    public static final long SEED = 4_890L;
+    /**
+     * Seeds 1..20000 all stay in step with the engine; this is the lowest that covers every path the mix test names and
+     * also fires a stop after the GLOBAL gate reopened.
+     */
+    public static final long SEED = 1_988L;
     public static final int TARGET_LINES = 1500;
     public static final String NAME = "core_lifecycle_production_shape";
 
@@ -144,9 +147,11 @@ public final class LifecycleTrafficGenerator {
         milestone(1, f >= 0.30, "RISKCFG market=3 ver=1 maxOpen=400");
         if (milestone(2, f >= 0.40, "GATE market=0 open=0")) {
             gateOpen = false;
+            feed.halted();
         }
         if (milestone(3, f >= 0.42, "GATE market=0 open=1")) {
             gateOpen = true;
+            feed.reopened();
         }
         // a later CoreConfig of the same tables (ACCEPT, configVersion 5): a config record mid-stream, behaviour stays 4
         milestone(4, f >= 0.48, "CORECONFIG ver=" + (V3Genesis.GENESIS_CONFIG_VERSION + 1) + " behavior=4" + CONFIG_TAIL + " corr=2");
@@ -320,6 +325,10 @@ public final class LifecycleTrafficGenerator {
             return; // structural or pre-rate: nothing stored, no order
         }
         long hold = buy ? (px > 0 ? FixedPoint.multiply(px, qty) : budget) : qty;
+        if ((type == LifecycleModelOrder.MARKET && (buy ? feed.ask[m] : feed.bid[m]) <= 0)
+                || (type == LifecycleModelOrder.TRAILING && !buy && feed.bid[m] <= 0)) {
+            return; // NO_REFERENCE_PRICE (stored)
+        }
         if (buy && px == 0 && budget == 0) {
             final long base;
             if (type == LifecycleModelOrder.STOP_LOSS) {
@@ -367,7 +376,7 @@ public final class LifecycleTrafficGenerator {
             return;
         }
         o.meType = type == LifecycleModelOrder.ICEBERG ? LifecycleModelOrder.LIMIT : type;
-        o.legPrice = px;
+        o.legPrice = type == LifecycleModelOrder.MARKET ? feed.worstPrice(o) : px;
         o.legBudget = buy && type == LifecycleModelOrder.MARKET ? hold : 0L;
         if (type == LifecycleModelOrder.ICEBERG) {
             o.display = display;

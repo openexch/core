@@ -108,10 +108,13 @@ public class ShadowRefusalTest {
     @Test
     public void aStubWithNoShadowOnAPrunedLogHaltsWithTheRunbookTextNeverGenesis() throws Exception {
         try (StubStory s = new StubStory(24000, "rcs-s4-11.3-pruned", StubStory.shadow()).start(true)) {
-            story(s);
+            final RecordedLog log = story(s);
             final long pCm = lastPcm;
             final long boundary = pCm / StubStory.SEGMENT * StubStory.SEGMENT;
             assertTrue("P_cm " + pCm + " lies past the first segment", boundary > 0);
+            // two recordings of an older format: no path, and the halt line says so
+            s.producer().produceOldFormat(s.who(), log, pCm);
+            s.producer().produceOldFormat(s.who(), log, pCm);
             final long start = s.rig.purgeLogTo(s.m, boundary);
             assertEquals("the log was purged to " + boundary, boundary, start);
             s.quiesce();
@@ -121,6 +124,7 @@ public class ShadowRefusalTest {
             System.out.println("GREEN 11.3 pruned log -> " + halt);
             assertTrue(halt, halt.contains("log starts at " + start + " > 0"));
             assertTrue(halt, halt.contains("Runbook: (1) ClusterTool invalidate-latest-snapshot"));
+            assertTrue(halt, halt.contains("shadows usable=0, refused for another format version=2 (EQUAL"));
             // the startup pull (3b) is named: no source configured
             assertTrue(halt, halt.contains("(3) pull: disabled: SHADOW_PULL_SOURCES empty (a shadow with P_s >= "
                     + start + " from SHADOW_PULL_SOURCES)"));

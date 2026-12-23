@@ -3,6 +3,8 @@ package com.openexchange.core.cluster;
 
 import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
+import com.openexchange.core.infrastructure.persistence.TestShadowProducer;
+import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Written;
 import com.openexchange.cluster.shadow.ShadowFloor;
 import com.openexchange.cluster.testkit.RecordedLog;
 import org.junit.Test;
@@ -88,8 +90,11 @@ public class TailReplayNeedsRetainedLogTest {
         }
 
         // P_3 = P_cm from two producers of one digest: the anchor rule's two witnesses
-        s.produce(log, pCm);
-        s.produce(log, pCm);
+        s.rig.ownShadow(s.m, log, pCm);
+        final Written replica = s.producer().produce(TestShadowProducer.Who.REPLICA_0, log, pCm);
+        assertTrue(replica.toString(), replica.ok());
+        com.openexchange.cluster.shadow.TestOrigins.pulled(ServiceProbe.shadowOrigins(s.m.service),
+                s.rig.scan(s.m).entry(replica.recordingId()), "replica:1");
         final long expected = "none".equals(margin) ? pCm : p2;
         final ShadowFloor.Evaluation moved = awaitFloor(s, ShadowFloor.Evaluation.Kind.FLOOR, expected, 3,
                 "P_3 = P_cm VERIFIED: the floor moves to " + expected);

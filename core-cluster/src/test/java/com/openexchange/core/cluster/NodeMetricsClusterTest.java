@@ -126,6 +126,8 @@ public class NodeMetricsClusterTest {
             assertTrue(body, doubleValue(body, "core_apply_dispatch_seconds_max") > 0);
             assertTrue(body, doubleValue(body, "core_apply_dispatch_seconds_sum") > 0);
             assertEquals(2, value(body, "core_cluster_role"));
+            final long ledForMs = System.currentTimeMillis() - value(body, "core_cluster_role_since_ms");
+            assertTrue("led for " + ledForMs + " ms", ledForMs >= 0 && ledForMs < TimeUnit.MINUTES.toMillis(5));
             assertEquals(0, value(body, "core_member_id"));
             assertEquals(1, value(body, "core_accounts"));
             // The egress-queue count was renamed; core_sessions{class} is the registered-session family

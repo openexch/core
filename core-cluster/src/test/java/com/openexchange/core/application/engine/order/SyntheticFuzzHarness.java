@@ -53,6 +53,18 @@ abstract class SyntheticFuzzHarness {
     /** Orders the engine answered CONFLICT to a create: a leg may rest that the core does not know, so no exit ends them. */
     final java.util.Set<Long> unknownLeg = new java.util.HashSet<>();
     boolean justSwept;
+    /** What holds market 1 closed: its breaker, its own gate, the GLOBAL gate. */
+    boolean breaker;
+    boolean marketGate;
+    boolean globalGate;
+    /** The model of the wait after a reopening: stops are judged again from the first trade above {@link #waitTradeId}. */
+    boolean stopsWait;
+    long waitTradeId;
+    long lastTradeId;
+    int reopenings;
+    int firedAfterAReopening;
+    int refilledByAReopening;
+    int endedWhileWaiting;
     int op;
     String opText = "setup";
 
@@ -69,6 +81,23 @@ abstract class SyntheticFuzzHarness {
             deposit(u, BTC, 1_000 * ONE);
         }
         r.tick(MKT, bid, ask, ver);
+    }
+
+    boolean works() {
+        return !breaker && !marketGate && !globalGate;
+    }
+
+    /** An iceberg whose slice is used up, with nothing at the ME and no quarantine: it waits for the reopening. */
+    static boolean waits(final CoreOrder o) {
+        return o.orderType == OrderEngine.TYPE_ICEBERG && o.sliceRemainingQty == 0 && !o.has(CoreOrder.F_QUARANTINED)
+                && !o.has(CoreOrder.F_DISPATCH_PENDING);
+    }
+
+    /** The worst price of a market child, computed apart from the engine: 500 bps around the quote, to the tick. */
+    long worstPrice(final int side) {
+        final long tick = r.engine.coreConfig().market(MKT).tickSize();
+        final long scaled = (side == OrderEngine.SIDE_BUY ? ask * 10_500L : bid * 9_500L) / 10_000L; // exact: quotes are 0.5 apart
+        return side == OrderEngine.SIDE_BUY ? scaled / tick * tick : (scaled + tick - 1) / tick * tick;
     }
 
     // ---------------------------------------------------------------- creates
@@ -102,6 +131,13 @@ abstract class SyntheticFuzzHarness {
         final long id = nextOrderId();
         final CoreRejectReason expected = predictReject(c.userId, holdAsset, hold);
         r.create(c);
+        if (!works()) {
+            final CoreRejectReason got = find(CoreEngineEvent.OrderReject.class, x -> true, "a reject in a closed market").reason();
+            if (got != (globalGate || marketGate ? CoreRejectReason.GATE_CLOSED : CoreRejectReason.CIRCUIT_BREAKER) && got != expected) {
+                throw fail("a closed market refuses a create, got " + got);
+            }
+            return null;
+        }
         if (expected != null) {
             final CoreEngineEvent.OrderReject rej = find(CoreEngineEvent.OrderReject.class, x -> true, "ORDERREJECT " + expected);
             if (rej.reason() != expected) {
@@ -136,8 +172,8 @@ abstract class SyntheticFuzzHarness {
         final long wantBudget = !limit && buy ? holdRemaining : 0L;
         if (d.kind() != DispatchKind.CREATE || d.commandIdLow() != (1L << 2) || d.quantity() != o.remainingQty
                 || d.orderType() != (limit ? OrderEngine.TYPE_LIMIT : OrderEngine.TYPE_MARKET)
-                || d.price() != (limit ? o.price : 0L) || d.budget() != wantBudget || (buy && !limit && wantBudget <= 0)) {
-            throw fail("child of order " + o.orderId + " must be " + (limit ? "LIMIT at " + o.price : "MARKET") + " qty "
+                || d.price() != (limit ? o.price : worstPrice(o.side)) || d.budget() != wantBudget || (buy && !limit && wantBudget <= 0)) {
+            throw fail("child of order " + o.orderId + " must be " + (limit ? "LIMIT at " + o.price : "MARKET, worst price " + worstPrice(o.side)) + " qty "
                     + o.remainingQty + " budget " + wantBudget + " attempt 1 (3.2 table), got " + d.render());
         }
     }
@@ -160,6 +196,7 @@ abstract class SyntheticFuzzHarness {
         LifecycleInvariants.check(r, x);
         final int[] stops = new int[1];
         final int[] trailing = new int[1];
+        final int[] waiting = new int[1];
         r.orders.orders().forEachByOrderId(o -> {
             if (o.filledQty + o.remainingQty != o.quantity) {
                 throw fail("order " + o.orderId + ": filled " + o.filledQty + " + remaining " + o.remainingQty + " != quantity " + o.quantity);
@@ -182,7 +219,13 @@ abstract class SyntheticFuzzHarness {
                         stops[0]++;
                     }
                 }
-            } else if (!o.has(CoreOrder.F_DISPATCH_PENDING) && o.currentLegId == 0 && !unknownLeg.contains(o.orderId)) {
+            } else if (waits(o)) {
+                waiting[0]++;
+                if (works() || o.currentLegId != 0 || o.hiddenQty <= 0) {
+                    throw fail("an iceberg waits for its slice only in a closed market, with hidden quantity and no leg");
+                }
+            } else if (!o.has(CoreOrder.F_DISPATCH_PENDING) && o.currentLegId == 0 && !unknownLeg.contains(o.orderId)
+                    && !(o.has(CoreOrder.F_QUARANTINED) && o.orderType == OrderEngine.TYPE_ICEBERG && o.sliceRemainingQty == 0)) {
                 throw fail("live non-armed order " + o.orderId + " (status " + o.status + ") has neither DISPATCH_PENDING nor a leg");
             }
         });
@@ -190,6 +233,12 @@ abstract class SyntheticFuzzHarness {
             throw fail("books must hold exactly the live non-quarantined PENDING_TRIGGER records (contract 2): stops "
                     + stops[0] + " trailing " + trailing[0] + ", got " + r.orders.armedStopCount(MKT) + " / "
                     + r.orders.armedTrailingCount(MKT));
+        }
+        final MarketRisk risk = r.orders.market(MKT);
+        if (r.orders.waitingIcebergCount() != waiting[0] || r.orders.reopenedCount() < reopenings || risk.stopsWait != stopsWait
+                || risk.stopsWaitTradeId != (stopsWait ? waitTradeId : 0L)) {
+            throw fail("waiting icebergs " + waiting[0] + ", stops wait " + stopsWait + " for a trade above " + waitTradeId + "; got "
+                    + r.orders.waitingIcebergCount() + ", " + risk.stopsWait + " " + risk.stopsWaitTradeId);
         }
         for (int m = 2; m <= OrderEngine.MARKETS; m++) {
             if (r.orders.armedStopCount(m) + r.orders.armedTrailingCount(m) != 0) {

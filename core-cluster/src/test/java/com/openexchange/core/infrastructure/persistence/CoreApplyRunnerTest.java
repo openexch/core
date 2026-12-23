@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -622,16 +623,41 @@ public class CoreApplyRunnerTest {
                             com.openexchange.core.infrastructure.generated.AdminResult.DUPLICATE.value(), ack.payload()[2 + 8 + 10]);
                 }
             }
-            final String json = c.finish();
+            c.finish();
             // 4R (inverts "without ADMIN OPEN the BRIDGE_HALT bit stays in the hash"): the GAP reach-clear
-            // clears BRIDGE_HALT by itself, so the healed run equals the clean run with or without the ADMIN OPEN
-            assertEquals("healed" + (open ? " and opened" : ", no ADMIN OPEN") + ": the clean run's hash", st.expectedSha256(),
-                    sha(json));
+            // clears BRIDGE_HALT by itself, so the healed run equals the clean run with or without the ADMIN OPEN. The
+            // reopening left its stops waiting for a trade, which the clean run never had: one trade per market later
+            // the two are the same state
+            final Client clean = new Client();
+            clean.boot(dir);
+            for (int r = 0; r < st.rounds(); r++) {
+                clean.round(r);
+                st.frames(r).forEach(x -> clean.frame(CoreApplyRunner.BRIDGE_SESSION, x));
+            }
+            assertEquals("the clean run", st.expectedSha256(), sha(clean.finish()));
+            for (int m = 1; m <= 5; m++) {
+                assertEquals("reopened; only market 1 traded since, market " + m, m != 1,
+                        c.serve.runner().engine().orders().market(m).stopsWait);
+                assertFalse("never halted, market " + m, clean.serve.runner().engine().orders().market(m).stopsWait);
+            }
+            assertEquals("healed" + (open ? " and opened" : ", no ADMIN OPEN") + ": the clean run's hash",
+                    digestAfterOneTradePerMarket(clean), digestAfterOneTradePerMarket(c));
             final CoreServe.Reply d = c.call(CoreServe.DUMP, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
                     .putLong(st.length()).array());
             assertEquals("and the clean run's dump", new String(d.payload(), 64, 64, StandardCharsets.US_ASCII),
                     new String(d.payload(), 0, 64, StandardCharsets.US_ASCII));
             assertEquals("and the latch, explicitly: not halted", "L false 0", latchLine(d));
         }
+    }
+
+    /** The digest of the run's image once a tick with a later trade reached every market. */
+    private static String digestAfterOneTradePerMarket(final Client c) {
+        final com.openexchange.core.application.engine.CoreEngine e = c.serve.runner().engine();
+        for (int m = 1; m <= 5; m++) {
+            e.orders().applyMarketTick(m, 1L << 40, 99_000_000L, 101_000_000L, 100_000_000L, 1L << 40, e.feed().boundMeEpoch(),
+                    e.getLastLogTime());
+            assertFalse("the trade ends the wait, market " + m, e.orders().market(m).stopsWait);
+        }
+        return FeedFiles.sha256Hex(c.serve.runner().digestImage());
     }
 }

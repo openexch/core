@@ -23,7 +23,7 @@ public class TifNativeCoreTest {
 
     private static final long PX = 100 * ONE;
 
-    /** A well-formed SELL of {@code type} with {@code tif} (SELL: no reference price is needed for the price-less types). */
+    /** A well-formed SELL of {@code type} with {@code tif} (the price-less types need the {@link #quoted} bid). */
     private static CreateOrderCommand of(final V3Rig r, final int type, final int tif) {
         final CreateOrderCommand c = r.limit(3, 1, PX, ONE);
         c.orderType = type;
@@ -40,6 +40,13 @@ public class TifNativeCoreTest {
             c.expiresAtUs = r.now + 60_000;
         }
         return c;
+    }
+
+    /** {@link ReleaseTestSupport#funded} with a quote on market 1. */
+    private static V3Rig quoted() {
+        final V3Rig r = funded();
+        r.tick(1, PX - ONE, PX, V3Rig.EPOCH);
+        return r;
     }
 
     private static boolean admitted(final V3Rig r, final CreateOrderCommand c) {
@@ -68,7 +75,7 @@ public class TifNativeCoreTest {
         final int[] tifs = {OrderEngine.TIF_GTC, OrderEngine.TIF_IOC, OrderEngine.TIF_FOK, OrderEngine.TIF_GTD};
         for (int type = 0; type <= 6; type++) {
             for (int t = 0; t < 4; t++) {
-                final V3Rig r = funded();
+                final V3Rig r = quoted();
                 final CreateOrderCommand c = of(r, type, tifs[t]);
                 assertEquals("type " + type + " tif " + tifs[t], yes[type][t], admitted(r, c));
                 if (yes[type][t] && tifs[t] == OrderEngine.TIF_FOK) {
@@ -82,7 +89,7 @@ public class TifNativeCoreTest {
     public void iocFokAndMarketNotCancelledAfterAck() {
         for (final int[] row : new int[][] {{OrderEngine.TYPE_LIMIT, OrderEngine.TIF_IOC}, {OrderEngine.TYPE_LIMIT, OrderEngine.TIF_FOK},
                 {OrderEngine.TYPE_MARKET, OrderEngine.TIF_GTC}, {OrderEngine.TYPE_MARKET, OrderEngine.TIF_IOC}}) {
-            final V3Rig r = funded();
+            final V3Rig r = quoted();
             final long h = r.create(of(r, row[0], row[1]));
             cancel(r, 3, h); // CANCEL_PENDING while the create is pending
             r.mark();
@@ -150,7 +157,7 @@ public class TifNativeCoreTest {
     public void marketThinBookCancelledReleasesResidual() {
         // reasons 12 and 14 on a MARKET that is not IOC: CANCELLED, residual released, no SETTLE fault (guard)
         for (final int reason : new int[] {12, 14}) {
-            final V3Rig r = funded();
+            final V3Rig r = quoted();
             final CreateOrderCommand c = r.limit(1, 0, 0, ONE);
             c.orderType = OrderEngine.TYPE_MARKET;
             c.budget = 150 * ONE;

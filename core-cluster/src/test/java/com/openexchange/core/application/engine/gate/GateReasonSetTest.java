@@ -69,6 +69,30 @@ public class GateReasonSetTest {
         assertEquals(0, r.globalReasons());
     }
 
+    /** A gate change says what the breaker of that market is, and the GLOBAL state (market 0 has no breaker) says false. */
+    @Test
+    public void aGateChangeInATrippedMarketStillSaysTheBreakerIsTripped() {
+        final V3Rig r = V3Rig.open();
+        r.engine.orders().applyCircuitBreaker(0xB1, 2, true, r.now);
+        admin(r, 2, GateState.SUSPENDED, GateReason.ADMIN);
+        assertEquals(new CoreEngineEvent.AdmissionState(2, GateState.SUSPENDED, GateReason.ADMIN, true, false),
+                r.first(CoreEngineEvent.AdmissionState.class));
+        admin(r, 2, GateState.OPEN, GateReason.ADMIN);
+        assertEquals("the gate is open, the breaker still holds the market",
+                new CoreEngineEvent.AdmissionState(2, GateState.OPEN, GateReason.ADMIN, true, false),
+                r.first(CoreEngineEvent.AdmissionState.class));
+        r.mark();
+        r.engine.suspendGateInternally(2, GateReason.ME_LEG_LIVE);
+        assertTrue("an internal close too", r.first(CoreEngineEvent.AdmissionState.class).circuitBreaker());
+        r.mark();
+        r.engine.clearGateInternally(2, GateReason.ME_LEG_LIVE);
+        assertTrue("an internal clear too", r.first(CoreEngineEvent.AdmissionState.class).circuitBreaker());
+        admin(r, 3, GateState.SUSPENDED, GateReason.ADMIN);
+        assertEquals("another market", false, r.first(CoreEngineEvent.AdmissionState.class).circuitBreaker());
+        admin(r, G, GateState.SUSPENDED, GateReason.ADMIN);
+        assertEquals("GLOBAL", false, r.first(CoreEngineEvent.AdmissionState.class).circuitBreaker());
+    }
+
     @Test
     public void everyRowOfD4() {
         final V3Rig r = V3Rig.open();

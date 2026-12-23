@@ -113,6 +113,7 @@ public class TickLotBandAdmissionTest {
     @Test
     public void marketOrderSkipsThePriceRulesButKeepsTheLotRule() {
         final OrderRig r = funded();
+        r.tick(1, 100 * ONE, 101 * ONE, 1);
         admit(r, r.market(2, 1, 1, QTY_ON_LOT, 0L), "MARKET SELL 0.3 (price 0 is neither ticked nor banded)");
         refuseStructurally(r, r.market(2, 1, 1, QTY_OFF_LOT, 0L), CoreRejectReason.QTY_OFF_LOT,
                 "MARKET SELL 0.15 keeps the lot rule");

@@ -8,14 +8,14 @@ import com.openexchange.core.domain.CoreOrderView;
  * indexed by the dense {@code orderId}. Every field is replicated state except nothing: diagnostics live on
  * the engine. Codes are wire codes (money-schema v6 enums) so the record serializes without a mapping table.
  *
- * <p>Serialized size is fixed at {@link #SNAPSHOT_BYTES}: 37 longs, 4 ints, 1 short, 6 bytes (added
+ * <p>Serialized size is fixed at {@link #SNAPSHOT_BYTES}: 38 longs, 4 ints, 1 short, 6 bytes (added
  * {@code pendingDispatchSeq} and {@code replaceDeadlineUs}; added {@code pendingLegQty} and
  * {@code pendingExpectedOldRemaining}, 288 -> 304 B; snapshot layout v8 added {@code pendingClientOrderIdHigh} and
- * {@code pendingClientOrderIdLow}, 304 -> 320 B, every behaviour).</p>
+ * {@code pendingClientOrderIdLow}, 304 -> 320 B, every behaviour; added {@code protectionPrice}, 320 -> 328 B).</p>
  */
 public final class CoreOrder implements CoreOrderView {
 
-    public static final int SNAPSHOT_BYTES = 37 * 8 + 4 * 4 + 2 + 6;
+    public static final int SNAPSHOT_BYTES = 38 * 8 + 4 * 4 + 2 + 6;
 
     // state flags (u16)
     public static final int F_CANCEL_PENDING = 1;
@@ -95,6 +95,12 @@ public final class CoreOrder implements CoreOrderView {
      */
     public long pendingClientOrderIdHigh;
     public long pendingClientOrderIdLow;
+    /**
+     * The worst price of the MARKET create this order sent: a buy trades at most at it, a sell at least. Set once, when
+     * that create is minted, from the market's quote; the replay of the create carries it again. 0 while no MARKET create
+     * was minted (a limit order, an armed stop). {@code price} stays 0 for clients.
+     */
+    public long protectionPrice;
     public int marketId;
     public int flags;
     public int holdAssetId;
@@ -114,6 +120,7 @@ public final class CoreOrder implements CoreOrderView {
         lastPrice = 0; lastQty = 0; holdAmount = 0; createdAtUs = 0; updatedAtUs = 0; eventSeq = 0; currentLegId = 0;
         pendingPrice = 0; pendingQuantity = 0; pendingHoldDelta = 0; pendingHoldTarget = 0; oldLegId = 0; pendingDispatchSeq = 0; replaceDeadlineUs = 0;
         pendingLegQty = 0; pendingExpectedOldRemaining = 0; pendingClientOrderIdHigh = 0; pendingClientOrderIdLow = 0;
+        protectionPrice = 0;
         marketId = 0; flags = 0; holdAssetId = 0; attempt = 0; stateFlags = 0;
         side = 0; orderType = 0; timeInForce = 0; status = 0; rejectReason = 0; pendingKind = 0;
     }

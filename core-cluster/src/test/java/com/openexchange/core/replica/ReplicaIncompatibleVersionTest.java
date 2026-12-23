@@ -63,7 +63,7 @@ public class ReplicaIncompatibleVersionTest {
             assertEquals(out, EngineLifecycle.EXIT_CONFIG, p.exitValue());
             assertTrue(out, out.contains("Core replica FATAL (exit 78): member version incompatible: this build is "
                     + MemberCompat.of(OWN.generation(), OWN.level() + 2) + " (build "));
-            assertTrue(out, out.contains("the cluster's leader, log or snapshot is " + OWN + "; a cluster runs level N and N-1"
+            assertTrue(out, out.contains("this member's log or snapshot is " + OWN + "; a cluster runs level N and N-1"
                     + " of one generation; install a compatible build, a restart cannot fix this"));
             assertTrue("refused at the first term event: " + out, out.contains("[replica-child] stopped at"
                     + " INCOMPATIBLE_APP_VERSION after 0 frame(s)"));

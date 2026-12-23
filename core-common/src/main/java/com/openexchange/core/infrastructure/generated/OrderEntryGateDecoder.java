@@ -5,7 +5,7 @@ import org.agrona.DirectBuffer;
 
 
 /**
- * Replicated, snapshotted admission gate (marketId 0 = global). SUSPENDED: CreateOrder/AmendOrder/trigger children/iceberg refills are rejected GATE_CLOSED; CancelOrder, Deposit, Withdraw, MeJournal* and queries continue. Genesis = SUSPENDED/GENESIS until an ADMIN OPEN is logged.
+ * Replicated, snapshotted admission gate (marketId 0 = global). SUSPENDED: CreateOrder/AmendOrder are rejected GATE_CLOSED; stops and iceberg refills wait, refills until the market reopens, stops until its first trade after that; CancelOrder, Deposit, Withdraw, MeJournal* and queries continue. Genesis = SUSPENDED/GENESIS until an ADMIN OPEN is logged.
  */
 @SuppressWarnings("all")
 public final class OrderEntryGateDecoder

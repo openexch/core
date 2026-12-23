@@ -112,7 +112,7 @@ INTERFACES = frozenset((
     "aeron-protocol", "config-status", "genesis-input", "genesis-activation", "bridge-cli", "engine-http",
     "money-read-db", "market-history-db", "projection-db", "gateway-api",
     "market-catalog", "reserved-position-limit", "nonzero-fill-quote", "ready-edge", "ready-edge-environment",
-    "market-sim-catalog",
+    "market-sim-catalog", "market-worst-price-sent", "market-worst-price-bound",
 ))
 CLUSTER_JAR = "core-cluster.jar-linux-all"
 PROJECTOR_JAR = "core-projector.jar-linux-all"

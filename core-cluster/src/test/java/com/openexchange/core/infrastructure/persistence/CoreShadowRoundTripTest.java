@@ -5,6 +5,7 @@ import com.openexchange.core.infrastructure.persistence.CoreShadowRig.Arm;
 import com.openexchange.core.infrastructure.persistence.CoreShadowRig.Log;
 import com.openexchange.cluster.StagingArchive;
 import com.openexchange.cluster.log.LogCursor;
+import com.openexchange.cluster.shadow.Digests;
 import com.openexchange.cluster.shadow.ShadowAlias;
 import com.openexchange.cluster.shadow.ShadowCatalog;
 import com.openexchange.cluster.shadow.ShadowCounters;
@@ -12,6 +13,7 @@ import com.openexchange.cluster.shadow.ShadowEntry;
 import com.openexchange.cluster.shadow.ShadowHeader;
 import com.openexchange.cluster.shadow.ShadowIdentity;
 import com.openexchange.cluster.shadow.ShadowIdentitySource;
+import com.openexchange.cluster.shadow.ShadowImageBlock;
 import com.openexchange.cluster.shadow.ShadowImageBuffer;
 import com.openexchange.cluster.shadow.ShadowImageLoader;
 import com.openexchange.cluster.shadow.ShadowKind;
@@ -135,8 +137,8 @@ public class CoreShadowRoundTripTest {
             header = r.loaded().header();
         } else {
             // The payload taken from the recording without the CRC comparison of 8.2 step 3
-            length = rawPayload(aeron, archive, entry, into);
-            payload = new UnsafeBuffer(into, 0, length);
+            length = rawPayload(aeron, archive, entry, into) - ShadowImageBlock.LENGTH;
+            payload = new UnsafeBuffer(into, ShadowImageBlock.LENGTH, length);
             header = entry.header();
         }
         if (h.check()) {
@@ -255,17 +257,17 @@ public class CoreShadowRoundTripTest {
         }
     }
 
-    /** A raw copy of the shadow on the same archive with one header field (or the payload) changed. */
+    /**
+     * A raw copy of the shadow on the same archive with one header field (or the payload) changed; {@code payload} is
+     * the digested one, the image block included ({@link Digests#body}).
+     */
     static ShadowEntry rawCopy(final java.util.function.UnaryOperator<ShadowHeader> headerChange, final byte[] payload) {
         return rawCopy(headerChange, payload, ShadowEntry.State.COMPLETE);
     }
 
     static ShadowEntry rawCopy(final java.util.function.UnaryOperator<ShadowHeader> headerChange, final byte[] payload,
                                final ShadowEntry.State expected) {
-        final ShadowCatalog.Scan s0 = CoreShadowRig.catalog(fixture.aeron(), fixture.archive(), new ShadowVerdicts(),
-                0).scan();
-        final ShadowHeader genuine = s0.entry(written.recordingId()).header();
-        final ShadowHeader h = headerChange.apply(genuine);
+        final ShadowHeader h = headerChange.apply(genuineHeader());
         final RecordedLogFixture.RawRecording rec = fixture.record("aeron:ipc?term-length=" + CoreShadowRig.SHADOW_TERM
                 + "|" + ShadowAlias.PARAM + h.alias().format(), ShadowAlias.STREAM_ID);
         final UnsafeBuffer hb = new UnsafeBuffer(new byte[ShadowHeader.LENGTH]);
@@ -283,6 +285,11 @@ public class CoreShadowRoundTripTest {
                 h.genesisId()).scan().entry(rec.recordingId());
         assertEquals(e.toString(), expected, e.state());
         return e;
+    }
+
+    static ShadowHeader genuineHeader() {
+        return CoreShadowRig.catalog(fixture.aeron(), fixture.archive(), new ShadowVerdicts(), 0).scan()
+                .entry(written.recordingId()).header();
     }
 
     static ShadowHeader with(final ShadowHeader g, final long genesisId, final long logPosition, final long seq,
@@ -318,7 +325,9 @@ public class CoreShadowRoundTripTest {
         // a genuine image of ANOTHER cluster (genesis g2 in section 8 and in the header): only the identity check
         // can refuse it here; the post-restore cross-check passes (header and engine agree), so switches off
         // exactly one rule
-        final byte[] g2 = imageOfGenesis(CoreShadowRig.GENESIS + 1);
+        final ShadowHeader g0 = genuineHeader();
+        final byte[] g2 = Digests.body(with(g0, CoreShadowRig.GENESIS + 1, g0.logPosition(), 100, 0),
+                imageOfGenesis(CoreShadowRig.GENESIS + 1));
         final ShadowEntry foreign = rawCopy(g -> new ShadowHeader(g.engineId(), g.clusterId(), g.kind(),
                 g.producerKind(), g.producerId(), 100, CoreShadowRig.GENESIS + 1, g.logPosition(), g.leadershipTermId(),
                 g.termBaseLogPosition(), g.clusterTime(), g.journalEnabled(), g.journalSeq(), g2.length,
@@ -397,7 +406,7 @@ public class CoreShadowRoundTripTest {
         assertEquals("(char) the residue property: equal CRC32C", c2.getValue(), c1.getValue());
         assertTrue("the SHA-256 digests differ", sha256First8(altered) != sha256First8(shadowPayload));
         final ShadowEntry swapped = rawCopy(g -> with(g, g.genesisId(), g.logPosition(), 101, g.payloadDigest()),
-                altered);
+                Digests.body(genuineHeader(), altered));
         final ShadowVerdicts verdicts = new ShadowVerdicts();
         final Outcome o = host(fixture.aeron(), fixture.archive(), verdicts, swapped, Host.PRODUCTION,
                 CoreShadowRig::identityOf);
@@ -410,7 +419,7 @@ public class CoreShadowRoundTripTest {
         final byte[] flipped = shadowPayload.clone();
         flipped[flipped.length / 2] ^= 0x10;
         final ShadowEntry torn = rawCopy(g -> with(g, g.genesisId(), g.logPosition(), 102, g.payloadDigest()),
-                flipped);
+                Digests.body(genuineHeader(), flipped));
         assertTrue(host(fixture.aeron(), fixture.archive(), new ShadowVerdicts(), torn, Host.PRODUCTION,
                 CoreShadowRig::identityOf).refusedAt().startsWith("load CORRUPT"));
         final Outcome skipped = host(fixture.aeron(), fixture.archive(), new ShadowVerdicts(), torn,
@@ -422,7 +431,7 @@ public class CoreShadowRoundTripTest {
     /** Amendment Q0 on the real core: a second producer that sealed a different state at P_s is a CONFLICT. */
     @Test
     public void aSecondProducerWithADifferentStateAtTheSamePositionIsAConflict() {
-        final byte[] altered = extraDeposit();
+        final byte[] altered = Digests.body(genuineHeader(), extraDeposit());
         final ShadowVerdicts verdicts = new ShadowVerdicts();
         final ShadowEntry follower = rawCopy(g -> fromFollower(g, altered), altered, ShadowEntry.State.CONFLICT);
         try {
@@ -484,10 +493,10 @@ public class CoreShadowRoundTripTest {
     }
 
     /**
-     * The P_s binding control of 11.10. Measured: the core end state is byte-identical when P_s is moved back over up
-     * to 64 frames (re-applied frames are idempotent in the engine), so the binding does not show in the image. It
-     * shows in the events the tail emits: a host that restores at a wrong P_s re-emits the effects of the re-applied
-     * frames. The control asserts that the event suffix differs, and prints the image result.
+     * The image names its own position inside the digest: the genuine payload under a header that says another
+     * {@code P_s} is refused before the engine. Known limit: with the image block rewritten and the digest computed
+     * again the copy agrees with itself and every check of one copy passes; the end state is byte-identical over up to
+     * 64 frames moved back (re-applied frames are idempotent in the engine), the events the tail emits again differ.
      */
     @Test
     public void theHeaderPositionIsBoundToTheImage() {
@@ -496,15 +505,27 @@ public class CoreShadowRoundTripTest {
         while (p[i] != log.actionPosition()) {
             i++;
         }
+        final long back = p[i - 2];
+        final long forth = p[i + 2];
+        for (final long shifted : new long[] {back, forth}) {
+            final ShadowEntry relabelled = rawCopy(g -> with(g, g.genesisId(), shifted, shifted, g.payloadDigest()),
+                    Digests.body(genuineHeader(), shadowPayload));
+            final Outcome o = host(fixture.aeron(), fixture.archive(), new ShadowVerdicts(), relabelled,
+                    Host.PRODUCTION, CoreShadowRig::identityOf);
+            assertEquals("load LABEL_MISMATCH IMAGE_LABEL_MISMATCH(logPosition): header " + shifted + ", image "
+                    + log.actionPosition(), o.refusedAt());
+            fixture.archive().purgeRecording(relabelled.recordingId()); // the copies below use the same positions
+        }
         final List<String> tried = new java.util.ArrayList<>();
         for (int k = 2; k <= 64 && i - k >= 1; k *= 2) {
             final long shifted = p[i - k];
-            final ShadowEntry moved = rawCopy(g -> with(g, g.genesisId(), shifted, 200 + 0L + tried.size(),
-                    g.payloadDigest()), shadowPayload);
+            final long seq = 1_000_000_000L + k;
+            final ShadowHeader label = with(genuineHeader(), CoreShadowRig.GENESIS, shifted, seq, 0);
+            final ShadowEntry moved = rawCopy(g -> Digests.sealed(label, shadowPayload),
+                    Digests.body(label, shadowPayload));
             final Outcome o = host(fixture.aeron(), fixture.archive(), new ShadowVerdicts(), moved, Host.PRODUCTION,
                     CoreShadowRig::identityOf);
-            assertTrue("accepted by every check (the format cannot know the position is wrong): " + o.refusedAt(),
-                    o.accepted());
+            assertTrue("known limit: a copy that agrees with itself is accepted: " + o.refusedAt(), o.accepted());
             final boolean bytes = !Arrays.equals(baselineFinal, o.finalBytes());
             final boolean events = !baselineSuffix.equals(o.suffix());
             tried.add(k + ":image " + (bytes ? "differs" : "same") + ",events " + (events ? "differ" : "same"));

@@ -140,6 +140,8 @@ Every package carries `manifest.json` (contract 2). Besides the build's identity
   `reserved-position-limit`.
 - `requires`: the inclusive `[min, max]` range of each interface the package reads, from `interfaces.json`.
   `money-wire` and `core-behaviour` are what a member can replay from a cluster's recorded log and config.
+  `market-worst-price-bound` is the matching engine keeping to the worst price of a market order; the core provides
+  `market-worst-price-sent`, that it sends one. Each side requires the other's, so neither is installed without it.
   `CoreInterfacesTest` fails when a range differs from the floor and ceiling in the code.
 - `moneySchemaSha256`: the sha256 of the money schema inside the cluster jar.
 - `settings`: the environment variables `core-cluster.jar`'s strict settings reader accepts.
@@ -471,8 +473,8 @@ java -jar core-bridge.jar market-reopen <marketId>
 
 They trip and reset the market's circuit breaker. In a halted market the core refuses new orders and amends with
 `CIRCUIT_BREAKER`; cancels are taken, and fills of what was already sent to the matching engine settle.
-The breaker does not hold back what the core sends itself: a stop whose price is reached still fires, and an iceberg is
-still refilled.
+Stops wait: none fires in the halt, and after the reopening they are judged from the first trade on. An iceberg whose slice
+is used up gets its next slice at the reopening.
 
 The tool prints the request and the whole answer, then reads the breaker back from the core and says `done` only when it is
 as asked. A market that was already halted, or already open, is a success and is named so. `market-reopen` also prints the
@@ -569,9 +571,9 @@ A member in `SNAPSHOT_MODE=shadow` can copy shadows from other archives (a peer 
 | `SHADOW_PULL_MAX_INFLIGHT` | `1` | copies at once (1..3); sources per node x inflight must stay at or below 3 per source |
 | `SHADOW_PULL_KINDS` | `ALIGNED` | comma list of `ALIGNED,STANDBY,CADENCE,LOCAL`; anything wider logs CRITICAL |
 | `SHADOW_PULL_REPLICATION_ENDPOINT`, `SHADOW_PULL_RESPONSE_ENDPOINT` | empty (`<host>:0`) | fixed `host:port` a source sends the copy to and answers on; set both on an isolated host and open them to every source |
-| `SHADOW_ANCHOR_RULE` | `two-producers` | below the newest snapshot a member purges its log only behind an ALIGNED shadow two distinct producers wrote with one digest; `any-verified` (one producer is enough) boots with a CRITICAL line |
+| `SHADOW_ANCHOR_RULE` | `two-producers` | below the newest snapshot a member purges its log only behind an ALIGNED shadow two distinct producers wrote with one digest, each copy read from its producer's own archive (after a restart a member counts them again from the next snapshot on); `any-verified` (one producer is enough) boots with a CRITICAL line |
 
-The leader never pulls: while a member leads, its puller lists nothing (`shadow_pull_skipped_leader_total`) and aborts any copy in flight (`shadow_pull_aborted_leader_total`). A member that holds one producer's ALIGNED at a position pulls another producer's copy of that position once, as the second witness the anchor needs. At start, when a stub snapshot has no local shadow to restore from (EQUAL, SKIP, TAIL), the member pulls one from its sources before it considers virtual genesis; the halt text then names what the pull tried (`(3) pull: tried <n> sources, <c> candidates, refused <r>, last: <reason>` or `(3) pull: disabled: SHADOW_PULL_SOURCES empty`). The consensus module waits for the service without a bound, so restart one member at a time while pulls are enabled. Metrics: `shadow_pull_total`, `shadow_pull_bytes_total`, `shadow_pull_retries_total`, `shadow_pull_refused_total{reason}`, `shadow_pull_source_unreachable_total`, `shadow_pull_skipped_leader_total`, `shadow_pull_aborted_leader_total`, `shadow_anchor_witnesses`, `shadow_floor_no_witness_total`, `shadow_anchor_rule_two_producers`.
+The leader never pulls: while a member leads, its puller lists nothing (`shadow_pull_skipped_leader_total`) and aborts any copy in flight (`shadow_pull_aborted_leader_total`). A member that holds one producer's ALIGNED at a position pulls another producer's copy of that position once, as the second witness the anchor needs. While it runs, a member asks each archive only for the copies that archive's own producer wrote (`shadow_pull_relayed_skipped_total`): list the replica and every member once in `SHADOW_PULL_SOURCES`. At start, when a stub snapshot has no local shadow to restore from (EQUAL, SKIP, TAIL), the member pulls one from its sources before it considers virtual genesis; the halt text then names what the pull tried (`(3) pull: tried <n> sources, <c> candidates, refused <r>, last: <reason>` or `(3) pull: disabled: SHADOW_PULL_SOURCES empty`). The consensus module waits for the service without a bound, so restart one member at a time while pulls are enabled. Metrics: `shadow_pull_total`, `shadow_pull_bytes_total`, `shadow_pull_retries_total`, `shadow_pull_refused_total{reason}`, `shadow_pull_source_unreachable_total`, `shadow_pull_skipped_leader_total`, `shadow_pull_aborted_leader_total`, `shadow_anchor_witnesses`, `shadow_floor_no_witness_total`, `shadow_anchor_rule_two_producers`.
 
 ### Follower producer
 

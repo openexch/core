@@ -307,6 +307,7 @@ public class IngressFenceTest {
                     // past the genesis and the ME bind, GLOBAL open, user 1 funded and one resting order holding USD
                     V3Genesis.boot(engine, TS);
                     engine.gate().clearAll(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL);
+                    engine.orders().workingChanged(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL);
                     final DepositCommand d = new DepositCommand();
                     d.reset();
                     d.setUserId(1);

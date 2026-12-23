@@ -873,7 +873,8 @@ final class ReplicaRig implements AutoCloseable {
         if (!segment.isFile()) {
             throw new IllegalStateException("segment file " + segment + " not found");
         }
-        final long offset = ShadowHeader.FRAME_LENGTH + 32 + 64;
+        final long offset = ShadowHeader.FRAME_LENGTH + 32
+                + com.openexchange.cluster.shadow.ShadowImageBlock.LENGTH + 64;
         try (RandomAccessFile f = new RandomAccessFile(segment, "rw")) {
             f.seek(offset);
             final int b = f.read();

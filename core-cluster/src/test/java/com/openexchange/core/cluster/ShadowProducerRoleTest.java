@@ -203,7 +203,7 @@ public class ShadowProducerRoleTest {
         assertEquals("producerId == memberId", d, e.header().producerId());
         final RecordedLog log = rig.captureCommitted(leader);
         final byte[] oracle = TestShadowProducer.imageAt(log, p);
-        if (Digests.of(oracle) != e.header().payloadDigest()) {
+        if (Digests.of(Digests.body(e.header(), oracle)) != e.header().payloadDigest()) {
             throw new AssertionError("the producer's image differs from S(P_cm) at " + p);
         }
         for (final Member m : rig.live()) {

@@ -3,10 +3,8 @@ package com.openexchange.core.cluster;
 
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
-import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Who;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Written;
 import com.openexchange.cluster.replica.ReplicaConfig;
-import com.openexchange.cluster.shadow.ProducerKind;
 import com.openexchange.cluster.shadow.ShadowKind;
 import com.openexchange.cluster.testkit.RecordedLog;
 import org.junit.Test;
@@ -73,10 +71,16 @@ public class MemberPullInteropTest {
             r.rig.await(() -> ServiceProbe.housekeeping(f1.service, "shadow_floor_no_witness_total") >= 1, 60_000,
                     () -> "member " + f1.id + "'s floor never evaluated NO_WITNESS: "
                             + "witnesses " + ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses"));
-            assertEquals("one producer is one witness", 1,
-                    ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses"));
+            // housekeeping may verify the pulled copy before the puller has recorded its origin: that one pass counts no
+            // witness (and purges nothing), the next one counts it
+            final long first = ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses");
+            r.rig.await(() -> ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses") == 1, 30_000,
+                    () -> "one producer is one witness: "
+                            + ServiceProbe.housekeeping(f1.service, "shadow_anchor_witnesses") + " (first read " + first
+                            + ")");
             assertEquals("the log start stays behind one producer", 0, r.rig.logStart(f1));
-            System.out.println("[interop] P_cm1=" + p1 + ": pulled from the replica, NO_WITNESS, witnesses 1, log start 0");
+            System.out.println("[interop] P_cm1=" + p1 + ": pulled from the replica, NO_WITNESS, witnesses 1"
+                    + " (first read " + first + "), log start 0");
 
             // P_cm2: the replica's ALIGNED again, then a second producer's shadow of the same bytes on f1
             r.tool.deposits(600);
@@ -100,8 +104,7 @@ public class MemberPullInteropTest {
             // the second producer's copy appears on the peer f2 (built from f1's unpurged log: one committed log);
             // f1 holds the replica's copy at P_cm2 VERIFIED and pulls this one from its peer as the second witness
             final RecordedLog log = r.rig.captureCommitted(f1);
-            final Written second = r.rig.producer(f2).produce(new Who(ProducerKind.FOLLOWER, 700), log, p2);
-            assertTrue(second.toString(), second.ok());
+            final Written second = r.rig.ownShadow(f2, log, p2);
             final com.openexchange.cluster.shadow.ShadowEntry source = r.rig.scan(f2).entry(second.recordingId());
             r.rig.await(() -> ShadowPullerClusterTest.copyOf(r.rig.scan(f1), source) != null, 2 * PERIOD_MS + 30_000,
                     () -> "member " + f1.id + " never pulled the second producer's copy at P_cm2=" + p2 + " from its"

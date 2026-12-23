@@ -1,0 +1,39 @@
+# A market halted by its breaker and then by its gate too. Before the halt user 2 has an armed SELL STOP_LOSS at 95 and a
+# SELL TRAILING_STOP (delta 3, extreme 100), user 1 a BUY ICEBERG of 3 at 100, display 1. The trade the ME made before
+# it knew uses the first slice up: no refill goes out. The quote falls through both stops: neither fires, the extreme does
+# not move. Releasing the breaker alone reopens nothing; releasing the gate does, and sends the next slice in that apply.
+# A tick without a trade fires nothing; the first trade after the reopening does, and both MARKET children carry their
+# worst price from that tick's bid (88 less 5 % = 83.6). A second halt, by the GLOBAL gate, is ended while an iceberg
+# waits and its owner cancels it: it ends in the cancel's apply with its hold released.
+CLOCK 1700000000000
+V3GENESIS
+GATE market=0 open=1
+DEPOSIT u=1 asset=0 amt=1000.0
+DEPOSIT u=2 asset=1 amt=10.0
+MARKETTICK market=1 bid=100.0 ask=101.0 ver=1 epoch=24301
+CREATE u=2 market=1 side=1 type=3 qty=1.0 stop=95.0 rid=1              # order 1
+CREATE u=2 market=1 side=1 type=5 qty=1.0 delta=3.0 rid=2              # order 2
+CREATE u=1 market=1 side=0 type=6 px=100.0 qty=3.0 display=1.0 rid=3   # order 3
+CREATE u=2 market=1 side=1 type=0 px=100.0 qty=3.0 rid=4               # order 4
+MEOUTCOME order=3 kind=0 attempt=0 result=0 leg=301 seq=2 jseq=2 epoch=24301
+MEOUTCOME order=4 kind=0 attempt=0 result=0 leg=401 seq=3 jseq=3 epoch=24301
+BREAKER market=1 trip=1
+METRADE id=1 market=1 taker=4 maker=3 px=100.0 qty=1.0 takerBuy=0 seq=4 jseq=4 epoch=24301   # slice 1 used up: it waits
+METERMINAL order=3 leg=301 status=2 seq=5 jseq=5 epoch=24301
+MARKETTICK market=1 bid=90.0 ask=91.0 ver=2 epoch=24301                # through both stops
+CREATE u=1 market=1 side=0 type=0 px=90.0 qty=1.0 rid=5                # CIRCUIT_BREAKER
+GATE market=1 open=0
+PENDINGDISPATCH
+BREAKER market=1 trip=0                                                # the gate still holds it
+GATE market=1 open=1                                                   # reopened: slice 2 out
+MARKETTICK market=1 bid=89.0 ask=90.0 ver=3 last=100.0 lastTradeId=1 epoch=24301
+MEOUTCOME order=3 kind=0 attempt=1 result=0 leg=302 seq=6 jseq=6 epoch=24301
+METRADE id=2 market=1 taker=4 maker=3 px=100.0 qty=0.5 takerBuy=0 seq=7 jseq=7 epoch=24301   # the first trade after it
+MARKETTICK market=1 bid=88.0 ask=89.0 ver=4 last=100.0 lastTradeId=2 epoch=24301              # orders 1 and 2 fire
+MARKETTICK market=1 bid=50.0 ask=51.0 ver=5 epoch=24301
+PENDINGDISPATCH                                                        # the children keep 83.6
+GATE market=0 open=0
+METRADE id=3 market=1 taker=4 maker=3 px=100.0 qty=0.5 takerBuy=0 seq=8 jseq=8 epoch=24301   # slice 2 used up: it waits
+CANCEL u=1 order=3 rid=6                                               # ends here, 100 released
+GATE market=0 open=1
+ORDERSNAP u=2 corr=7
