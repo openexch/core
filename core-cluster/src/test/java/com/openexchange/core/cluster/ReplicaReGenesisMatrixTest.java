@@ -310,9 +310,14 @@ public class ReplicaReGenesisMatrixTest {
 
     /** The window-A shape, tried until the STANDBY of the new history was written (or the attempts ran out). */
     static Running untilWindowA(final int portBase, final String cell, final Set<ReplicaNegativeControl> off) {
+        return untilWindowA(portBase, cell, off, ExtraElection.NONE);
+    }
+
+    static Running untilWindowA(final int portBase, final String cell, final Set<ReplicaNegativeControl> off,
+                                final ExtraElection election) {
         Running last = null;
         for (int attempt = 1; attempt <= WINDOW_A_ATTEMPTS; attempt++) {
-            last = running(portBase, cell + (attempt == 1 ? "" : "-" + attempt), true, off);
+            last = running(portBase, cell + (attempt == 1 ? "" : "-" + attempt), true, off, election);
             if (last.standby > 0) {
                 return last;
             }
@@ -323,7 +328,7 @@ public class ReplicaReGenesisMatrixTest {
 
     @Test(timeout = 2_400_000)
     public void aVerifiedReplicaNotFollowingANewHistoryFencesAtTheNamedSnapshot() throws Exception {
-        final Running main = running(PORT_BASE_RUNNING_PAST, "past", false, ReplicaRig.off());
+        final Running main = running(PORT_BASE_RUNNING_PAST, "past", false, ReplicaRig.off(), ExtraElection.NONE);
         if (main.fatal == null || !(main.fatal.startsWith(AlignmentTrustTexts.differs(main.firstSnapshot))
                 || main.fatal.equals(clusterGenesisText(REGENESIS_RUNNING, main.oldGenesis)))) {
             throw new AssertionError("past: not fenced as another history: fatal " + main.fatal + ", holds "
@@ -334,7 +339,7 @@ public class ReplicaReGenesisMatrixTest {
                 "VERIFIED replica kept following another history", () -> {
                     final Running nc = running(PORT_BASE_RUNNING_PAST_NC, "past-nc", false,
                             ReplicaRig.off(ReplicaNegativeControl.TICK_UNVERIFIED_ONLY,
-                                    ReplicaNegativeControl.GENESIS_CHECK_OFF));
+                                    ReplicaNegativeControl.GENESIS_CHECK_OFF), ExtraElection.NONE);
                     if (nc.fatal == null && nc.holds.isEmpty()) {
                         throw new AssertionError("VERIFIED replica kept following another history (applied "
                                 + nc.applied + ", the new cluster's snapshot at " + nc.firstSnapshot + ")");
@@ -350,9 +355,38 @@ public class ReplicaReGenesisMatrixTest {
         }
     }
 
+    /**
+     * The cluster that elects a second leader before its first traffic, so its snapshots are of a higher term than
+     * they would be. It can also happen by itself: an election at boot that needs a second ballot.
+     */
+    enum ExtraElection { NONE, OLD_CLUSTER, NEW_CLUSTER }
+
+    /** Kills the leader once, waits for the next one and brings the member back; returns the new leader. */
+    private static Member electAgain(final ReplicaRig r) throws Exception {
+        final Member first = r.rig.awaitLeader(null);
+        r.rig.kill(first);
+        final Member next = r.rig.awaitLeader(first);
+        r.rig.restart(first);
+        r.hook(first);
+        return next;
+    }
+
+    /** The leadership term of {@code m}'s snapshot at {@code position}. */
+    private static long snapshotTerm(final ReplicaRig r, final Member m, final long position) {
+        for (final long[] s : r.rig.snapshots(m)) {
+            if (s[0] == position) {
+                return s[2];
+            }
+        }
+        throw new AssertionError("member " + m.id + " has no snapshot at " + position);
+    }
+
     /** What one running-replica re-genesis produced. */
     static final class Running {
         long oldGenesis;
+        /** The leadership terms of the old cluster's last snapshot and of the new cluster's first one. */
+        long oldTerm = -1;
+        long newTerm = -1;
         long standby = -1;
         long firstSnapshot = -1;
         long applied;
@@ -362,6 +396,8 @@ public class ReplicaReGenesisMatrixTest {
         boolean standbyKept;
         long staleNamed;
         long otherGenesis;
+        /** ALIGNED images dropped because no member snapshot could be compared within the verify wait. */
+        long verifyTimeouts;
         boolean newShadowsKept;
         String notReached;
     }
@@ -374,9 +410,9 @@ public class ReplicaReGenesisMatrixTest {
      * snapshot; waits for the fence (or a hold) within the fence bound plus the purge wait.
      */
     private static Running running(final int portBase, final String cell, final boolean follows,
-                                   final Set<ReplicaNegativeControl> off) {
+                                   final Set<ReplicaNegativeControl> off, final ExtraElection election) {
         try {
-            return runningChecked(portBase, cell, follows, off);
+            return runningChecked(portBase, cell, follows, off, election);
         } catch (final RuntimeException | Error e) {
             throw e;
         } catch (final Exception e) {
@@ -385,11 +421,12 @@ public class ReplicaReGenesisMatrixTest {
     }
 
     private static Running runningChecked(final int portBase, final String cell, final boolean follows,
-                                          final Set<ReplicaNegativeControl> off) throws Exception {
+                                          final Set<ReplicaNegativeControl> off, final ExtraElection election)
+            throws Exception {
         final Running out = new Running();
         try (ReplicaRig r = new ReplicaRig(portBase, "replica-regenesis-running-" + cell)) {
             r.bootAll();
-            final Member leader = r.rig.awaitLeader(null);
+            final Member leader = election == ExtraElection.OLD_CLUSTER ? electAgain(r) : r.rig.awaitLeader(null);
             r.story(r.rig.followerOtherThan(leader, null), 4);
             r.startReplica(r.builder(ReplicaRig.SLOT, "replica").verifyWaitMs(VERIFY_WAIT_MS).testHooks(r.faults, off)
                     .build());
@@ -419,6 +456,7 @@ public class ReplicaReGenesisMatrixTest {
                 r.awaitCaughtUp(120_000);
             }
             out.oldGenesis = r.replica.follower().knownGenesis();
+            out.oldTerm = snapshotTerm(r, r.rig.followerOtherThan(r.rig.awaitLeader(null), null), p1);
             final long oldStop = r.replica.follower().recordedPosition();
             final long oldApplied = r.replica.follower().appliedPosition();
             System.out.println("[regenesis] running " + cell + ": VERIFIED at " + p1 + ", L stop " + oldStop
@@ -436,7 +474,7 @@ public class ReplicaReGenesisMatrixTest {
                 r.hook(m);
             }
             r.rig.adoptGenesis = REGENESIS_RUNNING;
-            final Member leader2 = r.rig.awaitLeader(null);
+            final Member leader2 = election == ExtraElection.NEW_CLUSTER ? electAgain(r) : r.rig.awaitLeader(null);
             final Member host2 = r.rig.followerOtherThan(leader2, null);
             r.story(host2, 4);
             if (follows) {
@@ -479,6 +517,7 @@ public class ReplicaReGenesisMatrixTest {
             }
             r.traffic(5, 0);
             out.firstSnapshot = r.rig.snapshotAll();
+            out.newTerm = snapshotTerm(r, host2, out.firstSnapshot);
             System.out.println("[regenesis] running " + cell + ": the new cluster's first snapshot at "
                     + out.firstSnapshot + " (old L stop " + oldStop + ", replica applied "
                     + r.replica.follower().appliedPosition() + ")");
@@ -508,17 +547,20 @@ public class ReplicaReGenesisMatrixTest {
             out.applied = r.replica.follower().appliedPosition();
             out.staleNamed = r.metric("shadow_oracle_stale_named_total");
             out.otherGenesis = r.metric("shadow_oracle_other_genesis_total");
+            out.verifyTimeouts = r.metric("shadow_align_verify_timeouts_total");
             out.standbyKept = out.standby > 0 && r.allShadowPositions().contains(out.standby);
             for (final long pos : r.allShadowPositions()) {
                 out.newShadowsKept |= pos > p1;
             }
             System.out.println("[regenesis] running " + cell + ": shadow recordings before the fence " + beforeFence
                     + ", positions after " + r.allShadowPositions());
-            final String line = "[regenesis] running " + cell + ": fatal " + out.fatal + ", holds " + out.holds
+            final String line = "[regenesis] running " + cell + ": old term " + out.oldTerm + ", new term "
+                    + out.newTerm + ", fatal " + out.fatal + ", holds " + out.holds
                     + ", poisoned purged when the fatal was seen " + out.purgedAtFatal + ", total "
                     + r.metric("shadow_poisoned_purged_total") + ", STANDBY at " + out.standby + " still present "
                     + out.standbyKept + ", stale_named_total " + out.staleNamed + " (second STANDBY toggled "
-                    + second[0] + "), other_genesis_total " + out.otherGenesis + ", bound " + bound + " ms";
+                    + second[0] + "), other_genesis_total " + out.otherGenesis + ", verify_timeouts_total "
+                    + out.verifyTimeouts + ", bound " + bound + " ms";
             System.out.println(line);
             writeEvidence(cell, line);
         }
