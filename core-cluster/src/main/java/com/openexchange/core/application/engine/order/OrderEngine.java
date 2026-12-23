@@ -1610,7 +1610,7 @@ public final class OrderEngine {
         if (tradeId > markets[marketId].lastTradeId) {
             markets[marketId].lastTradeId = tradeId; // The collar reference follows settled trades
             markets[marketId].lastTradePrice = price;
-            markets[marketId].lastTradeTime = now;
+            markets[marketId].lastTradeTime = ledger.getLastLogTime();
         }
         // 3. the two core orders, on the leg case the binding found (distinct orders: the taker's apply leaves the maker's
         // record as the binding saw it)

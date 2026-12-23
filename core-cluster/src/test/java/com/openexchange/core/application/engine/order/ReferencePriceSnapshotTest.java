@@ -309,4 +309,19 @@ public class ReferencePriceSnapshotTest {
         assertEquals(feed.r.now, feed.r.orders.market(1).lastTradeTime);
         assertEquals(feed.r.now, restore(image(feed.r.engine)).orders().market(1).lastTradeTime);
     }
+
+    /** The log time never runs back, so neither does the trade time, whatever the stamp of the entry says. */
+    @Test
+    public void aTradeOrATickStampedBeforeTheLastLogTimeTakesTheLastLogTime() {
+        final FeedRig feed = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, ONE, 100 * ONE, ONE);
+        final long last = feed.r.now + 3;
+        feed.r.engine.observeLogTime(last);
+        feed.buyHits(1, 100 * ONE, ONE);
+        assertEquals(100 * ONE, feed.r.orders.market(1).lastTradePrice);
+        assertEquals(last, feed.r.orders.market(1).lastTradeTime);
+        f.r.engine.observeLogTime(f.r.now + 3);
+        tick(1, 1_000, 100, 1);
+        assertEquals(1L, f.r.orders.market(1).lastTradeId);
+        assertEquals(f.r.now + 3, f.r.orders.market(1).lastTradeTime);
+    }
 }
