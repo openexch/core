@@ -96,6 +96,21 @@ public final class CoreMemberCompat {
                 .build();
     }
 
+    /**
+     * The bytes of each snapshot record the log's state is kept in (the committed {@code compat/records-g<g>.<level>.txt}).
+     * A record that grows changes what a member of this generation reads and writes, even at an unchanged layout version.
+     */
+    static String recordSizes() {
+        return "format=snapshot-record-sizes/1\n"
+                + "record=feed-state bytes=" + com.openexchange.core.application.engine.feed.FeedState.SNAPSHOT_BYTES + "\n"
+                + "record=hold bytes=" + BalanceSnapshotCodec.HOLD_BYTES + "\n"
+                + "record=limits bytes=" + BalanceSnapshotCodec.LIMITS_BYTES + "\n"
+                + "record=market bytes=" + com.openexchange.core.application.engine.order.MarketRisk.SNAPSHOT_BYTES + "\n"
+                + "record=order bytes=" + com.openexchange.core.application.engine.order.CoreOrder.SNAPSHOT_BYTES + "\n"
+                + "record=user-risk-head bytes="
+                + com.openexchange.core.application.engine.order.UserRisk.snapshotBytes(0) + "\n";
+    }
+
     /** The {@code /health} and {@code /ready} tokens for {@code own} on this driver mode. */
     static MemberCompat.Capabilities capabilities(final MemberCompat own, final boolean externalDriver) {
         return new MemberCompat.Capabilities(own, wireFloor(), wireTop(), behaviors(), layouts(),

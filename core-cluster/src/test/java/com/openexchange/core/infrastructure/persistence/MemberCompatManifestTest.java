@@ -66,6 +66,17 @@ public class MemberCompatManifestTest {
         assertEquals(String.join("\n", failures), List.of(), failures);
     }
 
+    /** A record that grows, shrinks, comes or goes needs a new generation: its file is written then, never edited. */
+    @Test
+    public void theBuildsSnapshotRecordSizesEqualTheCommittedFileOfItsGeneration() throws IOException {
+        final String name = "/compat/records-" + CoreMemberCompat.MEMBER_COMPAT + ".txt";
+        try (InputStream in = MemberCompatManifestTest.class.getResourceAsStream(name)) {
+            org.junit.Assert.assertNotNull(name + " is committed", in);
+            assertEquals("a snapshot record changed its size at an unchanged generation",
+                    new String(in.readAllBytes(), StandardCharsets.UTF_8), CoreMemberCompat.recordSizes());
+        }
+    }
+
     @Test
     public void againstThePreviousLevelTheBuildRunsItsBehaviourReadsItsLayoutAndKeepsTheFloor() throws IOException {
         final MemberCompat own = CoreMemberCompat.MEMBER_COMPAT;

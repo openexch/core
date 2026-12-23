@@ -1,0 +1,7 @@
+format=snapshot-record-sizes/1
+record=feed-state bytes=92
+record=hold bytes=20
+record=limits bytes=24
+record=market bytes=254
+record=order bytes=332
+record=user-risk-head bytes=32
