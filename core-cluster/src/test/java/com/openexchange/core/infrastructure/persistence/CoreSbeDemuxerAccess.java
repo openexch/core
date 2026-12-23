@@ -30,10 +30,12 @@ public final class CoreSbeDemuxerAccess {
 
     /**
      * Stand a member in for a build whose highest supported money-schema version is {@code version}, this build's or
-     * one above it: its demuxer's range and its behaviour table both move, as they would with a different build.
+     * one above it: its demuxer's range and its behaviour table both move, as they would with a different build. Its
+     * frames of the version above are written with this build's codecs, the only ones there are.
      */
     public static void standInForJar(final CoreClusteredService service, final int version) {
         service.demuxer().setMaxSupportedVersionForTest(version);
+        service.useEgressVersions(v -> Math.min(v, com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION));
         com.openexchange.core.application.engine.config.TestBuilds.install(service.engine(),
                 com.openexchange.core.application.engine.config.TestBuilds.ofWire(version));
     }

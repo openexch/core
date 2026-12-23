@@ -74,7 +74,7 @@ final class CoreRestoreRig {
 
     /** A resting price that never crosses: BUY below the base, SELL above it. */
     static long priceOf(final int market, final boolean buy, final int k) {
-        final long step = BASE_PX[market] / 1000;
+        final long step = Math.max(BASE_PX[market] / 1000, 500_000L); // a multiple of the genesis tick
         return buy ? BASE_PX[market] - (1 + k) * step : BASE_PX[market] + (1 + k) * step;
     }
 

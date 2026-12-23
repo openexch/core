@@ -133,6 +133,12 @@ public final class CoreClusteredService implements ClusteredService {
     private com.openexchange.cluster.log.SkipWindow skipWindow;
     /** The event sink the service runs with (the tail swaps a counting sink in and back, review F3). */
     private java.util.function.IntFunction<com.openexchange.core.domain.CoreEventSink> livePublisher;
+    /** Test seam: the writer version a stand-in later build has for a version this build has no codec of. */
+    private java.util.function.IntUnaryOperator egressVersions = version -> version;
+
+    void useEgressVersions(final java.util.function.IntUnaryOperator other) {
+        this.egressVersions = other;
+    }
     /** Test seams (review F8); production: none. */
     ShadowRestore.Faults shadowFaults = ShadowRestore.Faults.NONE;
     /** Runtime-net control only: a watermark other than the floor (must trip watermarkIs). */
@@ -846,7 +852,9 @@ public final class CoreClusteredService implements ClusteredService {
         this.idleStrategy = cluster.idleStrategy();
         this.isLeader = cluster.role() == Cluster.Role.LEADER;
         nodeMetrics.setRole(cluster.role().code());
-        livePublisher = CoreEventPublisher.writers(this::enqueueEgress, () -> originIsQuery);
+        final java.util.function.IntFunction<com.openexchange.core.domain.CoreEventSink> writers =
+                CoreEventPublisher.writers(this::enqueueEgress, () -> originIsQuery);
+        livePublisher = version -> writers.apply(egressVersions.applyAsInt(version));
         applier.setEventSinks(livePublisher);
         recordedConfig = null;
         startConfigStatusWriter(cluster);
