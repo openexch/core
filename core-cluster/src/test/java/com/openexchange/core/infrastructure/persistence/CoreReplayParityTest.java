@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.SnapshotEnvelope;
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.infrastructure.generated.RegisterSessionDecoder;
 import com.openexchange.core.infrastructure.persistence.ApplierParityRig.Arm;
 import com.openexchange.core.infrastructure.persistence.ApplierParityRig.Probe;
@@ -25,6 +27,7 @@ import io.aeron.cluster.service.Cluster;
 import org.agrona.DirectBuffer;
 import org.agrona.ExpandableArrayBuffer;
 import org.agrona.SemanticVersion;
+import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -56,11 +59,13 @@ import static org.junit.Assert.assertTrue;
  *   <li>Step 1 (not circular): the reader's trace (kind, position, id, timestamp, bytes) equals what was written, and
  *       its positions are the writer's own offer results.</li>
  *   <li>Step 2: arm R = reader -> container -> applier; arm A = the live service as FOLLOWER behind the container
- *       emulation ({@link ServiceArm}), fed the same steps re-positioned at the writer's positions. Arm A skips the two
+ *       emulation ({@link ServiceArm}), fed the term event and the same steps at the writer's positions. Arm A skips the two
  *       unknown closes as ClusteredServiceAgent does; arm R forwards every close (no session map). Compared per
  *       entry: the {@link StampSink} stream, the engine's log position and six demuxer counter deltas
  *       ({@link Probe}); every 100 entries and at the end: the image bytes and the session table.</li>
  * </ol>
+ * The term event is replicated state (which build leads the term), so both arms get it: an arm A that never saw it differs
+ * from arm R in the bytes of that section and in no other.
  * Negative controls (each must make step 2 mismatch at the stated entry, and nowhere earlier): the 5th OPEN (the
  * story's first, {@code GATEWAY_SESSION}) dropped by a listener decorator mismatches at that session's Register frame;
  * every session message handed to the container 32 bytes past its frame end mismatches at the first message; the
@@ -322,7 +327,8 @@ public class CoreReplayParityTest {
             termEvents++;
             container.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, termBaseLogPosition,
                     leaderMemberId, logSessionId, timeUnit, appVersion);
-            // The term event is not an entry of arm A: absorb what it did into the probe mark (nothing, per R4).
+            // The term event is not a step of the log: absorb what it did into the probe mark. It emits nothing and stamps
+            // no position; the image is where it shows.
             final String absorbed = probe.step();
             if (!absorbed.equals("P=0 C=0,0,0,0,0,0,")) {
                 throw new AssertionError("the term event changed the applier: " + absorbed);
@@ -338,10 +344,17 @@ public class CoreReplayParityTest {
         }
     }
 
-    /** Arm A (the live service as FOLLOWER) over the re-positioned steps, against arm R's entries. */
+    /** Arm A at the start of {@code log}: the live service as FOLLOWER that has seen the term event. */
+    static ServiceArm armA(final Written log) {
+        final ServiceArm a = new ServiceArm(Cluster.Role.FOLLOWER);
+        a.term(0, log.termEventEnd(), log.steps().get(0).timestamp(), APP_VERSION);
+        return a;
+    }
+
+    /** Arm A over the re-positioned steps, against arm R's entries. */
     static Mismatch compare(final Written log, final ArmR r) {
         final List<LogStep> steps = log.positioned();
-        final ServiceArm a = new ServiceArm(Cluster.Role.FOLLOWER);
+        final ServiceArm a = armA(log);
         final Probe pa = new Probe(a);
         for (int i = 0; i < steps.size(); i++) {
             a.apply(steps.get(i));
@@ -456,6 +469,41 @@ public class CoreReplayParityTest {
         System.out.println("GREEN parity: steps=" + steps.size() + " stop=" + written.stopPosition() + " events="
                 + r.sink.events().size() + " stamps=" + r.sink.stamps.size() + " tradeBatchEvents="
                 + r.entries.get(batch).events() + " tradeBatchFrame=" + (positions[batch] - positions[batch - 1]));
+    }
+
+    /** The term event reaches the image through both paths, and its section is all that differs without it. */
+    @Test
+    public void theTermEventIsTheOnlyStateAnArmThatMissedItLacks() {
+        final ArmR r = runArmR(Variant.NONE);
+        final LogStep first = written.positioned().get(0);
+        final byte[] replayed = r.entries.get(0).image();
+
+        final ServiceArm live = armA(written);
+        live.apply(first);
+        assertArrayEquals("both arms saw the term event", live.image(), replayed);
+        assertEquals(written.termEventEnd(), live.engine().coreConfig().termLogPosition());
+        assertEquals(APP_VERSION, live.engine().coreConfig().termAppVersion());
+
+        final ServiceArm missed = new ServiceArm(Cluster.Role.FOLLOWER);
+        missed.apply(first);
+        final byte[] without = missed.image();
+        assertEquals(replayed.length, without.length);
+        final int payload = SnapshotEnvelope.payloadOffset();
+        final int body = SnapshotSections.body(new UnsafeBuffer(replayed), payload, BalanceSnapshotCodec.SECTION_LEADERSHIP_TERM);
+        int differing = 0;
+        for (int i = payload; i < replayed.length - SnapshotEnvelope.TRAILER_LENGTH; i++) { // the envelope seals the payload
+            if (replayed[i] != without[i]) {
+                differing++;
+                assertTrue("byte " + i + " outside the term section at " + body,
+                        i >= body && i < body + BalanceSnapshotCodec.LEADERSHIP_TERM_BYTES);
+            }
+        }
+        assertTrue("the term section differs", differing > 0);
+        final UnsafeBuffer w = new UnsafeBuffer(without);
+        assertEquals(CoreConfigStateMachine.NO_TERM_EVENT, w.getLong(body));
+        assertEquals(0, w.getInt(body + 8));
+        System.out.println("TERM EVENT: " + differing + " bytes differ, all in [" + body + ", "
+                + (body + BalanceSnapshotCodec.LEADERSHIP_TERM_BYTES) + ") of " + replayed.length);
     }
 
     @Test
