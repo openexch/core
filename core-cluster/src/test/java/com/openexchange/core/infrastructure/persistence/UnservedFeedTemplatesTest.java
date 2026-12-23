@@ -340,7 +340,7 @@ public class UnservedFeedTemplatesTest {
         r.dispatch(bridge, r.feedHalt(1, 0));      // NONE is not a halt
         r.dispatch(bridge, r.feedHalt(1, 6));
         r.dispatch(admin, r.latchClear(1, 0));     // nothing to clear
-        r.dispatch(admin, r.latchClear(1, 6));
+        r.dispatch(admin, r.latchClear(1, 7));     // 6 is a halt, and the engine refuses its clear by name
         r.dispatch(bridge, r.engineConfig(4));
         r.dispatch(bridge, r.engineConfig(255));
         r.dispatch(bridge, r.release(3, 2, 0));    // scope 0..1

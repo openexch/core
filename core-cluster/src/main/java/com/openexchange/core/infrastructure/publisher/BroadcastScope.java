@@ -13,6 +13,7 @@ import com.openexchange.core.infrastructure.generated.OrderFaultKind;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SettleFaultDecoder;
 import com.openexchange.core.infrastructure.generated.SettlementAppliedDecoder;
+import com.openexchange.core.infrastructure.generated.StartCheckStateDecoder;
 import org.agrona.DirectBuffer;
 
 /**
@@ -117,6 +118,7 @@ public final class BroadcastScope {
                 break;
             case AdmissionStateDecoder.TEMPLATE_ID:
             case ConfigAppliedDecoder.TEMPLATE_ID:
+            case StartCheckStateDecoder.TEMPLATE_ID:
                 kind = NO_USER;
                 break;
             default:

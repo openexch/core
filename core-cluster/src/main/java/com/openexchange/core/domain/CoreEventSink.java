@@ -96,6 +96,12 @@ public interface CoreEventSink {
     void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, HaltedBy haltedBy,
                           long atUs, long logPosition, boolean toOrigin, int gateReasons);
 
+    /**
+     * The open start checks and the CORE_BEHIND record (wire StartCheckState): BROADCAST on every change, ORIGIN to a
+     * session that registers. {@code atUs} is epoch microseconds.
+     */
+    default void onStartCheckState(StartCheckView state, long atUs, long logPosition, boolean toOrigin) { }
+
     // ---- order admission, dispatch, money requestId outcomes, config ----
 
     /** ORIGIN reply to CreateOrder/CancelOrder/AmendOrder (wire OrderAck). */

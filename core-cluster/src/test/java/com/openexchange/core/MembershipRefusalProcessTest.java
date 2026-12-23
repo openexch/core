@@ -275,9 +275,9 @@ public class MembershipRefusalProcessTest {
     @Test
     public void twoPriceKeysWithOneIdentityExit78() throws Exception {
         final String secret = "a7".repeat(32);
-        final Run r = run(with("CORE_AUTH_KEYS", com.openexchange.core.cluster.TestAuth.KEYS + ";10:PRICE:" + secret
-                + ":70:users=*;11:PRICE:" + secret + ":70:users=*"));
-        assertRefused(r, "CORE_AUTH_KEYS keyId 10 (PRICE) and keyId 11 (PRICE) share identity 70");
+        final Run r = run(with("CORE_AUTH_KEYS", com.openexchange.core.cluster.TestAuth.KEYS + ";20:PRICE:" + secret
+                + ":70:users=*;21:PRICE:" + secret + ":70:users=*"));
+        assertRefused(r, "CORE_AUTH_KEYS keyId 20 (PRICE) and keyId 21 (PRICE) share identity 70");
         assertTrue("never a secret", !(r.out + r.err).contains(secret.substring(0, 16)));
     }
 

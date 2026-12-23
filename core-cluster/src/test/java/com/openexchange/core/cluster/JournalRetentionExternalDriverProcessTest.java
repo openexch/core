@@ -121,6 +121,8 @@ public class JournalRetentionExternalDriverProcessTest {
     }
 
     private Session gateway(final Node node) throws InterruptedException {
+        CoreRestoreRig.passStartCheck(node.aeronDir.toString(), "0=localhost:" + ClusterConfig.calculatePort(0, node.portBase,
+                ClusterConfig.CLIENT_FACING_PORT_OFFSET)); // a member that came from its own disk waits for it
         final Listener in = new Listener();
         final long deadline = System.currentTimeMillis() + 60_000;
         RuntimeException last = null;

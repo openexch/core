@@ -61,6 +61,21 @@ public final class CoreMetricsView {
         return engine.sessions().registeredCount(cls);
     }
 
+    // The start check: replicated state, and what this node dropped or refused
+    public long startChecksOpen() { return engine.startCheck().openChecks(); }
+    public long startCheckOpenParts() { return engine.startCheck().openParts(); }
+    public long startCheckOlderParts() { return engine.startCheck().olderParts(); }
+    public long startChecksDropped() { return engine.startCheck().checksDropped() ? 1L : 0L; }
+    public long startCheckReports(final com.openexchange.core.application.engine.startcheck.StartCheck.Report result) {
+        return engine.startCheck().reports(result);
+    }
+    public long startCheckPasses() { return engine.startCheck().passes(); }
+    public long startCheckPassesRefused() { return engine.startCheck().passesRefused(); }
+    public long coreBehindCause() { return engine.startCheck().behindCause().code(); }
+    public long feedCoreBehindRefused() { return engine.feed().coreBehindCount(); }
+    public long skippedIdRanges() { return engine.startCheck().rangeCount() + engine.startCheck().rangesDropped(); }
+    public long skippedIdRangesForgotten() { return engine.startCheck().rangesDropped(); }
+
     // Counters
     public long releaseMintedUpTo() { return o().releaseMintedUpToCount(); }
     public long releaseMintedOrder() { return o().releaseMintedOrderCount(); }

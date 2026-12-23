@@ -16,6 +16,7 @@ import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.HaltedBy;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
+import com.openexchange.core.domain.StartCheckView;
 import com.openexchange.core.domain.Account;
 import com.openexchange.core.domain.CoreConfigReportView;
 import com.openexchange.core.domain.OrderEventRecords;
@@ -34,6 +35,7 @@ import com.openexchange.core.infrastructure.generated.MeDispatchEncoder;
 import com.openexchange.core.infrastructure.generated.OrderAckEncoder;
 import com.openexchange.core.infrastructure.generated.OrderEventEncoder;
 import com.openexchange.core.infrastructure.generated.AdmissionStateEncoder;
+import com.openexchange.core.infrastructure.generated.StartCheckStateEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndEncoder;
 import com.openexchange.core.infrastructure.generated.OrderRejectEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateEncoder;
@@ -168,6 +170,7 @@ public final class CoreEventPublisher implements CoreEventSink {
     private final com.openexchange.core.infrastructure.generated.ReferencePriceAckEncoder referencePriceAckEncoder =
             new com.openexchange.core.infrastructure.generated.ReferencePriceAckEncoder();
     private final AdmissionStateEncoder admissionStateEncoder = new AdmissionStateEncoder();
+    private final StartCheckStateEncoder startCheckStateEncoder = new StartCheckStateEncoder();
     private final OrderAckEncoder orderAckEncoder = new OrderAckEncoder();
     private final OrderEventEncoder orderEventEncoder = new OrderEventEncoder();
     private final MeDispatchEncoder meDispatchEncoder = new MeDispatchEncoder();
@@ -367,8 +370,28 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .bridgeHalt(bit(gateReasons, GateReason.BRIDGE_HALT)).recovery(bit(gateReasons, GateReason.RECOVERY))
                 .meCapacity(bit(gateReasons, GateReason.ME_CAPACITY)).genesis(bit(gateReasons, GateReason.GENESIS))
                 .applyFault(bit(gateReasons, GateReason.APPLY_FAULT)).meLegLive(bit(gateReasons, GateReason.ME_LEG_LIVE))
-                .meBehavior(bit(gateReasons, GateReason.ME_BEHAVIOR));
+                .meBehavior(bit(gateReasons, GateReason.ME_BEHAVIOR))
+                .startCheck(bit(gateReasons, GateReason.START_CHECK)).coreBehind(bit(gateReasons, GateReason.CORE_BEHIND))
+                .matchBehind(bit(gateReasons, GateReason.MATCH_BEHIND));
         flush(admissionStateEncoder.encodedLength(), CH_CONTROL, toOrigin ? Routing.ORIGIN : Routing.BROADCAST);
+    }
+
+    @Override
+    public void onStartCheckState(final StartCheckView v, final long atUs, final long logPosition, final boolean toOrigin) {
+        startCheckStateEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder).atUs(atUs).logPosition(logPosition);
+        startCheckStateEncoder.openParts().clear().match((v.openParts() & StartCheckView.PART_MATCH) != 0)
+                .money((v.openParts() & StartCheckView.PART_MONEY) != 0);
+        startCheckStateEncoder.olderParts().clear().match((v.olderParts() & StartCheckView.PART_MATCH) != 0)
+                .money((v.olderParts() & StartCheckView.PART_MONEY) != 0);
+        startCheckStateEncoder.checksDropped(v.checksDropped() ? BoolFlag.TRUE : BoolFlag.FALSE)
+                .behindCause(com.openexchange.core.infrastructure.generated.CoreBehindCause.get(
+                        (short) v.behindCause().code()))
+                .behindSeq(v.behindSeq()).behindOrderId(v.behindOrderId()).behindSinceUs(v.behindSinceUs());
+        final StartCheckStateEncoder.ChecksEncoder checks = startCheckStateEncoder.checksCount(v.openChecks());
+        for (int i = 0; i < v.openChecks(); i++) {
+            checks.next().term(v.checkTerm(i)).checkTimeUs(v.checkTimeUs(i));
+        }
+        flush(startCheckStateEncoder.encodedLength(), CH_CONTROL, toOrigin ? Routing.ORIGIN : Routing.BROADCAST);
     }
 
     private static boolean bit(final int reasons, final GateReason r) {
@@ -649,6 +672,8 @@ public final class CoreEventPublisher implements CoreEventSink {
             case UNKNOWN_HOLD:       return com.openexchange.core.infrastructure.generated.RejectReason.UNKNOWN_HOLD;
             case BALANCE_OVERFLOW:   return com.openexchange.core.infrastructure.generated.RejectReason.BALANCE_OVERFLOW;
             case REQUEST_ID_MISMATCH: return com.openexchange.core.infrastructure.generated.RejectReason.REQUEST_ID_MISMATCH;
+            case START_CHECK:        return com.openexchange.core.infrastructure.generated.RejectReason.START_CHECK;
+            case CORE_BEHIND:        return com.openexchange.core.infrastructure.generated.RejectReason.CORE_BEHIND;
             // Mapped exhaustively above; a new reason without a wire value must fail loudly here, never
             // decode as "accepted" (NONE), which is the silent-wrong-value class of bug.
             default: throw new IllegalArgumentException("unmapped RejectReason " + r);

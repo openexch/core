@@ -4,7 +4,7 @@ package com.openexchange.core.domain;
 /**
  * Why an order-entry gate is in its state (money-schema GateReason). Codes equal the wire values, so the publisher maps by
  * {@link #code()}. v7 adds ME_LEG_LIVE 7 and ME_BEHAVIOR 8, set by the release
- * rules under behaviour v3; below v3 nothing sets them.
+ * rules under behaviour v3; below v3 nothing sets them. v14 adds the three reasons of the start check.
  */
 public enum GateReason {
     ADMIN(0),
@@ -17,7 +17,13 @@ public enum GateReason {
     /** v7: set under behaviour v3. */
     ME_LEG_LIVE(7),
     /** v7: set under behaviour v3. */
-    ME_BEHAVIOR(8);
+    ME_BEHAVIOR(8),
+    /** v14, global gate only: a check after a leader change is open. */
+    START_CHECK(9),
+    /** v14, global gate only: this core lost a part of its log that its match engine or money database still has. */
+    CORE_BEHIND(10),
+    /** v14, global gate only: the match engine reports a journal head below this core's cursor. */
+    MATCH_BEHIND(11);
 
     private final int code;
 

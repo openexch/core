@@ -3,6 +3,7 @@ package com.openexchange.core.infrastructure.metrics;
 
 import com.openexchange.core.application.engine.order.CoreMetricsView;
 import com.openexchange.core.application.engine.order.OrderEngine;
+import com.openexchange.core.application.engine.startcheck.StartCheck;
 
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -34,7 +35,8 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
     }
 
     /** The {@code class} label values of {@code core_sessions} (4R.1 rule 7). */
-    static final String[] SESSION_CLASS_LABELS = {"ADMIN", "TOOL", "BRIDGE", "GATEWAY", "TREASURY", "FORWARDER", "REPLICA"};
+    static final String[] SESSION_CLASS_LABELS = {"ADMIN", "TOOL", "BRIDGE", "GATEWAY", "TREASURY", "FORWARDER", "REPLICA",
+        "PRICE", "PROJECTOR"};
 
     private static LongSupplier[] sessionSuppliers(final CoreMetricsView view) {
         final LongSupplier[] out = new LongSupplier[SESSION_CLASS_LABELS.length];
@@ -78,6 +80,18 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
     private static LongSupplier[] referenceRefusals(final CoreMetricsView view) {
         return java.util.Arrays.stream(com.openexchange.core.domain.ReferencePriceRefusal.values()).skip(1)
                 .map(reason -> (LongSupplier) () -> view.referenceRefused(reason)).toArray(LongSupplier[]::new);
+    }
+
+    /** The {@code result} label values of {@code core_start_check_reports_total}, in {@link StartCheck.Report} order. */
+    static final String[] REPORT_LABELS = {"taken", "money_ahead", "no_check", "not_newest", "not_the_open_ones", "invalid"};
+
+    private static LongSupplier[] reportSuppliers(final CoreMetricsView view) {
+        final LongSupplier[] out = new LongSupplier[REPORT_LABELS.length];
+        for (int i = 0; i < out.length; i++) {
+            final StartCheck.Report r = StartCheck.Report.valueOf(REPORT_LABELS[i].toUpperCase(java.util.Locale.ROOT));
+            out[i] = () -> view.startCheckReports(r);
+        }
+        return out;
     }
 
     /** The {@code market} label values of the per-market quote gauges: marketId 1..catalog capacity. */
@@ -145,6 +159,24 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
                  v::feedGapRejects)
          .counter("core_gate_auto_reopen_total", "GLOBAL order-entry gate OPENed by a GAP reach-clear (opens, not bit clears)",
                  v::gateAutoReopen)
+         .gauge("core_start_checks_open", "Open checks after a leader change; order entry and withdrawals wait while above 0",
+                 v::startChecksOpen)
+         .gauge("core_start_check_open_parts", "Parts of the newest check that have not passed: 1 match, 2 money", v::startCheckOpenParts)
+         .gauge("core_start_check_older_parts", "Missing parts whose latest answer is older than this core: 1 match, 2 money",
+                 v::startCheckOlderParts)
+         .gauge("core_start_checks_dropped", "1 when more checks came up than the list holds: only the operator can pass",
+                 v::startChecksDropped)
+         .labelledCounter("core_start_check_reports_total", "Start check reports, by what this node did with them",
+                 "result", REPORT_LABELS, reportSuppliers(v))
+         .labelledCounter("core_start_check_passes_total", "Operator passes of a start check part, by answer",
+                 "result", new String[] {"accepted", "refused"},
+                 new LongSupplier[] {v::startCheckPasses, v::startCheckPassesRefused})
+         .gauge("core_behind_cause", "0, or what proved that this core lost a part of its log: 1 unknown order, 2 a command of a"
+                 + " known order that this core has not sent, 3 money database ahead", v::coreBehindCause)
+         .counter("core_feed_core_behind_refused_total", "Feed entries refused while the core is closed with CORE_BEHIND",
+                 v::feedCoreBehindRefused)
+         .gauge("core_order_id_skipped_ranges", "Order id ranges skipped at leader changes since the genesis", v::skippedIdRanges)
+         .gauge("core_order_id_skipped_ranges_forgotten", "Skipped ranges older than the ones kept", v::skippedIdRangesForgotten)
          .gauge("core_feed_lane_halts", "Open GAP records in the replicated lane-halt table", v::feedLaneHalts)
          .gauge("core_feed_halt_table_overflow", "1 while the lane-halt overflow record is set (an operator latch)",
                  v::feedHaltTableOverflow)

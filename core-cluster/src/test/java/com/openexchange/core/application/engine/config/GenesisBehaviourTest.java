@@ -351,7 +351,7 @@ public class GenesisBehaviourTest {
         final int fullLength = BalanceSnapshotCodec.serialize(live, img, 0);
         final byte[] full = Arrays.copyOf(img.byteArray(), fullLength);
         final byte[] stripped = strip(full, BalanceSnapshotCodec.SECTION_CATALOG, BalanceSnapshotCodec.SECTION_FEED_STATE,
-                BalanceSnapshotCodec.SECTION_ME_LINK, BalanceSnapshotCodec.SECTION_FEED_HALTS);
+                BalanceSnapshotCodec.SECTION_ME_LINK, BalanceSnapshotCodec.SECTION_FEED_HALTS, BalanceSnapshotCodec.SECTION_START_CHECK);
 
         // the codec alone decodes it (a well-formed image of an unconfigured core) ...
         final RecordingCoreSink sink = new RecordingCoreSink();

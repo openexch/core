@@ -4,6 +4,7 @@ package com.openexchange.core.infrastructure.persistence;
 import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.AdmissionStateDecoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
+import com.openexchange.core.infrastructure.generated.StartCheckStateDecoder;
 import io.aeron.cluster.service.Cluster;
 import org.junit.Test;
 
@@ -13,7 +14,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * 7 G11, guards: RegisterSession is answered AdminAck then the ORIGIN AdmissionState; a new
+ * 7 G11, guards: RegisterSession is answered AdminAck, the ORIGIN AdmissionState and the ORIGIN StartCheckState; a new
  * leader's queue lacks the dispatch channel until the forwarder re-registers; a duplicate registration re-applies the
  * mask (the T1 dependency, {@code CoreSbeDemuxer} RegisterSession handler).
  */
@@ -24,7 +25,8 @@ public class RegisterSessionReplyTest {
         final ServiceEgressRig r = new ServiceEgressRig().v3();
         final ServiceEgressRig.RecSession fwd = r.registered(61, SessionClass.FORWARDER);
         final List<Integer> t = fwd.templates();
-        assertEquals("AdminAck then AdmissionState", List.of(AdminAckDecoder.TEMPLATE_ID, AdmissionStateDecoder.TEMPLATE_ID), t);
+        assertEquals("AdminAck, AdmissionState, StartCheckState", List.of(AdminAckDecoder.TEMPLATE_ID,
+                AdmissionStateDecoder.TEMPLATE_ID, StartCheckStateDecoder.TEMPLATE_ID), t);
     }
 
     @Test

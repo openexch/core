@@ -150,7 +150,7 @@ public final class CoreConfigStateMachine {
         return termLogPosition;
     }
 
-    private int termLevel() {
+    public int termLevel() {
         return MemberCompat.fromAppVersion(termAppVersion).level();
     }
 

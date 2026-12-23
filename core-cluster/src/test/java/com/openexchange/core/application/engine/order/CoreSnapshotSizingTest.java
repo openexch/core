@@ -116,7 +116,7 @@ public class CoreSnapshotSizingTest {
         final BalanceSnapshotCodec.Decoded decoded = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(out.byteArray(), 0, length),
                 0, length, restored);
         assertEquals("sections (1..6, 0 CORE_CONFIG, 9 SESSIONS, 10 FEED_STATE, 11 ME_LINK, 12 FEED_HALTS, 13 LIMITS, "
-                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM)", 14, decoded.sectionCount);
+                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK)", 15, decoded.sectionCount);
     }
 
     @Test
@@ -188,7 +188,7 @@ public class CoreSnapshotSizingTest {
         final long d1 = System.nanoTime();
         assertEquals("deserialize consumes exactly the payload", length, decoded.bytesConsumed);
         assertEquals("sections (1..6, 0 CORE_CONFIG, 9 SESSIONS, 10 FEED_STATE, 11 ME_LINK, 12 FEED_HALTS, 13 LIMITS, "
-                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM)", 14, decoded.sectionCount);
+                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK)", 15, decoded.sectionCount);
         assertEquals("restored accounts", users, decoded.accountCount);
         assertEquals("restored holds", holds, decoded.holdCount);
 
@@ -253,8 +253,9 @@ public class CoreSnapshotSizingTest {
     static long expectedImageBytes(final int users, final int orders, final int holds, final int requestRows,
                                    final int configMarkets, final int configAssets, final int ringEvents) {
         // 1 ACCOUNTS, 2 ORDERS, 3 USER_RISK, 4 MARKET_STATE, 5 GATES, 6 REQUEST_IDS, 0 CORE_CONFIG, 9 SESSIONS, 13 LIMITS,
-        // 14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM
-        final int sections = 11;
+        // 14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK
+        final int sections = 12;
+        final long startCheck = 72;                              // the head: no skipped range, no open check
         final long term = 8 + 4;                                 // log position, app version of the newest term event
         final long limits = 8 + 8 + 4 + 4;                       // version, requestTtlMs, requestPerUserCap, ring capacity
         final long eventRing = 4 + 8 + 4 + (long) ringEvents * 192; // capacity, firstSeq, count, then 192 bytes per event
@@ -268,7 +269,7 @@ public class CoreSnapshotSizingTest {
         final long config = 8 + 8 + 8 + 8 + 4 + (long) configMarkets * CONFIG_MARKET_BYTES + 4 + (long) configAssets * CONFIG_ASSET_BYTES;
         final long sessions = 4; // in-process: no session authorities
         return HEADER_BYTES + (long) sections * SECTION_HEADER_BYTES
-                + accounts + orderSection + userRisk + marketState + gates + requests + config + sessions + limits + eventRing + term;
+                + accounts + orderSection + userRisk + marketState + gates + requests + config + sessions + limits + eventRing + term + startCheck;
     }
 
     // ---------------------------------------------------------------- the build

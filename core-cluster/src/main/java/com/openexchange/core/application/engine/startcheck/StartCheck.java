@@ -1,0 +1,611 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openexchange.core.application.engine.startcheck;
+
+import com.openexchange.core.domain.CoreBehindCause;
+import com.openexchange.core.domain.StartCheckView;
+import org.agrona.DirectBuffer;
+import org.agrona.MutableDirectBuffer;
+
+import java.util.Arrays;
+
+/**
+ * What a core has to know after a leader change to find out that it lost the end of its log: the order ids it skipped,
+ * the checks that are still open, and, once it is proven, the record of what the match engine or the money database
+ * has and this core does not.
+ *
+ * <p><b>Order ids.</b> At every term event after the genesis the next order id moves up to the microseconds since the
+ * genesis, so an id given out in a lost part is never given out again. The last {@link #MAX_RANGES} skipped ranges are
+ * kept: an entry that names an id in one of them is about an order of the lost part.</p>
+ *
+ * <p><b>Open checks.</b> Every term event after the genesis opens one. The leader of that term closes its own check at
+ * once when its process already ran in an earlier term, because then nothing can be lost. Otherwise the newest check
+ * waits for two answers: the match engine's journal head, which the feed cursor has to reach, and the money database's
+ * highest sequence from before each check, which must not be above the money sequence this core had then. When every
+ * part passed, every check closes.</p>
+ *
+ * <p>All of it is replicated and in the snapshot; the counters at the end are node-local. Times are microseconds of
+ * the monotone log time. This class decides nothing about gates or the feed: the engine reads it and acts.</p>
+ */
+public final class StartCheck implements StartCheckView {
+
+    public static final int MAX_CHECKS = 8;
+    public static final int MAX_RANGES = 64;
+
+    /** What became of a report ({@link #reportMatch}, {@link #reportMoney}). */
+    public enum Report {
+        TAKEN,
+        /** The money database is ahead of a check: proof that this core is older. */
+        MONEY_AHEAD,
+        /** No check is open. */
+        NO_CHECK,
+        /** The last entry is not the newest open check. */
+        NOT_NEWEST,
+        /** The other entries are not the open checks in their order, or there are too many or none. */
+        NOT_THE_OPEN_ONES,
+        /** A negative value. */
+        INVALID
+    }
+
+    // ---- replicated ----
+    private long genesisTimeUs;
+    /** Skipped ids {@code [from, to)}, ascending. */
+    private final long[] rangeFrom = new long[MAX_RANGES];
+    private final long[] rangeTo = new long[MAX_RANGES];
+    private int rangeCount;
+    private long rangesDropped;
+
+    private final long[] term = new long[MAX_CHECKS];
+    private final long[] timeUs = new long[MAX_CHECKS];
+    private final long[] journalSeq = new long[MAX_CHECKS];
+    private final long[] cursor = new long[MAX_CHECKS];
+    /** The money journal was on when the check opened. */
+    private final boolean[] money = new boolean[MAX_CHECKS];
+    private int count;
+    private boolean dropped;
+
+    /** The highest match journal head reported for the newest check; -1 = no answer yet. */
+    private long matchHead = NO_ANSWER;
+    private static final long NO_ANSWER = -1L;
+    private boolean matchByOperator;
+    private boolean moneyAnswered;
+    private boolean moneyByOperator;
+    /** The latest answer of the part was older; it stays until a newer answer says otherwise. */
+    private boolean matchOlder;
+    private boolean moneyOlder;
+
+    private CoreBehindCause cause = CoreBehindCause.NONE;
+    private long behindSeq;
+    private long behindOrderId;
+    private long behindSinceUs;
+
+    // ---- node-local ----
+    private final long[] reportCount = new long[Report.values().length];
+    private long passRefusedCount;
+    private long passCount;
+
+    // ---------------------------------------------------------------- the genesis and the order ids
+
+    /** The accepted genesis. */
+    public void genesis(final long logTimeUs) {
+        genesisTimeUs = logTimeUs;
+    }
+
+    public long genesisTimeUs() {
+        return genesisTimeUs;
+    }
+
+    /** The next order id after a term event at {@code nowUs}; the ids in between are recorded as skipped. */
+    public long skipIds(final long nextOrderId, final long nowUs) {
+        final long from = Math.max(1L, nextOrderId); // 0 = no order yet, the first id is 1
+        final long to = nowUs - genesisTimeUs;
+        if (to <= from) {
+            return nextOrderId;
+        }
+        if (rangeCount == MAX_RANGES) {
+            System.arraycopy(rangeFrom, 1, rangeFrom, 0, MAX_RANGES - 1);
+            System.arraycopy(rangeTo, 1, rangeTo, 0, MAX_RANGES - 1);
+            rangeCount--;
+            rangesDropped++;
+        }
+        rangeFrom[rangeCount] = from;
+        rangeTo[rangeCount] = to;
+        rangeCount++;
+        return to;
+    }
+
+    /** This core never gave {@code orderId} out: it lies in a skipped range, or at or above the next id. */
+    public boolean neverGiven(final long orderId, final long nextOrderId) {
+        if (orderId < 1) {
+            return false;
+        }
+        if (orderId >= Math.max(1L, nextOrderId)) {
+            return true;
+        }
+        for (int i = rangeCount - 1; i >= 0; i--) {
+            if (orderId >= rangeFrom[i]) {
+                return orderId < rangeTo[i];
+            }
+        }
+        return false;
+    }
+
+    public int rangeCount() {
+        return rangeCount;
+    }
+
+    public long rangeFrom(final int i) {
+        return rangeFrom[i];
+    }
+
+    public long rangeTo(final int i) {
+        return rangeTo[i];
+    }
+
+    public long rangesDropped() {
+        return rangesDropped;
+    }
+
+    // ---------------------------------------------------------------- the checks
+
+    /** A term event after the genesis. A ninth open check is not listed: from then on only the operator can pass. */
+    public void open(final long newTerm, final long nowUs, final long moneySeq, final long feedCursor, final boolean moneyOn) {
+        forgetAnswers();
+        if (count == MAX_CHECKS) {
+            dropped = true;
+            return;
+        }
+        term[count] = newTerm;
+        timeUs[count] = nowUs;
+        journalSeq[count] = moneySeq;
+        cursor[count] = feedCursor;
+        money[count] = moneyOn;
+        count++;
+    }
+
+    /**
+     * The timer entry of the leader of {@code ofTerm}, whose process ran in an earlier term: its own check closes, when
+     * it is the newest open one. An older check stays open, and so does everything once a check was dropped.
+     *
+     * @return whether a check closed
+     */
+    public boolean closeOwn(final long ofTerm) {
+        if (count == 0 || dropped || term[count - 1] != ofTerm) {
+            return false;
+        }
+        count--;
+        clearCheck(count);
+        forgetAnswers();
+        if (count == 0) {
+            closeAll();
+        }
+        return true;
+    }
+
+    /** Another check is the newest now: the answers and passes were for the one before. "Older" stays until an answer. */
+    private void forgetAnswers() {
+        matchHead = NO_ANSWER;
+        matchByOperator = false;
+        moneyAnswered = false;
+        moneyByOperator = false;
+    }
+
+    /** The feed cursor moved, or a check opened: the match part is judged against it. */
+    public void cursorAt(final long feedCursor) {
+        this.cursorNow = feedCursor;
+    }
+
+    /** Close every check when every part passed. @return whether they closed */
+    public boolean closeIfPassed() {
+        if (count == 0 || openParts() != 0) {
+            return false;
+        }
+        closeAll();
+        return true;
+    }
+
+    private void closeAll() {
+        for (int i = 0; i < count; i++) {
+            clearCheck(i);
+        }
+        count = 0;
+        dropped = false;
+        forgetAnswers();
+        matchOlder = false;
+        moneyOlder = false;
+    }
+
+    private void clearCheck(final int i) {
+        term[i] = 0L;
+        timeUs[i] = 0L;
+        journalSeq[i] = 0L;
+        cursor[i] = 0L;
+        money[i] = false;
+    }
+
+    /** The feed cursor as the engine last gave it ({@link #cursorAt}); derived, not part of the image. */
+    private long cursorNow;
+
+    private boolean matchPassed() {
+        return matchByOperator || (!dropped && !matchOlder && matchHead != NO_ANSWER && cursorNow >= matchHead);
+    }
+
+    private boolean moneyPassed() {
+        return moneyByOperator || !moneyApplies() || (!dropped && !moneyOlder && moneyAnswered);
+    }
+
+    /** With the money journal off at every open check there is nothing the database could show. */
+    private boolean moneyApplies() {
+        for (int i = 0; i < count; i++) {
+            if (money[i]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- the reports and the operator
+
+    /** Does a report's list name the open checks? {@code terms} and {@code times} hold {@code n} entries, newest last. */
+    private Report names(final long[] terms, final long[] times, final int n, final boolean newestOnly) {
+        if (count == 0) {
+            return Report.NO_CHECK;
+        }
+        if (n < 1) {
+            return Report.NOT_THE_OPEN_ONES;
+        }
+        if (terms[n - 1] != term[count - 1] || times[n - 1] != timeUs[count - 1]) {
+            return Report.NOT_NEWEST;
+        }
+        if (n != (newestOnly ? 1 : count)) {
+            return Report.NOT_THE_OPEN_ONES;
+        }
+        for (int i = 0; i < n - 1; i++) {
+            if (terms[i] != term[i] || times[i] != timeUs[i]) {
+                return Report.NOT_THE_OPEN_ONES;
+            }
+        }
+        return Report.TAKEN;
+    }
+
+    /**
+     * The match engine's journal head for the newest check. Older = the highest head reported for this check is below
+     * the cursor this core had when the check opened; judged again on every report.
+     */
+    public Report reportMatch(final long[] terms, final long[] times, final long[] values, final int n) {
+        Report r = names(terms, times, n, true);
+        if (r == Report.TAKEN && values[0] < 0) {
+            r = Report.INVALID;
+        }
+        if (r == Report.TAKEN) {
+            matchHead = Math.max(matchHead, values[0]);
+            matchOlder = matchHead < cursor[count - 1];
+            if (matchOlder) {
+                matchByOperator = false;
+            }
+        }
+        reportCount[r.ordinal()]++;
+        return r;
+    }
+
+    /** The money database's highest sequence from before each open check. */
+    public Report reportMoney(final long[] terms, final long[] times, final long[] values, final int n) {
+        Report r = names(terms, times, n, false);
+        for (int i = 0; r == Report.TAKEN && i < n; i++) {
+            if (values[i] < 0) {
+                r = Report.INVALID;
+            }
+        }
+        if (r == Report.TAKEN) {
+            moneyAhead = 0L;
+            for (int i = 0; i < n; i++) {
+                if (values[i] > journalSeq[i]) {
+                    moneyAhead = Math.max(moneyAhead, values[i]);
+                }
+            }
+            moneyAnswered = true;
+            moneyOlder = moneyAhead != 0L;
+            if (moneyOlder) {
+                moneyByOperator = false;
+                r = Report.MONEY_AHEAD;
+            }
+        }
+        reportCount[r.ordinal()]++;
+        return r;
+    }
+
+    /** The sequence that proved it in the last {@link #reportMoney}; scratch, valid right after {@link Report#MONEY_AHEAD}. */
+    private long moneyAhead;
+
+    public long moneyAhead() {
+        return moneyAhead;
+    }
+
+    public boolean isNewest(final long ofTerm, final long checkTimeUs) {
+        return count > 0 && term[count - 1] == ofTerm && timeUs[count - 1] == checkTimeUs;
+    }
+
+    /** The operator passes a part of the newest check; the caller refused a part whose latest answer is older. */
+    public void pass(final int part) {
+        if (part == PART_MATCH) {
+            matchByOperator = true;
+        } else {
+            moneyByOperator = true;
+        }
+        passCount++;
+    }
+
+    public void countPassRefused() {
+        passRefusedCount++;
+    }
+
+    public boolean matchOlder() {
+        return matchOlder;
+    }
+
+    public boolean moneyOlder() {
+        return moneyOlder;
+    }
+
+    // ---------------------------------------------------------------- the proof
+
+    /** Record the first proof that this core is older; nothing leaves this state. @return whether it was the first */
+    public boolean proveBehind(final CoreBehindCause why, final long seq, final long orderId, final long nowUs) {
+        if (cause != CoreBehindCause.NONE) {
+            return false;
+        }
+        cause = why;
+        behindSeq = seq;
+        behindOrderId = orderId;
+        behindSinceUs = nowUs;
+        return true;
+    }
+
+    public boolean behind() {
+        return cause != CoreBehindCause.NONE;
+    }
+
+    // ---------------------------------------------------------------- the view
+
+    @Override
+    public int openChecks() {
+        return count;
+    }
+
+    @Override
+    public long checkTerm(final int index) {
+        return term[index];
+    }
+
+    @Override
+    public long checkTimeUs(final int index) {
+        return timeUs[index];
+    }
+
+    public long checkJournalSeq(final int index) {
+        return journalSeq[index];
+    }
+
+    public long checkCursor(final int index) {
+        return cursor[index];
+    }
+
+    @Override
+    public int openParts() {
+        return count == 0 ? 0 : (matchPassed() ? 0 : PART_MATCH) | (moneyPassed() ? 0 : PART_MONEY);
+    }
+
+    @Override
+    public int olderParts() {
+        return openParts() & ((matchOlder ? PART_MATCH : 0) | (moneyOlder ? PART_MONEY : 0));
+    }
+
+    @Override
+    public boolean checksDropped() {
+        return dropped;
+    }
+
+    @Override
+    public CoreBehindCause behindCause() {
+        return cause;
+    }
+
+    @Override
+    public long behindSeq() {
+        return behindSeq;
+    }
+
+    @Override
+    public long behindOrderId() {
+        return behindOrderId;
+    }
+
+    @Override
+    public long behindSinceUs() {
+        return behindSinceUs;
+    }
+
+    /** Everything the view shows besides the list itself, in one word: a change of it is announced. */
+    public int visible() {
+        return openParts() | olderParts() << 2 | (dropped ? 16 : 0) | cause.code() << 5;
+    }
+
+    public long reports(final Report r) {
+        return reportCount[r.ordinal()];
+    }
+
+    public long passes() {
+        return passCount;
+    }
+
+    public long passesRefused() {
+        return passRefusedCount;
+    }
+
+    // ---------------------------------------------------------------- the image
+
+    /** The fixed head: see {@link #write}. */
+    public static final int HEAD_BYTES = 72;
+    public static final int RANGE_BYTES = 16;
+    public static final int CHECK_BYTES = 40;
+    private static final int FLAG_DROPPED = 1;
+    private static final int FLAG_MATCH_BY_OPERATOR = 2;
+    private static final int FLAG_MONEY_ANSWERED = 4;
+    private static final int FLAG_MONEY_BY_OPERATOR = 8;
+    private static final int FLAG_MATCH_OLDER = 16;
+    private static final int FLAG_MONEY_OLDER = 32;
+    private static final int KNOWN_FLAGS = 63;
+
+    public int imageLength() {
+        return HEAD_BYTES + rangeCount * RANGE_BYTES + count * CHECK_BYTES;
+    }
+
+    /**
+     * Native byte order: {@code genesisTimeUs i64 @0, rangesDropped i64 @8, matchHead i64 @16, behindSeq i64 @24,
+     * behindOrderId i64 @32, behindSinceUs i64 @40, rangeCount i32 @48, checkCount i32 @52, flags i32 @56,
+     * cause i32 @60, reserved i64 @64}, then the ranges {from, to} and the checks {term, timeUs, journalSeq, cursor,
+     * money i64 0/1}, each oldest first.
+     */
+    public int write(final MutableDirectBuffer dst, final int at) {
+        dst.putLong(at, genesisTimeUs);
+        dst.putLong(at + 8, rangesDropped);
+        dst.putLong(at + 16, matchHead);
+        dst.putLong(at + 24, behindSeq);
+        dst.putLong(at + 32, behindOrderId);
+        dst.putLong(at + 40, behindSinceUs);
+        dst.putInt(at + 48, rangeCount);
+        dst.putInt(at + 52, count);
+        dst.putInt(at + 56, (dropped ? FLAG_DROPPED : 0) | (matchByOperator ? FLAG_MATCH_BY_OPERATOR : 0)
+                | (moneyAnswered ? FLAG_MONEY_ANSWERED : 0) | (moneyByOperator ? FLAG_MONEY_BY_OPERATOR : 0)
+                | (matchOlder ? FLAG_MATCH_OLDER : 0) | (moneyOlder ? FLAG_MONEY_OLDER : 0));
+        dst.putInt(at + 60, cause.code());
+        dst.putLong(at + 64, 0L);
+        int p = at + HEAD_BYTES;
+        for (int i = 0; i < rangeCount; i++, p += RANGE_BYTES) {
+            dst.putLong(p, rangeFrom[i]);
+            dst.putLong(p + 8, rangeTo[i]);
+        }
+        for (int i = 0; i < count; i++, p += CHECK_BYTES) {
+            dst.putLong(p, term[i]);
+            dst.putLong(p + 8, timeUs[i]);
+            dst.putLong(p + 16, journalSeq[i]);
+            dst.putLong(p + 24, cursor[i]);
+            dst.putLong(p + 32, money[i] ? 1L : 0L);
+        }
+        return p;
+    }
+
+    /** Restore only; the state rules run in {@link #restoreBreach} once the rest of the image is read. */
+    public void read(final DirectBuffer src, final int at, final int length) {
+        if (length < HEAD_BYTES) {
+            throw new IllegalStateException("balance snapshot START_CHECK section is " + length + " bytes, below its "
+                    + HEAD_BYTES + "-byte head");
+        }
+        final int ranges = src.getInt(at + 48);
+        final int checks = src.getInt(at + 52);
+        final int flags = src.getInt(at + 56);
+        final CoreBehindCause why = CoreBehindCause.fromCode(src.getInt(at + 60));
+        if (ranges < 0 || ranges > MAX_RANGES || checks < 0 || checks > MAX_CHECKS
+                || length != HEAD_BYTES + ranges * RANGE_BYTES + checks * CHECK_BYTES) {
+            throw new IllegalStateException("balance snapshot START_CHECK section: " + ranges + " ranges and " + checks
+                    + " checks in " + length + " bytes");
+        }
+        if ((flags & ~KNOWN_FLAGS) != 0 || why == null || src.getLong(at + 64) != 0) {
+            throw new IllegalStateException("balance snapshot START_CHECK section: flags 0x" + Integer.toHexString(flags)
+                    + ", cause " + src.getInt(at + 60) + " or a reserved byte this build does not know");
+        }
+        genesisTimeUs = src.getLong(at);
+        rangesDropped = src.getLong(at + 8);
+        matchHead = src.getLong(at + 16);
+        behindSeq = src.getLong(at + 24);
+        behindOrderId = src.getLong(at + 32);
+        behindSinceUs = src.getLong(at + 40);
+        rangeCount = ranges;
+        count = checks;
+        dropped = (flags & FLAG_DROPPED) != 0;
+        matchByOperator = (flags & FLAG_MATCH_BY_OPERATOR) != 0;
+        moneyAnswered = (flags & FLAG_MONEY_ANSWERED) != 0;
+        moneyByOperator = (flags & FLAG_MONEY_BY_OPERATOR) != 0;
+        matchOlder = (flags & FLAG_MATCH_OLDER) != 0;
+        moneyOlder = (flags & FLAG_MONEY_OLDER) != 0;
+        cause = why;
+        Arrays.fill(rangeFrom, 0L);
+        Arrays.fill(rangeTo, 0L);
+        int p = at + HEAD_BYTES;
+        for (int i = 0; i < ranges; i++, p += RANGE_BYTES) {
+            rangeFrom[i] = src.getLong(p);
+            rangeTo[i] = src.getLong(p + 8);
+        }
+        for (int i = 0; i < MAX_CHECKS; i++) {
+            clearCheck(i);
+        }
+        for (int i = 0; i < checks; i++, p += CHECK_BYTES) {
+            term[i] = src.getLong(p);
+            timeUs[i] = src.getLong(p + 8);
+            journalSeq[i] = src.getLong(p + 16);
+            cursor[i] = src.getLong(p + 24);
+            final long on = src.getLong(p + 32);
+            if (on != 0L && on != 1L) {
+                throw new IllegalStateException("balance snapshot START_CHECK section: check " + i + " money " + on);
+            }
+            money[i] = on == 1L;
+        }
+    }
+
+    /**
+     * The rules a restored state must keep, each one held by the entries that write it; null when they hold. The
+     * arguments are the image's own scalars.
+     */
+    public String restoreBreach(final long nextOrderId, final long nowUs, final long moneySeq, final long feedCursor) {
+        this.cursorNow = feedCursor;
+        if (genesisTimeUs < 0 || genesisTimeUs > nowUs || rangesDropped < 0
+                || (rangesDropped > 0 && rangeCount != MAX_RANGES)) {
+            return "genesis time " + genesisTimeUs + " (log time " + nowUs + "), " + rangeCount + " ranges, "
+                    + rangesDropped + " dropped";
+        }
+        for (int i = 0; i < rangeCount; i++) {
+            if (rangeFrom[i] < 1 || rangeTo[i] <= rangeFrom[i] || (i > 0 && rangeFrom[i] < rangeTo[i - 1])
+                    || rangeTo[i] > nextOrderId) {
+                return "skipped range " + i + " [" + rangeFrom[i] + ", " + rangeTo[i] + ") with next order id " + nextOrderId;
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            if (term[i] < 1 || (i > 0 && (term[i] <= term[i - 1] || timeUs[i] < timeUs[i - 1]
+                    || journalSeq[i] < journalSeq[i - 1] || cursor[i] < cursor[i - 1]))) {
+                return "check " + i + " of term " + term[i] + " does not follow the one before";
+            }
+            if (timeUs[i] < genesisTimeUs || timeUs[i] > nowUs || journalSeq[i] < 0 || journalSeq[i] > moneySeq
+                    || cursor[i] < 0 || cursor[i] > feedCursor) {
+                return "check of term " + term[i] + " {" + timeUs[i] + ", " + journalSeq[i] + ", " + cursor[i]
+                        + "} is ahead of the image {" + nowUs + ", " + moneySeq + ", " + feedCursor + "}";
+            }
+        }
+        if (matchHead < NO_ANSWER) {
+            return "match head " + matchHead;
+        }
+        if (count == 0 && (dropped || matchHead != NO_ANSWER || matchByOperator || moneyAnswered || moneyByOperator
+                || matchOlder || moneyOlder)) {
+            return "answers without an open check";
+        }
+        if (dropped && count != MAX_CHECKS) {
+            return "a dropped check beside " + count + " open ones";
+        }
+        if ((matchOlder && matchByOperator) || (moneyOlder && moneyByOperator)) {
+            return "an older part passed by the operator";
+        }
+        if (matchHead != NO_ANSWER && matchOlder != matchHead < cursor[count - 1]) {
+            return "match head " + matchHead + " with the cursor at " + cursor[count - 1] + " says older = " + matchOlder;
+        }
+        if (moneyOlder && cause == CoreBehindCause.NONE) {
+            return "a money database ahead without CORE_BEHIND";
+        }
+        if (count > 0 && openParts() == 0) {
+            return "every part passed and " + count + " checks open";
+        }
+        final boolean record = behindSeq != 0 || behindOrderId != 0 || behindSinceUs != 0;
+        if (cause == CoreBehindCause.NONE ? record : behindSeq < 1 || behindSinceUs < genesisTimeUs || behindSinceUs > nowUs
+                || (cause == CoreBehindCause.MONEY_AHEAD) != (behindOrderId == 0) || behindOrderId < 0) {
+            return "CORE_BEHIND " + cause + " {" + behindSeq + ", " + behindOrderId + ", " + behindSinceUs + "}";
+        }
+        return null;
+    }
+}

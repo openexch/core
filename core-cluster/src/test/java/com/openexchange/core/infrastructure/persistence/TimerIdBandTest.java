@@ -5,10 +5,12 @@ import org.junit.Test;
 
 import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.EGRESS_DRAIN_TIMER_BASE;
 import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.LIVENESS_TIMER_BASE;
+import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.START_CHECK_TIMER_BASE;
 import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.SWEEP_TIMER_BASE;
 import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.TIMER_DRAIN;
 import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.TIMER_ID_TERM_STRIDE;
 import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.TIMER_LIVENESS;
+import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.TIMER_START_CHECK;
 import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.TIMER_SWEEP;
 import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.timerId;
 import static com.openexchange.core.infrastructure.persistence.CoreLogApplier.timerKind;
@@ -24,7 +26,7 @@ public class TimerIdBandTest {
 
     private static final long DRAIN_LAST_TERM = 998_999_999L;
     private static final long LIVENESS_LAST_TERM = 999_999_999L;
-    private static final long SWEEP_LAST_TERM = (Long.MAX_VALUE - SWEEP_TIMER_BASE - 1) / TIMER_ID_TERM_STRIDE;
+    private static final long SWEEP_LAST_TERM = 999_999_999L;
 
     @Test
     public void eachKindClassifiesAsItselfUpToItsLastTerm() {
@@ -36,6 +38,7 @@ public class TimerIdBandTest {
         }
         for (final long term : new long[] {0, 1, 5, 1_000_000L, LIVENESS_LAST_TERM, SWEEP_LAST_TERM}) {
             assertEquals("sweep term " + term, TIMER_SWEEP, timerKind(timerId(SWEEP_TIMER_BASE, term)));
+            assertEquals("start check term " + term, TIMER_START_CHECK, timerKind(timerId(START_CHECK_TIMER_BASE, term)));
         }
     }
 
@@ -57,6 +60,7 @@ public class TimerIdBandTest {
         assertTrue(drain.getMessage(), drain.getMessage().contains("[TIMER-ID]"));
         assertThrows(IllegalStateException.class, () -> timerId(LIVENESS_TIMER_BASE, LIVENESS_LAST_TERM + 1));
         assertThrows(IllegalStateException.class, () -> timerId(SWEEP_TIMER_BASE, SWEEP_LAST_TERM + 1));
+        assertThrows(IllegalStateException.class, () -> timerId(START_CHECK_TIMER_BASE, SWEEP_LAST_TERM + 1));
         assertThrows(IllegalStateException.class, () -> timerId(SWEEP_TIMER_BASE, Long.MAX_VALUE));
         assertThrows(IllegalArgumentException.class, () -> timerId(LIVENESS_TIMER_BASE, -1));
         assertThrows(IllegalArgumentException.class, () -> timerId(42, 0));

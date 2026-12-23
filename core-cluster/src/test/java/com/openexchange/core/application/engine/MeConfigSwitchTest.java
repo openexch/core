@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine;
 
+import com.openexchange.core.application.engine.config.MatchBehaviours;
+import com.openexchange.core.application.engine.config.TestBuilds;
 import com.openexchange.core.application.engine.feed.V3Rig;
 import com.openexchange.core.domain.ConfigDecision;
 import com.openexchange.core.domain.FeedHaltReason;
@@ -17,7 +19,7 @@ public class MeConfigSwitchTest {
 
     private static V3Rig knowing(final int newest) {
         final V3Rig r = V3Rig.open();
-        r.engine.useNewestMeBehaviour(newest);
+        r.engine.useMatchBehaviours(new MatchBehaviours(0, 2, new int[newest - 1])); // all of them since level 0
         return r;
     }
 
@@ -86,5 +88,67 @@ public class MeConfigSwitchTest {
                 assertEquals(what, carried != (switched ? 3 : 2), r.globalHas(com.openexchange.core.domain.GateReason.ME_BEHAVIOR));
             }
         }
+    }
+
+    /** Behaviour 3 comes with level 1: what a build does with its record depends on the build that leads the term. */
+    @Test
+    public void theTermDecidesWhetherANewBehaviourMayBegin() {
+        final MatchBehaviours old = new MatchBehaviours(0, 2, 0);
+        final MatchBehaviours next = new MatchBehaviours(1, 2, 0, 1);
+        final Object[][] rows = {
+                // build, level of the term, taken, stops
+                {next, 0, false, false}, {old, 0, false, false},
+                {next, 1, true, false}, {old, 1, false, true},
+        };
+        for (final Object[] row : rows) {
+            for (final boolean fresh : new boolean[] {false, true}) {
+                final V3Rig r = fresh ? V3Rig.unbound() : V3Rig.open();
+                r.engine.useMatchBehaviours((MatchBehaviours) row[0]);
+                final int[] stops = new int[1];
+                r.engine.setConfigFailFast(() -> stops[0]++);
+                TestBuilds.term(r.engine.coreConfig(), (Integer) row[1]);
+                r.now += 5;
+                final long logTime = r.engine.getLastLogTime();
+                final long cursor = r.cursor();
+                final boolean taken = fresh
+                        ? r.configAt(1, EPOCH, 1, 1, 3, 4096, 12, ConfigDecision.FRESH)
+                        : send(r, 2, 3, 4096, 12, ConfigDecision.SWITCH);
+                final String what = "term level " + row[1] + ", known " + (row[0] == next) + ", fresh " + fresh;
+                assertEquals(what, row[2], taken);
+                assertEquals(what, (Boolean) row[3] ? 1 : 0, stops[0]);
+                if (taken) {
+                    assertEquals(what, 3L, r.feed().meBehaviorVersion());
+                } else if (stops[0] == 1) {
+                    r.assertNotLatched(what + ": stopped before anything changed");
+                    assertEquals(what, logTime, r.engine.getLastLogTime());
+                    assertEquals(what, cursor, r.cursor());
+                } else {
+                    assertEquals(what, FeedHaltReason.SOURCE_SCHEMA, r.feed().latchReason());
+                    assertEquals(what, cursor, r.cursor());
+                }
+            }
+        }
+    }
+
+    /** A record this build would refuse for another reason, or that is not next, never stops it. */
+    @Test
+    public void onlyTheRecordThatWouldBeginTheBehaviourStopsAnOlderBuild() {
+        final V3Rig r = V3Rig.open();
+        final int[] stops = new int[1];
+        r.engine.setConfigFailFast(() -> stops[0]++);
+        TestBuilds.term(r.engine.coreConfig(), 1);
+        assertFalse("a later entry", r.configAt(r.jseq + 2, EPOCH, r.egress + 2, 2, 3, 4096, 12, ConfigDecision.SWITCH));
+        assertFalse("another epoch", r.configAt(r.jseq + 1, EPOCH + 1, r.egress + 1, 2, 3, 4096, 12, ConfigDecision.SWITCH));
+        assertFalse("two steps", send(r, 2, 4, 4096, 12, ConfigDecision.SWITCH));
+        assertEquals(0, stops[0]);
+    }
+
+    @Test
+    public void anImageWithAMatchBehaviourThisBuildDoesNotKnowIsRefused() {
+        final V3Rig r = knowing(3);
+        assertTrue(send(r, 2, 3, 4096, 12, ConfigDecision.SWITCH));
+        final IllegalStateException e = org.junit.Assert.assertThrows(IllegalStateException.class, r::fork);
+        assertEquals("restored match behaviour 3 is not known to this build", e.getMessage());
+        r.engine.verifyRestoredInvariants(); // the build that knows it takes it
     }
 }

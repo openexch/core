@@ -28,9 +28,10 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The two templates this build defines and does not serve (the start check report and its pass): who may send them, their shape, and that a permitted one is refused by name while the member runs on.
+ * The start check report (83) and its pass (84): who may send them and their shape. No check is open here, so a permitted
+ * one changes nothing. The price frames have {@link ReferencePriceFramesTest}.
  */
-public class UnservedTemplatesDemuxerTest {
+public class StartCheckTemplatesDemuxerTest {
 
     private static final int HEADER = MessageHeaderEncoder.ENCODED_LENGTH;
     private static final long TS = 1_000L;
@@ -42,7 +43,7 @@ public class UnservedTemplatesDemuxerTest {
     private final MessageHeaderEncoder header = new MessageHeaderEncoder();
     private long nextSession = 10;
 
-    public UnservedTemplatesDemuxerTest() {
+    public StartCheckTemplatesDemuxerTest() {
         engine.setEventSink(sink);
         V3Genesis.boot(engine, TS);
     }
@@ -90,7 +91,7 @@ public class UnservedTemplatesDemuxerTest {
     }
 
     @Test
-    public void onlyTheNamedClassMaySendEachTemplateAndAPermittedOneIsRefusedByName() {
+    public void onlyTheNamedClassMaySendEachTemplate() {
         for (final SessionClass c : SessionClass.values()) {
             if (c == SessionClass.NULL_VAL || c == SessionClass.UNSET || c == SessionClass.REPLICA) {
                 continue; // a REPLICA key has no ingress at all
@@ -107,15 +108,20 @@ public class UnservedTemplatesDemuxerTest {
                     final long unhandled = demuxer.unhandledTemplateCount();
                     final byte[] before = image();
                     final List<CoreEngineEvent> events = dispatch(s, frame(template, part));
-                    assertEquals(what, allowed ? unhandled + 1 : unhandled, demuxer.unhandledTemplateCount());
+                    assertEquals(what, unhandled, demuxer.unhandledTemplateCount());
                     assertArrayEquals(what + ": nothing applied", before, image());
                     if (allowed && c != SessionClass.ADMIN) {
                         assertEquals(what + ": counted, a machine session gets no answer", List.of(), events);
                         continue;
                     }
                     assertEquals(what, 1, events.size());
+                    if (allowed) { // no check is open, so there is nothing to pass
+                        assertEquals(what, new CoreEngineEvent.AdminAck(5L, 84, com.openexchange.core.domain.AdminResult.REJECTED,
+                                CoreRejectReason.INVALID.code(), 0L), events.get(0));
+                        continue;
+                    }
                     final CoreEngineEvent.OrderReject r = (CoreEngineEvent.OrderReject) events.get(0);
-                    assertEquals(what, allowed ? CoreRejectReason.INVALID : CoreRejectReason.UNAUTHORIZED_CLASS, r.reason());
+                    assertEquals(what, CoreRejectReason.UNAUTHORIZED_CLASS, r.reason());
                     assertEquals(what, template, r.refTemplateId());
                     assertEquals(what, 5L, r.correlationId());
                 }
@@ -145,12 +151,12 @@ public class UnservedTemplatesDemuxerTest {
         final long shape = demuxer.frameShapeRejectCount();
         dispatch(projector, report(StartCheckPart.MONEY, 8));
         assertEquals("at the cap", shape, demuxer.frameShapeRejectCount());
-        assertEquals(1L, demuxer.unhandledTemplateCount());
+        assertEquals("served", 0L, demuxer.unhandledTemplateCount());
         dispatch(projector, report(StartCheckPart.MONEY, 9));
         dispatch(projector, report(StartCheckPart.MONEY, 2) - 1);
         dispatch(projector, report(StartCheckPart.MONEY, 2) + 1);
         assertEquals("over the cap, short and long", shape + 3, demuxer.frameShapeRejectCount());
-        assertEquals(1L, demuxer.unhandledTemplateCount());
+        assertEquals("served", 0L, demuxer.unhandledTemplateCount());
         assertEquals(0L, demuxer.applyErrorCount());
     }
 }

@@ -405,6 +405,7 @@ public final class CoreSbeDemuxer {
     }
 
     private final StartCheckReportDecoder startCheckReportDecoder = new StartCheckReportDecoder();
+    private final StartCheckPassDecoder startCheckPassDecoder = new StartCheckPassDecoder();
     private final RegisterSessionDecoder registerSessionDecoder = new RegisterSessionDecoder();
     private final CreateOrderDecoder createOrderDecoder = new CreateOrderDecoder();
     private final CancelOrderDecoder cancelOrderDecoder = new CancelOrderDecoder();
@@ -635,6 +636,8 @@ public final class CoreSbeDemuxer {
                 case RequestUserBalancesDecoder.TEMPLATE_ID: handleRequestUserBalances(); break;
                 case RequestCoreConfigDecoder.TEMPLATE_ID:   handleRequestCoreConfig(); break;
                 case CoreLimitsSetDecoder.TEMPLATE_ID:       handleCoreLimitsSet(timestamp); break;
+                case StartCheckReportDecoder.TEMPLATE_ID:    handleStartCheckReport(timestamp); break;
+                case StartCheckPassDecoder.TEMPLATE_ID:      handleStartCheckPass(timestamp); break;
                 case SubscribeDecoder.TEMPLATE_ID:
                     // Transport-level; consumed at the service boundary before dispatch. Reaching
                     // here means the service peek declined it (bad length/version): drop, count.
@@ -1424,17 +1427,46 @@ public final class CoreSbeDemuxer {
                 hooks::onSessionRejected);
     }
 
-    /** FeedLatchClear (76, ADMIN): {@code haltReason 1..5}. */
+    /** FeedLatchClear (76, ADMIN): {@code haltReason 1..6}; the engine refuses 6 by name, no command leaves that halt. */
     private void handleFeedLatchClear(final long timestamp) {
         feedLatchClearDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
         final int reason = feedLatchClearDecoder.haltReasonRaw();
-        if (reason < 1 || reason > 5) {
+        if (reason < 1 || reason > 6) {
             rejectDecode("FeedLatchClear haltReason " + reason);
             return;
         }
         applying = true;
         engine.applyFeedLatchClear(feedLatchClearDecoder.correlationId(), com.openexchange.core.domain.FeedHaltReason.fromCode(reason),
                 feedLatchClearDecoder.journalSeq(), timestamp);
+    }
+
+    /** StartCheckReport (83): at most {@link #CHECKS_GROUP_CAP} entries (the frame gate); the engine judges their number. */
+    private void handleStartCheckReport(final long timestamp) {
+        startCheckReportDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        final int part = startCheckReportDecoder.partRaw();
+        if (part > StartCheckPart.MONEY.value()) {
+            rejectDecode("StartCheckReport part " + part);
+            return;
+        }
+        applying = true;
+        int n = 0;
+        for (final StartCheckReportDecoder.ChecksDecoder check : startCheckReportDecoder.checks()) {
+            engine.startCheckEntry(n++, check.term(), check.checkTimeUs(), check.value());
+        }
+        engine.applyStartCheckReport(part == StartCheckPart.MATCH.value(), n, timestamp);
+    }
+
+    /** StartCheckPass (84, ADMIN). */
+    private void handleStartCheckPass(final long timestamp) {
+        startCheckPassDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        final int part = startCheckPassDecoder.partRaw();
+        if (part > StartCheckPart.MONEY.value()) {
+            rejectDecode("StartCheckPass part " + part);
+            return;
+        }
+        applying = true;
+        engine.applyStartCheckPass(startCheckPassDecoder.correlationId(), startCheckPassDecoder.term(),
+                startCheckPassDecoder.checkTimeUs(), part == StartCheckPart.MATCH.value(), timestamp);
     }
 
     /**

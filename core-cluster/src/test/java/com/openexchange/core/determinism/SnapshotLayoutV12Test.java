@@ -318,26 +318,26 @@ public class SnapshotLayoutV12Test {
             sections.add(Arrays.copyOfRange(image, p, end));
             p = end;
         }
-        assertEquals("catalog, thirteen more, the leadership term last", 14, sections.size());
+        assertEquals("catalog, fourteen more, the start check last", 15, sections.size());
         assertArrayEquals("the walk is the image", image, assemble(image, sections));
         for (int i = 0; i < sections.size(); i++) {
             final java.util.List<byte[]> missing = new java.util.ArrayList<>(sections);
             missing.remove(i);
-            assertRefused(assemble(image, missing), "holds 13 sections");
+            assertRefused(assemble(image, missing), "holds 14 sections");
             final java.util.List<byte[]> doubled = new java.util.ArrayList<>(sections);
             doubled.add(i, sections.get(i));
-            assertRefused(assemble(image, doubled), "holds 15 sections");
+            assertRefused(assemble(image, doubled), "holds 16 sections");
             if (i > 0) {
                 final java.util.List<byte[]> swapped = new java.util.ArrayList<>(sections);
                 java.util.Collections.swap(swapped, i - 1, i);
                 assertRefused(assemble(image, swapped), "belongs");
             }
         }
-        final byte[] unknown = sections.get(13).clone();
+        final byte[] unknown = sections.get(14).clone();
         new UnsafeBuffer(unknown).putShort(0, (short) 99);
         final java.util.List<byte[]> withUnknown = new java.util.ArrayList<>(sections);
-        withUnknown.set(13, unknown);
-        assertRefused(assemble(image, withUnknown), "section id 99 where 15 (LEADERSHIP_TERM) belongs");
+        withUnknown.set(14, unknown);
+        assertRefused(assemble(image, withUnknown), "section id 99 where 16 (START_CHECK) belongs");
     }
 
     /** The header of {@code image} with these sections behind it. */

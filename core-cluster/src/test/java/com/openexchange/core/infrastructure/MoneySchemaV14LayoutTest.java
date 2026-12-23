@@ -297,8 +297,8 @@ public class MoneySchemaV14LayoutTest {
             assertEquals(g.name(), g.code(), com.openexchange.core.infrastructure.generated.GateReason.valueOf(g.name()).value());
             assertEquals(g, GateReason.fromCode(g.code()));
         }
-        assertEquals(9, GateReason.values().length);
-        assertEquals(null, GateReason.fromCode(9));
+        assertEquals(12, GateReason.values().length);
+        assertEquals(null, GateReason.fromCode(12));
 
         assertEquals(40, CoreRejectReason.FEED_HALTED.code());
         assertEquals(41, CoreRejectReason.ME_LANE_INACTIVE.code());
@@ -328,7 +328,7 @@ public class MoneySchemaV14LayoutTest {
         }
         assertEquals(8, com.openexchange.core.infrastructure.generated.SettleRejectReason.FEED_UNBOUND.value());
 
-        assertEquals(6, FeedHaltReason.values().length);
+        assertEquals(7, FeedHaltReason.values().length);
         for (final FeedHaltReason f : FeedHaltReason.values()) {
             assertEquals(f.name(), f.code(), com.openexchange.core.infrastructure.generated.FeedHaltReason.valueOf(f.name()).value());
         }

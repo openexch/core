@@ -137,15 +137,15 @@ final class FrameMutator {
                     new Field("timeInForce", MeCommandOutcomeDecoder.timeInForceEncodingOffset(), 1, 0, 2));
             case CircuitBreakerDecoder.TEMPLATE_ID -> List.of(new Field("action", CircuitBreakerDecoder.actionEncodingOffset(), 1, 0, 1));
             case OrderEntryGateDecoder.TEMPLATE_ID -> List.of(new Field("state", OrderEntryGateDecoder.stateEncodingOffset(), 1, 0, 1),
-                    new Field("reason", OrderEntryGateDecoder.reasonEncodingOffset(), 1, 0, 8)); // v7: GateReason 0..8
+                    new Field("reason", OrderEntryGateDecoder.reasonEncodingOffset(), 1, 0, 11)); // v14: GateReason 0..11
             case RegisterSessionDecoder.TEMPLATE_ID -> List.of(
-                    new Field("sessionClass", RegisterSessionDecoder.sessionClassEncodingOffset(), 1, 0, 7), // v7: 7 REPLICA
+                    new Field("sessionClass", RegisterSessionDecoder.sessionClassEncodingOffset(), 1, 0, 9), // v14: 9 PROJECTOR
                     new Field("resumable", RegisterSessionDecoder.resumableEncodingOffset(), 1, 0, 1));
             // The v7 feed templates' raw-validated root fields
             case FeedHaltDecoder.TEMPLATE_ID -> List.of(new Field("reason", FeedHaltDecoder.reasonEncodingOffset(), 1, 1, 5));
             case MeEngineConfigDecoder.TEMPLATE_ID -> List.of(new Field("decision", MeEngineConfigDecoder.decisionEncodingOffset(), 1, 0, 3));
             case FeedLatchClearDecoder.TEMPLATE_ID -> List.of(
-                    new Field("haltReason", FeedLatchClearDecoder.haltReasonEncodingOffset(), 1, 1, 5));
+                    new Field("haltReason", FeedLatchClearDecoder.haltReasonEncodingOffset(), 1, 1, 6));
             default -> List.of();
         };
     }

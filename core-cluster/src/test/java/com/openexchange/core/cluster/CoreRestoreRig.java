@@ -326,6 +326,38 @@ final class CoreRestoreRig {
         }
     }
 
+    /**
+     * What an operator does after a cold start without a match engine and a money projector: passes both parts of the
+     * start check through a short-lived ADMIN session. Returns once no check is open; at once when none was.
+     */
+    static void passStartCheck(final String aeronDir, final String ingressEndpoints) throws InterruptedException {
+        final Listener in = new Listener();
+        final AeronCluster client = rawConnect(aeronDir, ingressEndpoints, SessionClass.ADMIN, in);
+        try {
+            final Session admin = new Session(client, in);
+            final List<Session> all = List.of(admin);
+            final UnsafeBuffer buf = new UnsafeBuffer(new byte[128]);
+            offer(admin, buf, TestAuth.encodeRegisterSession(buf, 0x8E6L, SessionClass.ADMIN, true, true, false, false, false,
+                    false, false, true), all);
+            await(all, () -> in.newestStartCheck != null, System.currentTimeMillis() + OP_TIMEOUT_MS,
+                    "the registration must be told the start check");
+            final long[] check = in.newestStartCheck;
+            if (check.length != 0) {
+                for (final var part : List.of(com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH,
+                        com.openexchange.core.infrastructure.generated.StartCheckPart.MONEY)) {
+                    offer(admin, buf, MessageHeaderEncoder.ENCODED_LENGTH
+                            + new com.openexchange.core.infrastructure.generated.StartCheckPassEncoder()
+                                    .wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder()).correlationId(0x84L)
+                                    .term(check[0]).checkTimeUs(check[1]).part(part).encodedLength(), all);
+                }
+            }
+            await(all, () -> in.newestStartCheck.length == 0, System.currentTimeMillis() + OP_TIMEOUT_MS,
+                    "the operator's passes must end the start check");
+        } finally {
+            CloseHelper.quietClose(client);
+        }
+    }
+
     private static AeronCluster rawConnect(final String aeronDir, final String ingressEndpoints, final SessionClass cls,
                                            final Listener in) throws InterruptedException {
         final long deadline = System.currentTimeMillis() + 60_000;
@@ -513,6 +545,8 @@ final class CoreRestoreRig {
         String firstReject;
         /** Every OrderReject as {@code "ref=<template> reason=<reason> corr=<correlationId>"}, in arrival order. */
         final List<String> rejectTexts = new CopyOnWriteArrayList<>();
+        /** {term, checkTimeUs} of the newest open start check, empty when none is open, null before the core told it. */
+        volatile long[] newestStartCheck;
         long lastDepositAckCorr = -1;
         /** The highest deposit ack correlation id (a replayed ack of an older deposit does not lower it). */
         long maxDepositAckCorr = -1;
@@ -616,6 +650,15 @@ final class CoreRestoreRig {
                                     .wrapAndApplyHeader(buffer, offset, header);
                     frames.add("FEEDPOS corr=" + r.correlationId() + " epoch=" + r.meEpoch() + " jseq="
                             + r.lastAppliedJournalSeq() + " halted=" + r.feedHalted() + " reason=" + r.haltReason());
+                    break;
+                }
+                case com.openexchange.core.infrastructure.generated.StartCheckStateDecoder.TEMPLATE_ID: {
+                    long[] newest = {};
+                    for (final var c : new com.openexchange.core.infrastructure.generated.StartCheckStateDecoder()
+                            .wrapAndApplyHeader(buffer, offset, header).checks()) {
+                        newest = new long[] {c.term(), c.checkTimeUs()};
+                    }
+                    newestStartCheck = newest;
                     break;
                 }
                 case OrderSnapshotEndDecoder.TEMPLATE_ID:

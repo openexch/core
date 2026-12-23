@@ -134,7 +134,7 @@ public final class OrderEngine {
      * A quarantined one is not here: it never gets a next slice.
      */
     private final java.util.TreeSet<Long> waitingIcebergs = new java.util.TreeSet<>();
-    /** Derived: {@link #working} of each market at the last {@link #workingChanged}; only a transition is read from it. */
+    /** Derived: {@link #notHalted} of each market at the last {@link #workingChanged}; only a transition is read from it. */
     private final boolean[] working = new boolean[CoreConfigStateMachine.MAX_MARKETS + 1];
     /**
      * Node-local copies for the metrics page, by marketId, written by the service thread where the value changes
@@ -359,7 +359,7 @@ public final class OrderEngine {
             return;
         }
         if (!ledger.gate().admits(c.marketId)) {
-            reject(sink, c, CoreRejectReason.GATE_CLOSED, c.marketId, now, false);
+            reject(sink, c, entryRefusal(), c.marketId, now, false);
             return;
         }
         // 0a. tick, lot and price band from the recorded CoreConfig; structural
@@ -1322,18 +1322,35 @@ public final class OrderEngine {
         return ledger.gate().admits(marketId) && ledger.coreConfig().market(marketId) != null && !markets[marketId].breakerTripped();
     }
 
+    /** Why a closed gate refuses a create or an amend: a start check and its findings by name, the rest as GATE_CLOSED. */
+    private CoreRejectReason entryRefusal() {
+        final OrderEntryGate gate = ledger.gate();
+        return gate.has(OrderEntryGate.GLOBAL, GateReason.CORE_BEHIND) ? CoreRejectReason.CORE_BEHIND
+                : gate.has(OrderEntryGate.GLOBAL, GateReason.MATCH_BEHIND) ? CoreRejectReason.MATCH_BEHIND
+                : gate.has(OrderEntryGate.GLOBAL, GateReason.START_CHECK) ? CoreRejectReason.START_CHECK
+                : CoreRejectReason.GATE_CLOSED;
+    }
+
+    /**
+     * {@link #working} as if no start check ran: the market is not halted. A start check stops everything a halt stops,
+     * but it ends without a reopening: nothing moved the price while it ran, so a stop is judged at the first tick after.
+     */
+    private boolean notHalted(final int marketId) {
+        return ledger.gate().admitsAfterCheck(marketId) && ledger.coreConfig().market(marketId) != null
+                && !markets[marketId].breakerTripped();
+    }
+
     /**
      * A gate or a breaker changed ({@link CoreEngine#admissionChanged}): compare every market it can move ({@code marketId}
-     * 0 moves all) with what it was. A market that worked before and works again has reopened: its stops wait for the first
-     * trade, and its icebergs that ran out of their slice meanwhile get the next one here, in ascending orderId over all
-     * reopened markets.
+     * 0 moves all) with what it was. A market that was halted and is not any more has reopened: its stops wait for the first
+     * trade. The icebergs that ran out of their slice while their market did not work (a halt, or a start check) get the
+     * next one here, in ascending orderId over all markets that work now.
      */
     public void workingChanged(final int marketId) {
         final int from = marketId == OrderEntryGate.GLOBAL ? 1 : marketId;
         final int to = marketId == OrderEntryGate.GLOBAL ? ledger.coreConfig().marketSlots() - 1 : marketId;
-        boolean reopened = false;
         for (int id = from; id <= to; id++) {
-            final boolean works = working(id);
+            final boolean works = notHalted(id);
             if (works && !working[id]) {
                 final MarketRisk m = markets[id];
                 if (m.stopsWaitTradeId == MarketRisk.NEVER_WORKED) {
@@ -1341,14 +1358,13 @@ public final class OrderEngine {
                 } else {
                     m.stopsWait = true;
                     m.stopsWaitTradeId = m.lastTradeId;
-                    reopened = true;
                     reopenedCount++;
                 }
             }
             working[id] = works;
             publishMarketState(id);
         }
-        if (!reopened || waitingIcebergs.isEmpty()) {
+        if (waitingIcebergs.isEmpty()) {
             return;
         }
         boolean refilled = false;
@@ -2281,6 +2297,26 @@ public final class OrderEngine {
         endApply();
     }
 
+    /** The outcome answers a command of a known order that this core has not sent: its attempt is above the last one. */
+    public boolean aheadOfUs(final MeOutcomeView v) {
+        final CoreOrder o = orders.get(v.commandIdHigh);
+        return o != null && v.commandIdLow >> 2 > o.attempt;
+    }
+
+    /**
+     * A trade names a leg of a known order that no command of this core can have made: newer than every leg the order has
+     * had, with no CREATE or AMEND in flight. A pending CREATE or AMEND ends only with its leg learned, with an answer that
+     * says there is none, or with a broken link; so the match engine executed a command this core does not know. An order
+     * whose link is broken (quarantined, or a command of it came back RELEASED) may have a leg the core was never told:
+     * it proves nothing.
+     */
+    public boolean legOfNoCommand(final long orderId, final long legId) {
+        final CoreOrder o = orders.get(orderId);
+        return o != null && !beltRefuses(o, legId)
+                && !(o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind != CoreOrder.PK_CANCEL)
+                && !o.has(CoreOrder.F_QUARANTINED) && !o.has(CoreOrder.F_ME_RELEASED);
+    }
+
     private void outcomeV3(final MeOutcomeView v, final long now) {
         linkCheck(v.ledgerSize, v.ledgerCapacity, v.behaviorVersion != ledger.feed().meBehaviorVersion(),
                 v.result == RESULT_CAPACITY);
@@ -2698,7 +2734,7 @@ public final class OrderEngine {
         final long[] parked = {0L};
         final long[] quarantined = {0L};
         for (int market = 1; market < working.length; market++) {
-            working[market] = working(market);
+            working[market] = notHalted(market);
             publishMarketState(market);
         }
         waitingIcebergs.clear();
@@ -2764,7 +2800,7 @@ public final class OrderEngine {
                 return "market " + id + " stopsWait " + m.stopsWait + " with trade id " + m.stopsWaitTradeId + " (last trade "
                         + m.lastTradeId + ")";
             }
-            if (m.stopsWaitTradeId == MarketRisk.NEVER_WORKED && working(id)) {
+            if (m.stopsWaitTradeId == MarketRisk.NEVER_WORKED && notHalted(id)) {
                 return "market " + id + " works but says it never did";
             }
         }
@@ -3007,7 +3043,7 @@ public final class OrderEngine {
             return;
         }
         if (!ledger.gate().admits(o.marketId)) {
-            rejectAmend(sink, c, CoreRejectReason.GATE_CLOSED, o.marketId, now, false);
+            rejectAmend(sink, c, entryRefusal(), o.marketId, now, false);
             return;
         }
         final CoreRejectReason amendShape = behaviourShape(o.marketId, c.newPrice == 0 ? o.price : c.newPrice, 0L,

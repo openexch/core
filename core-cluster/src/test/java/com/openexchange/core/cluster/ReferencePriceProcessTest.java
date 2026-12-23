@@ -47,8 +47,8 @@ import static org.junit.Assert.assertTrue;
 public class ReferencePriceProcessTest {
 
     private static final int SOURCE = 7;
-    private static final int KEY_A = 10;
-    private static final int KEY_B = 11;
+    private static final int KEY_A = 20;
+    private static final int KEY_B = 21;
     private static final Map<Integer, String> SECRETS = Map.of(KEY_A, "a1".repeat(32), KEY_B, "b2".repeat(32));
     private static final long MAX_AGE_MS = 4_000;
     private static final long PRICE = 100 * ShadowClusterRig.ONE;

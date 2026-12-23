@@ -348,6 +348,9 @@ public class FeedStateRestoreClusterTest {
             assertEquals("entries applied after the snapshot do not move its feed cursor",
                     taken(1, firstSnapshot), List.of(snapshotCursor(node)));
 
+            // the member came from its own disk: the operator passes its start check before the exchange opens
+            CoreRestoreRig.passStartCheck(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET));
             final Capture adminCap2 = new Capture();
             admin2 = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.ADMIN), adminCap2);
             offer(admin2, gateOpen(0xAD9L));

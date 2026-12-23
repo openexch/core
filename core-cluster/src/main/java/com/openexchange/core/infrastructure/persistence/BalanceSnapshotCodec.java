@@ -54,8 +54,8 @@ import org.agrona.MutableDirectBuffer;
  *     [sectionId : short][sectionLength : int][payload : sectionLength bytes]
  * </pre>
  * Section 1 ACCOUNTS: {@code [numAccounts:int]} then per account {@code userId:long, numAssets:int,
- * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long) x numHolds}. Sections 0 and 10 to 12
- * are written once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has
+ * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long) x numHolds}. Sections 0, 10 to 12 and
+ * 16 are written once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has
  * none of them); every other section is on every image.
  *
  * <p>The engine scalars are written first, so the consume position and the journal sequence are restored
@@ -124,6 +124,11 @@ public final class BalanceSnapshotCodec {
      */
     public static final short SECTION_LEADERSHIP_TERM = 15;
     public static final int LEADERSHIP_TERM_BYTES = 8 + 4;
+    /**
+     * The genesis time, the skipped order id ranges, the open start checks and the CORE_BEHIND record
+     * ({@code StartCheck#write}). Written iff a CoreConfig is recorded and mandatory then, refused without one.
+     */
+    public static final short SECTION_START_CHECK = 16;
     public static final int LIMITS_BYTES = 8 + 8 + 4 + 4;
     public static final int ORDER_EVENT_RING_HEAD_BYTES = 4 + 8 + 4;
     /** Section 11 head and entry sizes. */
@@ -231,6 +236,9 @@ public final class BalanceSnapshotCodec {
         new Section(SECTION_LEADERSHIP_TERM, "LEADERSHIP_TERM", false,
                 BalanceSnapshotCodec::writeLeadershipTermSection,
                 wholeBody(BalanceSnapshotCodec::readLeadershipTermSection)),
+        new Section(SECTION_START_CHECK, "START_CHECK", true,
+                BalanceSnapshotCodec::writeStartCheckSection, wholeBody((src, start, length, engine) ->
+                        engine.startCheck().read(src, start, length))),
     };
 
     @FunctionalInterface
@@ -420,6 +428,13 @@ public final class BalanceSnapshotCodec {
                     + LEADERSHIP_TERM_BYTES);
         }
         engine.coreConfig().restoreLeadershipTerm(src.getLong(start), src.getInt(start + 8));
+    }
+
+    /** Section 16: the start check. */
+    private static int writeStartCheckSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
+        dst.putShort(start, SECTION_START_CHECK);
+        dst.putInt(start + 2, engine.startCheck().imageLength());
+        return engine.startCheck().write(dst, start + SECTION_HEADER);
     }
 
     /** Section 13: the limits record. */
