@@ -33,10 +33,10 @@ final class OrderRig {
     private long nextRequest = 1;
     private int mark;
 
-    /** A rig past its genesis: the genesis CoreConfig (behaviour 4) recorded and the ME feed bound; GLOBAL SUSPENDED. */
+    /** A rig past its genesis: the genesis CoreConfig (behaviour 5) recorded and the ME feed bound; GLOBAL SUSPENDED. */
     OrderRig() {
         this(com.openexchange.core.determinism.V3Genesis.config(com.openexchange.core.determinism.V3Genesis.GENESIS_CONFIG_VERSION,
-                com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION));
+                com.openexchange.core.application.engine.config.CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION));
     }
 
     /** {@link #OrderRig()} with {@code genesis} as the genesis CoreConfig (its tables, tick, band and lot). */
@@ -73,7 +73,7 @@ final class OrderRig {
     static OrderRig openWithCapacity(final long meCapacity) {
         final OrderRig r = new OrderRig(com.openexchange.core.determinism.V3Genesis.config(
                 com.openexchange.core.determinism.V3Genesis.GENESIS_CONFIG_VERSION,
-                com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION), meCapacity);
+                com.openexchange.core.application.engine.config.CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION), meCapacity);
         r.engine.gate().clearAll(OrderEntryGate.GLOBAL);
         r.engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         return r;

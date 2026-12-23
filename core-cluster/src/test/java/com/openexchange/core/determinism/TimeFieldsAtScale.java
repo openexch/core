@@ -256,10 +256,10 @@ final class TimeFieldsAtScale {
         }
     }
 
-    /** Marks the fixed-list fields of a v9 payload; any structure it does not know is refused. */
+    /** Marks the fixed-list fields of a v12 payload; any structure it does not know is refused. */
     private static void layout(final String name, final UnsafeBuffer p, final int from, final int to, final Kind[] kind,
                                final String[] label) {
-        if (p.getLong(from) != BalanceSnapshotCodec.LAYOUT_V9_TAG) {
+        if (p.getLong(from) != BalanceSnapshotCodec.LAYOUT_V12_TAG) {
             throw new AssertionError(name + " snapshot layout tag " + p.getLong(from));
         }
         final String[] header = {"layoutTag", "lastAppliedTradeId", "consumePosition", "journalSeq", "lastLogTime",

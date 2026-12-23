@@ -467,10 +467,10 @@ public class OrderJournalRecordTest {
             replacedHoldChanges += w.replacedHoldChanges;
         }
         for (long seed = 201; seed <= 204; seed++) {
-            final V3CoreFuzzDriver d = new V3CoreFuzzDriver(seed, true, 4, true);
+            final V3CoreFuzzDriver d = new V3CoreFuzzDriver(seed, true, 5, true);
             final HoldWatch w = new HoldWatch(d.r.engine);
             for (int i = 0; i < 400; i++) {
-                w.step("behaviour 4 seed " + seed + " step " + i, () -> d.run(1));
+                w.step("behaviour 5 seed " + seed + " step " + i, () -> d.run(1));
                 steps++;
             }
             replacedHoldChanges += w.replacedHoldChanges;
@@ -484,7 +484,7 @@ public class OrderJournalRecordTest {
     @Test
     public void controlSuppressedReplacedIsAHoldChangeWithNoOrderRecord() {
         for (long seed = 201; seed <= 204; seed++) {
-            final V3CoreFuzzDriver d = new V3CoreFuzzDriver(seed, true, 4, true);
+            final V3CoreFuzzDriver d = new V3CoreFuzzDriver(seed, true, 5, true);
             final HoldWatch w = new HoldWatch(d.r.engine);
             w.suppress = EventKind.REPLACED;
             try {
@@ -591,7 +591,7 @@ public class OrderJournalRecordTest {
     public void afterAdoptEveryRecordCarriesTheGenesisId() {
         int n = 0;
         for (long seed = 301; seed <= 303; seed++) {
-            final V3CoreFuzzDriver d = new V3CoreFuzzDriver(seed, true, 4, true);
+            final V3CoreFuzzDriver d = new V3CoreFuzzDriver(seed, true, 5, true);
             final OrderJournalCapture c = new OrderJournalCapture();
             d.r.engine.setOrderJournalSink(c.journal);
             d.run(300);
@@ -619,17 +619,16 @@ public class OrderJournalRecordTest {
     }
 
     /**
-     * A genesis that ADOPTs its CoreConfig first (as every real genesis does, behaviour 1 included) never emits an epoch 0
+     * A genesis that ADOPTs its CoreConfig first never emits an epoch 0
      * record: the records of a create, its cancel request and a second create after the ADOPT all carry the recorded
-     * genesisId. Behaviour 1
-     * still admits orders before any CoreConfig (old scenarios only); a reader treats epoch 0 as foreign.
+     * genesisId. A reader treats epoch 0 as foreign.
      */
     @Test
     public void aGenesisThatAdoptsFirstNeverEmitsEpochZero() {
         final OrderRig r = new OrderRig();
         final OrderJournalCapture c = new OrderJournalCapture();
         r.engine.setOrderJournalSink(c.journal);
-        r.engine.applyCoreConfig(V3Genesis.config(1, 1), r.now);
+        r.engine.applyCoreConfig(V3Genesis.config(1, 5), r.now);
         assertEquals("the ADOPT recorded the genesis", V3Genesis.GENESIS_ID, r.engine.recordedGenesisId());
         assertTrue("no order event at the ADOPT", c.records().isEmpty());
         r.engine.applyOrderEntryGate(1L, com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL,
@@ -643,7 +642,7 @@ public class OrderJournalRecordTest {
         assertTrue("INCONCLUSIVE: one record per create expected after the ADOPT, got " + records.size(),
                 records.size() >= 2);
         assertEpoch(records, V3Genesis.GENESIS_ID);
-        System.out.println("[order-journal] behaviour 1 genesis, ADOPT first: " + records.size() + " records, every one with"
+        System.out.println("[order-journal] genesis, ADOPT first: " + records.size() + " records, every one with"
                 + " epoch " + V3Genesis.GENESIS_ID);
     }
 

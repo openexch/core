@@ -1,11 +1,11 @@
 # The determinism corpus goldens as money schema 10 rendered them: name, line count, SHA-256 of the
 # golden text with the fields appended since removed. CorpusWidthOnlyTest compares every later golden to them.
-# Behaviour 4 only: core_limits_set, create_retry_after_gate_closed_v4, create_retry_after_gtd_deadline_v4,
+# Behaviour 5 only: core_limits_set, create_retry_after_gate_closed_v4, create_retry_after_gtd_deadline_v4,
 # feed_lane_halts_auto_reopen, order_event_ring_wrap and withdraw_guard were re-pinned after their genesis setup lines
-# (the CoreConfig 1 -> 2 -> 3 (-> 4) ladder) became the single ADOPT at behaviour 4; each old pin was checked against
+# (the CoreConfig 1 -> 2 -> 3 (-> 4) ladder) became the single ADOPT at behaviour 5; each old pin was checked against
 # its golden at e73590e first, and the golden diff is those setup lines only.
-# Behaviour 4 only, second edit: the 13 behaviour-1 order lifecycle scenarios were rewritten for behaviour 4 and
-# re-recorded (CorpusWidthOnlyTest.RE_RECORDED_UNDER_BEHAVIOUR_4), so they are no longer money schema 10 content. Their 11
+# Behaviour 5 only, second edit: the 13 behaviour-1 order lifecycle scenarios were rewritten for behaviour 5 and
+# re-recorded (CorpusWidthOnlyTest.RE_RECORDED_UNDER_BEHAVIOUR_5), so they are no longer money schema 10 content. Their 11
 # v10 rows were removed (the two order_amend_new_client_id_* scenarios never had one); the removed rows were:
 #   core_lifecycle_production_shape 3267 d25c76a23130f2552480da2b6426f74dd33c81b469ec8dc01f1151920fca1b9d
 #   order_amend_aborted 20 04fbc38f2fb8777b0b2c2f3f4550c866820f1cb30144f5f08925496b45049772
@@ -18,13 +18,15 @@
 #   synth_stop_buy_budget_child 39 ba6cf75b2fe90a0d4d8263c419e1decb68f12c5bb3212658d4543c125c926140
 #   synth_stop_sell_trigger_fill 31 37fd3f937ea73644d531c09cb6707748417d03644558668d9323b5607aefd439
 #   synth_trailing_buy_arm_trigger 25 b73d2db544727373407eb1cd810ff980b342f2afa995d71cc61f59a708a0edb0
+# core_limits_set was re-pinned once more: its three CONFIGREPORT lines name behaviour 5 and the tick, band and lot of the
+# genesis (500000, 500000, 1); the old pin was checked against the golden before it, and nothing else in it moved.
 # Rows below without a prefix are v10 pins and mean what they always meant. Rows prefixed b1 are a different pin: the
 # golden of commit e73590e (behaviour 1, money schema 11; these scenarios and goldens did not change from there until
-# they were re-recorded) through withoutAppendedFields and then withoutBehaviour4Additions, which a same-story
-# re-recorded golden must equal through the same two functions (CorpusWidthOnlyTest.BEHAVIOUR_4_SAME_STORY).
-# order_ioc_rest_cancel (behaviour 4 ends an IOC at the ME) and core_lifecycle_production_shape (a regenerated stream,
+# they were re-recorded) through withoutAppendedFields and then withoutBehaviour5Additions, which a same-story
+# re-recorded golden must equal through the same two functions (CorpusWidthOnlyTest.BEHAVIOUR_5_SAME_STORY).
+# order_ioc_rest_cancel (behaviour 5 ends an IOC at the ME) and core_lifecycle_production_shape (a regenerated stream,
 # LifecycleTrafficGenerator.SEED) have neither pin.
-core_limits_set 40 9368deac80687740257dadde0f67b75873c2b126663bd4e6801df01a3d9bfb7e
+core_limits_set 40 1d5c19c991ec91aa7a77cba6d652e453d5ee3a33dd54b7c1823f3520e063c7cf
 create_retry_after_gate_closed_v4 25 fede019f88fca805f7d5c77a2455f444274e8cc5a6c3767fd2ff12c896a44d08
 create_retry_after_gtd_deadline_v4 15 b9336d531dda8341b13a183dc019253a09ecfea7291a3189c06e902294feef72
 feed_lane_halts_auto_reopen 108 7ddd912eba349e382390aee9cdc8f9d723dec6cf351f01ef0cc84acbc882ed84

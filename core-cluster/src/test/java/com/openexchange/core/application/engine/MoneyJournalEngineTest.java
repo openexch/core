@@ -28,7 +28,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * Engine-level contract of the money journal port: exact record sequence (opening-balance epoch on a
  * pre-funded ledger, then movements), journalSeq density (no gaps, no dupes), and the negative space
- * (rejects, refused trades, holds/releases, and the dark default journal NOTHING). Runs past a behaviour-4 genesis; the
+ * (rejects, refused trades, holds/releases, and the dark default journal NOTHING). Runs past a behaviour-5 genesis; the
  * holds are core orders' and a trade goes through the order engine's trade apply.
  */
 public class MoneyJournalEngineTest {
@@ -100,7 +100,7 @@ public class MoneyJournalEngineTest {
     private CoreEngine engine;
     private RecordingJournal journal;
 
-    /** An engine past its genesis (behaviour 4 recorded, feed bound, GLOBAL open), journal sink wired but dark. */
+    /** An engine past its genesis (behaviour 5 recorded, feed bound, GLOBAL open), journal sink wired but dark. */
     private void newEngine() {
         engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new RecordingCoreSink());
@@ -230,7 +230,7 @@ public class MoneyJournalEngineTest {
         assertEquals(3, journal.lines.size()); // 2 deposits + 1 settle
         final long seqAfter = engine.getJournalSeq();
 
-        // A re-delivery of the applied tradeId and a tradeId that skips one: refused (behaviour 4 applies only the
+        // A re-delivery of the applied tradeId and a tradeId that skips one: refused (behaviour 5 applies only the
         // exactly-next tradeId), so neither settles nor journals.
         trade(1L, buy, LEG_BUY, 200, sell, LEG_SELL, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(0.25), true);
         trade(3L, buy, LEG_BUY, 200, sell, LEG_SELL, 100, FixedPoint.fromDouble(60000.0), FixedPoint.fromDouble(0.25), true);

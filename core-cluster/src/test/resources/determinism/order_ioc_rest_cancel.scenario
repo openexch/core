@@ -2,7 +2,7 @@
 # its terminal CANCELLED ends the order and releases the residual 150 USD; the record is gone and no trading command
 # is pending.
 # Behaviour 1 had the core end the IOC: the ACK set CANCEL_PENDING and minted one CANCEL (dispatch 3), and the
-# terminal surfaced as CANCELLED. Under behaviour 4 IOC is native at the ME: the ACK mints no cancel (PENDINGDISPATCH 1
+# terminal surfaced as CANCELLED. Under behaviour 5 IOC is native at the ME: the ACK mints no cancel (PENDINGDISPATCH 1
 # holds only the two UP_TO releases) and the ME's own CANCELLED terminal on an IOC surfaces as EXPIRED.
 # Behaviour 4: past the genesis (V3GENESIS: ADOPT 4 and the ME FRESH 68 binding epoch 24301 at journalSeq 1) every ME
 # entry carries that epoch and the exactly-next journalSeq (seq = journalSeq here); tradeIds are dense. Each resolved

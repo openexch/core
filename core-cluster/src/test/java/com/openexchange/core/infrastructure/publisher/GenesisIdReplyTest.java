@@ -99,27 +99,27 @@ public class GenesisIdReplyTest {
         assertEquals("precondition: nothing recorded", null, engine.coreConfig().recorded());
         assertGenesisOnReplies(ask(engine, capture), 0L, "before any CoreConfig");
 
-        engine.applyCoreConfig(V3Genesis.config(1, 4), NOW);
+        engine.applyCoreConfig(V3Genesis.config(1, 5), NOW);
         assertEquals("precondition: ADOPTed", V3Genesis.GENESIS_ID, engine.coreConfig().recorded().genesisId);
         assertGenesisOnReplies(ask(engine, capture), V3Genesis.GENESIS_ID, "after ADOPT");
 
         // a CoreConfig of another genesis is a re-genesis attempt: refused, the recorded id stays
-        final CoreConfigCommand other = V3Genesis.config(2, 4);
+        final CoreConfigCommand other = V3Genesis.config(2, 5);
         other.genesisId = V3Genesis.GENESIS_ID + 1;
         engine.applyCoreConfig(other, NOW);
         assertEquals(V3Genesis.GENESIS_ID, engine.coreConfig().recorded().genesisId);
         assertGenesisOnReplies(ask(engine, capture), V3Genesis.GENESIS_ID, "after a refused re-genesis");
 
-        engine.applyCoreConfig(V3Genesis.config(2, 4), NOW);
-        engine.applyCoreConfig(V3Genesis.config(3, 4), NOW);
-        assertEquals("two ACCEPTs at behaviour 4", 3L, engine.coreConfig().recorded().configVersion);
+        engine.applyCoreConfig(V3Genesis.config(2, 5), NOW);
+        engine.applyCoreConfig(V3Genesis.config(3, 5), NOW);
+        assertEquals("two ACCEPTs at behaviour 5", 3L, engine.coreConfig().recorded().configVersion);
         assertGenesisOnReplies(ask(engine, capture), V3Genesis.GENESIS_ID, "after two config changes");
     }
 
     @Test
     public void aPageTerminatorCarriesItTooAndARestoredEngineAnswersByteForByteTheSame() {
         final Capture capture = new Capture();
-        final V3Rig r = V3Rig.openAt(4);
+        final V3Rig r = V3Rig.openAt(5);
         r.engine.setEventSink(new CoreEventPublisher(capture, () -> false));
         r.deposit(1, V3Rig.USD, 10_000_000 * V3Rig.ONE);
         for (int i = 0; i < 5; i++) {
@@ -178,7 +178,7 @@ public class GenesisIdReplyTest {
         final CoreEventSink publisher = new CoreEventPublisher(capture, () -> false);
         engine.setEventSink(zeroGenesis(publisher, true, true));
         assertGenesisOnReplies(ask(engine, capture), 0L, "control, before ADOPT");
-        engine.applyCoreConfig(V3Genesis.config(1, 4), NOW);
+        engine.applyCoreConfig(V3Genesis.config(1, 5), NOW);
         try {
             assertGenesisOnReplies(ask(engine, capture), V3Genesis.GENESIS_ID, "control, after ADOPT");
         } catch (final AssertionError expected) {
@@ -199,7 +199,7 @@ public class GenesisIdReplyTest {
         final Capture capture = new Capture();
         final CoreEngine engine = publishingEngine(capture);
         engine.setEventSink(zeroGenesis(new CoreEventPublisher(capture, () -> false), false, true));
-        engine.applyCoreConfig(V3Genesis.config(1, 4), NOW);
+        engine.applyCoreConfig(V3Genesis.config(1, 5), NOW);
         try {
             assertGenesisOnReplies(ask(engine, capture), V3Genesis.GENESIS_ID, "control, report only");
         } catch (final AssertionError expected) {

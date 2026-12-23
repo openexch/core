@@ -103,7 +103,7 @@ public class SweepSurvivesStubRestoreClusterTest {
         register(rig, forwarder, SessionClass.FORWARDER, false, false, true);
         s.tool.offer(enc.buf, enc.deposit(0x7001L, USER, CoreRestoreRig.usd(), 1_000 * ShadowClusterRig.ONE));
         rig.await(() -> s.tool.in.lastDepositAckCorr >= 0x7001L, 30_000, "the USER deposit must be acked");
-        // the behaviour-4 bind: GLOBAL opens only on a bound ME epoch; the same BRIDGE session answers the create below
+        // the behaviour-5 bind: GLOBAL opens only on a bound ME epoch; the same BRIDGE session answers the create below
         final Client bridge = rig.connect(SessionClass.BRIDGE, s.m);
         register(rig, bridge, SessionClass.BRIDGE, true, false, false);
         CoreRestoreRig.bindMe(bridge.session, ShadowClusterRig.GENESIS, rig.sessions());

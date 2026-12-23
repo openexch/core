@@ -119,9 +119,9 @@ public class CoreConfigWireTest {
         }
     }
 
-    /** The genesis CoreConfig: configVersion 1 at behaviour 4 (the only behaviour a genesis records). */
+    /** The genesis CoreConfig: configVersion 1 at behaviour 5 (the only behaviour a genesis records). */
     private static CoreConfigCommand genesis(final long corr) {
-        return CoreScenarioRunner.coreConfigFor(1, 4, TICK, MIN, MAX, LOT, corr);
+        return CoreScenarioRunner.coreConfigFor(1, 5, TICK, MIN, MAX, LOT, corr);
     }
 
     private static void assertAdoptedFromTheWire(final Rig r, final CoreConfigCommand sent) {

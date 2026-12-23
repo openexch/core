@@ -29,11 +29,12 @@ public final class CoreSbeDemuxerAccess {
     }
 
     /**
-     * Stand a member in for a jar whose highest supported money-schema version is {@code version}: its demuxer's range
-     * and its config machine's node-local check both move, as they would with a different jar.
+     * Stand a member in for a build whose highest supported money-schema version is {@code version}, this build's or
+     * one above it: its demuxer's range and its behaviour table both move, as they would with a different build.
      */
     public static void standInForJar(final CoreClusteredService service, final int version) {
         service.demuxer().setMaxSupportedVersionForTest(version);
-        service.engine().coreConfig().setSupportedMaxWireVersion(version);
+        com.openexchange.core.application.engine.config.TestBuilds.install(service.engine(),
+                com.openexchange.core.application.engine.config.TestBuilds.ofWire(version));
     }
 }

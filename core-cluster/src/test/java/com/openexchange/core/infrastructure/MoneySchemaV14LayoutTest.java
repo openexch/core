@@ -52,10 +52,11 @@ import static org.junit.Assert.assertTrue;
  * AmendOrder 52 (root 56 to 72), OrderAck 100 (74 to 98), OrderEvent 102 and the entries of 103 and 115 (167 to 192),
  * the OrderSnapshotBatch 106 entry (160 to 168) and its root (0 to 8), one enum (Liquidity) and one OrderFaultKind
  * value, and moves nothing else. Version 12 removes the manual Hold 3 and Release 4 with their replies 10, 11 and 23,
- * and the legacy settle templates 5, 6, 30 and 33; every remaining template keeps its id, blocks and offsets. A frame
- * below version 12 is refused by the jar range (schema reject, counted).
+ * and the legacy settle templates 5, 6, 30 and 33; every remaining template keeps its id, blocks and offsets. There is no
+ * version 13. Version 14 adds haltedBy to AdmissionState 109 and to the market entry of 118, the templates 81 to 84 and
+ * the session classes PRICE and PROJECTOR. A frame below version 14 is refused by the jar range (schema reject, counted).
  */
-public class MoneySchemaV12LayoutTest {
+public class MoneySchemaV14LayoutTest {
 
     private static final int HEADER = MessageHeaderEncoder.ENCODED_LENGTH;
 
@@ -435,8 +436,8 @@ public class MoneySchemaV12LayoutTest {
     }
 
     /**
-     * A v6 to v11 producer's frames are dropped by the jar range (floor 12), counted, never decoded. The engine is past the
-     * behaviour-4 genesis, so the control deposit under v12 applies and "nothing applied" is the version check's doing.
+     * A v6 to v13 producer's frames are dropped by the jar range (floor 14), counted, never decoded. The engine is past
+     * the genesis, so the control deposit under v14 applies and "nothing applied" is the version check's doing.
      */
     @Test
     public void v6ShapedFramesAreSchemaRejects() {
@@ -456,33 +457,26 @@ public class MoneySchemaV12LayoutTest {
         }
         final int len = HEADER + new DepositEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
                 .correlationId(1).userId(1).assetId(0).amount(1).requestIdHigh(0).requestIdLow(0).encodedLength();
-        buf.putShort(6, (short) 6, ByteOrder.LITTLE_ENDIAN);
+        // the same well-formed deposit under every header below the floor
+        for (int version = 6; version <= 13; version++) {
+            buf.putShort(6, (short) version, ByteOrder.LITTLE_ENDIAN);
+            demuxer.dispatchTrusted(buf, 0, len, 1L);
+        }
+        assertEquals(4 + 8, demuxer.schemaRejectCount());
+        assertEquals(0, demuxer.aboveCeilingDropCount());
+        // and under one this build has not heard of: the recorded ceiling 14 decides before the jar range
+        buf.putShort(6, (short) 15, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        // the same well-formed deposit under a v7 to a v11 header, and a version this build has not heard of (13)
-        buf.putShort(6, (short) 7, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 8, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 9, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 10, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 11, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 13, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        // v6..v11 are below the jar floor 12 (10 schema drops); v13 meets the genesis' recorded ceiling 12 first, which
-        // decides before the jar range (an above-ceiling drop)
-        assertEquals(10, demuxer.schemaRejectCount());
+        assertEquals(12, demuxer.schemaRejectCount());
         assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals("nothing of a refused frame was applied", 0, engine.accountCount());
         // and under its own version it is applied
-        buf.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
+        buf.putShort(6, (short) 14, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        assertEquals(10, demuxer.schemaRejectCount());
+        assertEquals(12, demuxer.schemaRejectCount());
         assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals(1, engine.accountCount());
-        engine.account(1).available(0);
+        assertEquals(1L, engine.account(1).available(0));
         assertEquals(0, demuxer.decodeRejectCount());
     }
 

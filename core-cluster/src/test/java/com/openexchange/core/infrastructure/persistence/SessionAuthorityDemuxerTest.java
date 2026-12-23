@@ -50,7 +50,7 @@ public class SessionAuthorityDemuxerTest {
         final List<Long> rejectedSessions = new ArrayList<>();
         int mark;
 
-        /** Past the behaviour-4 genesis and the ME's FRESH bind; GLOBAL stays SUSPENDED (GENESIS) until an ADMIN OPEN. */
+        /** Past the behaviour-5 genesis and the ME's FRESH bind; GLOBAL stays SUSPENDED (GENESIS) until an ADMIN OPEN. */
         Rig() {
             engine.setEventSink(sink);
             demuxer.setTransportHooks(this);

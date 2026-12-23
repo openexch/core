@@ -475,9 +475,9 @@ public class MarketHaltTest {
     public void anImageThatContradictsTheHaltRulesIsRefused() {
         final long ice = exhaustedInAHalt(Closer.BREAKER, 0);
         final MarketRisk m = r.orders.market(MKT);
-        m.breakerTripped = false;
+        m.haltedBy = com.openexchange.core.domain.HaltedBy.NONE;
         MarketWorstPriceTest.assertBreach(f, "waits for its next slice");
-        m.breakerTripped = true;
+        m.haltedBy = com.openexchange.core.domain.HaltedBy.OPERATOR;
         order(ice).currentLegId = 101;
         MarketWorstPriceTest.assertBreach(f, "waits for its next slice with leg 101");
         order(ice).currentLegId = 0;

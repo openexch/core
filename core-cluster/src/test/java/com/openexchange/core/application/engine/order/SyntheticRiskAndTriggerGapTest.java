@@ -204,7 +204,8 @@ public class SyntheticRiskAndTriggerGapTest {
         rc.maxNotional = 200 * ONE;
         setRisk(t, rc);
         t.admit(t.stopLoss(2, SELL, 99 * ONE, ONE)); // exactly the minimum
-        assertEquals("one atom under the minimum", 99 * ONE - 1, refused(t, "SELL STOP_LOSS", t.stopLoss(2, SELL, 99 * ONE - 1, ONE),
+        assertEquals("one tick under the minimum", 99 * ONE - com.openexchange.core.determinism.V3Genesis.TICK,
+                refused(t, "SELL STOP_LOSS", t.stopLoss(2, SELL, 99 * ONE - com.openexchange.core.determinism.V3Genesis.TICK, ONE),
                 CoreRejectReason.NOTIONAL_TOO_SMALL).detail());
         t.admit(t.trailing(2, SELL, 2 * ONE, 99 * ONE / 100, 0L)); // 0.99 x bid 100 = 99
         refused(t, "SELL TRAILING 0.98 x 100", t.trailing(2, SELL, 2 * ONE, 98 * ONE / 100, 0L), CoreRejectReason.NOTIONAL_TOO_SMALL);
@@ -425,7 +426,7 @@ public class SyntheticRiskAndTriggerGapTest {
 
     @Test
     public void gtdExpiryOfATriggeredChildBeforeItsAckMintsNoCancelAndTheMeEndsIt() {
-        // behaviour 4: the child of a STOP_LOSS is a MARKET order, which the ME ends inside its create, so the ACK mints no
+        // behaviour 5: the child of a STOP_LOSS is a MARKET order, which the ME ends inside its create, so the ACK mints no
         // cancel for it (a cancel would only meet UNKNOWN_LEG); the expiry flags stay and the ME's terminal ends it EXPIRED
         final TriggerRig t = triggeredSellStop(ONE, true);
         fire(t, 1L);

@@ -82,7 +82,7 @@ public class SnapshotCanonicalOrderTest {
 
     // ---- helpers ----
 
-    /** A booted engine (the behaviour-4 genesis and the ME bind): before the genesis nothing moves. */
+    /** A booted engine (the behaviour-5 genesis and the ME bind): before the genesis nothing moves. */
     private static CoreEngine freshEngine() {
         final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new RecordingCoreSink());

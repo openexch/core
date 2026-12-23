@@ -75,11 +75,11 @@ public class GateReasonSetTest {
         final V3Rig r = V3Rig.open();
         r.engine.orders().applyCircuitBreaker(0xB1, 2, true, r.now);
         admin(r, 2, GateState.SUSPENDED, GateReason.ADMIN);
-        assertEquals(new CoreEngineEvent.AdmissionState(2, GateState.SUSPENDED, GateReason.ADMIN, true, false),
+        assertEquals(new CoreEngineEvent.AdmissionState(2, GateState.SUSPENDED, GateReason.ADMIN, com.openexchange.core.domain.HaltedBy.OPERATOR, false),
                 r.first(CoreEngineEvent.AdmissionState.class));
         admin(r, 2, GateState.OPEN, GateReason.ADMIN);
         assertEquals("the gate is open, the breaker still holds the market",
-                new CoreEngineEvent.AdmissionState(2, GateState.OPEN, GateReason.ADMIN, true, false),
+                new CoreEngineEvent.AdmissionState(2, GateState.OPEN, GateReason.ADMIN, com.openexchange.core.domain.HaltedBy.OPERATOR, false),
                 r.first(CoreEngineEvent.AdmissionState.class));
         r.mark();
         r.engine.suspendGateInternally(2, GateReason.ME_LEG_LIVE);
@@ -108,7 +108,7 @@ public class GateReasonSetTest {
         }
         // SUSPENDED with an ADMIN-owned reason adds its bit; again is DUPLICATE; a second ADMIN reason adds a second bit
         assertEquals(AdminResult.ACCEPTED, admin(r, 2, GateState.SUSPENDED, GateReason.RETENTION_BUDGET).result());
-        assertEquals(new CoreEngineEvent.AdmissionState(2, GateState.SUSPENDED, GateReason.RETENTION_BUDGET, false, false,
+        assertEquals(new CoreEngineEvent.AdmissionState(2, GateState.SUSPENDED, GateReason.RETENTION_BUDGET, com.openexchange.core.domain.HaltedBy.NONE, false,
                 bit(GateReason.RETENTION_BUDGET)), r.first(CoreEngineEvent.AdmissionState.class));
         assertEquals(AdminResult.DUPLICATE, admin(r, 2, GateState.SUSPENDED, GateReason.RETENTION_BUDGET).result());
         assertEquals(0, r.count(CoreEngineEvent.AdmissionState.class));
@@ -121,7 +121,7 @@ public class GateReasonSetTest {
         // OPEN clears every bit (both OPEN refusals pass)
         assertEquals(AdminResult.ACCEPTED, admin(r, 2, GateState.OPEN, GateReason.ADMIN).result());
         assertEquals(0, r.engine.gate().reasons(2));
-        assertEquals(new CoreEngineEvent.AdmissionState(2, GateState.OPEN, GateReason.ADMIN, false, false, 0),
+        assertEquals(new CoreEngineEvent.AdmissionState(2, GateState.OPEN, GateReason.ADMIN, com.openexchange.core.domain.HaltedBy.NONE, false, 0),
                 r.first(CoreEngineEvent.AdmissionState.class));
         // OPEN with nothing set: DUPLICATE
         assertEquals(AdminResult.DUPLICATE, admin(r, 2, GateState.OPEN, GateReason.ADMIN).result());

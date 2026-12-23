@@ -275,7 +275,7 @@ public class CoreSessionAuthorityTest {
                     CoreReplayParityTest.APP_VERSION);
             w.sessionOpen(900, 7_000_000L, t0 + 1, 102, "aeron:udp?endpoint=localhost:20900",
                     SessionedLog.principalOf(SessionClass.ADMIN));
-            w.message(900, t0 + 1, new CoreFrameEncoders().coreConfig(1, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // genesis
+            w.message(900, t0 + 1, new CoreFrameEncoders().coreConfig(1, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // genesis
             final byte[] tool = SessionedLog.principalOf(SessionClass.TOOL);
             w.sessionOpen(901, 7_000_001L, t0 + 1, 102, "aeron:udp?endpoint=localhost:20901", tool);
             final UnsafeBuffer frame = deposit();

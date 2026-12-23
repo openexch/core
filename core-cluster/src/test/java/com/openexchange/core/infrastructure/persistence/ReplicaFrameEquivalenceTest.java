@@ -49,7 +49,7 @@ public class ReplicaFrameEquivalenceTest {
     private static final int FRAMES = 300;
     private static final int CHECK_EVERY = 25;
 
-    /** The behaviour-4 story (journalSeq cursor, latches, 76, 67/68). */
+    /** The behaviour-5 story (journalSeq cursor, latches, 76, 67/68). */
     private final List<CoreFrameStory.Step> story;
 
     public ReplicaFrameEquivalenceTest() {
@@ -219,7 +219,7 @@ public class ReplicaFrameEquivalenceTest {
                 + " latch=" + f.latchReason() + " gaps=" + f.gapCount() + " autoClears=" + f.latchAutoClearCount() + " clears="
                 + f.latchClearCount() + " unservedReleases=" + f.unservedReleaseCount() + " dups61=" + f.duplicateCount(61)
                 + " dups62=" + f.duplicateCount(62) + " dups64=" + f.duplicateCount(64) + " legRegressions=" + o.legRegressionCount());
-        assertEquals("behaviour 4", 4L, cfg.behaviorVersion());
+        assertEquals("behaviour 5", 5L, cfg.behaviorVersion());
         assertEquals("bound on the FRESH record", CoreFrameStory.GENESIS, f.boundMeEpoch());
         assertEquals("no latch left at the end of the story", com.openexchange.core.domain.FeedHaltReason.NONE, f.latchReason());
         assertTrue("the lost 67 latched GAP and its redelivery reach-cleared it", f.gapCount() >= 1 && f.latchAutoClearCount() >= 1);

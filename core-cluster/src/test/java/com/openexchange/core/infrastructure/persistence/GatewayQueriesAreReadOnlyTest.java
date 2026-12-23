@@ -31,7 +31,7 @@ public class GatewayQueriesAreReadOnlyTest {
     }
 
     private static V3Rig busy() {
-        final V3Rig r = V3Rig.openAt(4);
+        final V3Rig r = V3Rig.openAt(5);
         r.engine.applyCoreLimitsSet(1L, 1L, 900_000L, 256, 6, r.now); // a small ring, wrapped by the story below
         r.twoParty();
         r.sellHits(1, V3Rig.ONE);

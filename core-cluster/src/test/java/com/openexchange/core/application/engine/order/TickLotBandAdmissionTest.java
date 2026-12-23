@@ -38,7 +38,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The admission shape at genesis behaviour 4: CreateOrder and AmendOrder are refused structurally with PRICE_OFF_TICK (38),
+ * The admission shape at genesis behaviour 5: CreateOrder and AmendOrder are refused structurally with PRICE_OFF_TICK (38),
  * PRICE_OUT_OF_BAND (37) and QTY_OFF_LOT (39) against the genesis CoreConfig; stop prices follow the tick rule; MARKET
  * orders skip the price rules but keep the lot rule; lot 0 disables the lot rule; the snapshot keeps the recorded config
  * and a restored engine applies the same rules. Every market carries tick 0.5, band [10, 1000], lot 0.1 (8 dp).
@@ -102,12 +102,14 @@ public class TickLotBandAdmissionTest {
     }
 
     @Test
-    public void lotZeroDisablesTheLotRule() {
-        final OrderRig r = funded(0L);
-        admit(r, r.limit(2, 1, 1, 100 * ONE, QTY_OFF_LOT), "lot 0: quantity 0.15 has no lot to miss");
-        admit(r, r.limit(2, 1, 1, 100 * ONE, 1L), "lot 0: one unit of the 8th decimal");
+    public void lotOneAdmitsEveryQuantityAndAGenesisWithLotZeroIsRefused() {
+        final OrderRig r = funded(1L);
+        admit(r, r.limit(2, 1, 1, 100 * ONE, QTY_OFF_LOT), "lot 1: quantity 0.15 has no lot to miss");
+        admit(r, r.limit(2, 1, 1, 100 * ONE, 1L), "lot 1: one unit of the 8th decimal");
         refuseStructurally(r, r.limit(1, 1, 0, PX_OFF_TICK, ONE), CoreRejectReason.PRICE_OFF_TICK,
-                "lot 0: the tick rule still applies");
+                "lot 1: the tick rule still applies");
+        assertEquals("market 1 requires a positive lot", com.openexchange.core.application.engine.config
+                .CoreConfigStateMachine.catalogError(TickLotBandSupport.genesis(0L)));
     }
 
     @Test
@@ -233,12 +235,12 @@ public class TickLotBandAdmissionTest {
         assertEquals(image.length, d.bytesConsumed);
         b.verifyRestoredInvariants();
 
-        assertEquals("the restored engine runs behaviour 4", 4L, b.coreConfig().behaviorVersion());
+        assertEquals("the restored engine runs behaviour 5", 5L, b.coreConfig().behaviorVersion());
         final CoreConfigCommand rec = b.coreConfig().recorded();
         assertNotNull("contract 2: section 8 restores the recorded config", rec);
         final CoreConfigCommand src = r.engine.coreConfig().recorded();
         assertEquals("section 8: configVersion", src.configVersion, rec.configVersion);
-        assertEquals("section 8: behaviorVersion", 4L, rec.behaviorVersion);
+        assertEquals("section 8: behaviorVersion", 5L, rec.behaviorVersion);
         assertArrayEquals("section 8: markets field-equal, ascending marketId", src.markets, rec.markets);
         assertArrayEquals("section 8: assets field-equal, ascending assetId", src.assets, rec.assets);
         assertEquals("section 8: tick 0.5 survives", TickLotBandSupport.TICK, rec.markets[0].tickSize());

@@ -29,7 +29,7 @@ public class CoreReadyCapabilitiesClusterTest {
             final com.openexchange.cluster.MemberCompat own = CoreMemberCompat.MEMBER_COMPAT;
             final int top = com.openexchange.core.infrastructure.generated.MessageHeaderDecoder.SCHEMA_VERSION;
             final String constant = " compat=" + own + " wire=" + CoreMemberCompat.wireFloor() + "-" + top
-                    + " behaviors=4,5 layouts=9," + BalanceSnapshotCodec.LAYOUTS.current().version();
+                    + " behaviors=5 layouts=" + BalanceSnapshotCodec.LAYOUTS.current().version();
             assertTrue(before, before.contains(" build=") && before.indexOf(" build=") < before.indexOf(" compat="));
             assertTrue(before, before.contains(constant + " recorded_behavior=0 recorded_wire_max=0 recorded_genesis=0"
                     + " driver=embedded\n"));
@@ -45,9 +45,9 @@ public class CoreReadyCapabilitiesClusterTest {
                 } catch (final java.io.IOException e) {
                     return false;
                 }
-                return after[0].contains(" recorded_behavior=4 recorded_wire_max=" + top + " recorded_genesis=1");
+                return after[0].contains(" recorded_behavior=5 recorded_wire_max=" + top + " recorded_genesis=1");
             }, 30_000, () -> "the recorded values after the ADOPT: " + after[0]);
-            assertTrue(after[0], after[0].contains(constant + " recorded_behavior=4 recorded_wire_max=" + top
+            assertTrue(after[0], after[0].contains(constant + " recorded_behavior=5 recorded_wire_max=" + top
                     + " recorded_genesis=1 driver=embedded\n"));
             assertTrue("the genesis id itself is never printed: " + after[0],
                     !after[0].contains(Long.toString(ShadowClusterRig.GENESIS)));
@@ -55,7 +55,7 @@ public class CoreReadyCapabilitiesClusterTest {
             final String metrics = ServiceProbe.metricsText(m.service);
             assertEquals(Integer.toString(own.generation()), ServiceProbe.seriesValue(metrics, "core_member_compat_generation"));
             assertEquals(Integer.toString(own.level()), ServiceProbe.seriesValue(metrics, "core_member_compat_level"));
-            assertEquals("24", ServiceProbe.seriesValue(metrics, "core_supported_behavior_versions")); // behaviours 4 and 5
+            assertEquals("16", ServiceProbe.seriesValue(metrics, "core_supported_behavior_versions")); // behaviour 5: bit 5 - 1
             assertEquals(Integer.toString(CoreMemberCompat.wireFloor()),
                     ServiceProbe.seriesValue(metrics, "core_supported_min_wire_version"));
             assertEquals(Integer.toString(top), ServiceProbe.seriesValue(metrics, "core_supported_max_wire_version"));

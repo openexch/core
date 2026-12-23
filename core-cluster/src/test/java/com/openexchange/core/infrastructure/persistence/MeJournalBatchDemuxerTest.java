@@ -57,7 +57,7 @@ public class MeJournalBatchDemuxerTest {
     private static final long LEG_SELL = 202L;
 
     /**
-     * Engine + demuxer + recording sink past the behaviour-4 genesis and the ME's FRESH bind (journalSeq 1), with the order
+     * Engine + demuxer + recording sink past the behaviour-5 genesis and the ME's FRESH bind (journalSeq 1), with the order
      * gate open and a crossed BUY/SELL pair. Trade {@code t} rides journalSeq {@code t + 1} of the bound epoch.
      */
     private static final class Rig {

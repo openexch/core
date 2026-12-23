@@ -198,8 +198,9 @@ public class CoreShadowRestoreEquivalenceTest {
             return d.onTimerEvent(correlationId, CONSTANT, ts);
         }
 
-        public void onNewLeadershipTermEvent(final long term, final long p, final long ts, final TimeUnit unit) {
-            d.onNewLeadershipTermEvent(term, p, ts, unit);
+        public void onNewLeadershipTermEvent(final long term, final long p, final long ts, final TimeUnit unit,
+                                             final int appVersion) {
+            d.onNewLeadershipTermEvent(term, p, ts, unit, appVersion);
         }
     }
 
@@ -350,7 +351,7 @@ public class CoreShadowRestoreEquivalenceTest {
                 public void onNewLeadershipTermEvent(final long term, final long p, final long t, final long base,
                                                      final int leader, final int session, final TimeUnit u,
                                                      final int app) {
-                    a.onNewLeadershipTermEvent(term, p, t, u);
+                    a.onNewLeadershipTermEvent(term, p, t, u, app);
                 }
 
                 public void onSkipped(final FrameKind kind, final long p, final long t) {

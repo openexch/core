@@ -143,15 +143,9 @@ public final class RecordingCoreSink implements CoreEventSink {
     }
 
     @Override
-    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                 long atUs, long logPosition, boolean toOrigin) {
-        events.add(new CoreEngineEvent.AdmissionState(marketId, gateState, gateReason, circuitBreaker, toOrigin));
-    }
-
-    @Override
-    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
+    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, com.openexchange.core.domain.HaltedBy haltedBy,
                                  long atUs, long logPosition, boolean toOrigin, int gateReasons) {
-        events.add(new CoreEngineEvent.AdmissionState(marketId, gateState, gateReason, circuitBreaker, toOrigin, gateReasons));
+        events.add(new CoreEngineEvent.AdmissionState(marketId, gateState, gateReason, haltedBy, toOrigin, gateReasons));
     }
 
     @Override
@@ -330,7 +324,7 @@ public final class RecordingCoreSink implements CoreEventSink {
             markets.add(String.format("%d:%s base=%d quote=%d tick=%d min=%d max=%d lot=%d minQty=%d maxQty=%d minNotional=%d maxNotional=%d risk=%d gate=%d reasons=0x%x breaker=%d",
                     r.marketId(i), r.symbol(i), r.baseAssetId(i), r.quoteAssetId(i), r.tickSize(i), r.minPrice(i), r.maxPrice(i),
                     r.lotSize(i), r.minQuantity(i), r.maxQuantity(i), r.minNotional(i), r.maxNotional(i), r.riskConfigVersion(i),
-                    r.marketGateStateCode(i), r.marketGateReasons(i), r.circuitBreaker(i) ? 1 : 0));
+                    r.marketGateStateCode(i), r.marketGateReasons(i), r.haltedBy(i).code()));
         }
         final List<String> assets = new ArrayList<>();
         for (int i = 0; i < r.assetCount(); i++) {

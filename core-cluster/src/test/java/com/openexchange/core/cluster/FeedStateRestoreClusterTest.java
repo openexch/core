@@ -43,7 +43,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * On a real single-member cluster: behaviour 4 (the genesis ADOPT and two ACCEPTs at the same behaviour), the ME epoch
+ * On a real single-member cluster: behaviour 5 (the genesis ADOPT and two ACCEPTs at the same behaviour), the ME epoch
  * bound by the FRESH
  * record from a registered BRIDGE, a GAP latch, a service snapshot, a cold restart on the same dirs: the restored node
  * reports the same FeedPositionReport, the missing entries then apply and reach-clear the latch, and ADMIN OPEN passes.

@@ -47,7 +47,7 @@ public class OrderConservationFuzzTest {
     // ---------------------------------------------------------------- 7 G10: reference-ME seeds
 
     /**
-     * Behaviour 4 against the reference ME of {@link V3CoreFuzzDriver}, with releases, confirmations, LEG_LIVE and orphan
+     * Behaviour 5 against the reference ME of {@link V3CoreFuzzDriver}, with releases, confirmations, LEG_LIVE and orphan
      * rounds, CAPACITY with resync re-offers, INVALID, RELEASED and leg-0 entries: the invariant set (locked ==
      * sum(holds), the 5.1/5.2 rules, no live order with remainingQty 0, the R1 counter) after every apply, a snapshot round
      * trip at random steps, and once the backlog drains no ME ledger entry of a dead order that is not PARKED.
@@ -84,17 +84,17 @@ public class OrderConservationFuzzTest {
                 && roundTrips > 0);
     }
 
-    // ---------------------------------------------------------------- behaviour 4: retries across gate closes and deadlines
+    // ---------------------------------------------------------------- behaviour 5: retries across gate closes and deadlines
 
     /**
-     * Behaviour 4 against the same reference ME, with the retry verbs on: retried requestIds interleaved with ADMIN closes of
+     * Behaviour 5 against the same reference ME, with the retry verbs on: retried requestIds interleaved with ADMIN closes of
      * the market and GLOBAL gates and with jumps past GTD deadlines. The same invariant set runs after every apply, the same
      * drain and ledger check close each seed, and every retry of a remembered requestId mints nothing, creates nothing,
      * moves no balance and is answered with exactly the stored decision.
      */
     @Test
     public void v4SeedsWithRetriesAcrossGateClosesAndGtdDeadlinesHoldTheInvariants() {
-        runRetrySeeds(4);
+        runRetrySeeds(5);
     }
 
     private static void runRetrySeeds(final long behavior) {

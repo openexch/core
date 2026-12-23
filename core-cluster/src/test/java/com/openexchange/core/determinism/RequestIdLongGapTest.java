@@ -41,7 +41,7 @@ public class RequestIdLongGapTest {
     private static List<String> genesis() {
         final List<String> lines = new ArrayList<>();
         lines.add("CLOCK " + T0);
-        lines.add("V3GENESIS behavior=4");
+        lines.add("V3GENESIS behavior=5");
         lines.add("GATE market=0 open=1");
         lines.add("DEPOSIT u=1 asset=0 amt=100000.0");
         lines.add("DEPOSIT u=2 asset=1 amt=10.0");

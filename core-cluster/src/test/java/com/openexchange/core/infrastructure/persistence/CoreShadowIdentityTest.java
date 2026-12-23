@@ -25,6 +25,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -59,7 +60,7 @@ public class CoreShadowIdentityTest {
             final Arm arm = new Arm().genesis();
             final ShadowIdentitySource id = CoreShadowRig.identityOf(arm.applier);
             assertEquals("fresh engine", 0L, id.genesisId());
-            assertEquals("the v9 layout", 9, id.payloadLayoutHint());
+            assertEquals("the v12 layout", 12, id.payloadLayoutHint());
             final List<LogFrame> frames = log.frames().frames();
             long previous = -1;
             boolean refusedBeforeAdopt = false;
@@ -104,21 +105,21 @@ public class CoreShadowIdentityTest {
         try (RecordedLogFixture f = new RecordedLogFixture()) {
             final Arm arm = new Arm().genesis();
             final CoreEngine engine = arm.applier.engine();
-            final CoreConfigCommand negative = CoreScenarioRunner.coreConfigFor(1, 4, 1L, 1L,
-                    1_000_000_000_000_000L, 0L, 1); // the genesis behaviour: only the nonce is wrong
+            final CoreConfigCommand negative = CoreScenarioRunner.coreConfigFor(1, 5, 500_000L, 500_000L,
+                    1_000_000_000_000_000L, 1L, 1); // the genesis behaviour: only the nonce is wrong
             negative.genesisId = -42L;
             engine.applyCoreConfig(negative, 1L);
             final ShadowIdentitySource id = CoreShadowRig.identityOf(arm.applier);
             assertEquals("A7: ADOPT of -42 refused, nothing recorded", 0L, id.genesisId());
             assertEquals(1, engine.coreConfig().rejectCount());
-            // an image recorded before A7 can still carry -42: the writer refuses it and the boot guard stops the host
-            engine.coreConfig().restore(negative);
-            assertEquals(-42L, id.genesisId());
+            // no image can bring it back either; with nothing recorded the writer refuses, and the boot guard refuses both
+            assertThrows(IllegalStateException.class, () -> engine.coreConfig().restore(negative));
+            assertEquals(0L, id.genesisId());
             final ShadowWriter.WriteResult r = tryWrite(f, arm, 4096);
             assertEquals(ShadowWriter.Reason.UNIDENTIFIED, r.reason());
             assertNoShadow(f, "shadow written with a negative genesisId");
             try {
-                ShadowIdentity.requireProducible(id.genesisId());
+                ShadowIdentity.requireProducible(-42L);
                 fail("requireProducible(-42) passed");
             } catch (final IllegalStateException e) {
                 assertEquals("shadow producer refused: recorded genesisId <= 0 (-42); produce only after the engine is restored or has replayed its ADOPT", e.getMessage());

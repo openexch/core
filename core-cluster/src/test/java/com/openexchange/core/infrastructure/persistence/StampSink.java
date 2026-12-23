@@ -112,9 +112,9 @@ final class StampSink implements CoreEventSink {
         recording.onAdminAck(c, ref, r, reason, cfg);
     }
 
-    public void onAdmissionState(int m, GateState gs, GateReason gr, boolean b, long at, long lp, boolean o) {
+    public void onAdmissionState(int m, GateState gs, GateReason gr, com.openexchange.core.domain.HaltedBy b, long at, long lp, boolean o, int reasons) {
         stamp(lp);
-        recording.onAdmissionState(m, gs, gr, b, at, lp, o);
+        recording.onAdmissionState(m, gs, gr, b, at, lp, o, reasons);
     }
 
     public void onOrderAck(long c, long rh, long rl, long o, long u, int m, OrderStatus st, boolean dup, int ha, long hm,

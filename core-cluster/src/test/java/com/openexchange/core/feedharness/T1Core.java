@@ -199,8 +199,8 @@ public final class T1Core {
         corr += 2; // the genesis CoreConfig keeps the id the last step of the old 1 -> 2 -> 3 ladder had
         {
             final long k = corr++;
-            admin.offer(enc.coreConfig(k, 3L, 4L, genesisId));
-            c.out.println("CoreConfig 3 (behaviour 4): " + ack(admin.reply(k, 110)));
+            admin.offer(enc.coreConfig(k, 3L, 5L, genesisId));
+            c.out.println("CoreConfig 3 (behaviour 5): " + ack(admin.reply(k, 110)));
         }
         if (story != null) {
             final T1Session treasury = c.session(SessionClass.TREASURY);

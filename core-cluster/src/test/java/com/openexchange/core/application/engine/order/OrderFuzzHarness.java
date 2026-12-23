@@ -55,7 +55,7 @@ class OrderFuzzHarness {
         boolean dispatchPending;
         long pendingDispatchSeq;
         boolean cancelPending;
-        /** An acked IOC: behaviour 4 mints no cancel for it, the ME's own terminal ends it (EXPIRED). */
+        /** An acked IOC: behaviour 5 mints no cancel for it, the ME's own terminal ends it (EXPIRED). */
         boolean meEnds;
         boolean expiryRequested;
         boolean replacePending;
@@ -157,7 +157,7 @@ class OrderFuzzHarness {
     }
 
     /**
-     * Behaviour 4's release rule, checked after every op: each RELEASE_ID minted in the op takes the next dispatchSeq (after
+     * Behaviour 5's release rule, checked after every op: each RELEASE_ID minted in the op takes the next dispatchSeq (after
      * the op's trading mints); every order that ended owes exactly one ORDER release with floor attempt << 2 | 3; an UP_TO
      * names a live order and a floor no later than its current attempt.
      */

@@ -202,7 +202,7 @@ public class ClusterTimeHaltTest {
                 new ShadowRestore.Inputs(new java.io.File("."), new io.aeron.archive.client.AeronArchive.Context(), 0, 0),
                 applier, SnapshotModeSettings.defaults(), new SnapshotModeCounters(),
                 new com.openexchange.cluster.shadow.ShadowCounters(), new com.openexchange.cluster.shadow.ShadowVerdicts(),
-                ShadowRestore.Faults.testing(), term -> { }, NoopCoreEventSink.INSTANCE, text -> { },
+                ShadowRestore.Faults.testing(), term -> { }, version -> NoopCoreEventSink.INSTANCE, text -> { },
                 ShadowRestore.StartupPull.disabled())
                 .clusterTimeUnit(n.rig.service::bindClusterTime);
         final long[] term = {1};

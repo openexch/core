@@ -173,7 +173,7 @@ public class RequestOriginEgressClusterTest {
                     cfg.archiveContext(),
                     cfg.consensusModuleContext());
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
-            // the behaviour-4 genesis: nothing moves money before it
+            // the behaviour-5 genesis: nothing moves money before it
             CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 

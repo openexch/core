@@ -15,7 +15,7 @@ import static org.junit.Assert.assertEquals;
 
 /**
  * Engine-level tests for the v2 behaviour that the wire/golden suites do not isolate: the deposit and
- * withdraw acks (with the correlationId echo) and the read-only snapshot queries, on an engine past its behaviour-4 genesis. Uses the in-process {@link RecordingCoreSink} so
+ * withdraw acks (with the correlationId echo) and the read-only snapshot queries, on an engine past its behaviour-5 genesis. Uses the in-process {@link RecordingCoreSink} so
  * the exact emitted event stream (order + values) is asserted.
  */
 public class CoreEngineTest {
@@ -27,7 +27,7 @@ public class CoreEngineTest {
     private CoreEngine engine;
     private RecordingCoreSink sink;
 
-    /** An engine past its genesis (behaviour 4 recorded, feed bound, GLOBAL open); the genesis events are not recorded. */
+    /** An engine past its genesis (behaviour 5 recorded, feed bound, GLOBAL open); the genesis events are not recorded. */
     private void newEngine() {
         engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new RecordingCoreSink());

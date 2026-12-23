@@ -57,7 +57,7 @@ public class UnservedFeedTemplatesTest {
             engine.setEventSink(sink);
         }
 
-        /** The behaviour-4 genesis and the ME's FRESH bind at journalSeq 1 (epoch {@link V3Genesis#GENESIS_ID}). */
+        /** The behaviour-5 genesis and the ME's FRESH bind at journalSeq 1 (epoch {@link V3Genesis#GENESIS_ID}). */
         Rig booted() {
             V3Genesis.boot(engine, TS);
             markNow();

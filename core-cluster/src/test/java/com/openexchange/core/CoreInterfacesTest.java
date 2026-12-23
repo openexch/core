@@ -3,7 +3,7 @@ package com.openexchange.core;
 
 import com.openexchange.cluster.auth.ClusterCredentials;
 import com.openexchange.cluster.auth.ClusterSessionClass;
-import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
+import com.openexchange.core.application.engine.config.BehaviourTable;
 import com.openexchange.core.config.PackageDescription;
 import com.openexchange.core.infrastructure.persistence.CoreMemberCompat;
 import com.openexchange.core.infrastructure.status.ConfigStatusJson;
@@ -17,7 +17,6 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -58,13 +57,11 @@ public class CoreInterfacesTest {
         assertEquals(money, schemaVersionAttribute("/sbe/money-schema.xml"));
         assertEquals(orderJournal, schemaVersionAttribute("/sbe/order-journal-schema.xml"));
 
-        final int[] behaviours = CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS;
-
         final Map<String, Integer> expected = new TreeMap<>();
         expected.put("money-wire", money);
         expected.put("order-journal", orderJournal);
         expected.put("cluster-auth", CoreInterfaces.CLUSTER_AUTH);
-        expected.put("core-behaviour", Arrays.stream(behaviours).max().orElseThrow());
+        expected.put("core-behaviour", BehaviourTable.CURRENT.newest().behaviour());
         expected.put("aeron-protocol", CoreInterfaces.AERON_PROTOCOL);
         expected.put("config-status", Integer.parseInt(ConfigStatusJson.FORMAT.replace("oe-config-status/", "")));
         expected.put("engine-http", CoreInterfaces.ENGINE_HTTP);
@@ -157,8 +154,7 @@ public class CoreInterfacesTest {
                 requires.get("money-wire"));
 
         // the replicated behaviour version the core runs: the supported set, which must have no gap
-        final int[] behaviours = CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS.clone();
-        Arrays.sort(behaviours);
+        final int[] behaviours = BehaviourTable.CURRENT.behaviours();
         for (int i = 1; i < behaviours.length; i++) {
             assertEquals("supported behaviour versions have a gap", behaviours[i - 1] + 1, behaviours[i]);
         }

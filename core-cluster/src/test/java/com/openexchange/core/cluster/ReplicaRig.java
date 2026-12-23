@@ -383,7 +383,7 @@ final class ReplicaRig implements AutoCloseable {
         System.out.println("[rig] rejected registrations: " + a + "; " + b);
     }
 
-    /** A CoreConfig of config {@code version} (behaviour 4, the only one) through the ADMIN session, ACCEPTED. */
+    /** A CoreConfig of config {@code version} (behaviour 5, the only one) through the ADMIN session, ACCEPTED. */
     void configSwitch(final long version) {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
         final long before = admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ACCEPTED"));

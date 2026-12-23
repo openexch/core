@@ -287,7 +287,7 @@ final class CoreRestoreRig {
     private static final AtomicInteger BIND_QUERIES = new AtomicInteger();
 
     /**
-     * The behaviour-4 genesis for a test that drives its own raw clients: a short-lived ADMIN session through the
+     * The behaviour-5 genesis for a test that drives its own raw clients: a short-lived ADMIN session through the
      * driver {@code aeronDir} and {@code ingressEndpoints} offers the CoreConfig ADOPT of {@code genesis}, waits for
      * ADOPTED and closes (nothing moves money before the genesis).
      */
@@ -434,7 +434,7 @@ final class CoreRestoreRig {
 
         /**
          * An ADMIN CoreConfig (every market and asset, the rig's ticks and bands) at config {@code version} and
-         * behaviour 4 (the only behaviour the jar runs), into {@code into} (a CoreConfig does not fit {@link #buf}).
+         * behaviour 5 (the only behaviour the jar runs), into {@code into} (a CoreConfig does not fit {@link #buf}).
          * Version 1 is the ADOPT of {@code genesis}; a later version is an ACCEPT of the adopted genesis at the same
          * behaviour.
          */
@@ -442,13 +442,13 @@ final class CoreRestoreRig {
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder e =
                     new com.openexchange.core.infrastructure.generated.CoreConfigEncoder()
                             .wrapAndApplyHeader(into, 0, new MessageHeaderEncoder()).correlationId(corr)
-                            .configVersion(version).behaviorVersion(4).genesisId(genesis).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
+                            .configVersion(version).behaviorVersion(5).genesisId(genesis).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder.MarketsEncoder m =
                     e.marketsCount(Market.ALL.length);
             for (final Market d : Market.ALL) {
                 m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
-                        .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L)
-                        .lotSize(0);
+                        .quoteAssetId(d.quoteAsset().id()).tickSize(500_000L).minPrice(500_000L).maxPrice(1_000_000_000_000_000L)
+                        .lotSize(1);
             }
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder.AssetsEncoder a =
                     e.assetsCount(Asset.values().length);
@@ -460,7 +460,7 @@ final class CoreRestoreRig {
 
         /**
          * The ME's FRESH MeEngineConfig (68) at journalSeq 1 binding {@code genesis} (the genesisId the CoreConfig
-         * adopted) with the widest ledger capacity, so no rig's open orders trip the capacity rule. Behaviour 4 binds
+         * adopted) with the widest ledger capacity, so no rig's open orders trip the capacity rule. Behaviour 5 binds
          * the epoch with it, and GLOBAL opens only on a bound epoch.
          */
         int meFresh(final long genesis) {

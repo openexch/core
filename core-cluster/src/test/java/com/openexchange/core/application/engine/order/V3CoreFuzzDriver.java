@@ -92,11 +92,11 @@ final class V3CoreFuzzDriver {
     private final List<CreateOrderCommand> sent = new ArrayList<>();
 
     V3CoreFuzzDriver(final long seed, final boolean faults) {
-        this(seed, faults, 4, false);
+        this(seed, faults, 5, false);
     }
 
     /**
-     * {@code behavior} is the recorded core behaviour (4, the only one the core runs). With {@code retries} about one step in seven is drawn from
+     * {@code behavior} is the recorded core behaviour (5, the only one the core runs). With {@code retries} about one step in seven is drawn from
      * the retry verbs instead: a retry of an earlier create with the same requestId and payload, an ADMIN close of the
      * market or GLOBAL gate, or a jump past a GTD create's deadline (swept) followed by its retry. Without {@code retries}
      * the random sequence is exactly the original one.
@@ -297,7 +297,7 @@ final class V3CoreFuzzDriver {
     /**
      * Offer {@code original} again (same requestId, same payload). Every behaviour: the conservation set after the apply
      * (through {@link #core}). When the core still remembers the requestId, nothing is created twice: no dispatch, no new
-     * order, no balance moves. Under behaviour 4 the answer is also exactly the stored decision, whatever the gate and the
+     * order, no balance moves. Under behaviour 5 the answer is also exactly the stored decision, whatever the gate and the
      * clock say now: one duplicate ack naming the stored orderId, or the stored reject.
      */
     private void retry(final CreateOrderCommand original) {

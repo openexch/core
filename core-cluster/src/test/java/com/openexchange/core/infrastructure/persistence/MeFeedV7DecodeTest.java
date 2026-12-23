@@ -30,7 +30,7 @@ import static org.junit.Assert.assertTrue;
  * The v7 tails of the ME feed templates 63-64 are range-checked at decode: MeCommandOutcome result 9 and timeInForce 3
  * and MeJournalTerminal.rejectReason 255 are decode poison, never applied (at the exactly-next journalSeq the poison
  * latches the feed, 5.4); the legal neighbours (timeInForce 1 and 2, rejectReason 254) decode. The rig runs past the
- * behaviour-4 genesis and the ME's FRESH bind; every frame carries the bound epoch and journalSeq 2. What the core does
+ * behaviour-5 genesis and the ME's FRESH bind; every frame carries the bound epoch and journalSeq 2. What the core does
  * with the decoded tails (the outcome rows 7 and 8, the ME reject reason, the dense journalSeq) is behaviour and lives in
  * the order-engine suites.
  */

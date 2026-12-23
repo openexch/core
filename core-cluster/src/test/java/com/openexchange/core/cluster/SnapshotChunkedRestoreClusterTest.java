@@ -155,7 +155,7 @@ public class SnapshotChunkedRestoreClusterTest {
         Replies replies = new Replies();
         try {
             node = boot(hosts, baseDir, aeronDir);
-            // the behaviour-4 genesis: nothing moves money before it
+            // the behaviour-5 genesis: nothing moves money before it
             CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
             client = connect(hosts, aeronDir, replies);

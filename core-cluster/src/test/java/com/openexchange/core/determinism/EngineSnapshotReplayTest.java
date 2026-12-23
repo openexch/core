@@ -17,7 +17,7 @@ import static org.junit.Assert.assertTrue;
  * "restart") and assert the captured event streams are byte-identical. Balances, holds, and the
  * settlement high-water must flow continuously across the restart.
  *
- * <p>Behaviour 4: every case runs past the genesis; a hold is a core order's own (taken at the create); a settlement is a
+ * <p>Behaviour 5: every case runs past the genesis; a hold is a core order's own (taken at the create); a settlement is a
  * trade between two core orders journalled by the ME (bound epoch, exactly-next journalSeq) and a residual is released
  * when the order ends. Each case also names the lines its run must produce, so a refused stream cannot pass as two
  * identical empty outputs.</p>

@@ -214,7 +214,7 @@ public class AuthenticatedClusterTest {
                 Thread.onSpinWait();
             }
             assertTrue("ADMIN may arm the journal", service.engine().isMoneyJournalEnabled());
-            // ADMIN records the behaviour-4 genesis (nothing moves money before it)
+            // ADMIN records the behaviour-5 genesis (nothing moves money before it)
             CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 

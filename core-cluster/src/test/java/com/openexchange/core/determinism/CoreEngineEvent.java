@@ -11,6 +11,7 @@ import com.openexchange.core.domain.OrderStatus;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
+import com.openexchange.core.domain.HaltedBy;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
 
@@ -158,11 +159,15 @@ public sealed interface CoreEngineEvent
     }
 
     /** {@code reasons=} renders only when the bitmask is not single-reason derivation. */
-    record AdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
+    record AdmissionState(int marketId, GateState gateState, GateReason gateReason, HaltedBy haltedBy,
                           boolean toOrigin, int gateReasons) implements CoreEngineEvent {
-        public AdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
+        public AdmissionState(int marketId, GateState gateState, GateReason gateReason, HaltedBy haltedBy,
                               boolean toOrigin) {
-            this(marketId, gateState, gateReason, circuitBreaker, toOrigin, derivedReasons(gateState, gateReason));
+            this(marketId, gateState, gateReason, haltedBy, toOrigin, derivedReasons(gateState, gateReason));
+        }
+
+        public boolean circuitBreaker() {
+            return haltedBy != HaltedBy.NONE;
         }
 
         static int derivedReasons(final GateState gateState, final GateReason gateReason) {
@@ -172,7 +177,7 @@ public sealed interface CoreEngineEvent
         @Override
         public String render() {
             final String base = String.format("ADMISSION market=%d gate=%s reason=%s breaker=%s %s",
-                    marketId, gateState.name(), gateReason.name(), circuitBreaker ? "on" : "off",
+                    marketId, gateState.name(), gateReason.name(), circuitBreaker() ? "on" : "off",
                     toOrigin ? "origin" : "broadcast");
             return gateReasons == derivedReasons(gateState, gateReason) ? base
                     : base + String.format(" reasons=0x%x", gateReasons);

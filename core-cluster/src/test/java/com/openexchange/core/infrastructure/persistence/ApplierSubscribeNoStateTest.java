@@ -86,7 +86,7 @@ public class ApplierSubscribeNoStateTest {
     }
 
     /**
-     * An applier with the prefix sessions open and registered, the behaviour-4 genesis CoreConfig and one deposit applied
+     * An applier with the prefix sessions open and registered, the behaviour-5 genesis CoreConfig and one deposit applied
      * (a non-trivial image: before the genesis the deposit would be refused and the image empty).
      */
     private static ApplierArm seeded() {
@@ -94,7 +94,7 @@ public class ApplierSubscribeNoStateTest {
         for (final LogStep s : setupLog()) {
             arm.apply(s);
         }
-        assertEquals("fixture: the genesis is recorded", 4L, arm.engine().recordedBehaviorVersion());
+        assertEquals("fixture: the genesis is recorded", 5L, arm.engine().recordedBehaviorVersion());
         assertEquals("fixture: the deposit applied", 50 * CoreFrameStory.ONE, arm.engine().account(3).available(0));
         arm.engine().setLogPosition(SENTINEL);
         return arm;
@@ -107,11 +107,11 @@ public class ApplierSubscribeNoStateTest {
         return SessionedLog.renumber(prefix);
     }
 
-    /** The prefix sessions, then the genesis CoreConfig (ADOPT at behaviour 4) recording wire ceiling {@code ceiling}. */
+    /** The prefix sessions, then the genesis CoreConfig (ADOPT at behaviour 5) recording wire ceiling {@code ceiling}. */
     private static List<LogStep> genesisLog(final int ceiling) {
         final List<LogStep> prefix = new java.util.ArrayList<>(SessionedLog.from(List.of()));
         prefix.add(SessionedLog.message(SessionedLog.sessionOf(SessionClass.ADMIN), CoreFrameStory.T0,
-                new WireVersionFrames().coreConfig(CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION, 9_100L, 1, 4, ceiling)));
+                new WireVersionFrames().coreConfig(CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION, 9_100L, 1, 5, ceiling)));
         return prefix;
     }
 

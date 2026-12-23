@@ -56,7 +56,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * 7 G9 on a real single-member cluster: behaviour 4 bound, a CREATE acked by the ME (its M6 UP_TO release enters the
+ * 7 G9 on a real single-member cluster: behaviour 5 bound, a CREATE acked by the ME (its M6 UP_TO release enters the
  * backlog), a service snapshot, a cold restart on the same dirs: the restored node's RequestPendingDispatch returns the
  * backlog entry (section 11 restored, the index rebuilt), and the 67 that confirms it drops it.
  */
@@ -154,11 +154,11 @@ public class ReleaseBacklogRestoreClusterTest {
 
     private int coreConfig(final long corr, final long version) {
         final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(ingress, 0, headerEnc).correlationId(corr)
-                .configVersion(version).behaviorVersion(4).genesisId(GENESIS).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
+                .configVersion(version).behaviorVersion(5).genesisId(GENESIS).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
         final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
         for (final Market d : Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id()).quoteAssetId(d.quoteAsset().id())
-                    .tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L).lotSize(0);
+                    .tickSize(500_000L).minPrice(500_000L).maxPrice(1_000_000_000_000_000L).lotSize(1);
         }
         final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
         for (final Asset d : Asset.values()) {

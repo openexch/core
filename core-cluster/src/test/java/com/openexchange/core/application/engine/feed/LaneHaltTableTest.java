@@ -377,7 +377,7 @@ public class LaneHaltTableTest {
         assertEquals(2L, restored.feed().laneHaltIdentity(0));
         assertEquals(9L, restored.feed().laneHaltSeen(1));
         assertEquals(FeedState.HOLDER_GAP, restored.feed().holders());
-        assertEquals("layout v9 tag", BalanceSnapshotCodec.LAYOUT_V9_TAG, new UnsafeBuffer(ia).getLong(0));
+        assertEquals("layout v12 tag", BalanceSnapshotCodec.LAYOUT_V12_TAG, new UnsafeBuffer(ia).getLong(0));
     }
 
     @Test
@@ -447,14 +447,10 @@ public class LaneHaltTableTest {
         final int[] so = section(openImage, BalanceSnapshotCodec.SECTION_FEED_HALTS);
         openImage[so[0] + 1] = (byte) FeedState.HOLDER_NONGAP_AWAITING_OPEN;
         assertRefused(openImage, "BRIDGE_HALT bit clear with holder set 0x2");
-        // a v4 tag
-        final byte[] v4 = good.clone();
-        new UnsafeBuffer(v4).putLong(0, BalanceSnapshotCodec.LAYOUT_V4_TAG);
-        assertRefused(v4, "reads only v10 and v9");
-        // and the v5 tag (the layout before the limits record and the event ring)
-        final byte[] v5 = good.clone();
-        new UnsafeBuffer(v5).putLong(0, BalanceSnapshotCodec.LAYOUT_V5_TAG);
-        assertRefused(v5, "reads only v10 and v9");
+        // an earlier layout's tag
+        final byte[] earlier = good.clone();
+        new UnsafeBuffer(earlier).putLong(0, -10L);
+        assertRefused(earlier, "reads only v12");
     }
 
     @Test
@@ -468,7 +464,7 @@ public class LaneHaltTableTest {
         System.arraycopy(img, after, cut, s[0] - 6, img.length - after);
         final UnsafeBuffer c = new UnsafeBuffer(cut);
         c.putInt(8 + 7 * 8 + 1 + 1, c.getInt(8 + 7 * 8 + 1 + 1) - 1);
-        assertRefused(cut, "no FEED_HALTS section (12)");
+        assertRefused(cut, "holds 13 sections, not 14");
         final byte[] v2 = image(V3Rig.preGenesis());
         // a section 12 spliced into an image taken before the genesis CoreConfig, in id order: before the limits record
         final int at = section(v2, BalanceSnapshotCodec.SECTION_LIMITS)[0] - 6;
@@ -481,7 +477,7 @@ public class LaneHaltTableTest {
         b.putInt(at + 2, FeedState.HALT_SECTION_HEAD_BYTES);
         b.putByte(at + 6, (byte) 1);
         b.putInt(8 + 7 * 8 + 1 + 1, b.getInt(8 + 7 * 8 + 1 + 1) + 1);
-        assertRefused(longer, "without a CoreConfig carries a FEED_HALTS section (12)");
+        assertRefused(longer, "holds 11 sections, not 14 (or 10 before a CoreConfig)");
     }
 
     private static void assertRefused(final byte[] img, final String text) {

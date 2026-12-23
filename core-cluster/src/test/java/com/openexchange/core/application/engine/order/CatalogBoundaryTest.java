@@ -47,7 +47,7 @@ public class CatalogBoundaryTest {
                     size[0] = bytes;
                 }, () -> true));
                 r.engine.requestCoreConfig(1);
-                assertEquals(75 + 102 * markets + 13 * assets, size[0]);
+                assertEquals(75 + 103 * markets + 13 * assets, size[0]);
                 final byte[] snapshot = image(r.engine);
                 assertArrayEquals(snapshot, image(restore(snapshot)));
             }

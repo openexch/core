@@ -4,7 +4,7 @@
 # INSUFFICIENT_FUNDS; neither is GATE_CLOSED. A first-time create under the closed gate (rid 3) is still GATE_CLOSED
 # and stores nothing, so it is admitted once the gate reopens. One order and one hold exist for rid 1 throughout.
 CLOCK 1700000000000
-V3GENESIS behavior=4
+V3GENESIS behavior=5
 GATE market=0 open=1
 DEPOSIT u=1 asset=0 amt=100000.0
 CREATE u=1 market=1 side=0 type=0 px=100.0 qty=1.0 rid=1 corr=11       # accepted: order 1

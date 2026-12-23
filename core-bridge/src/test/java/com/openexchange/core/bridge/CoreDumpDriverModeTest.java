@@ -77,7 +77,7 @@ public class CoreDumpDriverModeTest {
     static final String EMBEDDED_IN_EXTERNAL = "CoreDump started an embedded driver in external mode";
 
     private static final String TOOL_SECRET = "44".repeat(32);
-    /** The ADMIN key that sends the genesis CoreConfig: under behaviour 4 no deposit applies before it. */
+    /** The ADMIN key that sends the genesis CoreConfig: under behaviour 5 no deposit applies before it. */
     private static final String ADMIN_SECRET = "55".repeat(32);
     /** The BRIDGE key that binds the ME epoch (the gate opens only on a bound epoch). */
     private static final String BRIDGE_SECRET = "66".repeat(32);
@@ -353,15 +353,15 @@ public class CoreDumpDriverModeTest {
             }
         }
 
-        /** The genesis CoreConfig: the compiled market and asset tables, configVersion 1 at behaviour 4. */
+        /** The genesis CoreConfig: the compiled market and asset tables, configVersion 1 at behaviour 5. */
         void genesis() {
             final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
-                    .correlationId(0x70).configVersion(1).behaviorVersion(4).genesisId(GENESIS_ID)
+                    .correlationId(0x70).configVersion(1).behaviorVersion(5).genesisId(GENESIS_ID)
                     .maxWireVersion(MessageHeaderEncoder.SCHEMA_VERSION);
             final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
             for (final Market d : Market.ALL) {
                 m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
-                        .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(Long.MAX_VALUE / 4).lotSize(1);
+                        .quoteAssetId(d.quoteAsset().id()).tickSize(500_000L).minPrice(500_000L).maxPrice(1_000_000_000_000_000L).lotSize(1);
             }
             final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
             for (final Asset d : Asset.values()) {

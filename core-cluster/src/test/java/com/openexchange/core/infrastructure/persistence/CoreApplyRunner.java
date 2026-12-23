@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A real behaviour-4 core in process (the production {@link CoreEngine}
+ * A real behaviour-5 core in process (the production {@link CoreEngine}
  * + {@link CoreSbeDemuxer} + a {@link RecordingCoreSink}, no Aeron), driven entry by entry as the clustered service
  * drives it: the log position is set, then the session's {@code dispatch}. Feed frames always go through a registered
  * BRIDGE session (class mask, registration-first and the lane table run as in production); the trusted dispatch is never
@@ -124,7 +124,7 @@ public final class CoreApplyRunner implements AutoCloseable {
     }
 
     /**
-     * Fresh core; the genesis CoreConfig FRAME (behaviour 4, configVersion 3, correlationId 3: the numbering of the
+     * Fresh core; the genesis CoreConfig FRAME (behaviour 5, configVersion 3, correlationId 3: the numbering of the
      * 1 -> 2 -> 3 ladder it replaces, so every later request keeps its id) on an ADMIN session, GLOBAL stays SUSPENDED
      * until the bind. Users 1..users get {@code depositEach}
      * of every asset through a TREASURY session.
@@ -133,9 +133,9 @@ public final class CoreApplyRunner implements AutoCloseable {
         final CoreApplyRunner r = new CoreApplyRunner();
         r.openSession(ADMIN_SESSION, SessionClass.ADMIN, 1L, g.t0());
         r.corr += 2;
-        r.apply(ADMIN_SESSION, r.enc.coreConfig(r.corr++, 3L, 4L, g.genesisId()), g.t0());
-        if (r.engine.coreConfig().behaviorVersion() != 4 || r.engine.coreConfig().recorded().genesisId != g.genesisId()) {
-            throw new IllegalStateException("CoreApplyRunner.boot: behaviour 4 with genesisId " + g.genesisId() + " not recorded");
+        r.apply(ADMIN_SESSION, r.enc.coreConfig(r.corr++, 3L, 5L, g.genesisId()), g.t0());
+        if (r.engine.coreConfig().behaviorVersion() != 5 || r.engine.coreConfig().recorded().genesisId != g.genesisId()) {
+            throw new IllegalStateException("CoreApplyRunner.boot: behaviour 5 with genesisId " + g.genesisId() + " not recorded");
         }
         r.openSession(TREASURY_SESSION, SessionClass.TREASURY, 9L, g.t0());
         for (int u = 1; u <= g.users(); u++) {

@@ -7,7 +7,7 @@ import com.openexchange.core.domain.ConfigDecision;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 
 /**
- * The one way every feed-bound test boots. It records the genesis CoreConfig (ADOPT at behaviour 4, the only
+ * The one way every feed-bound test boots. It records the genesis CoreConfig (ADOPT at behaviour 5, the only
  * behaviour the core runs, with one {@code genesisId}) while GLOBAL is SUSPENDED (genesis state), then the ME's FRESH
  * EngineConfig 68 at journalSeq 1 with that genesisId as the epoch, which binds the feed.
  *
@@ -26,21 +26,24 @@ public final class V3Genesis {
     public static final long ME_CAPACITY = 4096L;
     public static final int ME_MAX_WIRE = 12;
 
+    /** The finest tick whose price levels up to 10^15 the matching engine still holds: 0.005. */
+    public static final long TICK = 500_000L;
+
     private V3Genesis() {
     }
 
     /** The compiled tables at {@code version} / {@code behavior}, carrying {@link #GENESIS_ID}. */
     public static CoreConfigCommand config(final long version, final long behavior) {
-        final CoreConfigCommand c = CoreScenarioRunner.coreConfigFor(version, behavior, 1L, 1L, 1_000_000_000_000_000L, 0L,
+        final CoreConfigCommand c = CoreScenarioRunner.coreConfigFor(version, behavior, TICK, TICK, 1_000_000_000_000_000L, 1L,
                 7_000L + version);
         c.genesisId = GENESIS_ID;
         return c;
     }
 
-    /** The genesis CoreConfig: ADOPT at behaviour 4; the feed stays unbound. */
+    /** The genesis CoreConfig: ADOPT at behaviour 5; the feed stays unbound. */
     public static void adopt(final CoreEngine engine, final long now) {
-        engine.applyCoreConfig(config(GENESIS_CONFIG_VERSION, CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION), now);
-        if (engine.coreConfig().behaviorVersion() != CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION) {
+        engine.applyCoreConfig(config(GENESIS_CONFIG_VERSION, CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION), now);
+        if (engine.coreConfig().behaviorVersion() != CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION) {
             throw new IllegalStateException("V3Genesis: the genesis CoreConfig was not recorded (behaviour "
                     + engine.coreConfig().behaviorVersion() + ")");
         }

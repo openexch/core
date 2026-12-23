@@ -107,7 +107,7 @@ public class GateAndSessionSnapshotTest {
     @Test
     public void theSpliceRunnerStillHoldsWithGateAndSessionSections() {
         // No DSL verbs touch gates or sessions yet; the sections must simply ride every cut unchanged.
-        // Past the behaviour-4 genesis (before it the money lines are refused and both streams are empty); the hold is
+        // Past the behaviour-5 genesis (before it the money lines are refused and both streams are empty); the hold is
         // a core order's own, released by its cancel's terminal
         final List<String> lines = List.of("CLOCK 1000", "V3GENESIS", "GATE market=0 open=1", "DEPOSIT u=1 asset=0 amt=10.0",
                 "CREATE u=1 market=1 side=0 type=0 px=4.0 qty=1.0 rid=1",

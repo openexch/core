@@ -150,8 +150,8 @@ public class WireRoundTripTest {
     private static final long LEG_BUY = 202L;
 
     /**
-     * An engine past the behaviour-4 genesis (ADOPT at 4, then the ME's FRESH EngineConfig binding the feed at journalSeq 1)
-     * with GLOBAL open: under behaviour 4 nothing moves money before the genesis, so every live money template of this
+     * An engine past the behaviour-5 genesis (ADOPT at 4, then the ME's FRESH EngineConfig binding the feed at journalSeq 1)
+     * with GLOBAL open: under behaviour 5 nothing moves money before the genesis, so every live money template of this
      * suite starts here. The genesis egress is dropped; the tests assert only their own frames.
      */
     private static CoreEngine genesisEngine(final CoreEventPublisher.Egress egress) {
@@ -182,7 +182,7 @@ public class WireRoundTripTest {
     }
 
     /**
-     * Deposit, order hold and trade settlement through the wire. Under behaviour 4 a settlement is two core orders (their
+     * Deposit, order hold and trade settlement through the wire. Under behaviour 5 a settlement is two core orders (their
      * holds taken at the create) and the ME's MeJournalTrade (61) between their legs. Same money and the same
      * balance/settlement egress as the behaviour-1 Settle produced.
      */
@@ -232,7 +232,7 @@ public class WireRoundTripTest {
     }
 
     /**
-     * The feed path under behaviour 4: each applied journal entry (MeJournalTrade 61, MeJournalTerminal 63) advances the
+     * The feed path under behaviour 5: each applied journal entry (MeJournalTrade 61, MeJournalTerminal 63) advances the
      * journal cursor and the consume position (its egressSeq) with the money; a redelivered entry moves neither; the
      * QueryFeedPosition answer carries cursor, settlement high-water and the bound epoch.
      */
@@ -519,7 +519,7 @@ public class WireRoundTripTest {
                 .expectedJournalSeq(3).seenJournalSeq(4).bridgeIdentity(5);
         final var fh = new com.openexchange.core.infrastructure.generated.FeedHaltDecoder().wrapAndApplyHeader(b, 0, hd);
         assertEquals(66, hd.templateId());
-        assertEquals(12, hd.version());
+        assertEquals(14, hd.version());
         assertEquals(List.of(1L, 2L, 3L, 4L, 5L), List.of(fh.correlationId(), fh.meEpochSeen(), fh.expectedJournalSeq(),
                 fh.seenJournalSeq(), fh.bridgeIdentity()));
         assertEquals(com.openexchange.core.infrastructure.generated.FeedHaltReason.SETTLE_REFUSED, fh.reason());
@@ -755,11 +755,13 @@ public class WireRoundTripTest {
         for (final Object[] g : gates) {
             dirtyScratch(p, egress);
             p.onAdmissionState(1, (com.openexchange.core.domain.GateState) g[0], (com.openexchange.core.domain.GateReason) g[1],
-                    false, 5L, 6L, false);
+                    com.openexchange.core.domain.HaltedBy.OPERATOR, 5L, 6L, false, ((Long) g[2]).intValue());
             f = egress.last();
             final var as = new com.openexchange.core.infrastructure.generated.AdmissionStateDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
             assertEquals(g[0] + "/" + g[1], (long) g[2], as.gateReasons().getRaw());
             assertEquals(((com.openexchange.core.domain.GateReason) g[1]).code(), as.gateReasonRaw());
+            assertEquals(BoolFlag.TRUE, as.circuitBreaker());
+            assertEquals(com.openexchange.core.infrastructure.generated.HaltedBy.OPERATOR, as.haltedBy());
         }
 
         // 102 OrderEvent: meReason 255 (not ME-sourced)
@@ -1014,14 +1016,14 @@ public class WireRoundTripTest {
         org.junit.Assert.assertArrayEquals("the refused re-genesis leaves no trace in the image", a, c);
     }
 
-    /** The compiled market and asset tables as the genesis CoreConfig at behaviour 4 (what the cross-check accepts). */
+    /** The compiled market and asset tables as the genesis CoreConfig at behaviour 5 (what the cross-check accepts). */
     private static int coreConfig(final UnsafeBuffer b, final MessageHeaderEncoder he, final long genesisId) {
         final var e = new com.openexchange.core.infrastructure.generated.CoreConfigEncoder().wrapAndApplyHeader(b, 0, he)
-                .correlationId(1).configVersion(1).behaviorVersion(4).genesisId(genesisId).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
+                .correlationId(1).configVersion(1).behaviorVersion(5).genesisId(genesisId).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
         final var m = e.marketsCount(com.openexchange.core.domain.Market.ALL.length);
         for (final com.openexchange.core.domain.Market d : com.openexchange.core.domain.Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id()).quoteAssetId(d.quoteAsset().id())
-                    .tickSize(1).minPrice(1).maxPrice(Long.MAX_VALUE / 4).lotSize(1);
+                    .tickSize(500_000L).minPrice(500_000L).maxPrice(1_000_000_000_000_000L).lotSize(1);
         }
         final var a = e.assetsCount(Asset.values().length);
         for (final Asset d : Asset.values()) {

@@ -48,9 +48,9 @@ public class GatewayQueryWireTest {
         }
     }
 
-    /** A behaviour 4 core that publishes through the production publisher, with {@code orders} accepted creates. */
+    /** A behaviour 5 core that publishes through the production publisher, with {@code orders} accepted creates. */
     private static V3Rig publishing(final Capture capture, final int orders) {
-        final V3Rig r = V3Rig.openAt(4);
+        final V3Rig r = V3Rig.openAt(5);
         r.engine.setEventSink(new CoreEventPublisher(capture, () -> false));
         r.deposit(1, V3Rig.USD, 10_000_000 * V3Rig.ONE);
         for (int i = 0; i < orders; i++) {
@@ -182,7 +182,7 @@ public class GatewayQueryWireTest {
         final CoreConfigReportDecoder d = new CoreConfigReportDecoder().wrapAndApplyHeader(new UnsafeBuffer(f.bytes), 0, new MessageHeaderDecoder());
         assertEquals(9_004L, d.correlationId());
         assertEquals(4L, d.configVersion());
-        assertEquals(4L, d.behaviorVersion());
+        assertEquals(5L, d.behaviorVersion());
         assertEquals(7L, d.limitsVersion());
         assertEquals(30_000L, d.requestTtlMs());
         assertEquals(12, d.requestPerUserCap());
@@ -218,6 +218,9 @@ public class GatewayQueryWireTest {
             assertEquals("market " + row.marketId() + " admin bit", suspended, m.gateReasons().admin());
             assertFalse(m.gateReasons().bridgeHalt());
             assertEquals(row.marketId() == 5 ? BoolFlag.TRUE : BoolFlag.FALSE, m.circuitBreaker());
+            assertEquals("market " + row.marketId(), row.marketId() == 5
+                    ? com.openexchange.core.infrastructure.generated.HaltedBy.OPERATOR
+                    : com.openexchange.core.infrastructure.generated.HaltedBy.NONE, m.haltedBy());
         }
         final CoreConfigReportDecoder.AssetsDecoder a = d.assets();
         assertEquals(recorded.assets.length, a.count());

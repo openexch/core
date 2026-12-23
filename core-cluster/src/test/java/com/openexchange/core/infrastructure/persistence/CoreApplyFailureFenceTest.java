@@ -59,7 +59,7 @@ public class CoreApplyFailureFenceTest {
             public void onSettleRejected(long t, int m, long p, SettleRejectReason r, long d) { }
             public void onOrderReject(long c, long rh, long rl, long u, long o, int m, int ref, com.openexchange.core.domain.CoreRejectReason r, int me, long d, long t) { }
             public void onAdminAck(long c, int ref, com.openexchange.core.domain.AdminResult r, int reason, long cfg) { }
-            public void onAdmissionState(int m, com.openexchange.core.domain.GateState gs, com.openexchange.core.domain.GateReason gr, boolean b, long at, long lp, boolean o) { }
+            public void onAdmissionState(int m, com.openexchange.core.domain.GateState gs, com.openexchange.core.domain.GateReason gr, com.openexchange.core.domain.HaltedBy b, long at, long lp, boolean o, int reasons) { }
             public void onOrderAck(long c, long rh, long rl, long o, long u, int m, com.openexchange.core.domain.OrderStatus st, boolean dup, int ha, long hm, long at, long seq) { }
             public void onOrderEvent(long seq, long lp, com.openexchange.core.domain.CoreOrderView o, com.openexchange.core.domain.EventKind k, com.openexchange.core.domain.CoreRejectReason r, long lpx, long lq, long t, long hr, long up) { }
             public void onMeDispatch(long ds, long ih, long il, com.openexchange.core.domain.DispatchKind k, long u, long o, long old, int m, int ot, int sd, long px, long q, long b, int tif) { }
@@ -78,7 +78,7 @@ public class CoreApplyFailureFenceTest {
         final CoreClusteredService service = new CoreClusteredService();
         service.clusterTimeUnit(com.openexchange.core.TestClusterTime.configured());
         service.bindClusterTime(java.util.concurrent.TimeUnit.MICROSECONDS, "test"); // as a member's first term event
-        // past the behaviour-4 genesis: before it the deposit is refused and never reaches the money path
+        // past the behaviour-5 genesis: before it the deposit is refused and never reaches the money path
         com.openexchange.core.determinism.V3Genesis.adopt(service.engine(), 1L);
         service.engine().setEventSink(failingSink(failure));
         // The in-process dispatch has no ClientSession (id -1): give that id a TOOL authority so the

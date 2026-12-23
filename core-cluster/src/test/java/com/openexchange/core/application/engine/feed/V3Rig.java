@@ -77,7 +77,7 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
         return new V3Rig();
     }
 
-    /** The genesis CoreConfig recorded (behaviour 4), feed unbound (between the genesis and the bind). */
+    /** The genesis CoreConfig recorded (behaviour 5), feed unbound (between the genesis and the bind). */
     public static V3Rig unbound() {
         final V3Rig r = new V3Rig();
         V3Genesis.adopt(r.engine, r.now);
@@ -98,10 +98,10 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
         return r;
     }
 
-    /** {@link #open()}, which records behaviour 4 at genesis: the only behaviour a rig can be at. */
+    /** {@link #open()}, which records behaviour 5 at genesis: the only behaviour a rig can be at. */
     public static V3Rig openAt(final long behavior) {
-        if (behavior != 4L) {
-            throw new IllegalArgumentException("the core runs behaviour 4 only, got " + behavior);
+        if (behavior != 5L) {
+            throw new IllegalArgumentException("the core runs behaviour 5 only, got " + behavior);
         }
         return open();
     }

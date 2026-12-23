@@ -216,7 +216,7 @@ public class OrderCommandClusterTest {
                     cfg.mediaDriverContext().dirDeleteOnStart(true).dirDeleteOnShutdown(true).mtuLength(8192),
                     cfg.archiveContext(), cfg.consensusModuleContext());
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
-            // the behaviour-4 genesis and the bound ME epoch; GLOBAL stays SUSPENDED until the ADMIN OPEN below
+            // the behaviour-5 genesis and the bound ME epoch; GLOBAL stays SUSPENDED until the ADMIN OPEN below
             CoreRestoreRig.adoptAndBindOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 

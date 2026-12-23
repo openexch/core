@@ -105,7 +105,7 @@ public class SnapshotCadenceClusterTest {
                     cfg.archiveContext(),
                     cfg.consensusModuleContext());
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
-            // the behaviour-4 genesis: before it every deposit is refused and the snapshot would be of an empty ledger
+            // the behaviour-5 genesis: before it every deposit is refused and the snapshot would be of an empty ledger
             CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 

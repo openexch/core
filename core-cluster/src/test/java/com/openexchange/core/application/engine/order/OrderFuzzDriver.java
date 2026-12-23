@@ -162,7 +162,7 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
                 throw fail("ACK_NEW must carry the learned leg " + leg + ": " + ev.render());
             }
             if (o.tif == OrderEngine.TIF_IOC) {
-                // behaviour 4: the ME ends an IOC inside its create, so the core mints no cancel at ACK (not even C8b)
+                // behaviour 5: the ME ends an IOC inside its create, so the core mints no cancel at ACK (not even C8b)
                 o.meEnds = true;
                 if (trading() != 0) {
                     throw fail("no cancel for an IOC at ACK, got " + events());
@@ -298,7 +298,7 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         final long[] t = lastTrade;
         opText = "TRADE replay #" + t[0];
         r.orders.applyTradeV3(0L, ++egressSeq, t[0], MARKET, t[1], t[2], t[3], t[4], t[5], t[6], t[7] == 1, r.now, t[8], t[9], 0L, r.now);
-        // behaviour 4 applies only the exactly-next tradeId: a replay is refused loudly (one SettleRejected TRADE_GAP naming the
+        // behaviour 5 applies only the exactly-next tradeId: a replay is refused loudly (one SettleRejected TRADE_GAP naming the
         // expected next id) and changes nothing
         if (r.events().size() != 1 || !(r.events().get(0) instanceof CoreEngineEvent.SettleRejected rej)
                 || rej.tradeId() != t[0] || rej.reason() != com.openexchange.core.domain.SettleRejectReason.TRADE_GAP
@@ -314,7 +314,7 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
     // ---------------------------------------------------------------- cancel and its resolution (C7, C8b, 3.2, 3.3)
 
     private boolean opCancel() {
-        // an acked IOC is the ME's to end (behaviour 4), so the user cancel goes only to the other orders
+        // an acked IOC is the ME's to end (behaviour 5), so the user cancel goes only to the other orders
         final List<MOrder> cands = select(o -> !o.cancelPending && !o.replacePending && !o.meEnds);
         if (cands.isEmpty()) {
             return false;
@@ -347,7 +347,7 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         }
         final MOrder o = pick(cands);
         final boolean viaOutcome = o.dispatchPending && rng.nextInt(100) < 70;
-        // an IOC the ME cancelled ends EXPIRED (behaviour 4), as does a GTD the core asked to expire
+        // an IOC the ME cancelled ends EXPIRED (behaviour 5), as does a GTD the core asked to expire
         final EventKind kind = o.expiryRequested || o.tif == OrderEngine.TIF_IOC ? EventKind.EXPIRED : EventKind.CANCELLED;
         if (viaOutcome) {
             final boolean applied = rng.nextInt(100) < 75;

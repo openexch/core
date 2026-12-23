@@ -14,8 +14,8 @@ import java.util.Arrays;
 
 /**
  * Ingress frames for the wire ceiling tests, stamped with any header version. The body is this jar's encoding of a
- * template that has not grown since money schema 10 (Deposit, Withdraw, CoreConfig), so a frame "at v12" is exactly what
- * a later producer's frame looks like to this jar, and a frame "at v10" is what an earlier producer's frame looks like;
+ * template that has not grown since money schema 10 (Deposit, Withdraw, CoreConfig), so a frame "at v15" is exactly what
+ * a later producer's frame looks like to this jar, and a frame "at v12" is what an earlier producer's frame looks like;
  * a jar that takes the header's version decodes it at that version.
  */
 public final class WireVersionFrames {
@@ -54,7 +54,8 @@ public final class WireVersionFrames {
         final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
         for (final Market d : Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
-                    .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L).lotSize(0);
+                    .quoteAssetId(d.quoteAsset().id()).tickSize(500_000L).minPrice(500_000L)
+                    .maxPrice(1_000_000_000_000_000L).lotSize(1);
         }
         final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
         for (final Asset d : Asset.values()) {

@@ -42,7 +42,7 @@ public class RecordedCatalogTest {
     private static final long PX = 12 * ONE;
     private static final long LOT = ONE / 10;
 
-    /** The last market quotes an asset outside the behaviour-4 ledger and its base is asset zero. */
+    /** The last market quotes an asset outside the compiled table and its base is asset zero. */
     static CoreConfigCommand catalog(final int size) {
         final CoreConfigCommand c = V3Genesis.config(1, 5);
         c.assets = new AssetDef[size];
@@ -92,7 +92,7 @@ public class RecordedCatalogTest {
         assertEquals(8, r.first(CoreEngineEvent.MeDispatch.class).marketId());
 
         final byte[] before = image(r.engine);
-        assertEquals(BalanceSnapshotCodec.LAYOUT_V10_TAG, new UnsafeBuffer(before).getLong(0));
+        assertEquals(BalanceSnapshotCodec.LAYOUT_V12_TAG, new UnsafeBuffer(before).getLong(0));
         final CoreEngine restored = restore(before);
         assertArrayEquals(before, image(restored));
         for (final CoreEngine e : new CoreEngine[] {r.engine, restored}) {
@@ -267,7 +267,7 @@ public class RecordedCatalogTest {
             b.putBytes(0, buffer, offset, size);
         }, () -> true));
         r.engine.requestCoreConfig(2);
-        assertEquals(7_435, length[0]);
+        assertEquals(7_435 + 64, length[0]); // haltedBy is one byte per market
         r.engine.requestUserBalances(3, 42);
         final var lines = new UserBalancesDecoder().wrapAndApplyHeader(b, 0, new MessageHeaderDecoder()).balances();
         assertEquals(1, lines.count());
@@ -282,7 +282,7 @@ public class RecordedCatalogTest {
 
     @Test
     public void invalidCatalogsNeverInstallAndTheTableIsImmutable() {
-        refuses(c -> c.maxWireVersion = 13);
+        refuses(c -> c.maxWireVersion = 15);
         refuses(c -> c.assets = new AssetDef[65]);
         refuses(c -> c.markets = new MarketDef[65]);
         refuses(c -> c.markets = new MarketDef[0]);
@@ -316,7 +316,7 @@ public class RecordedCatalogTest {
         b.putInt(accountsHeader + 6 + 4 + 8, 6);
         assertThrows(IllegalStateException.class, () -> restore(bytes));
         b.putInt(accountsHeader + 6 + 4 + 8, 8);
-        b.putShort(catalogHeader, BalanceSnapshotCodec.SECTION_CORE_CONFIG);
+        b.putShort(catalogHeader, BalanceSnapshotCodec.SECTION_LIMITS);
         assertThrows(IllegalStateException.class, () -> restore(bytes));
     }
 }

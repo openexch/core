@@ -40,8 +40,8 @@ public class ConfigStatusServiceTest {
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
-    static final long TICK = 100;
-    static final long MIN = 100;
+    static final long TICK = 500_000;
+    static final long MIN = 500_000;
     static final long MAX = 100_000_000_000_000L;
     static final long LOT = 1_000;
     static final String MAX_LONG = "\"9223372036854775807\"";
@@ -144,7 +144,7 @@ public class ConfigStatusServiceTest {
         }
 
         long adopt() {
-            return admin(rig.enc.coreConfig(rig.nextCorr(), 1, 4, TICK, MIN, MAX, LOT));
+            return admin(rig.enc.coreConfig(rig.nextCorr(), 1, 5, TICK, MIN, MAX, LOT));
         }
 
         String file() throws Exception {
@@ -245,13 +245,13 @@ public class ConfigStatusServiceTest {
             assertEquals("a refused RiskConfigSet writes nothing", submitted, f.writer.submitted());
 
             f.rig.now += 1_000;
-            final long pConfig = f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 2, 4, TICK, MIN, MAX, LOT));
+            final long pConfig = f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 2, 5, TICK, MIN, MAX, LOT));
             assertEquals("CoreConfig ACCEPT", ++submitted, f.writer.submitted());
             assertEquals(expected(-1, 2, f.rig.now, pConfig, risk, 1, 60_000, 32, 1_024), f.file());
 
-            f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 2, 4, TICK, MIN, MAX, LOT)); // DUPLICATE
-            f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 1, 4, TICK, MIN, MAX, LOT)); // STALE
-            f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 3, 4, TICK * 2, MIN * 2, MAX, LOT)); // INVALID: tables changed
+            f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 2, 5, TICK, MIN, MAX, LOT)); // DUPLICATE
+            f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 1, 5, TICK, MIN, MAX, LOT)); // STALE
+            f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 3, 5, TICK * 2, MIN * 2, MAX, LOT)); // INVALID: tables changed
             assertEquals("a refused CoreConfig writes nothing", submitted, f.writer.submitted());
             assertEquals(expected(-1, 2, f.rig.now, pConfig, risk, 1, 60_000, 32, 1_024), f.file());
             assertEquals(0, f.writer.failures());
@@ -364,7 +364,7 @@ public class ConfigStatusServiceTest {
         f.admin(f.rig.enc.riskConfig(f.rig.nextCorr(), 3, 2, 50, 100, 1_000));
         f.rig.deposit(1);
         f.admin(f.rig.enc.coreConfigRequest(f.rig.nextCorr()));
-        f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 2, 4, TICK, MIN, MAX, LOT));
+        f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 2, 5, TICK, MIN, MAX, LOT));
     }
 
     private static byte[] imageBytes(final Fixture f) {

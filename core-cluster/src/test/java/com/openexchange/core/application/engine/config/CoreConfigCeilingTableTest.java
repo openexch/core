@@ -16,9 +16,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
 /**
- * The wire ceiling rows of the CoreConfig decision table: the ceiling is valid in [12, 65534], recorded as sent at
- * ADOPT, part of the DUPLICATE equality, never lowered, and installed by ACCEPT and SWITCH. The node-local check stops a
- * member whose jar decodes less than the recorded ceiling.
+ * The wire ceiling rows of the CoreConfig decision table: the ceiling is valid in [14, 65534], recorded as sent at
+ * ADOPT, part of the DUPLICATE equality, never lowered, and installed by ACCEPT and SWITCH. Who may take a raise
+ * is {@link TermRuleTest}.
  */
 public final class CoreConfigCeilingTableTest {
 
@@ -32,13 +32,12 @@ public final class CoreConfigCeilingTableTest {
         engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(new RecordingCoreSink());
         sm = engine.coreConfig();
-        sm.setSupportedBehaviorVersions(4, 5);
-        engine.setConfigFailFast(() -> stops.add(sm.crossCheck()));
+        engine.setConfigFailFast(() -> stops.add("stop"));
     }
 
     private CoreConfigCommand config(final long version, final long behavior, final long ceiling) {
-        // the test's behaviour 1 is the genesis behaviour 4, its 2 the next one (5, on a jar that runs it)
-        final CoreConfigCommand c = CoreScenarioRunner.coreConfigFor(version, behavior + 3, 1L, 1L, 1_000_000_000_000_000L, 0L,
+        // the test's behaviour 1 is 5, its 2 the next one (6, in a build that runs it)
+        final CoreConfigCommand c = CoreScenarioRunner.coreConfigFor(version, behavior + 4, 500_000L, 500_000L, 1_000_000_000_000_000L, 1L,
                 corr++);
         c.maxWireVersion = ceiling;
         return c;
@@ -54,9 +53,9 @@ public final class CoreConfigCeilingTableTest {
 
     @Test
     public void row1_aCeilingOutsideTheRangeIsInvalid() {
-        for (final long bad : new long[] {0L, 10L, 11L, 65_535L, -1L, 1L << 20}) {
+        for (final long bad : new long[] {0L, 12L, 13L, 65_535L, -1L, 1L << 20}) {
             final CoreConfigCommand c = config(1, 1, bad);
-            assertEquals("maxWireVersion=" + bad + " must be in [12, 65534]", CoreConfigStateMachine.invalidReason(c));
+            assertEquals("maxWireVersion=" + bad + " must be in [14, 65534]", CoreConfigStateMachine.invalidReason(c));
             assertEquals("ceiling " + bad, Decision.INVALID, decideAndApply(c));
             assertNull("nothing recorded", sm.recorded());
         }
@@ -65,7 +64,7 @@ public final class CoreConfigCeilingTableTest {
 
     @Test
     public void row1_theEdgesOfTheRangeAreValid() {
-        assertNull(CoreConfigStateMachine.invalidReason(config(1, 1, 12)));
+        assertNull(CoreConfigStateMachine.invalidReason(config(1, 1, 14)));
         assertNull(CoreConfigStateMachine.invalidReason(config(1, 1, 65_534)));
     }
 
@@ -73,9 +72,9 @@ public final class CoreConfigCeilingTableTest {
 
     @Test
     public void row2_adoptRecordsTheCeilingAsSent() {
-        sm.setSupportedMaxWireVersion(13);
-        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 13)));
-        assertEquals(13L, sm.recordedMaxWireVersion());
+        TestBuilds.standIn(engine, TestBuilds.NEXT_WIRE);
+        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 15)));
+        assertEquals(15L, sm.recordedMaxWireVersion());
         assertEquals(List.of(), stops);
     }
 
@@ -83,76 +82,69 @@ public final class CoreConfigCeilingTableTest {
 
     @Test
     public void row4_anEqualResendIsDuplicateAndAnotherCeilingAtTheSameVersionIsNot() {
-        sm.setSupportedMaxWireVersion(13);
-        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 12)));
-        assertEquals(Decision.DUPLICATE, decideAndApply(config(1, 1, 12)));
+        TestBuilds.standIn(engine, TestBuilds.NEXT_WIRE);
+        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 14)));
+        assertEquals(Decision.DUPLICATE, decideAndApply(config(1, 1, 14)));
         assertEquals("same configVersion, another ceiling: STALE, not DUPLICATE", Decision.STALE,
-                decideAndApply(config(1, 1, 13)));
-        assertEquals(12L, sm.recordedMaxWireVersion());
+                decideAndApply(config(1, 1, 15)));
+        assertEquals(14L, sm.recordedMaxWireVersion());
     }
 
     // ------------------------------------------------------------------ row 7: the ceiling only rises
 
     @Test
     public void row7_aLoweredCeilingIsInvalidAndNothingChanges() {
-        sm.setSupportedMaxWireVersion(13);
-        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 13)));
-        final CoreConfigCommand lower = config(2, 1, 12);
-        assertEquals("maxWireVersion 12 below the recorded 13 (the ceiling only rises)", sm.ceilingLoweredReason(lower));
+        TestBuilds.standIn(engine, TestBuilds.NEXT_WIRE);
+        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 15)));
+        final CoreConfigCommand lower = config(2, 1, 14);
+        assertEquals("maxWireVersion 14 below the recorded 15 (the ceiling only rises)", sm.ceilingLoweredReason(lower));
         assertEquals("the ceiling only rises", Decision.INVALID, decideAndApply(lower));
-        assertEquals(13L, sm.recordedMaxWireVersion());
+        assertEquals(15L, sm.recordedMaxWireVersion());
         assertEquals("configVersion unchanged", 1L, sm.recorded().configVersion);
         assertEquals(1L, sm.rejectCount());
         // the text names the ceiling only when the ceiling is what refused the command
-        final CoreConfigCommand otherGenesis = config(3, 1, 12);
+        final CoreConfigCommand otherGenesis = config(3, 1, 14);
         otherGenesis.genesisId = 0x5EEEL;
         assertNull(sm.ceilingLoweredReason(otherGenesis));
-        assertNull(sm.ceilingLoweredReason(config(1, 1, 12)));
+        assertNull(sm.ceilingLoweredReason(config(1, 1, 14)));
     }
 
     // ------------------------------------------------------------------ row 8: ACCEPT and SWITCH install it
 
     @Test
     public void row8_anEqualCeilingIsAcceptedAndARaiseIsInstalled() {
-        sm.setSupportedMaxWireVersion(13);
-        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 12)));
-        assertEquals("equal ceiling, next version", Decision.ACCEPT, decideAndApply(config(2, 1, 12)));
-        assertEquals(12L, sm.recordedMaxWireVersion());
-        assertEquals("the raise", Decision.ACCEPT, decideAndApply(config(3, 1, 13)));
-        assertEquals(13L, sm.recordedMaxWireVersion());
+        TestBuilds.standIn(engine, TestBuilds.NEXT_WIRE);
+        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 14)));
+        assertEquals("equal ceiling, next version", Decision.ACCEPT, decideAndApply(config(2, 1, 14)));
+        assertEquals(14L, sm.recordedMaxWireVersion());
+        assertEquals("the raise", Decision.ACCEPT, decideAndApply(config(3, 1, 15)));
+        assertEquals(15L, sm.recordedMaxWireVersion());
         assertEquals(3L, sm.recorded().configVersion);
         assertEquals(List.of(), stops);
     }
 
     @Test
     public void row8_aRaiseRidesTheBehaviourSwitch() {
-        sm.setSupportedMaxWireVersion(13);
-        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 12)));
-        assertEquals(Decision.SWITCH, decideAndApply(config(2, 2, 13)));
-        assertEquals(5L, sm.behaviorVersion());
-        assertEquals(13L, sm.recordedMaxWireVersion());
+        TestBuilds.standIn(engine, TestBuilds.NEXT_WIRE);
+        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 14)));
+        assertEquals(Decision.SWITCH, decideAndApply(config(2, 2, 15)));
+        assertEquals(6L, sm.behaviorVersion());
+        assertEquals(15L, sm.recordedMaxWireVersion());
         // and a lowered ceiling refuses a switch as well
-        assertEquals(Decision.INVALID, decideAndApply(config(3, 3, 12)));
-        assertEquals(5L, sm.behaviorVersion());
-    }
-
-    // ------------------------------------------------------------------ the node-local check
-
-    @Test
-    public void aJarBelowTheRecordedCeilingStopsTheNodeAndNeverRejects() {
-        // this jar decodes money-schema 12 at most (the production constant)
-        assertEquals(12, sm.supportedMaxWireVersion());
-        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 12)));
-        assertEquals(Decision.ACCEPT, decideAndApply(config(2, 1, 13)));
-        assertEquals("the raise is applied on every member: replicated state", 13L, sm.recordedMaxWireVersion());
-        assertEquals("and this member stops itself, once",
-                List.of("recorded maxWireVersion=13 is above this jar's money-schema version 12"), stops);
-        assertEquals(0L, sm.rejectCount());
+        assertEquals(Decision.INVALID, decideAndApply(config(3, 3, 14)));
+        assertEquals(6L, sm.behaviorVersion());
     }
 
     @Test
-    public void anAdoptAboveThisJarStopsTheNode() {
-        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 13)));
-        assertEquals(List.of("recorded maxWireVersion=13 is above this jar's money-schema version 12"), stops);
+    public void row8_aRaiseOfMoreThanOneIsInvalidInEveryBuild() {
+        TestBuilds.standIn(engine, new BehaviourTable(1, TestBuilds.row(5, 0, 14), TestBuilds.row(6, 1, 16)));
+        assertEquals(Decision.ADOPT, decideAndApply(config(1, 1, 14)));
+        final CoreConfigCommand jump = config(2, 1, 16);
+        assertEquals("maxWireVersion 16 is more than one above the recorded 14 (the ceiling rises by one)",
+                sm.ceilingLoweredReason(jump));
+        assertEquals(Decision.INVALID, decideAndApply(jump));
+        assertEquals(Decision.ACCEPT, decideAndApply(config(2, 1, 15)));
+        assertEquals(Decision.ACCEPT, decideAndApply(config(3, 1, 16)));
+        assertEquals(List.of(), stops);
     }
 }

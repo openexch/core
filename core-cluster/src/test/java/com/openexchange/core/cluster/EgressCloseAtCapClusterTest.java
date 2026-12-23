@@ -128,7 +128,7 @@ public class EgressCloseAtCapClusterTest {
                     cfg.archiveContext(),
                     cfg.consensusModuleContext());
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext());
-            // the behaviour-4 genesis: the flood's deposits apply only after it
+            // the behaviour-5 genesis: the flood's deposits apply only after it
             CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
 

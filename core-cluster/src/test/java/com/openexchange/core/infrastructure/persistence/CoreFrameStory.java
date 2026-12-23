@@ -19,7 +19,7 @@ import java.util.Random;
  * <p>The builder drives its own {@link FrameReplica} while it writes: a fake ME reads that replica's state (pending
  * dispatches with their attempt and kind, learned legs, remaining quantities, hold remaining) to answer every
  * dispatch with a well-formed outcome, journal trade or terminal, so the story stays coherent (fills hit live legs,
- * outcomes name the pending attempt). Coverage: the behaviour-4 genesis (ADOPT, DUPLICATE, the ME's FRESH record binding
+ * outcomes name the pending attempt). Coverage: the behaviour-5 genesis (ADOPT, DUPLICATE, the ME's FRESH record binding
  * the epoch), a later ACCEPT and a STALE CoreConfig; gates; risk
  * config; breaker; registered GATEWAY and FORWARDER sessions plus unauthorised traffic; deposits and withdrawals
  * with requestIds (replay and mismatch); CreateOrder of every type and TIF; cancel; amend (and its replay); ticks
@@ -46,7 +46,7 @@ final class CoreFrameStory {
     }
 
     /**
-     * The story boots the behaviour-4 genesis (CoreConfig ADOPT at behaviour 4 with genesisId {@link #GENESIS}, then the
+     * The story boots the behaviour-5 genesis (CoreConfig ADOPT at behaviour 5 with genesisId {@link #GENESIS}, then the
      * ME FRESH EngineConfig at journalSeq 1 binds the epoch); every ME-sourced frame carries the bound epoch and a dense
      * journalSeq, and two feed beats join the story: a lost 67 delivered after its successor (GAP latch, redelivery,
      * reach-clear, ADMIN OPEN) and a poisoned 67 skipped by FeedLatchClear 76 (then ADMIN OPEN).
@@ -204,8 +204,8 @@ final class CoreFrameStory {
     }
 
     private void setup() {
-        frame(enc.coreConfig(corr++, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // ADOPT (the behaviour-4 genesis)
-        frame(enc.coreConfig(corr++, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // DUPLICATE
+        frame(enc.coreConfig(corr++, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // ADOPT (the behaviour-5 genesis)
+        frame(enc.coreConfig(corr++, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // DUPLICATE
         // GLOBAL is SUSPENDED (genesis) until the FRESH record binds the epoch; the gate opens after it
         frame(enc.meEngineConfig(++egress, js(), GENESIS, 1, 0));
         frame(enc.gate(corr++, 0, true));
@@ -257,8 +257,8 @@ final class CoreFrameStory {
             case 3 -> create(6, 2, false);
             case 4 -> create(3, 2, false);                  // SELL or BUY stop on market 2
             case 5 -> { tick(2, -6); tick(2, 12); staleTick(2); } // a big move each way (the stop fires), then a stale copy
-            case 6 -> frame(enc.coreConfig(corr++, 2, 4, 1, 1, 1_000_000_000_000_000L, 0)); // ACCEPT (same behaviour)
-            case 7 -> frame(enc.coreConfig(corr++, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // STALE
+            case 6 -> frame(enc.coreConfig(corr++, 2, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // ACCEPT (same behaviour)
+            case 7 -> frame(enc.coreConfig(corr++, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // STALE
             case 8 -> quarantine(false);
             case 9 -> quarantine(true);                     // unknown order: REJECTED
             case 10 -> frame(enc.riskConfig(corr++, 2, 2, 150, 40, 2_500));
