@@ -83,11 +83,13 @@ public class StartCheckProcessTest {
     private int starts;
     private long corr = 100;
     private MediaDriver driver;
+    /** Of this test alone: the killed driver of the test before counts as alive for a while. */
+    private final String shm = "/dev/shm/aeron-start-check-" + System.nanoTime();
 
     @Before
     public void driver() {
         work = tmp.getRoot().toPath();
-        driver = MediaDriver.launch(new MediaDriver.Context().aeronDirectoryName("/dev/shm/aeron-start-check-client")
+        driver = MediaDriver.launch(new MediaDriver.Context().aeronDirectoryName(shm + "-client")
                 .threadingMode(ThreadingMode.SHARED).termBufferSparseFile(true)
                 .dirDeleteOnStart(true).dirDeleteOnShutdown(true));
     }
@@ -101,6 +103,9 @@ public class StartCheckProcessTest {
             }
         }
         CloseHelper.quietClose(driver);
+        for (int i = 0; i < 3; i++) {
+            org.agrona.IoUtil.delete(new java.io.File(shm + "-" + i), true); // a killed member leaves it
+        }
     }
 
     // ------------------------------------------------------------------------------------------------ the stories
@@ -377,7 +382,7 @@ public class StartCheckProcessTest {
         final Map<String, String> env = pb.environment();
         env.putAll(KitTestSettings.MEMBER);
         env.put("BASE_DIR", Files.createDirectories(work.resolve(state + "-" + i)).toString());
-        env.put("AERON_DIR", "/dev/shm/aeron-start-check-" + i);
+        env.put("AERON_DIR", shm + "-" + i);
         env.put("TRANSPORT_DRIVER_MODE", "embedded");
         env.put("TRANSPORT_IDLE_MODE", "backoff");
         env.put("CLUSTER_NODE", String.valueOf(i));
@@ -553,8 +558,7 @@ public class StartCheckProcessTest {
         }
         clients.put(cls, c);
         final UnsafeBuffer reg = new UnsafeBuffer(new byte[128]);
-        final boolean controlOnly = cls == SessionClass.PROJECTOR;
-        c.offer(reg, TestAuth.encodeRegisterSession(reg, 1, cls, !controlOnly, !controlOnly, false, false, false, false,
+        c.offer(reg, TestAuth.encodeRegisterSession(reg, 1, cls, true, cls != SessionClass.PROJECTOR, false, false, false, false,
                 false, true));
         await(cls + " registered", () -> c.acks.containsKey(80));
         assertEquals(cls + " registers", AdminResult.ACCEPTED, c.acks.get(80));
