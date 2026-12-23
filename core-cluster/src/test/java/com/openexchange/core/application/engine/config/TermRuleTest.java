@@ -29,6 +29,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class TermRuleTest {
 
+    private static final int CEILING_IN_CATALOG = 3 * 8;
     private static final long NOW = 1_700_000_000_000_000L;
 
     /** One member of a build. */
@@ -97,7 +98,8 @@ public class TermRuleTest {
     public void underTheNewLeaderTheNewBuildTakesItAndTheOldOneStopsBeforeAnythingChanges() {
         for (final CoreConfigCommand step : STEPS) {
             final Member old = recorded(BehaviourTable.CURRENT);
-            final Member next = recorded(TestBuilds.NEXT_WIRE);
+            // 6 stays at wire 14 in one next release; in the other it needs the ceiling raised with it or before
+            final Member next = recorded(step.maxWireVersion == 14 ? TestBuilds.NEXT : TestBuilds.NEXT_WIRE);
             TestBuilds.term(old.sm(), 1);
             TestBuilds.term(next.sm(), 1);
             final byte[] before = old.image();
@@ -136,10 +138,73 @@ public class TermRuleTest {
         final Member m = recorded(later);
         TestBuilds.term(m.sm(), 1);
         assertEquals("6 needs level 1", AdminResult.ACCEPTED, m.apply(config(2, 6, 14)));
-        assertEquals("7 needs level 2", AdminResult.REJECTED, m.apply(config(3, 7, 14)));
+        assertEquals("7 needs level 2", AdminResult.REJECTED, m.apply(config(3, 7, 15)));
         assertEquals("wire 15 needs level 2", AdminResult.REJECTED, m.apply(config(3, 6, 15)));
         TestBuilds.term(m.sm(), 2);
         assertEquals(AdminResult.ACCEPTED, m.apply(config(3, 7, 15)));
+    }
+
+    private static void assertRefusedUnchanged(final Member m, final CoreConfigCommand c) {
+        assertEquals("sets the log time", AdminResult.REJECTED, m.apply(config(0, 5, 14)));
+        final byte[] before = m.image();
+        final long behaviour = m.sm().behaviorVersion();
+        final long ceiling = m.sm().recordedMaxWireVersion();
+        assertEquals("behaviour 6 writes money wire 15, above its maxWireVersion 14", m.sm().termReason(c));
+        assertEquals(AdminResult.REJECTED, m.apply(c));
+        assertEquals(behaviour, m.sm().behaviorVersion());
+        assertEquals(ceiling, m.sm().recordedMaxWireVersion());
+        assertEquals(0, m.stops);
+        assertArrayEquals("nothing changed", before, m.image());
+    }
+
+    /** The build that knows behaviour 6 knows that it writes wire 15, and would refuse frames of that version itself. */
+    @Test
+    public void aBehaviourIsRecordedOnlyUnderACeilingThatCoversWhatItWrites() {
+        final Member together = recorded(TestBuilds.NEXT_WIRE);
+        TestBuilds.term(together.sm(), 1);
+        assertRefusedUnchanged(together, config(2, 6, 14));
+        assertEquals("with the raise in the same command", AdminResult.ACCEPTED, together.apply(config(2, 6, 15)));
+        assertEquals(6L, together.sm().behaviorVersion());
+
+        final Member after = recorded(TestBuilds.NEXT_WIRE);
+        TestBuilds.term(after.sm(), 1);
+        assertEquals("the raise alone", AdminResult.ACCEPTED, after.apply(config(2, 5, 15)));
+        assertEquals("then the switch", AdminResult.ACCEPTED, after.apply(config(3, 6, 15)));
+        assertEquals(6L, after.sm().behaviorVersion());
+
+        final Member fresh = new Member(TestBuilds.NEXT_WIRE);
+        TestBuilds.term(fresh.sm(), 1);
+        assertRefusedUnchanged(fresh, config(1, 6, 14));
+        assertFalse("no genesis", fresh.engine.configured());
+        assertEquals(AdminResult.ADOPTED, fresh.apply(config(1, 6, 15)));
+        assertEquals("a behaviour of wire 14 needs no raise", AdminResult.ADOPTED, recordedAnswer());
+    }
+
+    private static AdminResult recordedAnswer() {
+        final Member m = new Member(TestBuilds.NEXT_WIRE);
+        TestBuilds.term(m.sm(), 1);
+        return m.apply(config(1, 5, 14));
+    }
+
+    @Test
+    public void anImageWhoseBehaviourWritesAboveItsCeilingStopsTheNode() {
+        final Member m = recorded(TestBuilds.NEXT_WIRE);
+        TestBuilds.term(m.sm(), 1);
+        assertEquals(AdminResult.ACCEPTED, m.apply(config(2, 6, 15)));
+        final byte[] image = m.image();
+        final Member good = new Member(TestBuilds.NEXT_WIRE);
+        BalanceSnapshotCodec.deserialize(new org.agrona.concurrent.UnsafeBuffer(image), 0, image.length, good.engine);
+        assertEquals(0, good.stops);
+        // the catalog section starts with configVersion, behaviour, genesis id and the ceiling
+        final org.agrona.concurrent.UnsafeBuffer b = new org.agrona.concurrent.UnsafeBuffer(image);
+        final int at = com.openexchange.core.infrastructure.persistence.SnapshotSections.body(b, 0,
+                BalanceSnapshotCodec.SECTION_CATALOG) + CEILING_IN_CATALOG;
+        assertEquals("fixture", 15L, b.getLong(at));
+        b.putLong(at, 14L);
+        final Member bad = new Member(TestBuilds.NEXT_WIRE);
+        BalanceSnapshotCodec.deserialize(b, 0, image.length, bad.engine);
+        assertEquals(1, bad.stops);
+        assertEquals("recorded behaviour 6 writes money wire 15, above its maxWireVersion 14", bad.sm().crossCheck());
     }
 
     @Test

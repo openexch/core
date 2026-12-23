@@ -21,6 +21,9 @@ import java.util.Comparator;
  * step accepts it only in a term whose leader's level is at least the one that brought it; a build that does not know
  * it refuses when the term's level is not above its own (then nobody accepts) and otherwise answers
  * {@link Decision#INCOMPATIBLE}, on which the node stops before anything changes.</p>
+ *
+ * <p>A behaviour is recorded only under a ceiling that covers the money wire version it writes, at the genesis and at a
+ * switch alike; a build that knows the behaviour refuses any other command.</p>
  */
 public final class CoreConfigStateMachine {
 
@@ -158,20 +161,30 @@ public final class CoreConfigStateMachine {
         return table.runs(c.behaviorVersion) && c.maxWireVersion <= table.maxWire();
     }
 
+    /** The core never writes a money wire version it refuses to receive; {@code c}'s behaviour is known to this build. */
+    private boolean ceilingCovers(final CoreConfigCommand c) {
+        return table.row(c.behaviorVersion).moneyEgress() <= c.maxWireVersion;
+    }
+
+    private String aboveCeiling(final CoreConfigCommand c) {
+        return "behaviour " + c.behaviorVersion + " writes money wire " + table.row(c.behaviorVersion).moneyEgress()
+                + ", above its maxWireVersion " + c.maxWireVersion;
+    }
+
     /** The member level that brought everything {@code c} asks for; {@code c} is known to this build. */
     private int neededLevel(final CoreConfigCommand c) {
         return Math.max(table.row(c.behaviorVersion).sinceLevel(), table.wireSinceLevel(c.maxWireVersion));
     }
 
     /**
-     * {@code accepted} when every member of this term can follow {@code c}; else the refusal or the stop of the class
-     * comment. Called for a step this state would take, after every rule that all builds share.
+     * {@code accepted} when every member of this term can follow {@code c} and the ceiling it leaves covers the versions
+     * its behaviour writes; else the refusal or the stop of the class comment. Called for a step this state would take, after every rule that all builds share.
      */
     private Decision judgeByTerm(final CoreConfigCommand c, final Decision accepted) {
         if (!knows(c)) {
             return termLevel() > table.memberLevel() ? Decision.INCOMPATIBLE : Decision.INVALID;
         }
-        return termLevel() >= neededLevel(c) ? accepted : Decision.INVALID;
+        return termLevel() >= neededLevel(c) && ceilingCovers(c) ? accepted : Decision.INVALID;
     }
 
     /** The log text when {@link #decide} refuses or stops at the rule of the term's build, else null. */
@@ -186,10 +199,13 @@ public final class CoreConfigStateMachine {
             return asked + " is not known to this build (it runs " + Arrays.toString(table.behaviours()) + " up to wire "
                     + table.maxWire() + ")" + term;
         }
-        return termLevel() >= neededLevel(c) ? null : asked + " needs level " + neededLevel(c) + term;
+        if (termLevel() < neededLevel(c)) {
+            return asked + " needs level " + neededLevel(c) + term;
+        }
+        return ceilingCovers(c) ? null : aboveCeiling(c);
     }
 
-    /** The recorded wire ceiling, 0 when nothing is recorded (the ceiling rule is then off). */
+    /** The recorded wire ceiling, 0 when nothing is recorded (ingress then takes the generation's lowest version only). */
     public long recordedMaxWireVersion() {
         return recorded == null ? 0L : recorded.maxWireVersion;
     }
@@ -266,7 +282,7 @@ public final class CoreConfigStateMachine {
 
     /**
      * What a restart cannot fix: this build does not run the recorded behaviour, or decodes less than the recorded wire
-     * ceiling. The node stops with exit 78 on it. Null when it holds (or nothing is recorded).
+     * ceiling, or the recorded behaviour writes a version above that ceiling (no decision records that). The node stops with exit 78 on it. Null when it holds (or nothing is recorded).
      */
     public String crossCheck() {
         if (recorded == null) {
@@ -275,6 +291,9 @@ public final class CoreConfigStateMachine {
         if (!table.runs(recorded.behaviorVersion)) {
             return "behaviorVersion " + recorded.behaviorVersion + " is not supported by this jar "
                     + Arrays.toString(table.behaviours());
+        }
+        if (!ceilingCovers(recorded)) {
+            return "recorded " + aboveCeiling(recorded);
         }
         // A jar that decodes less than the recorded ceiling cannot follow the log
         return WireCeiling.jarBelow(recorded.maxWireVersion, table.maxWire(), "money-schema");

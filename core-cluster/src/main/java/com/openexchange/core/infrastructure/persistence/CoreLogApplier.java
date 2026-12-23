@@ -370,8 +370,8 @@ public final class CoreLogApplier implements ShadowEngine {
 
     /**
      * True iff the frame is a well-formed Subscribe: a full header, Subscribe's template and schema ids, a header
-     * version the demuxer accepts ({@link CoreSbeDemuxer#headerVerdict}: in this jar's range and not above the recorded
-     * ceiling, the same verdict the demuxer gives every frame), and a declared block of exactly Subscribe's root at that
+     * version the demuxer accepts ({@link CoreSbeDemuxer#headerVerdict}: in this jar's range and not above the
+     * ceiling, before a CoreConfig the generation's lowest version, the same verdict the demuxer gives every frame), and a declared block of exactly Subscribe's root at that
      * version in a frame of exactly header plus root (no trailing byte). Anything else is an engine frame (a malformed
      * Subscribe, or one above the ceiling, reaches the demuxer, which refuses and counts it).
      */

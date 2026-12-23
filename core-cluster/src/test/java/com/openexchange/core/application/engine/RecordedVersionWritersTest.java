@@ -54,7 +54,9 @@ public class RecordedVersionWritersTest {
         assertEquals("a restored member writes it too", recorded + 1, written(14));
         assertEquals(0, written(15));
 
-        e.applyCoreConfig(V3Genesis.config(5, 6), NOW);
+        final var toSix = V3Genesis.config(5, 6);
+        toSix.maxWireVersion = 15;
+        e.applyCoreConfig(toSix, NOW);
         assertEquals("nothing of the switch in the old version", recorded + 1, written(14));
         final CoreEngineEvent.AdminAck ack = (CoreEngineEvent.AdminAck) egress.get(15).events().get(0);
         assertEquals("its ack is the first frame of the new one", AdminResult.ACCEPTED, ack.result());

@@ -12,6 +12,9 @@ import java.util.Arrays;
  * for the first time. Each version named here needs its own writer ({@code CoreEventPublisher}, {@code OrderJournal},
  * {@code MoneyJournal}); a version without one is refused when it is selected.</p>
  *
+ * <p>Inside one member generation a row, behaviour or wire version, is never dropped: a build takes a value it does not
+ * know for one that a higher level brought.</p>
+ *
  * <p>Instances are immutable. The production table is {@link #CURRENT}; a test passes its own through a
  * package-private seam of {@link CoreConfigStateMachine}, nothing in the environment can.</p>
  */

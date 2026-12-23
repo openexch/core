@@ -114,21 +114,20 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
     }
 
     @Test
-    public void withNothingRecordedTheJarRangeDecidesAndNothingApplies() {
-        // no ceiling yet, so the header verdict is the jar range: the next jar takes a v15 frame this jar drops. The
-        // virgin-cluster hole this used to leave is closed by the genesis rule: before a CoreConfig nothing applies, so
-        // the two jars still agree on the state
-        final Member atThis = new Member(14);
-        final Member atNext = new Member(15);
-        atThis.dispatch(f.deposit(15, 1, 1, 0, ONE));
-        atNext.dispatch(f.deposit(15, 1, 1, 0, ONE));
-        assertEquals(1L, atThis.demuxer.schemaRejectCount());
-        assertEquals(0L, atThis.available(1));
-        assertEquals(0L, atNext.demuxer.schemaRejectCount());
-        assertEquals("the next jar's header verdict admits it, the genesis rule refuses it", 1L,
-                atNext.demuxer.unconfiguredRefusedCount());
-        assertEquals(0L, atNext.available(1));
-        assertEquals(0L, atThis.demuxer.aboveCeilingDropCount() + atNext.demuxer.aboveCeilingDropCount());
+    public void withNothingRecordedEveryJarTakesTheLowestVersionOnly() {
+        for (final Member m : List.of(new Member(14), new Member(15))) {
+            for (final int v : new int[] {15, 16, 65_535}) {
+                m.dispatch(f.deposit(v, v, 1, 0, ONE));
+            }
+            assertEquals(3L, m.demuxer.aboveCeilingDropCount());
+            assertEquals("dropped before the genesis rule", 0L, m.demuxer.unconfiguredRefusedCount());
+            m.dispatch(f.deposit(14, 1, 1, 0, ONE));
+            assertEquals("the header is taken, the genesis rule refuses it", 1L, m.demuxer.unconfiguredRefusedCount());
+            m.dispatch(f.deposit(13, 1, 1, 0, ONE));
+            assertEquals("below the floor: the jar range", 1L, m.demuxer.schemaRejectCount());
+            assertEquals(3L, m.demuxer.aboveCeilingDropCount());
+            assertEquals(0L, m.available(1));
+        }
     }
 
     @Test

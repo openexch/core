@@ -62,9 +62,8 @@ public class ApplierSubscribeNoStateTest {
     }
 
     /**
-     * The reference predicate: the service's four conditions, where the version condition is the jar range
-     * {@code [MIN_SUPPORTED_SCHEMA_VERSION, SCHEMA_VERSION]} (no ceiling is recorded on the fresh applier it is used
-     * with). Subscribe's root has not grown since it was introduced, so its block length is the compiled one.
+     * The reference predicate: the service's four conditions, where the version condition is the
+     * lowest version of the generation (no ceiling is recorded on the fresh applier it is used with). Subscribe's root has not grown since it was introduced, so its block length is the compiled one.
      */
     private static boolean reference(final DirectBuffer buffer, final int offset, final int length) {
         final MessageHeaderDecoder peekHeaderDecoder = new MessageHeaderDecoder();
@@ -76,8 +75,7 @@ public class ApplierSubscribeNoStateTest {
                 || peekHeaderDecoder.schemaId() != SubscribeDecoder.SCHEMA_ID) {
             return false;
         }
-        if (peekHeaderDecoder.version() < CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION
-                || peekHeaderDecoder.version() > MessageHeaderDecoder.SCHEMA_VERSION
+        if (peekHeaderDecoder.version() != CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION
                 || length != MessageHeaderDecoder.ENCODED_LENGTH + SubscribeDecoder.BLOCK_LENGTH
                 || peekHeaderDecoder.blockLength() != SubscribeDecoder.BLOCK_LENGTH) {
             return false;

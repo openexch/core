@@ -105,14 +105,16 @@ public final class CoreSbeDemuxer {
      * The wire identity every ingress frame must carry. The version gate is a RANGE,
      * {@code [MIN_SUPPORTED_SCHEMA_VERSION, EXPECTED_SCHEMA_VERSION]}, under the recorded wire ceiling: a frame above
      * the recorded {@code CoreConfig.maxWireVersion} is dropped by every member from the header alone, before this
-     * jar's range is consulted ({@link WireCeiling#gate}), so members on different jars treat it alike.
+     * jar's range is consulted ({@link WireCeiling#gate}), so members on different jars treat it alike. Before a
+     * CoreConfig is recorded the ceiling is {@link #MIN_SUPPORTED_SCHEMA_VERSION} in every build ({@link #ceiling}).
      */
     static final int EXPECTED_SCHEMA_ID = MessageHeaderDecoder.SCHEMA_ID;
     static final int EXPECTED_SCHEMA_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
     /**
      * The floor of the jar range: money schema 14, the only schema a genesis records (member compatibility g9.0). It is a
      * jar constant, so two jars with different floors would apply and drop the same frame: it changes only together with
-     * a member compatibility generation change, which means a clean genesis. A literal on purpose, never derived from
+     * a member compatibility generation change, which means a clean genesis. It is also the ceiling while nothing is
+     * recorded. A literal on purpose, never derived from
      * the generated version.
      */
     static final int MIN_SUPPORTED_SCHEMA_VERSION = 14;
@@ -203,14 +205,24 @@ public final class CoreSbeDemuxer {
     }
 
     /**
+     * The wire ceiling frames are judged by: the recorded one, and the generation's lowest version while nothing is
+     * recorded. Judged by the jar's range then, one build would drop the genesis (or a session's registration) that the
+     * next one applies.
+     */
+    static long ceiling(final long recordedMaxWireVersion) {
+        return recordedMaxWireVersion == 0L ? MIN_SUPPORTED_SCHEMA_VERSION : recordedMaxWireVersion;
+    }
+
+    /**
      * The header verdict of every ingress frame, from the header and the replicated ceiling alone: another schema id is
-     * out of range; then {@link WireCeiling#gate} (above the recorded ceiling, then this jar's range). The demuxer and
+     * out of range; then {@link WireCeiling#gate} (above the {@link #ceiling}, then this jar's range). The demuxer and
      * the applier's Subscribe peek both call this, so the two cannot classify one frame differently.
      */
     static WireCeiling.Verdict headerVerdict(final int schemaId, final int version, final long recordedMaxWireVersion,
                                              final int maxSupportedVersion) {
         return schemaId != EXPECTED_SCHEMA_ID ? WireCeiling.Verdict.DROP_OUT_OF_RANGE
-                : WireCeiling.gate(version, recordedMaxWireVersion, MIN_SUPPORTED_SCHEMA_VERSION, maxSupportedVersion);
+                : WireCeiling.gate(version, ceiling(recordedMaxWireVersion), MIN_SUPPORTED_SCHEMA_VERSION,
+                        maxSupportedVersion);
     }
 
     /**
@@ -502,8 +514,9 @@ public final class CoreSbeDemuxer {
             final long n = ++aboveCeilingDropCount;
             if (shouldLogReject(n)) {
                 System.err.println("INGRESS REFUSED (above ceiling): templateId=" + headerDecoder.templateId()
-                        + " version=" + version + " is above the recorded maxWireVersion="
-                        + engine.coreConfig().recordedMaxWireVersion() + " session=" + authority.sessionId()
+                        + " version=" + version + (engine.coreConfig().configured() ? " is above the recorded maxWireVersion="
+                        : " is above the wire version before a CoreConfig, ")
+                        + ceiling(engine.coreConfig().recordedMaxWireVersion()) + " session=" + authority.sessionId()
                         + "; aboveCeilingDrops=" + n);
             }
             replyRefused(authority, headerDecoder.templateId(), version);
