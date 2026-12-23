@@ -5,8 +5,11 @@ import com.openexchange.cluster.auth.AuthKeyTable;
 import com.openexchange.cluster.auth.AuthPolicy;
 import com.openexchange.cluster.auth.ClassAuthorisationService;
 import com.openexchange.cluster.auth.ClusterCredentials;
+import com.openexchange.cluster.auth.ClusterPrincipal;
 import com.openexchange.cluster.auth.ClusterSessionClass;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.function.Function;
 
 /**
@@ -85,6 +88,38 @@ public final class CoreAuth {
                     + " table");
         }
         return c;
+    }
+
+    /**
+     * A market follows one price sender by its identity, so two keys must never count as one sender: the identity of a
+     * PRICE key (a blank field is the key id) belongs to no other key of the table, of any class.
+     *
+     * @param table the text {@code keys} was parsed from, null when unset: the parsed table lists no key ids
+     * @throws IllegalArgumentException naming the two key ids and the identity, never a secret
+     */
+    public static void requirePriceKeysOfTheirOwn(final AuthKeyTable keys, final String table) {
+        if (table == null) {
+            return;
+        }
+        final Map<Integer, ClusterPrincipal> byIdentity = new HashMap<>();
+        final Map<Integer, Integer> firstKey = new HashMap<>();
+        for (final String entry : table.split(";")) {
+            if (entry.isBlank()) {
+                continue;
+            }
+            final int id = Integer.parseInt(entry.trim().split(":")[0].trim());
+            final ClusterPrincipal key = keys.principalOf(id);
+            final ClusterPrincipal other = byIdentity.get(key.identity());
+            if (other != null && (key.sessionClass() == ClusterSessionClass.PRICE
+                    || other.sessionClass() == ClusterSessionClass.PRICE)) {
+                throw new IllegalArgumentException(POLICY.keysEnv() + " keyId " + firstKey.get(key.identity()) + " ("
+                        + other.sessionClass() + ") and keyId " + id + " (" + key.sessionClass() + ") share identity "
+                        + key.identity() + ": a PRICE key needs an identity no other key has, or two senders count as one");
+            }
+            // keeping the first is enough: a PRICE key beside it, before or after, is refused above
+            byIdentity.putIfAbsent(key.identity(), key);
+            firstKey.putIfAbsent(key.identity(), id);
+        }
     }
 
     private CoreAuth() {

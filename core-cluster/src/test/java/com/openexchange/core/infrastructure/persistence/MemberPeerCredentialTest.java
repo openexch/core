@@ -209,6 +209,39 @@ public class MemberPeerCredentialTest {
         }
     }
 
+    /** A market follows a price sender by its identity: no other key, of any class and in any order, may have it. */
+    @Test
+    public void aPriceKeySharesItsIdentityWithNoOtherKey() {
+        final String secret = "a7".repeat(32);
+        final String[][] rows = {
+                // the key lines, and the refusal; null: accepted
+                {"10:PRICE:%s::users=*;11:PRICE:%s::users=*", null},
+                {"10:PRICE:%s:70:users=*;11:PRICE:%s:71:users=*", null},
+                {"10:TOOL:%s:70:users=*;11:TOOL:%s:70:users=*;12:PRICE:%s::users=*", null}, // not a price key's identity
+                {"10:PRICE:%s:70:users=*;11:PRICE:%s:70:users=*", "keyId 10 (PRICE) and keyId 11 (PRICE) share identity 70"},
+                {"10:PRICE:%s::users=*;11:PRICE:%s:10:users=*", "keyId 10 (PRICE) and keyId 11 (PRICE) share identity 10"},
+                {"10:PRICE:%s:11:users=*; 11:PRICE:%s::users=*", "keyId 10 (PRICE) and keyId 11 (PRICE) share identity 11"},
+                {"10:PRICE:%s:3:users=*", "keyId 3 (BRIDGE) and keyId 10 (PRICE) share identity 3"},
+                {"10:PRICE:%s:70:users=*;11:TOOL:%s:70:users=*", "keyId 10 (PRICE) and keyId 11 (TOOL) share identity 70"},
+                {"10:TOOL:%s:70:users=*;11:TOOL:%s:70:users=*;12:PRICE:%s:70:users=*",
+                        "keyId 10 (TOOL) and keyId 12 (PRICE) share identity 70"},
+        };
+        for (final String[] row : rows) {
+            final Map<String, String> env = new java.util.HashMap<>(TestAuth.MEMBER_ENV);
+            env.put("CORE_AUTH_KEYS", TestAuth.KEYS + ";" + row[0].replace("%s", secret));
+            try {
+                config(env::get, new CoreClusteredService());
+                assertEquals("accepted: " + row[0], null, row[1]);
+            } catch (final IllegalArgumentException refused) {
+                // the node's settings phase turns this into exit 78 (SettingRefused)
+                assertNotNull(row[0] + ": " + refused.getMessage(), row[1]);
+                assertEquals("CORE_AUTH_KEYS " + row[1] + ": a PRICE key needs an identity no other key has, or two"
+                        + " senders count as one", refused.getMessage());
+                assertEquals(null, refused.getCause());
+            }
+        }
+    }
+
     /** The table comes from the environment the caller passes: the member's own key authenticates against it. */
     @Test
     public void theKeyTableComesFromTheEnvironment() {
