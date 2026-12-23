@@ -12,9 +12,6 @@ import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
-import com.openexchange.core.infrastructure.generated.ReferencePriceConfigSetEncoder;
-import com.openexchange.core.infrastructure.generated.ReferencePriceState;
-import com.openexchange.core.infrastructure.generated.ReferencePricesEncoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.StartCheckPart;
@@ -31,8 +28,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The four templates this build defines and does not serve (reference prices, their config, the start check report and
- * its pass): who may send them, their shape, and that a permitted one is refused by name while the member runs on.
+ * The two templates this build defines and does not serve (the start check report and its pass): who may send them, their shape, and that a permitted one is refused by name while the member runs on.
  */
 public class UnservedTemplatesDemuxerTest {
 
@@ -62,17 +58,6 @@ public class UnservedTemplatesDemuxerTest {
         return id;
     }
 
-    private int prices(final int entries) {
-        final ReferencePricesEncoder e = new ReferencePricesEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(5)
-                .senderSeq(1);
-        final var g = e.pricesCount(entries);
-        for (int i = 0; i < entries; i++) {
-            g.next().marketId(i + 1).sourceId(1).state(ReferencePriceState.LIVE).sources((short) 3).price(100).priceTimeUs(7)
-                    .ageUs(1);
-        }
-        return HEADER + e.encodedLength();
-    }
-
     private int report(final StartCheckPart part, final int entries) {
         final StartCheckReportEncoder e = new StartCheckReportEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(5)
                 .part(part);
@@ -85,9 +70,6 @@ public class UnservedTemplatesDemuxerTest {
 
     private int frame(final int template, final StartCheckPart part) {
         return switch (template) {
-            case 81 -> prices(2);
-            case 82 -> HEADER + new ReferencePriceConfigSetEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(5)
-                    .encodedLength();
             case 83 -> report(part, 1);
             default -> HEADER + new StartCheckPassEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(5).part(part)
                     .encodedLength();
@@ -114,10 +96,9 @@ public class UnservedTemplatesDemuxerTest {
                 continue; // a REPLICA key has no ingress at all
             }
             final long s = session(c);
-            for (final int template : new int[] {81, 82, 83, 84}) {
+            for (final int template : new int[] {83, 84}) {
                 for (final StartCheckPart part : new StartCheckPart[] {StartCheckPart.MATCH, StartCheckPart.MONEY}) {
                     final boolean allowed = switch (template) {
-                        case 81 -> c == SessionClass.PRICE;
                         case 83 -> c == SessionClass.FORWARDER && part == StartCheckPart.MATCH
                                 || c == SessionClass.PROJECTOR && part == StartCheckPart.MONEY;
                         default -> c == SessionClass.ADMIN;
@@ -160,19 +141,16 @@ public class UnservedTemplatesDemuxerTest {
 
     @Test
     public void groupCapsAndLengthsAreChecked() {
-        final long price = session(SessionClass.PRICE);
         final long projector = session(SessionClass.PROJECTOR);
         final long shape = demuxer.frameShapeRejectCount();
-        dispatch(price, prices(64));
         dispatch(projector, report(StartCheckPart.MONEY, 8));
-        assertEquals("at the caps", shape, demuxer.frameShapeRejectCount());
-        assertEquals(2L, demuxer.unhandledTemplateCount());
-        dispatch(price, prices(65));
+        assertEquals("at the cap", shape, demuxer.frameShapeRejectCount());
+        assertEquals(1L, demuxer.unhandledTemplateCount());
         dispatch(projector, report(StartCheckPart.MONEY, 9));
-        dispatch(price, prices(2) - 1);
-        dispatch(price, prices(2) + 1);
-        assertEquals("over the caps, short and long", shape + 4, demuxer.frameShapeRejectCount());
-        assertEquals(2L, demuxer.unhandledTemplateCount());
+        dispatch(projector, report(StartCheckPart.MONEY, 2) - 1);
+        dispatch(projector, report(StartCheckPart.MONEY, 2) + 1);
+        assertEquals("over the cap, short and long", shape + 3, demuxer.frameShapeRejectCount());
+        assertEquals(1L, demuxer.unhandledTemplateCount());
         assertEquals(0L, demuxer.applyErrorCount());
     }
 }

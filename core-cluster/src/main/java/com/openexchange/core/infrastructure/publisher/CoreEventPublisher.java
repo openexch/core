@@ -165,6 +165,8 @@ public final class CoreEventPublisher implements CoreEventSink {
     private final SettleRejectedEncoder settleRejectedEncoder = new SettleRejectedEncoder();
     private final OrderRejectEncoder orderRejectEncoder = new OrderRejectEncoder();
     private final AdminAckEncoder adminAckEncoder = new AdminAckEncoder();
+    private final com.openexchange.core.infrastructure.generated.ReferencePriceAckEncoder referencePriceAckEncoder =
+            new com.openexchange.core.infrastructure.generated.ReferencePriceAckEncoder();
     private final AdmissionStateEncoder admissionStateEncoder = new AdmissionStateEncoder();
     private final OrderAckEncoder orderAckEncoder = new OrderAckEncoder();
     private final OrderEventEncoder orderEventEncoder = new OrderEventEncoder();
@@ -470,6 +472,15 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .kind(com.openexchange.core.infrastructure.generated.ConfigKind.get((short) kind.code()))
                 .marketId(marketId).configVersion(configVersion).logPosition(logPosition);
         flush(configAppliedEncoder.encodedLength(), CH_CONTROL, Routing.BROADCAST);
+    }
+
+    @Override
+    public void onReferencePriceAck(long correlationId, int accepted, int refused, int firstRefusedMarketId,
+                                    com.openexchange.core.domain.ReferencePriceRefusal firstReason) {
+        referencePriceAckEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(correlationId).accepted(accepted).refused(refused).firstRefusedMarketId(firstRefusedMarketId)
+                .firstReason(com.openexchange.core.infrastructure.generated.ReferencePriceRefusal.get((short) firstReason.code()));
+        flush(referencePriceAckEncoder.encodedLength(), CH_ACKS, Routing.ORIGIN);
     }
 
     // ---- ----

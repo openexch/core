@@ -118,6 +118,13 @@ public interface CoreEventSink {
     /** BROADCAST control: a config record was applied (wire ConfigApplied). */
     void onConfigApplied(ConfigKind kind, int marketId, long configVersion, long logPosition);
 
+    /**
+     * ORIGIN reply to ReferencePrices (wire ReferencePriceAck): how many entries were taken and refused, and the first
+     * refused market with its reason (0 and NONE when none was).
+     */
+    default void onReferencePriceAck(long correlationId, int accepted, int refused, int firstRefusedMarketId,
+                                     ReferencePriceRefusal firstReason) { }
+
     // ---- (defaults are no-ops so that test fakes outside the order scope need not change) ----
 
     /** BROADCAST control: an order-level anomaly, settled and reported (wire OrderFault 113). */

@@ -21,11 +21,11 @@ import java.util.List;
  * journal record the {@link MoneyJournal} writes and every order journal record the {@link OrderJournal} writes, each
  * copied as bytes the moment it is written. The engine's events reach both the rendering sink and the publisher.
  */
-final class WireCapture {
+public final class WireCapture {
 
-    final List<byte[]> egress = new ArrayList<>();
-    final List<byte[]> moneyJournal = new ArrayList<>();
-    final List<byte[]> orderJournal = new ArrayList<>();
+    public final List<byte[]> egress = new ArrayList<>();
+    public final List<byte[]> moneyJournal = new ArrayList<>();
+    public final List<byte[]> orderJournal = new ArrayList<>();
 
     private final CoreEventPublisher publisher = new CoreEventPublisher(
             (buffer, offset, length, channel, routing) -> {
@@ -37,7 +37,7 @@ final class WireCapture {
     private final OrderJournal orders = new OrderJournal(OrderJournalSettings.defaults());
 
     /** Wire {@code engine}: its events to {@code rendering} and the publisher, its journals to the capture. */
-    void attach(final CoreEngine engine, final CoreEventSink rendering) {
+    public void attach(final CoreEngine engine, final CoreEventSink rendering) {
         engine.setEventSink(tee(rendering, publisher));
         engine.setMoneyJournalSink((MoneyJournalSink) Proxy.newProxyInstance(MoneyJournalSink.class.getClassLoader(),
                 new Class<?>[]{MoneyJournalSink.class}, (proxy, method, args) -> {

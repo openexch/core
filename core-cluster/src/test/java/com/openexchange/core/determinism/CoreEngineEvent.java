@@ -30,6 +30,7 @@ public sealed interface CoreEngineEvent
                 CoreEngineEvent.SettleRejected, CoreEngineEvent.OrderReject, CoreEngineEvent.AdminAck,
                 CoreEngineEvent.AdmissionState, CoreEngineEvent.OrderAck, CoreEngineEvent.OrderEvent,
                 CoreEngineEvent.MeDispatch, CoreEngineEvent.DepositReject, CoreEngineEvent.ConfigApplied,
+                CoreEngineEvent.ReferencePriceAck,
         CoreEngineEvent.OrderFault, CoreEngineEvent.OrderSnapshotEntry, CoreEngineEvent.OrderSnapshotEnd,
         CoreEngineEvent.PendingDispatchEnd, CoreEngineEvent.MeDispatchReply,
         CoreEngineEvent.FeedLatch, CoreEngineEvent.FeedLatchCleared, CoreEngineEvent.ReleaseEffect,
@@ -280,6 +281,15 @@ public sealed interface CoreEngineEvent
         @Override
         public String render() {
             return String.format("DEPOSITREJECT corr=%d u=%d asset=%d amt=%d reason=%s", correlationId, userId, assetId, amount, reason.name());
+        }
+    }
+
+    record ReferencePriceAck(long correlationId, int accepted, int refused, int firstRefusedMarketId,
+                             com.openexchange.core.domain.ReferencePriceRefusal firstReason) implements CoreEngineEvent {
+        @Override
+        public String render() {
+            return String.format("REFERENCEPRICEACK corr=%d accepted=%d refused=%d first=%d reason=%s", correlationId, accepted,
+                    refused, firstRefusedMarketId, firstReason);
         }
     }
 

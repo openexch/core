@@ -64,7 +64,7 @@ public class CoreSnapshotSizingTest {
     // -> 328 (protectionPrice) -> 332 (mintBehaviour)
     private static final int ORDER_BYTES = 332;
     private static final int USER_RISK_BYTES = 80;
-    private static final int MARKET_STATE_BYTES = 126;           // 117 + stopsWait 1 + stopsWaitTradeId 8
+    private static final int MARKET_STATE_BYTES = 254;           // 126 + lastTradeTime 8 + reference price 120
     private static final int MARKET_SLOTS = 6;
     private static final int GATE_ROW_BYTES = 4 + 1 + 1 + 4;            // + reasons u32 (layout v2)
     private static final int REQUEST_ROW_BYTES = 58;

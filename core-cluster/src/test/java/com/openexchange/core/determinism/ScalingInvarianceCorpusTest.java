@@ -6,6 +6,7 @@ import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.order.CoreOrder;
 import com.openexchange.core.application.engine.order.MarketRisk;
 import com.openexchange.core.application.engine.order.OrderEngine;
+import com.openexchange.core.application.engine.order.ReferencePrice;
 import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.application.engine.order.UserRisk;
 import org.junit.Test;
@@ -60,7 +61,7 @@ public class ScalingInvarianceCorpusTest {
      * {@code minBucket}) are bucket numbers, equal on both runs.
      */
     static final Set<String> TIME_FIELDS = Set.of("expiresAtUs", "createdAtUs", "updatedAtUs", "replaceDeadlineUs",
-            "lastTickTs", "lastLogTime");
+            "lastTickTs", "lastLogTime", "lastTradeTime", "maxAge", "maxSkew", "priceTime", "validUntil", "candidateTime");
 
     @Parameters(name = "{0}")
     public static Collection<Object[]> scenarios() throws IOException {
@@ -266,6 +267,8 @@ public class ScalingInvarianceCorpusTest {
                 final Object y = f.get(b);
                 if (TIME_FIELDS.contains(f.getName())) {
                     assertTime(what + " " + f.getName(), (Long) x, (Long) y);
+                } else if (x instanceof ReferencePrice p) {
+                    assertFields(what + " reference", p, (ReferencePrice) y, ReferencePrice.class);
                 } else if (x instanceof long[] xs) {
                     assertEquals(what + " " + f.getName(), Arrays.toString(xs), Arrays.toString((long[]) y));
                 } else {

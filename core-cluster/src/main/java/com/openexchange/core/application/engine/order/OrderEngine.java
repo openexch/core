@@ -1296,13 +1296,23 @@ public final class OrderEngine {
             return;
         }
         final MarketRisk m = markets[marketId];
-        if (m.breakerTripped() == trip) {
+        // an operator's halt takes over an automatic one
+        if (m.haltedBy == (trip ? HaltedBy.OPERATOR : HaltedBy.NONE)) {
             sink.onAdminAck(correlationId, T_BREAKER, AdminResult.DUPLICATE, 0, 0L);
             return;
         }
         m.haltedBy = trip ? HaltedBy.OPERATOR : HaltedBy.NONE;
         sink.onAdminAck(correlationId, T_BREAKER, AdminResult.ACCEPTED, 0, 0L);
         ledger.admissionChanged(marketId);
+    }
+
+    /** A CircuitBreaker whose reason is not MANUAL: only this core halts a market automatically, nobody sends it. */
+    public void refuseCircuitBreakerReason(final long correlationId, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
+        ledger.observeLogTime(timestamp);
+        ledger.eventSink().onAdminAck(correlationId, T_BREAKER, AdminResult.REJECTED, CoreRejectReason.INVALID.code(), 0L);
     }
 
     // ---------------------------------------------------------------- a market that works, halts and reopens
@@ -1408,6 +1418,7 @@ public final class OrderEngine {
         if (lastTradeId > m.lastTradeId && lastTradePrice > 0) {
             m.lastTradeId = lastTradeId;
             m.lastTradePrice = lastTradePrice;
+            m.lastTradeTime = ledger.getLastLogTime();
         }
         if (!working(marketId)) {
             return; // stops wait: the quote is kept, nothing is judged against it
@@ -1599,6 +1610,7 @@ public final class OrderEngine {
         if (tradeId > markets[marketId].lastTradeId) {
             markets[marketId].lastTradeId = tradeId; // The collar reference follows settled trades
             markets[marketId].lastTradePrice = price;
+            markets[marketId].lastTradeTime = now;
         }
         // 3. the two core orders, on the leg case the binding found (distinct orders: the taker's apply leaves the maker's
         // record as the binding saw it)
@@ -3486,7 +3498,7 @@ public final class OrderEngine {
             final MarketRisk r = markets[m];
             final MarketRisk g = new MarketRisk(m);
             if (r.configVersion != 0L || r.breakerTripped() || r.stopsWait || r.stopsWaitTradeId != g.stopsWaitTradeId
-                    || r.lastTradePrice != 0L || r.lastTradeId != 0L || r.bestBid != 0L
+                    || r.lastTradePrice != 0L || r.lastTradeId != 0L || r.lastTradeTime != 0L || !r.reference.untouched() || r.bestBid != 0L
                     || r.bestAsk != 0L || r.bookVersion != 0L || r.lastTickTs != 0L
                     || !r.sameConfig(g.minQuantity, g.maxQuantity, g.minNotional, g.maxNotional, g.priceCollarBps,
                             g.maxOrdersPerSec, g.maxOrdersPerMin, g.maxOpenOrders, g.maxPositionPerMarket, g.marketBuySlippageBps)) {

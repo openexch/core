@@ -121,6 +121,9 @@ public final class CoreEngine {
     private final OrderEntryGate gate = new OrderEntryGate(coreConfig);
     /** Order lifecycle, risk and the requestId table (sections 2, 3, 4, 6). */
     private final OrderEngine orders = new OrderEngine(this);
+    /** The outside price of each market: received, checked, stored and shown; it decides nothing. */
+    private final com.openexchange.core.application.engine.order.ReferencePrices referencePrices =
+            new com.openexchange.core.application.engine.order.ReferencePrices(this);
     /** The replicated limits record: request TTL, per-user request cap, order-event ring capacity. Snapshotted. */
     private final com.openexchange.core.application.engine.config.CoreLimits limits =
             new com.openexchange.core.application.engine.config.CoreLimits();
@@ -190,6 +193,10 @@ public final class CoreEngine {
         }
         orders.bindClusterTime(time);
         clusterTime = time;
+    }
+
+    public com.openexchange.core.application.engine.order.ReferencePrices referencePrices() {
+        return referencePrices;
     }
 
     /** The bound cluster time; null before the bind. */

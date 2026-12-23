@@ -8,6 +8,7 @@ import com.openexchange.core.domain.Account;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.application.engine.order.CoreOrder;
 import com.openexchange.core.application.engine.order.MarketRisk;
+import com.openexchange.core.application.engine.order.ReferencePrice;
 import com.openexchange.core.application.engine.order.OrderEngine;
 import com.openexchange.core.application.engine.order.OrderEventRing;
 import com.openexchange.core.application.engine.order.RequestTable;
@@ -662,6 +663,8 @@ public final class BalanceSnapshotCodec {
             dst.putByte(p, (byte) m.haltedBy.code()); p += 1;
             dst.putByte(p, (byte) (m.stopsWait ? 1 : 0)); p += 1;
             dst.putLong(p, m.stopsWaitTradeId); p += 8;
+            dst.putLong(p, m.lastTradeTime); p += 8;
+            m.reference.write(dst, p); p += ReferencePrice.SNAPSHOT_BYTES;
         }
         dst.putInt(lengthSlot, p - bodyStart);
         return p;
@@ -791,6 +794,18 @@ public final class BalanceSnapshotCodec {
             }
             m.stopsWait = stopsWait == 1;
             m.stopsWaitTradeId = src.getLong(pos); pos += 8;
+            m.lastTradeTime = src.getLong(pos); pos += 8;
+            if (m.lastTradeTime < 0 || m.lastTradeTime > engine.getLastLogTime() || (m.lastTradeId == 0 && m.lastTradeTime != 0)) {
+                throw new IllegalStateException("balance snapshot MARKET_STATE section: market " + id + " last trade "
+                        + m.lastTradeId + " at " + m.lastTradeTime);
+            }
+            final String reference = m.reference.read(src, pos, engine.coreConfig().market(id), m.lastTradeId,
+                    engine.getLastLogTime(), engine.clusterTime());
+            pos += ReferencePrice.SNAPSHOT_BYTES;
+            if (reference != null) {
+                throw new IllegalStateException("balance snapshot MARKET_STATE section: market " + id + " reference price: "
+                        + reference);
+            }
         }
         return pos;
     }

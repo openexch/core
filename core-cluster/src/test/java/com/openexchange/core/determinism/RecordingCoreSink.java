@@ -223,6 +223,12 @@ public final class RecordingCoreSink implements CoreEventSink {
         events.add(new CoreEngineEvent.ConfigApplied(kind, marketId, configVersion));
     }
 
+    @Override
+    public void onReferencePriceAck(long correlationId, int accepted, int refused, int firstRefusedMarketId,
+                                    com.openexchange.core.domain.ReferencePriceRefusal firstReason) {
+        events.add(new CoreEngineEvent.ReferencePriceAck(correlationId, accepted, refused, firstRefusedMarketId, firstReason));
+    }
+
     // ---- ----
 
     @Override

@@ -75,7 +75,7 @@ public class BalanceSnapshotCodecTest {
         orig.setConsumePosition(123456789L);
         orig.setJournalSeq(4242L);
         orig.setMoneyJournalEnabled(true);
-        orig.setLastLogTime(777_000L);
+        orig.setLastLogTime(7_770_000L);
         orig.setNextOrderId(91L);
         // the event ring retains the orders' events, so eventSeq is the ring's own (an arbitrary one names no retained event)
         final long eventSeq = orig.getEventSeq();
@@ -91,7 +91,7 @@ public class BalanceSnapshotCodecTest {
         assertEquals(123456789L, restored.getConsumePosition());
         assertEquals(4242L, restored.getJournalSeq());
         assertTrue(restored.isMoneyJournalEnabled());
-        assertEquals(777_000L, restored.getLastLogTime());
+        assertEquals(7_770_000L, restored.getLastLogTime());
         assertEquals(91L, restored.getNextOrderId());
         assertEquals(eventSeq, restored.getEventSeq());
         assertEquals(93L, restored.getDispatchSeq());

@@ -161,6 +161,12 @@ final class StampSink implements CoreEventSink {
         recording.onConfigApplied(k, m, v, lp);
     }
 
+    public void onReferencePriceAck(long c, int accepted, int refused, int market,
+                                    com.openexchange.core.domain.ReferencePriceRefusal reason) {
+        call();
+        recording.onReferencePriceAck(c, accepted, refused, market, reason);
+    }
+
     public void onOrderFault(OrderFaultKind k, long o, long u, int m, long t, long amt, long lp) {
         stamp(lp);
         recording.onOrderFault(k, o, u, m, t, amt, lp);

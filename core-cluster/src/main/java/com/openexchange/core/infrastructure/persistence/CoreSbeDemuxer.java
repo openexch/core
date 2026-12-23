@@ -15,6 +15,7 @@ import com.openexchange.core.domain.commands.AmendOrderCommand;
 import com.openexchange.core.domain.commands.CancelOrderCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import com.openexchange.core.domain.commands.DepositCommand;
+import com.openexchange.core.domain.commands.ReferencePriceConfigSetCommand;
 import com.openexchange.core.domain.commands.RiskConfigSetCommand;
 import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
@@ -53,6 +54,7 @@ import com.openexchange.core.infrastructure.generated.StartCheckPassDecoder;
 import com.openexchange.core.infrastructure.generated.StartCheckReportDecoder;
 import com.openexchange.core.infrastructure.generated.SubscribeDecoder;
 import com.openexchange.core.infrastructure.generated.CoreLimitsSetDecoder;
+import com.openexchange.core.infrastructure.generated.ReferencePriceState;
 import com.openexchange.core.infrastructure.generated.RequestCoreConfigDecoder;
 import com.openexchange.core.infrastructure.generated.RequestOrderEventsDecoder;
 import com.openexchange.core.infrastructure.generated.RequestUserBalancesDecoder;
@@ -286,9 +288,9 @@ public final class CoreSbeDemuxer {
             case RequestUserBalancesDecoder.TEMPLATE_ID:    return true;
             case RequestCoreConfigDecoder.TEMPLATE_ID:      return true;
             case CoreLimitsSetDecoder.TEMPLATE_ID:          return true;
-            // v14: defined, bounds-checked and class-checked here, not served yet ({@link #unhandled}).
             case ReferencePricesDecoder.TEMPLATE_ID:        return true;
             case ReferencePriceConfigSetDecoder.TEMPLATE_ID: return true;
+            // v14: defined, bounds-checked and class-checked here, not served yet ({@link #unhandled}).
             case StartCheckReportDecoder.TEMPLATE_ID:       return true;
             case StartCheckPassDecoder.TEMPLATE_ID:         return true;
             default: return false;
@@ -409,6 +411,9 @@ public final class CoreSbeDemuxer {
     private final MarketTickDecoder marketTickDecoder = new MarketTickDecoder();
     private final RiskConfigSetDecoder riskConfigSetDecoder = new RiskConfigSetDecoder();
     private final CircuitBreakerDecoder circuitBreakerDecoder = new CircuitBreakerDecoder();
+    private final ReferencePricesDecoder referencePricesDecoder = new ReferencePricesDecoder();
+    private final ReferencePriceConfigSetDecoder referencePriceConfigSetDecoder = new ReferencePriceConfigSetDecoder();
+    private final ReferencePriceConfigSetCommand referencePriceConfigSetCommand = new ReferencePriceConfigSetCommand();
     private final RequestRiskConfigDecoder requestRiskConfigDecoder = new RequestRiskConfigDecoder();
     // order lifecycle
     private final AmendOrderDecoder amendOrderDecoder = new AmendOrderDecoder();
@@ -603,6 +608,8 @@ public final class CoreSbeDemuxer {
                 case MarketTickDecoder.TEMPLATE_ID:             handleMarketTick(timestamp); break;
                 case RiskConfigSetDecoder.TEMPLATE_ID:          handleRiskConfigSet(timestamp); break;
                 case CircuitBreakerDecoder.TEMPLATE_ID:         handleCircuitBreaker(timestamp); break;
+                case ReferencePricesDecoder.TEMPLATE_ID:        handleReferencePrices(authority, timestamp); break;
+                case ReferencePriceConfigSetDecoder.TEMPLATE_ID: handleReferencePriceConfigSet(timestamp); break;
                 case RequestRiskConfigDecoder.TEMPLATE_ID:      handleRequestRiskConfig(); break;
                 case AmendOrderDecoder.TEMPLATE_ID:             handleAmendOrder(timestamp); break;
                 case RequestOrderSnapshotDecoder.TEMPLATE_ID:   handleRequestOrderSnapshot(authority); break;
@@ -817,8 +824,75 @@ public final class CoreSbeDemuxer {
             return;
         }
         applying = true;
+        if (circuitBreakerDecoder.reason() != 0) {
+            engine.orders().refuseCircuitBreakerReason(circuitBreakerDecoder.correlationId(), timestamp);
+            return;
+        }
         engine.orders().applyCircuitBreaker(circuitBreakerDecoder.correlationId(), circuitBreakerDecoder.marketId(),
                 action == 1, timestamp);
+    }
+
+    // ---- the outside price ----
+
+    /** ReferencePrices (81, PRICE): one malformed entry refuses the whole frame; else each entry is judged alone. */
+    private void handleReferencePrices(final SessionAuthority authority, final long timestamp) {
+        final ReferencePricesDecoder d = referencePricesDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        final long correlationId = d.correlationId();
+        final int malformed = malformedPrice(d.prices());
+        if (malformed >= 0) {
+            rejectDecode("ReferencePrices without entries, or entry " + malformed + " out of order or with a state, price or"
+                    + " sources that do not fit");
+            return;
+        }
+        final long sender = authority.principal().identity();
+        applying = true;
+        engine.referencePrices().begin(timestamp);
+        d.sbeRewind();
+        for (final ReferencePricesDecoder.PricesDecoder p : d.prices()) {
+            engine.referencePrices().entry(sender, p.marketId(), p.sourceId(), p.stateRaw(), p.sources(), p.price(),
+                    p.priceTimeUs(), p.ageUs());
+        }
+        engine.referencePrices().end(correlationId);
+    }
+
+    /** The index of the first entry that makes the frame malformed (0 for a frame without entries), or -1. */
+    private static int malformedPrice(final ReferencePricesDecoder.PricesDecoder prices) {
+        if (prices.count() == 0) {
+            return 0;
+        }
+        int index = 0;
+        int before = 0;
+        for (final ReferencePricesDecoder.PricesDecoder p : prices) {
+            final boolean fits = p.stateRaw() == ReferencePriceState.LIVE.value() ? p.price() != 0 && p.sources() != 0
+                    : p.stateRaw() == ReferencePriceState.NONE.value() && p.price() == 0;
+            if (!fits || (index > 0 && p.marketId() <= before)) {
+                return index;
+            }
+            before = p.marketId();
+            index++;
+        }
+        return -1;
+    }
+
+    /** ReferencePriceConfigSet (82, ADMIN): every value is judged by the engine; nothing here is decode poison. */
+    private void handleReferencePriceConfigSet(final long timestamp) {
+        final ReferencePriceConfigSetDecoder d = referencePriceConfigSetDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        final ReferencePriceConfigSetCommand c = referencePriceConfigSetCommand;
+        c.correlationId = d.correlationId();
+        c.configVersion = d.configVersion();
+        c.marketId = d.marketId();
+        c.mode = d.modeRaw();
+        c.sourceId = d.sourceId();
+        c.maxAgeUs = d.maxAgeUs();
+        c.stepBps = d.stepBps();
+        c.stepConfirm = d.stepConfirm();
+        c.maxSkewUs = d.maxSkewUs();
+        c.collarBps = d.collarBps();
+        c.required = d.requiredRaw();
+        c.haltBps = d.haltBps();
+        c.haltTrades = d.haltTrades();
+        applying = true;
+        engine.referencePrices().applyConfigSet(c, timestamp);
     }
 
     // ---- amend, quarantine, feed events, queries ----

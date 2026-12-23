@@ -62,7 +62,8 @@ final class TimeFieldsAtScale {
     static final Map<String, List<String>> SNAPSHOT_TIME_FIELDS = Map.of(
             "header", List.of("lastLogTime"),
             "order", List.of("expiresAtUs", "createdAtUs", "updatedAtUs", "replaceDeadlineUs"),
-            "market", List.of("lastTickTs"),
+            "market", List.of("lastTickTs", "lastTradeTime", "referenceMaxAge", "referenceMaxSkew", "referencePriceTime",
+                    "referenceValidUntil", "referenceCandidateTime"),
             "request", List.of("expiresAtUs"),
             "orderEventRing", List.of("createdAtUs", "updatedAtUs"));
 
@@ -283,7 +284,9 @@ final class TimeFieldsAtScale {
                         Map.of("expiresAtUs", 15 * 8, "createdAtUs", 22 * 8, "updatedAtUs", 23 * 8,
                                 "replaceDeadlineUs", 32 * 8), kind, label);
                 case BalanceSnapshotCodec.SECTION_MARKET_STATE -> records(name, p, body, end, 4, MarketRisk.SNAPSHOT_BYTES,
-                        "market", Map.of("lastTickTs", 11 * 8), kind, label);
+                        "market", Map.of("lastTickTs", 11 * 8, "lastTradeTime", 126, "referenceMaxAge", 134 + 8,
+                                "referenceMaxSkew", 134 + 2 * 8, "referencePriceTime", 134 + 4 * 8,
+                                "referenceValidUntil", 134 + 5 * 8, "referenceCandidateTime", 134 + 8 * 8), kind, label);
                 case BalanceSnapshotCodec.SECTION_REQUEST_IDS -> {
                     records(name, p, body, end, 8 + 4, RequestTable.ENTRY_BYTES, "request",
                             Map.of("expiresAtUs", 5 * 8), kind, label);

@@ -8,7 +8,9 @@ public enum ConfigKind {
     BREAKER(2),
     GATE(3),
     /** The core limits record (request TTL, per-user request cap, order-event ring capacity). */
-    LIMITS(4);
+    LIMITS(4),
+    /** The reference price settings of a market. */
+    REFERENCE(5);
 
     private final int code;
 
