@@ -37,6 +37,20 @@ groups:
         annotations:
           summary: "The global order-entry gate has carried a reason for 5m"
 
+      - alert: StartCheckWaiting
+        # a check after a stop of the whole core ends by itself within seconds of match and the money projector answering
+        expr: max(core_start_checks_open) > 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "Order entry and withdrawals wait for the start check; core_start_check_open_parts names what is missing (1 match, 2 money)"
+
+      - alert: CoreBehind
+        expr: max(core_behind_cause) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "This core lost a part of its log that the match engine or the money database still has (CORE_BEHIND); the exchange is closed and stays closed"
+
       - alert: MeLinkFault
         expr: >-
           increase(core_me_leg_live_total[5m]) > 0
