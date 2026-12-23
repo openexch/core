@@ -7,8 +7,8 @@ import org.agrona.DirectBuffer;
 public final class GateReasonsDecoder
 {
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 12;
-    public static final String SEMANTIC_VERSION = "0.12";
+    public static final int SCHEMA_VERSION = 14;
+    public static final String SEMANTIC_VERSION = "0.14";
     public static final int ENCODED_LENGTH = 4;
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
@@ -151,6 +151,36 @@ public final class GateReasonsDecoder
         return 0 != (value & (1 << 8));
     }
 
+    public boolean startCheck()
+    {
+        return 0 != (buffer.getInt(offset, BYTE_ORDER) & (1 << 9));
+    }
+
+    public static boolean startCheck(final int value)
+    {
+        return 0 != (value & (1 << 9));
+    }
+
+    public boolean coreBehind()
+    {
+        return 0 != (buffer.getInt(offset, BYTE_ORDER) & (1 << 10));
+    }
+
+    public static boolean coreBehind(final int value)
+    {
+        return 0 != (value & (1 << 10));
+    }
+
+    public boolean matchBehind()
+    {
+        return 0 != (buffer.getInt(offset, BYTE_ORDER) & (1 << 11));
+    }
+
+    public static boolean matchBehind(final int value)
+    {
+        return 0 != (value & (1 << 11));
+    }
+
     public String toString()
     {
         if (null == buffer)
@@ -244,6 +274,33 @@ public final class GateReasonsDecoder
                 builder.append(',');
             }
             builder.append("meBehavior");
+            atLeastOne = true;
+        }
+        if (startCheck())
+        {
+            if (atLeastOne)
+            {
+                builder.append(',');
+            }
+            builder.append("startCheck");
+            atLeastOne = true;
+        }
+        if (coreBehind())
+        {
+            if (atLeastOne)
+            {
+                builder.append(',');
+            }
+            builder.append("coreBehind");
+            atLeastOne = true;
+        }
+        if (matchBehind())
+        {
+            if (atLeastOne)
+            {
+                builder.append(',');
+            }
+            builder.append("matchBehind");
             atLeastOne = true;
         }
         builder.append('}');

@@ -71,6 +71,12 @@ public final class MoneySchemaLayout {
     private static final int[] ROOT_76 = {7, 17}; // FeedLatchClear
     private static final int[] ROOT_77 = {8, 28}; // CoreLimitsSet
     private static final int[] ROOT_80 = {6, 31}; // RegisterSession
+    private static final int[] ROOT_81 = {14, 16}; // ReferencePrices
+    private static final int[] ENTRY_81_20 = {14, 30}; // ReferencePrices.prices
+    private static final int[] ROOT_82 = {14, 58}; // ReferencePriceConfigSet
+    private static final int[] ROOT_83 = {14, 9}; // StartCheckReport
+    private static final int[] ENTRY_83_20 = {14, 24}; // StartCheckReport.checks
+    private static final int[] ROOT_84 = {14, 25}; // StartCheckPass
     private static final int[] ROOT_100 = {6, 74, 11, 98}; // OrderAck
     private static final int[] ROOT_101 = {6, 64}; // OrderReject
     private static final int[] ROOT_102 = {6, 166, 7, 167, 11, 192}; // OrderEvent
@@ -83,7 +89,7 @@ public final class MoneySchemaLayout {
     private static final int[] ENTRY_106_20 = {6, 160, 11, 168}; // OrderSnapshotBatch.orders
     private static final int[] ROOT_107 = {6, 28}; // OrderSnapshotEnd
     private static final int[] ROOT_108 = {6, 20}; // PendingDispatchEnd
-    private static final int[] ROOT_109 = {6, 23, 7, 27}; // AdmissionState
+    private static final int[] ROOT_109 = {6, 23, 7, 27, 14, 28}; // AdmissionState
     private static final int[] ROOT_110 = {6, 16}; // AdminAck
     private static final int[] ROOT_111 = {6, 45}; // DepositReject
     private static final int[] ROOT_112 = {6, 17}; // ConfigApplied
@@ -97,6 +103,9 @@ public final class MoneySchemaLayout {
     private static final int[] ROOT_118 = {8, 49, 9, 57, 10, 59}; // CoreConfigReport
     private static final int[] ENTRY_118_20 = {8, 102}; // CoreConfigReport.markets
     private static final int[] ENTRY_118_21 = {8, 13}; // CoreConfigReport.assets
+    private static final int[] ROOT_119 = {14, 21}; // ReferencePriceAck
+    private static final int[] ROOT_120 = {14, 44}; // StartCheckState
+    private static final int[] ENTRY_120_20 = {14, 16}; // StartCheckState.checks
 
     private MoneySchemaLayout() {
     }
@@ -178,6 +187,10 @@ public final class MoneySchemaLayout {
             case 76: return ROOT_76;
             case 77: return ROOT_77;
             case 80: return ROOT_80;
+            case 81: return ROOT_81;
+            case 82: return ROOT_82;
+            case 83: return ROOT_83;
+            case 84: return ROOT_84;
             case 100: return ROOT_100;
             case 101: return ROOT_101;
             case 102: return ROOT_102;
@@ -197,6 +210,8 @@ public final class MoneySchemaLayout {
             case 116: return ROOT_116;
             case 117: return ROOT_117;
             case 118: return ROOT_118;
+            case 119: return ROOT_119;
+            case 120: return ROOT_120;
             default: return null;
         }
     }
@@ -211,6 +226,8 @@ public final class MoneySchemaLayout {
             case (67 << 8) | 20: return ENTRY_67_20;
             case (70 << 8) | 10: return ENTRY_70_10;
             case (70 << 8) | 11: return ENTRY_70_11;
+            case (81 << 8) | 20: return ENTRY_81_20;
+            case (83 << 8) | 20: return ENTRY_83_20;
             case (103 << 8) | 20: return ENTRY_103_20;
             case (105 << 8) | 20: return ENTRY_105_20;
             case (106 << 8) | 20: return ENTRY_106_20;
@@ -218,6 +235,7 @@ public final class MoneySchemaLayout {
             case (117 << 8) | 20: return ENTRY_117_20;
             case (118 << 8) | 20: return ENTRY_118_20;
             case (118 << 8) | 21: return ENTRY_118_21;
+            case (120 << 8) | 20: return ENTRY_120_20;
             default: return null;
         }
     }

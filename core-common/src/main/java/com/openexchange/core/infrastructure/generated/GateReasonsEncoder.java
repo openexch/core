@@ -7,8 +7,8 @@ import org.agrona.MutableDirectBuffer;
 public final class GateReasonsEncoder
 {
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 12;
-    public static final String SEMANTIC_VERSION = "0.12";
+    public static final int SCHEMA_VERSION = 14;
+    public static final String SEMANTIC_VERSION = "0.14";
     public static final int ENCODED_LENGTH = 4;
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
@@ -172,5 +172,44 @@ public final class GateReasonsEncoder
     public static int meBehavior(final int bits, final boolean value)
     {
         return value ? bits | (1 << 8) : bits & ~(1 << 8);
+    }
+
+    public GateReasonsEncoder startCheck(final boolean value)
+    {
+        int bits = buffer.getInt(offset, BYTE_ORDER);
+        bits = value ? bits | (1 << 9) : bits & ~(1 << 9);
+        buffer.putInt(offset, bits, BYTE_ORDER);
+        return this;
+    }
+
+    public static int startCheck(final int bits, final boolean value)
+    {
+        return value ? bits | (1 << 9) : bits & ~(1 << 9);
+    }
+
+    public GateReasonsEncoder coreBehind(final boolean value)
+    {
+        int bits = buffer.getInt(offset, BYTE_ORDER);
+        bits = value ? bits | (1 << 10) : bits & ~(1 << 10);
+        buffer.putInt(offset, bits, BYTE_ORDER);
+        return this;
+    }
+
+    public static int coreBehind(final int bits, final boolean value)
+    {
+        return value ? bits | (1 << 10) : bits & ~(1 << 10);
+    }
+
+    public GateReasonsEncoder matchBehind(final boolean value)
+    {
+        int bits = buffer.getInt(offset, BYTE_ORDER);
+        bits = value ? bits | (1 << 11) : bits & ~(1 << 11);
+        buffer.putInt(offset, bits, BYTE_ORDER);
+        return this;
+    }
+
+    public static int matchBehind(final int bits, final boolean value)
+    {
+        return value ? bits | (1 << 11) : bits & ~(1 << 11);
     }
 }

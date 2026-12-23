@@ -16,6 +16,12 @@ public enum FeedHaltReason
 
     SETTLE_REFUSED((short)5),
 
+
+    /**
+     * v14: the feed stopped before the entry that proved it; not cleared by FeedLatchClear and not sent by a bridge
+     */
+    CORE_BEHIND((short)6),
+
     /**
      * To be used to represent not present or null.
      */
@@ -54,6 +60,7 @@ public enum FeedHaltReason
             case 3: return SOURCE_SCHEMA;
             case 4: return SOURCE_UNBOUND;
             case 5: return SETTLE_REFUSED;
+            case 6: return CORE_BEHIND;
             case 255: return NULL_VAL;
         }
 

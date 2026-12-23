@@ -29,10 +29,10 @@ import static org.junit.Assert.assertTrue;
  * root and group fields are appended after the old ones and carry {@code sinceVersion} equal to the new schema
  * version; no type is redefined; no enum or set value is removed or renumbered.
  *
- * <p>The one exception is a message the current version removes on purpose, listed in {@link #V12_REMOVALS}: version
- * 12 deletes the manual hold and release commands and the legacy settle templates, and raises the jar floor to 12 in
- * the same change (a clean genesis), so no frame of a removed template is valid anywhere in the jar range. A removal
- * that is not listed is still a violation, and so is a listed one that the schemas do not show.</p>
+ * <p>The one exception is a message the current version removes on purpose, listed in {@link #REMOVALS}: it needs a
+ * jar floor raised to that version in the same change (a clean genesis), so no frame of a removed template is valid
+ * anywhere in the jar range. A removal that is not listed is a violation, and so is a listed one that the schemas do
+ * not show. Version 14 removes nothing.</p>
  *
  * <p>When the schema version moves, the baseline becomes the released schema of the version before it: copy the
  * released file into {@code src/test/resources/sbe/} and point {@link #BASELINE} at it. The copy is kept under a
@@ -42,23 +42,13 @@ import static org.junit.Assert.assertTrue;
 public class MoneySchemaAppendOnlyTest {
 
     private static final Path CURRENT = Path.of("src", "main", "resources", "sbe", "money-schema.xml");
-    private static final Path BASELINE = Path.of("src", "test", "resources", "sbe", "money-schema-v11.xml.baseline");
+    private static final Path BASELINE = Path.of("src", "test", "resources", "sbe", "money-schema-v12.xml.baseline");
 
-    /**
-     * The messages version 12 removes against the version 11 baseline, by id with their name: the manual Hold and
-     * Release with their HoldAck, HoldReject and HoldAckBatch replies, and the legacy settle templates Settle,
-     * TerminalRelease, SettleBatch and InitTradeHighWater. Their ids are burned, never reused.
-     */
-    static final Map<String, String> V12_REMOVALS = Map.ofEntries(
-            Map.entry("3", "Hold"),
-            Map.entry("4", "Release"),
-            Map.entry("5", "Settle"),
-            Map.entry("6", "TerminalRelease"),
-            Map.entry("10", "HoldAck"),
-            Map.entry("11", "HoldReject"),
-            Map.entry("23", "HoldAckBatch"),
-            Map.entry("30", "InitTradeHighWater"),
-            Map.entry("33", "SettleBatch"));
+    /** The messages the current version removes against the baseline, by id with their name. Their ids are burned. */
+    static final Map<String, String> REMOVALS = Map.of();
+
+    /** A made-up removal, for the tests of the rule itself. */
+    private static final Map<String, String> DEPOSIT = Map.of("1", "Deposit");
 
     // ---------------------------------------------------------------------------------------------- the rule
 
@@ -67,7 +57,7 @@ public class MoneySchemaAppendOnlyTest {
         return violations(previous, current, Map.of());
     }
 
-    /** As above, with the message removals {@code removals} allows (keyed as {@link #V12_REMOVALS}). */
+    /** As above, with the message removals {@code removals} allows (keyed as {@link #REMOVALS}). */
     static List<String> violations(final String previous, final String current, final Map<String, String> removals)
             throws Exception {
         final Element p = parse(previous);
@@ -280,54 +270,49 @@ public class MoneySchemaAppendOnlyTest {
 
     @Test
     public void theCurrentSchemaIsAnAppendOnlyEvolutionOfTheBaseline() throws Exception {
-        assertEquals(List.of(), violations(read(BASELINE), read(CURRENT), V12_REMOVALS));
+        assertEquals(List.of(), violations(read(BASELINE), read(CURRENT), REMOVALS));
     }
 
-    /** Without the removal list every listed removal is a violation, each named; nothing else is. */
+    private static String without(final String schema, final String message) {
+        final int start = schema.indexOf("<sbe:message name=\"" + message + "\"");
+        final int end = schema.indexOf("</sbe:message>", start) + "</sbe:message>".length();
+        return schema.substring(0, start) + schema.substring(end);
+    }
+
+    /** A removal in a new version is a violation, and is none when it is listed. */
     @Test
-    public void theListedRemovalsAreViolationsWithoutTheirExceptions() throws Exception {
-        final List<String> v = violations(read(BASELINE), read(CURRENT));
-        assertEquals(v.toString(), V12_REMOVALS.size(), v.size());
-        for (final Map.Entry<String, String> e : V12_REMOVALS.entrySet()) {
-            assertTrue(v.toString(), v.contains("message id " + e.getKey() + " (" + e.getValue() + ") removed"));
-        }
+    public void onlyAListedRemovalPasses() throws Exception {
+        final String next = without(read(CURRENT), "Deposit");
+        assertEquals(List.of("message id 1 (Deposit) removed"), violations(read(BASELINE), next));
+        assertEquals(List.of(), violations(read(BASELINE), next, DEPOSIT));
     }
 
     /** A removal not on the list still fails next to the listed ones. */
     @Test
     public void aRemovalNotOnTheListIsNamed() throws Exception {
-        final String current = read(CURRENT);
-        final int start = current.indexOf("<sbe:message name=\"Deposit\"");
-        final int end = current.indexOf("</sbe:message>", start) + "</sbe:message>".length();
-        final List<String> v = violations(read(BASELINE), current.substring(0, start) + current.substring(end),
-                V12_REMOVALS);
-        assertEquals(List.of("message id 1 (Deposit) removed"), v);
+        final String next = without(without(read(CURRENT), "Deposit"), "Withdraw");
+        assertEquals(List.of("message id 2 (Withdraw) removed"), violations(read(BASELINE), next, DEPOSIT));
     }
 
     /** A listed removal the schemas do not show is reported: the list cannot go stale. */
     @Test
     public void aListedRemovalThatDidNotHappenIsNamed() throws Exception {
-        final String base = read(BASELINE);
-        final List<String> v = violations(base, once(base, "version=\"11\"", "version=\"12\""), V12_REMOVALS);
-        assertTrue(v.toString(), v.contains("removal 3 Hold is listed but not in the schemas"));
-        assertEquals(v.toString(), V12_REMOVALS.size(), v.size());
+        assertEquals(List.of("removal 1 Deposit is listed but not in the schemas"),
+                violations(read(BASELINE), read(CURRENT), DEPOSIT));
     }
 
     /** A listed removal still needs a new version: at an unchanged version it is a violation. */
     @Test
     public void aListedRemovalAtTheSameVersionIsNamed() throws Exception {
-        final String base = read(BASELINE);
-        final int start = base.indexOf("<sbe:message name=\"Hold\"");
-        final int end = base.indexOf("</sbe:message>", start) + "</sbe:message>".length();
-        final List<String> v = violations(base, base.substring(0, start) + base.substring(end), V12_REMOVALS);
-        assertTrue(v.toString(), v.contains("message id 3 (Hold) removed"));
+        final List<String> v = violations(read(BASELINE), without(read(BASELINE), "Deposit"), DEPOSIT);
+        assertTrue(v.toString(), v.contains("message id 1 (Deposit) removed"));
     }
 
-    /** The baseline is the released schema of the version right before the current one. */
+    /** The baseline is the released schema before the current one. There is no version 13: an unmerged branch used it. */
     @Test
     public void theBaselineIsTheReleasedVersionBeforeTheCurrentOne() throws Exception {
-        assertEquals("11", parse(read(BASELINE)).getAttribute("version"));
-        assertEquals("12", parse(read(CURRENT)).getAttribute("version"));
+        assertEquals("12", parse(read(BASELINE)).getAttribute("version"));
+        assertEquals("14", parse(read(CURRENT)).getAttribute("version"));
     }
 
     /** {@code base} with the Deposit message block passed through {@code edit}. */
@@ -359,13 +344,13 @@ public class MoneySchemaAppendOnlyTest {
     @Test
     public void aNewFieldWithoutSinceVersionIsNamed() throws Exception {
         final String base = read(BASELINE);
-        final String bumped = once(base, "version=\"11\"", "version=\"12\"");
+        final String bumped = once(base, "version=\"12\"", "version=\"14\"");
         final String next = inDeposit(bumped, m -> m + "    <field name=\"memo\" id=\"7\" type=\"int64\"/>\n    ");
         final List<String> v = violations(base, next);
-        assertTrue(v.toString(), v.contains("field Deposit.memo added without sinceVersion=12"));
+        assertTrue(v.toString(), v.contains("field Deposit.memo added without sinceVersion=14"));
         // the same field with its sinceVersion is the append-only shape
         final String good = inDeposit(bumped,
-                m -> m + "    <field name=\"memo\" id=\"7\" type=\"int64\" sinceVersion=\"12\"/>\n    ");
+                m -> m + "    <field name=\"memo\" id=\"7\" type=\"int64\" sinceVersion=\"14\"/>\n    ");
         assertEquals(List.of(), violations(base, good));
     }
 

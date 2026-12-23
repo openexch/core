@@ -5,7 +5,7 @@ import org.agrona.DirectBuffer;
 
 
 /**
- * Manual breaker per market: Create/Amend in a tripped market are rejected CIRCUIT_BREAKER, cancels pass. Stops and iceberg refills are not rejected, they wait: refills until the market reopens, stops until its first trade after that. reason: 0 MANUAL, 1 AUTO (reserved).
+ * Manual breaker per market: Create/Amend in a tripped market are rejected CIRCUIT_BREAKER, cancels pass. Stops and iceberg refills are not rejected, they wait: refills until the market reopens, stops until its first trade after that. reason: 0 MANUAL is the only accepted value (v14); anything else is REJECTED reason INVALID.
  */
 @SuppressWarnings("all")
 public final class CircuitBreakerDecoder
@@ -13,8 +13,8 @@ public final class CircuitBreakerDecoder
     public static final int BLOCK_LENGTH = 14;
     public static final int TEMPLATE_ID = 72;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 12;
-    public static final String SEMANTIC_VERSION = "0.12";
+    public static final int SCHEMA_VERSION = 14;
+    public static final String SEMANTIC_VERSION = "0.14";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final CircuitBreakerDecoder parentMessage = this;
