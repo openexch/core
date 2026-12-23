@@ -123,4 +123,55 @@ public final class CoreMetricsView {
         final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
         return time == null ? 0L : time.toMillis(o().market(marketId).lastTickTs);
     }
+
+    // ---- the outside price of a market ----
+
+    /** 0 the market is off, 1 live, 2 stale, 3 no price (none received yet, or the price service has none). */
+    public long marketReferenceState(final int marketId) {
+        final ReferencePrice r = o().market(marketId).reference;
+        if (r.mode == ReferencePrice.MODE_OFF) {
+            return 0L;
+        }
+        return r.state != ReferencePrice.STATE_LIVE ? 3L : r.live(engine.getLastLogTime()) ? 1L : 2L;
+    }
+
+    /** The stored price, a stale one too; 0 = none. */
+    public long marketReferencePrice(final int marketId) { return o().market(marketId).reference.price; }
+    public long marketReferenceSources(final int marketId) { return o().market(marketId).reference.sources; }
+    public long marketReferenceCandidate(final int marketId) { return o().market(marketId).reference.hasCandidate() ? 1L : 0L; }
+
+    /** Cluster time minus the service's own time of the last accepted entry, in ms; 0 = none, or not yet passed. */
+    public long marketReferenceAgeMs(final int marketId) {
+        final long at = o().market(marketId).reference.priceTime;
+        final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
+        return time == null || at == 0L ? 0L : time.toMillis(Math.max(0L, engine.getLastLogTime() - at));
+    }
+
+    /** The last cluster ms at which the price is live: the same on every member; 0 = no price. */
+    public long marketReferenceValidUntilMs(final int marketId) {
+        final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
+        return time == null ? 0L : time.toMillis(o().market(marketId).reference.validUntil);
+    }
+
+    /** The live outside price above (+) or below (-) the market's own last trade in bps; 0 without either. */
+    public long marketReferenceDifferenceBps(final int marketId) {
+        final MarketRisk m = o().market(marketId);
+        final long own = m.lastTradePrice;
+        final long outside = m.reference.price;
+        return own == 0L || outside == 0L || !m.reference.live(engine.getLastLogTime()) ? 0L
+                : Math.round((outside - own) * 10_000.0 / own);
+    }
+
+    /** The authenticated id of the sender the market follows; -1 = nobody. */
+    public long marketReferenceFollowed(final int marketId) {
+        final long followed = o().market(marketId).reference.followed;
+        return followed == ReferencePrice.NOBODY ? -1L : followed;
+    }
+
+    /** 0 nobody, 1 an operator, 2 the core itself. */
+    public long marketHaltedBy(final int marketId) { return o().market(marketId).haltedBy.code(); }
+
+    public long referenceRefused(final com.openexchange.core.domain.ReferencePriceRefusal reason) {
+        return engine.referencePrices().refusedCount(reason);
+    }
 }

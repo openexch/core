@@ -87,7 +87,7 @@ public class OrderEngineMetricsTest {
         assertEquals(oe.pendingCommands(), (long) m.get("core_pending_commands"));
         assertEquals(oe.meLedgerSize() + oe.pendingCommands(), (long) m.get("core_me_capacity_estimate"));
         assertEquals(4096L, (long) m.get("core_me_ledger_capacity"));
-        assertEquals(4L, (long) m.get("core_behavior_version"));
+        assertEquals(5L, (long) m.get("core_behavior_version"));
         assertEquals(r.cursor(), (long) m.get("core_feed_cursor"));
         assertEquals(r.engine.gate().reasons(0), (long) m.get("core_order_entry_gate_reasons"));
         assertEquals("the summed SEQ discard closes", 7L, (long) m.get("core_egress_discard_closes_total"));
@@ -189,6 +189,65 @@ public class OrderEngineMetricsTest {
         }
         assertFalse("no market 0 or 6 series", m.containsKey("core_market_book_version{market=\"0\"}")
                 || m.containsKey("core_market_book_version{market=\"6\"}"));
+    }
+
+    /** The outside price of a market: every state it can show, the difference to the own trade, and refusals by reason. */
+    @Test
+    public void referencePriceGauges() {
+        final V3Rig r = V3Rig.open();
+        final long one = V3Rig.ONE;
+        final long second = 1_000_000L;
+        long now = 1_700_000_000L * second;
+        assertReference(r, "off", 0, 0, 0, 0, 0, 0, -1);
+        final var c = new com.openexchange.core.domain.commands.ReferencePriceConfigSetCommand();
+        c.configVersion = 1;
+        c.marketId = 1;
+        c.mode = 1;
+        c.sourceId = 7;
+        c.maxAgeUs = 10 * second;
+        c.stepBps = 100;
+        c.stepConfirm = 3;
+        final var prices = r.engine.referencePrices();
+        prices.applyConfigSet(c, now);
+        assertReference(r, "nothing received", 3, 0, 0, 0, 0, 0, -1);
+        r.engine.orders().applyMarketTick(1, 1, 99 * one, 101 * one, 100 * one, 5L, V3Rig.EPOCH, now);
+        prices.begin(now);
+        prices.entry(31, 1, 7, 1, 4, 98 * one, now - 2 * second, 0);
+        prices.end(1);
+        assertReference(r, "live", 1, 98 * one, 2_000, 4, -200, 0, 31);
+        assertEquals("the same on every member", (now + 8 * second) / 1_000,
+                series(scrapeAll(r.engine.metricsView()), "core_market_reference_valid_until_cluster_ms{market=\"1\"}"));
+        now += second;
+        prices.begin(now);
+        prices.entry(31, 1, 7, 1, 4, 200 * one, now, 0);
+        prices.entry(32, 1, 7, 1, 4, 98 * one, now, 0);
+        prices.end(2);
+        assertReference(r, "a far price waits", 1, 98 * one, 3_000, 4, -200, 1, 31);
+        now += 8 * second;
+        prices.begin(now);
+        prices.end(3);
+        assertReference(r, "stale", 2, 98 * one, 11_000, 4, 0, 1, 31);
+        prices.begin(now);
+        prices.entry(31, 1, 7, 2, 0, 0, now, 0);
+        prices.end(4);
+        assertReference(r, "none", 3, 0, 0, 0, 0, 0, 31);
+        final Map<String, Long> m = scrapeAll(r.engine.metricsView());
+        for (final String reason : new String[] {"unknown_market", "off", "wrong_source", "out_of_band", "ahead_of_time", "too_old",
+                "not_followed", "not_newer", "step_pending"}) {
+            assertEquals(reason, reason.equals("not_followed") || reason.equals("step_pending") ? 1L : 0L,
+                    series(m, "core_reference_price_refused_total{reason=\"" + reason + "\"}"));
+        }
+        assertEquals(0L, series(m, "core_market_halted_by{market=\"1\"}"));
+        r.engine.orders().applyCircuitBreaker(1, 1, true, now);
+        assertEquals(1L, series(scrapeAll(r.engine.metricsView()), "core_market_halted_by{market=\"1\"}"));
+    }
+
+    private static void assertReference(final V3Rig r, final String when, final long... expected) {
+        final Map<String, Long> m = scrapeAll(r.engine.metricsView());
+        final String[] gauges = {"state", "price", "age_ms", "sources", "difference_bps", "candidate_waiting", "followed_sender"};
+        for (int i = 0; i < gauges.length; i++) {
+            assertEquals(when + ": " + gauges[i], expected[i], series(m, "core_market_reference_" + gauges[i] + "{market=\"1\"}"));
+        }
     }
 
     /** What halts a market and what its stops wait for: one series per recorded market, moved by each command that moves it. */

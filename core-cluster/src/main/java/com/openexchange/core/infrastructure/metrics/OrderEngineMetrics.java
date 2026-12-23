@@ -70,6 +70,16 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
         return out;
     }
 
+    /** The {@code reason} label values of {@code core_reference_price_refused_total}, in wire code order from 1. */
+    static final String[] REFERENCE_REFUSAL_LABELS = java.util.Arrays.stream(
+            com.openexchange.core.domain.ReferencePriceRefusal.values()).skip(1)
+            .map(reason -> reason.name().toLowerCase(java.util.Locale.ROOT)).toArray(String[]::new);
+
+    private static LongSupplier[] referenceRefusals(final CoreMetricsView view) {
+        return java.util.Arrays.stream(com.openexchange.core.domain.ReferencePriceRefusal.values()).skip(1)
+                .map(reason -> (LongSupplier) () -> view.referenceRefused(reason)).toArray(LongSupplier[]::new);
+    }
+
     /** The {@code market} label values of the per-market quote gauges: marketId 1..catalog capacity. */
     static final String[] MARKET_LABELS = marketLabels();
 
@@ -212,6 +222,31 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
                  "market", MARKET_LABELS, marketSuppliers(v::marketGateReasons), v::marketCount)
          .labelledGauge("core_market_stops_waiting",
                  "1 while the stops of a reopened market wait for its first trade, by market", "market",
-                 MARKET_LABELS, marketSuppliers(v::marketStopsWaiting), v::marketCount);
+                 MARKET_LABELS, marketSuppliers(v::marketStopsWaiting), v::marketCount)
+         .labelledGauge("core_market_halted_by", "Who holds the market halted, by market (0 nobody, 1 operator, 2 automatic)",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketHaltedBy), v::marketCount)
+        // The outside price of a market: shown, it decides nothing
+         .labelledGauge("core_market_reference_state", "Outside price, by market: 0 off, 1 live, 2 stale, 3 none", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceState), v::marketCount)
+         .labelledGauge("core_market_reference_price", "Outside price (8 dp) the core holds, by market (0 = none)", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferencePrice), v::marketCount)
+         .labelledGauge("core_market_reference_age_ms", "Age (ms of cluster time) of the outside price, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceAgeMs), v::marketCount)
+         .labelledGauge("core_market_reference_valid_until_cluster_ms",
+                 "Last cluster time (ms) at which the outside price is live, by market (0 = no price)", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceValidUntilMs), v::marketCount)
+         .labelledGauge("core_market_reference_sources", "Sources behind the outside price, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceSources), v::marketCount)
+         .labelledGauge("core_market_reference_difference_bps",
+                 "Live outside price above (+) or below (-) the market's own last trade, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceDifferenceBps), v::marketCount)
+         .labelledGauge("core_market_reference_candidate_waiting",
+                 "1 while a price more than one step away waits for its confirmations, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceCandidate), v::marketCount)
+         .labelledGauge("core_market_reference_followed_sender",
+                 "Authenticated id of the price sender the market follows, by market (-1 = nobody)", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceFollowed), v::marketCount)
+         .labelledCounter("core_reference_price_refused_total", "Outside price entries this node refused, by reason", "reason",
+                 REFERENCE_REFUSAL_LABELS, referenceRefusals(v));
     }
 }
