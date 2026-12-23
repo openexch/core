@@ -89,9 +89,12 @@ public interface CoreEventSink {
     /** ORIGIN reply to an admin command or RegisterSession (wire AdminAck). */
     void onAdminAck(long correlationId, int refTemplateId, AdminResult result, int reason, long configVersion);
 
-    /** Gate state for one market (0 = global); BROADCAST on control, or ORIGIN when answering RegisterSession. */
-    void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                          long atUs, long logPosition, boolean toOrigin);
+    /**
+     * Gate state for one market (0 = global) with every gate reason and who tripped its breaker ({@link HaltedBy#NONE}:
+     * not tripped); BROADCAST on control, or ORIGIN when answering RegisterSession.
+     */
+    void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, HaltedBy haltedBy,
+                          long atUs, long logPosition, boolean toOrigin, int gateReasons);
 
     // ---- order admission, dispatch, money requestId outcomes, config ----
 
@@ -142,12 +145,6 @@ public interface CoreEventSink {
     default void onFeedPositionReport(long correlationId, long consumePosition, long lastAppliedTradeId, boolean journalEnabled,
                                       long meEpoch, long lastAppliedJournalSeq, boolean feedHalted, FeedHaltReason haltReason) {
         onFeedPositionReport(correlationId, consumePosition, lastAppliedTradeId, journalEnabled);
-    }
-
-    /** {@link #onAdmissionState} with the D4 bitmask (6.2); equal to derived value under v1/v2. */
-    default void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                  long atUs, long logPosition, boolean toOrigin, int gateReasons) {
-        onAdmissionState(marketId, gateState, gateReason, circuitBreaker, atUs, logPosition, toOrigin);
     }
 
     /** {@link #onOrderEvent} with the ME reason code (D9b); 255 = not ME-sourced, always 255 under v1/v2. */

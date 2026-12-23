@@ -67,8 +67,7 @@ public final class CoreClusteredService implements ClusteredService {
     // Every replicated-state mutation goes through the applier (engine, demuxer, envelope).:
     // a CoreConfig cross-check failure stops this node, through the same seam as the apply fence; failFast
     // is read lazily, so a test's recorder swapped in later is the one that runs.
-    private final CoreLogApplier applier = new CoreLogApplier(() -> this.failFast.run(),
-            () -> this.failFastIncompatible.run());
+    private final CoreLogApplier applier = new CoreLogApplier(() -> this.failFastIncompatible.run());
     // Read-only aliases of the applier's instances (declared after it: field order matters).
     private final CoreEngine engine = applier.engine();
     private final CoreSbeDemuxer demuxer = applier.demuxer();
@@ -133,7 +132,7 @@ public final class CoreClusteredService implements ClusteredService {
     /** Set by a SKIP restore; cleared by the first callback whose frame end is past P_s. */
     private com.openexchange.cluster.log.SkipWindow skipWindow;
     /** The event sink the service runs with (the tail swaps a counting sink in and back, review F3). */
-    private CoreEventPublisher livePublisher;
+    private java.util.function.IntFunction<com.openexchange.core.domain.CoreEventSink> livePublisher;
     /** Test seams (review F8); production: none. */
     ShadowRestore.Faults shadowFaults = ShadowRestore.Faults.NONE;
     /** Runtime-net control only: a watermark other than the floor (must trip watermarkIs). */
@@ -317,6 +316,11 @@ public final class CoreClusteredService implements ClusteredService {
         applier.setMoneyJournalSink(journalSink);
     }
 
+    /** {@link #setMoneyJournalSink} by journal schema version: the recorded behaviour's version picks the writer. */
+    public void setMoneyJournal(final com.openexchange.core.infrastructure.journal.MoneyJournal journal) {
+        applier.setMoneyJournalSinks(journal::writer);
+    }
+
     /** Test seam only (a negative control): the snapshot waits up to this many ms for the order journal. */
     static volatile long ncSnapshotWaitsOnOrderJournalMs;
 
@@ -332,7 +336,7 @@ public final class CoreClusteredService implements ClusteredService {
                                 final com.openexchange.core.infrastructure.journal.OrderJournalSettings settings) {
         this.orderJournal = journal;
         this.orderJournalSettings = settings;
-        applier.setOrderJournalSink(journal);
+        applier.setOrderJournalSinks(journal::writer);
     }
 
     /** The restore-side order-journal rule over this member's archive; holes land in the member's journal. */
@@ -842,8 +846,8 @@ public final class CoreClusteredService implements ClusteredService {
         this.idleStrategy = cluster.idleStrategy();
         this.isLeader = cluster.role() == Cluster.Role.LEADER;
         nodeMetrics.setRole(cluster.role().code());
-        livePublisher = new CoreEventPublisher(this::enqueueEgress, () -> originIsQuery);
-        applier.setEventSink(livePublisher);
+        livePublisher = CoreEventPublisher.writers(this::enqueueEgress, () -> originIsQuery);
+        applier.setEventSinks(livePublisher);
         recordedConfig = null;
         startConfigStatusWriter(cluster);
         if (snapshotImage != null) {
@@ -2214,7 +2218,7 @@ public final class CoreClusteredService implements ClusteredService {
             // The log's unit: bound at the first term event without a snapshot, re-checked at every later one (a
             // mismatch with the configured or the bound unit halts here, before the term's entries).
             bindClusterTime(timeUnit, "term " + leadershipTermId + " event");
-            applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit);
+            applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit, appVersion);
             // The log never goes idle while there is a leader. The new leader arms its
             // liveness tick at its own term's first log entry instead of waiting for the next ingress message, so a
             // quiet cluster's cluster time keeps ticking every LIVENESS_TICK_MS after an election (the replica's
@@ -2423,7 +2427,7 @@ public final class CoreClusteredService implements ClusteredService {
                 restoreFromStub(image, peek.payloadOffset(), peek.payloadLength());
                 return;
             }
-            peek.requireFullImage();
+            peek.requireFullImage(applier.layouts());
             // Empty image, envelope, decode, framing and invariants are all checked by the applier.
             try {
                 applier.restore(image, imageLength);
@@ -2516,7 +2520,7 @@ public final class CoreClusteredService implements ClusteredService {
                         cluster.context().clusterId(), cluster.logPosition()),
                 applier, snapshotModeSettings, snapshotModeCounters, shadowCounters, shadowVerdicts, shadowFaults,
                 term -> this.leadershipTermId = term, livePublisher != null ? livePublisher
-                        : NoopCoreEventSink.INSTANCE,
+                        : version -> NoopCoreEventSink.INSTANCE,
                 text -> {
                     failApplicationCallback();
                     System.err.println(text);

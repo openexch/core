@@ -57,8 +57,9 @@ final class NoopCoreEventSink implements CoreEventSink {
 
     public void onAdminAck(long correlationId, int refTemplateId, AdminResult result, int reason, long configVersion) { }
 
-    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                 long atUs, long logPosition, boolean toOrigin) { }
+    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason,
+                                 com.openexchange.core.domain.HaltedBy haltedBy, long atUs, long logPosition,
+                                 boolean toOrigin, int gateReasons) { }
 
     public void onOrderAck(long correlationId, long requestIdHigh, long requestIdLow, long orderId, long userId,
                            int marketId, OrderStatus status, boolean duplicate, int holdAssetId, long holdAmount,

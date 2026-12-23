@@ -20,7 +20,7 @@ public final class ReleaseBacklog {
     public static final int STAGE_ORPHAN_CANCEL = 1;
     public static final int STAGE_PARKED = 2;
 
-    /** One backlog entry (section 11 record, 56 B). UP_TO entries carry 0 in every identity field. */
+    /** One backlog entry (section 11 record, 60 B). UP_TO entries carry 0 in every identity field. */
     public static final class Entry {
         public long orderId;
         /** The minted {@code idLowFloor}. */
@@ -38,10 +38,12 @@ public final class ReleaseBacklog {
         public int side;
         public int meOrderType;
         public int orphanTries;
+        /** The core behaviour the pending dispatch was minted under; 0 once parked. Its repeat is built by that rule. */
+        public int mintBehaviour;
 
         void clear() {
             orderId = 0; floor = 0; dispatchSeq = 0; userId = 0; legId = 0; marketId = 0; attempt = 0; scope = 0; stage = 0;
-            side = 0; meOrderType = 0; orphanTries = 0;
+            side = 0; meOrderType = 0; orphanTries = 0; mintBehaviour = 0;
         }
 
         @Override
@@ -98,16 +100,20 @@ public final class ReleaseBacklog {
         entry.orderId = from.orderId; entry.floor = from.floor; entry.dispatchSeq = from.dispatchSeq; entry.userId = from.userId;
         entry.legId = from.legId; entry.marketId = from.marketId; entry.attempt = from.attempt; entry.scope = from.scope;
         entry.stage = from.stage; entry.side = from.side; entry.meOrderType = from.meOrderType; entry.orphanTries = from.orphanTries;
+        entry.mintBehaviour = from.mintBehaviour;
         byId.put(entry.orderId, entry);
         byStage[entry.stage]++;
         return entry;
     }
 
-    /** Move {@code e} to {@code stage}, keeping the per-stage counts. */
+    /** Move {@code e} to {@code stage}, keeping the per-stage counts. A parked entry has no dispatch to repeat. */
     public void setStage(final Entry e, final int stage) {
         byStage[e.stage]--;
         e.stage = stage;
         byStage[stage]++;
+        if (stage == STAGE_PARKED) {
+            e.mintBehaviour = 0;
+        }
     }
 
     /** Remove and recycle the entry of {@code orderId}; returns false when there is none. */

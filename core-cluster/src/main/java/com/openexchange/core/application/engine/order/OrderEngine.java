@@ -13,6 +13,7 @@ import com.openexchange.core.domain.CoreOrderView;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
+import com.openexchange.core.domain.HaltedBy;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.OrderFaultKind;
@@ -33,6 +34,7 @@ import org.agrona.collections.Long2ObjectHashMap;
 
 import java.util.Arrays;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 /**
  * Order lifecycle admission and risk (lifecycle spec B1-B7, risk spec B1-B7). One apply, one
@@ -59,7 +61,7 @@ public final class OrderEngine {
     public static final int TIF_IOC = 1;
     public static final int TIF_FOK = 2;
     public static final int TIF_GTD = 3;
-    public static final int MARKETS = Market.MAX_ID; // behaviour 4
+    public static final int MARKETS = Market.MAX_ID; // before a catalog is recorded
     private static final long ONE_FP = 100_000_000L;
     private static final int T_CREATE = 50;
     private static final int T_CANCEL = 51;
@@ -400,7 +402,7 @@ public final class OrderEngine {
         u.minCount++;
 
         // 2. breaker
-        if (m.breakerTripped) {
+        if (m.breakerTripped()) {
             reject(sink, c, CoreRejectReason.CIRCUIT_BREAKER, c.marketId, now, true);
             return;
         }
@@ -599,7 +601,7 @@ public final class OrderEngine {
 
         sink.onBalanceUpdate(c.userId, holdAsset, account.available(holdAsset), account.locked(holdAsset));
         if (!armed) {
-            dispatch(sink, o, DispatchKind.CREATE, 0L, createPrice(o), createQuantity(o), budget);
+            dispatch(sink, o);
         }
         sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, orderId, c.userId, c.marketId,
                 armed ? OrderStatus.PENDING_TRIGGER : OrderStatus.PENDING_NEW, false, holdAsset, holdAmount, now, eventSeq,
@@ -757,31 +759,38 @@ public final class OrderEngine {
         return Math.max(up, Math.max(minPrice, tick));
     }
 
-    /** Mint the next durable ME command for {@code o}: idHigh = orderId, idLow = attempt << 2 | kind. */
-    private void dispatch(final CoreEventSink sink, final CoreOrder o, final DispatchKind kind, final long oldLegId,
-                          final long price, final long quantity, final long budget) {
+    /** The dispatch rule of each behaviour; a test stands in the rule of a later one. */
+    private IntFunction<DispatchRule> rules = DispatchRule::of;
+
+    /** Test seam: a build that carries another set of dispatch rules. */
+    void useDispatchRules(final IntFunction<DispatchRule> other) {
+        this.rules = other;
+    }
+
+    /** The behaviour a command minted now belongs to. */
+    private int mintBehaviour() {
+        return (int) ledger.recordedBehaviorVersion();
+    }
+
+    /**
+     * Mint the ME command the record of {@code o} describes (its pending kind, legs, prices and quantities are set):
+     * idHigh = orderId, idLow = attempt << 2 | kind.
+     */
+    private void dispatch(final CoreEventSink sink, final CoreOrder o) {
         if (o.pendingDispatchSeq != 0) {
             index.remove(o.pendingDispatchSeq); // defensive: one pending command per order (never reached by the live paths)
         }
         final long dispatchSeq = ledger.getDispatchSeq() + 1;
         ledger.setDispatchSeq(dispatchSeq);
         o.pendingDispatchSeq = dispatchSeq;
+        o.mintBehaviour = mintBehaviour();
         o.set(CoreOrder.F_DISPATCH_PENDING);
         index.add(dispatchSeq, o.orderId, PendingDispatchIndex.TAG_TRADING);
-        final long idLow = ((long) o.attempt << 2) | kind.code();
-        sink.onMeDispatch(dispatchSeq, o.orderId, idLow, kind, o.userId, o.orderId, oldLegId, o.marketId,
-                meOrderType(o), o.side, price, quantity, budget, wireTif(o, kind), ReleaseScope.UP_TO,
-                kind == DispatchKind.AMEND ? o.pendingExpectedOldRemaining : 0L);
+        rules.apply(o.mintBehaviour).trading(sink, false, o);
     }
 
-    /**
-     * The wire timeInForce, mint and reply alike: a CREATE carries GTC 0, IOC 1, FOK 2 (GTD 0) and every other
-     * kind 0.
-     */
-    private static int wireTif(final CoreOrder o, final DispatchKind kind) {
-        if (kind != DispatchKind.CREATE) {
-            return 0;
-        }
+    /** The wire timeInForce of a create: GTC 0, IOC 1, FOK 2 (GTD 0); every other kind carries 0. */
+    static int createTimeInForce(final CoreOrder o) {
         return o.timeInForce == TIF_IOC ? TIF_IOC : o.timeInForce == TIF_FOK ? TIF_FOK : TIF_GTC;
     }
 
@@ -791,7 +800,7 @@ public final class OrderEngine {
         o.pendingKind = (byte) CoreOrder.PK_CANCEL;
         o.unset(CoreOrder.F_EXIT_WAITING); // a waiting quarantine exit has its cancel now
         o.updatedAtUs = now;
-        dispatch(ledger.eventSink(), o, DispatchKind.CANCEL, o.currentLegId, 0L, 0L, 0L);
+        dispatch(ledger.eventSink(), o);
         emitEvent(o, EventKind.DISPATCHED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
 
@@ -805,6 +814,7 @@ public final class OrderEngine {
         }
         o.unset(CoreOrder.F_DISPATCH_PENDING);
         o.pendingDispatchSeq = 0L;
+        o.mintBehaviour = 0;
         o.pendingKind = (byte) CoreOrder.PK_NONE;
     }
 
@@ -1286,11 +1296,11 @@ public final class OrderEngine {
             return;
         }
         final MarketRisk m = markets[marketId];
-        if (m.breakerTripped == trip) {
+        if (m.breakerTripped() == trip) {
             sink.onAdminAck(correlationId, T_BREAKER, AdminResult.DUPLICATE, 0, 0L);
             return;
         }
-        m.breakerTripped = trip;
+        m.haltedBy = trip ? HaltedBy.OPERATOR : HaltedBy.NONE;
         sink.onAdminAck(correlationId, T_BREAKER, AdminResult.ACCEPTED, 0, 0L);
         ledger.admissionChanged(marketId);
     }
@@ -1299,7 +1309,7 @@ public final class OrderEngine {
 
     /** Orders of {@code marketId} may reach the ME: the gates admit it and its breaker is not tripped. */
     public boolean working(final int marketId) {
-        return ledger.gate().admits(marketId) && ledger.coreConfig().market(marketId) != null && !markets[marketId].breakerTripped;
+        return ledger.gate().admits(marketId) && ledger.coreConfig().market(marketId) != null && !markets[marketId].breakerTripped();
     }
 
     /**
@@ -1347,7 +1357,7 @@ public final class OrderEngine {
     }
 
     private void publishMarketState(final int id) {
-        breakerGauge[id] = markets[id].breakerTripped ? 1 : 0;
+        breakerGauge[id] = markets[id].breakerTripped() ? 1 : 0;
         gateReasonsGauge[id] = ledger.gate().reasons(id);
         stopsWaitGauge[id] = markets[id].stopsWait ? 1 : 0;
     }
@@ -1467,7 +1477,7 @@ public final class OrderEngine {
         }
         o.budget = marketChild && o.side == SIDE_BUY ? holdRemaining(o) : 0L; // K11 #1: the BUY child spends the hold
         triggeredCount++;
-        dispatch(ledger.eventSink(), o, DispatchKind.CREATE, 0L, createPrice(o), createQuantity(o), o.budget);
+        dispatch(ledger.eventSink(), o);
         emitEvent(o, EventKind.TRIGGERED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
 
@@ -1836,7 +1846,7 @@ public final class OrderEngine {
         o.pendingKind = (byte) CoreOrder.PK_CREATE;
         o.updatedAtUs = now;
         sliceCount++;
-        dispatch(ledger.eventSink(), o, DispatchKind.CREATE, 0L, o.price, next, 0L);
+        dispatch(ledger.eventSink(), o);
         emitEvent(o, EventKind.SLICE_SUBMITTED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
 
@@ -2093,6 +2103,7 @@ public final class OrderEngine {
         index.add(seq, h, PendingDispatchIndex.TAG_RELEASE);
         b.floor = floor;
         b.dispatchSeq = seq;
+        b.mintBehaviour = mintBehaviour();
         b.scope = scope;
         if (dying != null) {
             b.userId = dying.userId;
@@ -2108,7 +2119,7 @@ public final class OrderEngine {
         } else {
             releaseMintedUpToCount++;
         }
-        ledger.eventSink().onMeDispatch(seq, h, floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, 0, 0, 0, 0L, 0L, 0L, 0, scopeOf(scope), 0L);
+        rules.apply(b.mintBehaviour).release(ledger.eventSink(), false, b);
         return seq;
     }
 
@@ -2119,9 +2130,9 @@ public final class OrderEngine {
         ledger.setDispatchSeq(seq);
         index.add(seq, b.orderId, PendingDispatchIndex.TAG_ORPHAN);
         b.dispatchSeq = seq;
+        b.mintBehaviour = mintBehaviour();
         orphanCancelCount++;
-        ledger.eventSink().onMeDispatch(seq, b.orderId, ((long) b.attempt << 2) | DispatchKind.CANCEL.code(), DispatchKind.CANCEL,
-                b.userId, b.orderId, b.legId, b.marketId, b.meOrderType, b.side, 0L, 0L, 0L, 0, ReleaseScope.UP_TO, 0L);
+        rules.apply(b.mintBehaviour).orphanCancel(ledger.eventSink(), false, b);
         return seq;
     }
 
@@ -2631,7 +2642,7 @@ public final class OrderEngine {
             if (o.has(CoreOrder.F_DISPATCH_PENDING) && commandIdLow == (((long) o.attempt << 2) | kindCodeOf(o.pendingKind))) {
                 final DispatchKind kind = o.pendingKind == CoreOrder.PK_CANCEL ? DispatchKind.CANCEL
                         : o.pendingKind == CoreOrder.PK_AMEND ? DispatchKind.AMEND : DispatchKind.CREATE;
-                v.timeInForce = wireTif(o, kind);
+                v.timeInForce = kind == DispatchKind.CREATE ? createTimeInForce(o) : 0;
                 v.expectedOldRemaining = kind == DispatchKind.AMEND ? o.pendingExpectedOldRemaining : 0L;
             }
         }
@@ -2757,14 +2768,17 @@ public final class OrderEngine {
                 breach[0] = "order " + o.orderId + " has an identity outside the admission ranges (user " + o.userId + ", market "
                         + o.marketId + ", side " + o.side + ", type " + o.orderType + ", tif " + o.timeInForce + ", attempt "
                         + o.attempt + ", legs " + o.currentLegId + "/" + o.oldLegId + ")";
-            } else if (ledger.coreConfig().behaviorVersion() >= CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION
-                    && o.holdAssetId != (o.side == SIDE_BUY ? ledger.coreConfig().market(o.marketId).quoteAssetId()
+            } else if (o.holdAssetId != (o.side == SIDE_BUY ? ledger.coreConfig().market(o.marketId).quoteAssetId()
                     : ledger.coreConfig().market(o.marketId).baseAssetId())) {
                 breach[0] = "order " + o.orderId + " hold asset differs from its market";
             } else if ((o.stateFlags & ~CoreOrder.KNOWN_STATE_FLAGS) != 0) {
                 breach[0] = "order " + o.orderId + " carries state flag bits 0x" + Integer.toHexString(o.stateFlags);
             } else if (o.has(CoreOrder.F_ME_CAPACITY_WAIT) && !o.has(CoreOrder.F_DISPATCH_PENDING)) {
                 breach[0] = "order " + o.orderId + " is ME_CAPACITY_WAIT without a pending dispatch";
+            } else if (o.has(CoreOrder.F_DISPATCH_PENDING) ? !mintable(o.mintBehaviour) : o.mintBehaviour != 0) {
+                breach[0] = "order " + o.orderId + " carries the mint behaviour " + o.mintBehaviour
+                        + (o.has(CoreOrder.F_DISPATCH_PENDING) ? ", which this state cannot have minted under"
+                        : " without a pending dispatch");
             } else if (o.has(CoreOrder.F_EXIT_WAITING)
                     && !(o.has(CoreOrder.F_QUARANTINED) && o.has(CoreOrder.F_CANCEL_PENDING))) {
                 breach[0] = "order " + o.orderId + " has a waiting quarantine exit without the quarantine and the cancel request";
@@ -2789,6 +2803,11 @@ public final class OrderEngine {
             }
         });
         return breach[0];
+    }
+
+    /** A behaviour a pending command can carry: one this build has the rule of, not above the recorded one. */
+    private boolean mintable(final int behaviour) {
+        return behaviour <= ledger.recordedBehaviorVersion() && ledger.coreConfig().table().runs(behaviour);
     }
 
     /** Rules 1-7 against the restored sections 2, 8, 10 and 11; null when they hold, else the first breach. */
@@ -2852,6 +2871,10 @@ public final class OrderEngine {
                     breach[0] = what + ": the account of user " + b.userId + " still holds under the ORDER entry (rule 7)";
                     return;
                 }
+            }
+            if (b.stage == ReleaseBacklog.STAGE_PARKED ? b.mintBehaviour != 0 : !mintable(b.mintBehaviour)) {
+                breach[0] = what + ": mint behaviour " + b.mintBehaviour + " at stage " + b.stage;
+                return;
             }
             if (b.dispatchSeq < 1 || b.dispatchSeq > head || !seqs.add(b.dispatchSeq)) {
                 breach[0] = what + ": dispatchSeq outside [1, " + head + "] or not unique (rule 5)";
@@ -3008,7 +3031,7 @@ public final class OrderEngine {
         }
         u.secCount++;
         u.minCount++;
-        if (m.breakerTripped) {
+        if (m.breakerTripped()) {
             rejectAmend(sink, c, CoreRejectReason.CIRCUIT_BREAKER, o.marketId, now, true);
             return;
         }
@@ -3098,7 +3121,7 @@ public final class OrderEngine {
         o.updatedAtUs = now;
         o.replaceDeadlineUs = time().plus(now, replaceWindow);
         ledger.deadlines().add(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
-        dispatch(sink, o, DispatchKind.AMEND, o.currentLegId, newPrice, legQty, 0L);
+        dispatch(sink, o);
         remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_AMEND, o.orderId, 0);
         sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, o.orderId, c.userId, o.marketId,
                 OrderStatus.PENDING_REPLACE, false, o.holdAssetId, o.holdAmount, now, o.eventSeq,
@@ -3355,19 +3378,17 @@ public final class OrderEngine {
                         throw new IllegalStateException("pending-dispatch index names seq " + seq + " for order " + h
                                 + " but the record says " + (o == null ? "dead" : String.valueOf(o.pendingDispatchSeq)));
                     }
-                    replyTrading(sink, o);
+                    rules.apply(o.mintBehaviour).trading(sink, true, o);
                     break;
                 }
                 case PendingDispatchIndex.TAG_RELEASE: {
                     final ReleaseBacklog.Entry b = backlog.get(h);
-                    sink.onMeDispatchReply(seq, h, b.floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, 0, 0, 0, 0L, 0L, 0L, 0,
-                            scopeOf(b.scope), 0L);
+                    rules.apply(b.mintBehaviour).release(sink, true, b);
                     break;
                 }
                 default: {
                     final ReleaseBacklog.Entry b = backlog.get(h);
-                    sink.onMeDispatchReply(seq, h, ((long) b.attempt << 2) | DispatchKind.CANCEL.code(), DispatchKind.CANCEL, b.userId,
-                            h, b.legId, b.marketId, b.meOrderType, b.side, 0L, 0L, 0L, 0, ReleaseScope.UP_TO, 0L);
+                    rules.apply(b.mintBehaviour).orphanCancel(sink, true, b);
                     break;
                 }
             }
@@ -3377,34 +3398,7 @@ public final class OrderEngine {
         sink.onPendingDispatchEnd(correlationId, count, ledger.getDispatchSeq());
     }
 
-    /** The reply of one trading dispatch, computed from the record exactly as it was minted (3.6, 3.7, 3.8). */
-    private void replyTrading(final CoreEventSink sink, final CoreOrder o) {
-        final DispatchKind kind;
-        long oldLeg = 0L, price = 0L, qty = 0L, budget = 0L, eor = 0L;
-        switch (o.pendingKind) {
-            case CoreOrder.PK_CANCEL:
-                kind = DispatchKind.CANCEL;
-                oldLeg = o.currentLegId;
-                break;
-            case CoreOrder.PK_AMEND:
-                kind = DispatchKind.AMEND;
-                oldLeg = o.oldLegId;
-                price = o.pendingPrice;
-                qty = o.pendingLegQty; // The minted quantity, never recomputed from fills inside the window
-                eor = o.pendingExpectedOldRemaining;
-                break;
-            default:
-                kind = DispatchKind.CREATE;
-                price = createPrice(o); // the stored worst price, never one from the quote of now
-                qty = createQuantity(o);
-                budget = o.budget;
-                break;
-        }
-        sink.onMeDispatchReply(o.pendingDispatchSeq, o.orderId, ((long) o.attempt << 2) | kind.code(), kind, o.userId, o.orderId,
-                oldLeg, o.marketId, meOrderType(o), o.side, price, qty, budget, wireTif(o, kind), ReleaseScope.UP_TO, eor);
-    }
-
-    private static ReleaseScope scopeOf(final int scope) {
+    static ReleaseScope scopeOf(final int scope) {
         return scope == ReleaseBacklog.SCOPE_ORDER ? ReleaseScope.ORDER : ReleaseScope.UP_TO;
     }
 
@@ -3491,12 +3485,12 @@ public final class OrderEngine {
         for (int m = 0; m < markets.length; m++) {
             final MarketRisk r = markets[m];
             final MarketRisk g = new MarketRisk(m);
-            if (r.configVersion != 0L || r.breakerTripped || r.stopsWait || r.stopsWaitTradeId != g.stopsWaitTradeId
+            if (r.configVersion != 0L || r.breakerTripped() || r.stopsWait || r.stopsWaitTradeId != g.stopsWaitTradeId
                     || r.lastTradePrice != 0L || r.lastTradeId != 0L || r.bestBid != 0L
                     || r.bestAsk != 0L || r.bookVersion != 0L || r.lastTickTs != 0L
                     || !r.sameConfig(g.minQuantity, g.maxQuantity, g.minNotional, g.maxNotional, g.priceCollarBps,
                             g.maxOrdersPerSec, g.maxOrdersPerMin, g.maxOpenOrders, g.maxPositionPerMarket, g.marketBuySlippageBps)) {
-                return "market " + m + " risk state (configVersion " + r.configVersion + ", breaker " + r.breakerTripped
+                return "market " + m + " risk state (configVersion " + r.configVersion + ", halted by " + r.haltedBy
                         + ", stopsWait " + r.stopsWait + "/" + r.stopsWaitTradeId + ", bookVersion " + r.bookVersion
                         + ", lastTradeId " + r.lastTradeId + ")";
             }

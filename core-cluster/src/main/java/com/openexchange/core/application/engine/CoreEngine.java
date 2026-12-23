@@ -82,6 +82,7 @@ public final class CoreEngine {
     private final Long2ObjectHashMap<Account> accounts = new Long2ObjectHashMap<>();
     private final SettlementService settlement = new SettlementService();
     private CoreEventSink sink;
+    private java.util.function.IntFunction<? extends CoreEventSink> eventSinks;
 
     private long lastAppliedTradeId = 0L;
     private long consumePosition = 0L;
@@ -140,6 +141,10 @@ public final class CoreEngine {
     private MoneyJournalSink journal = MoneyJournalSink.NO_OP;
     /** The order journal port: node-local transport, every event on every member (never decides state). */
     private com.openexchange.core.domain.OrderJournalSink orderJournal = com.openexchange.core.domain.OrderJournalSink.NO_OP;
+    /** The journal writers by schema version; {@link #selectWriters} picks. */
+    private java.util.function.IntFunction<? extends com.openexchange.core.domain.OrderJournalSink> orderJournals =
+            version -> com.openexchange.core.domain.OrderJournalSink.NO_OP;
+    private java.util.function.IntFunction<? extends MoneyJournalSink> moneyJournals = version -> MoneyJournalSink.NO_OP;
     private boolean journalEnabled = false;
     private long journalSeq = 0L;
     // Opening-balance epoch rows (userId, assetId, available+locked total), captured from PRE-event
@@ -192,8 +197,35 @@ public final class CoreEngine {
         return clusterTime;
     }
 
+    /** One sink for every version (tests, tools and the silent sink of a replayer). */
     public void setEventSink(CoreEventSink sink) {
-        this.sink = sink;
+        setEventSinks(version -> sink);
+    }
+
+    /** The egress writers by money schema version: the one of the recorded behaviour writes every frame. */
+    public void setEventSinks(final java.util.function.IntFunction<? extends CoreEventSink> byVersion) {
+        this.eventSinks = byVersion;
+        selectWriters();
+    }
+
+    /**
+     * Take the writers of the recorded behaviour's versions (before a config: the newest). Runs when a writer set is
+     * wired and whenever the recorded behaviour changes, a restore included, before anything of that behaviour is
+     * written; so a frame or a record never carries the version of the build that happened to write it.
+     */
+    private void selectWriters() {
+        final com.openexchange.core.application.engine.config.BehaviourTable.Row v = coreConfig.versions();
+        sink = eventSinks == null ? null : eventSinks.apply(v.moneyEgress());
+        orderJournal = orderJournals.apply(v.orderJournal());
+        journal = moneyJournals.apply(v.moneyJournal());
+    }
+
+    /** Restore: install the image's config and take its behaviour's writers. */
+    public void restoreCoreConfig(final com.openexchange.core.domain.commands.CoreConfigCommand config) {
+        coreConfig.restore(config);
+        if (coreConfig.crossCheck() == null) { // else the caller's cross-check stops this node
+            selectWriters();
+        }
     }
 
     /** Node-local: told after each accepted config command (never replicated state; NONE by default). */
@@ -237,7 +269,14 @@ public final class CoreEngine {
      */
     /** Wire the order journal (before launch on every member; there is no arming command, the journal is always on). */
     public void setOrderJournalSink(final com.openexchange.core.domain.OrderJournalSink sink) {
-        this.orderJournal = sink == null ? com.openexchange.core.domain.OrderJournalSink.NO_OP : sink;
+        setOrderJournalSinks(version -> sink == null ? com.openexchange.core.domain.OrderJournalSink.NO_OP : sink);
+    }
+
+    /** The order journal writers by schema version. */
+    public void setOrderJournalSinks(
+            final java.util.function.IntFunction<? extends com.openexchange.core.domain.OrderJournalSink> byVersion) {
+        this.orderJournals = byVersion;
+        selectWriters();
     }
 
     public com.openexchange.core.domain.OrderJournalSink orderJournal() {
@@ -250,7 +289,13 @@ public final class CoreEngine {
     }
 
     public void setMoneyJournalSink(MoneyJournalSink journalSink) {
-        this.journal = journalSink == null ? MoneyJournalSink.NO_OP : journalSink;
+        setMoneyJournalSinks(version -> journalSink == null ? MoneyJournalSink.NO_OP : journalSink);
+    }
+
+    /** The money journal writers by schema version. */
+    public void setMoneyJournalSinks(final java.util.function.IntFunction<? extends MoneyJournalSink> byVersion) {
+        this.moneyJournals = byVersion;
+        selectWriters();
     }
 
     /** Whether the cluster's money journal is armed (replicated; snapshotted). */
@@ -964,13 +1009,11 @@ public final class CoreEngine {
 
     // ---- CoreConfig and the behaviour version ----
 
-    /** Node-local fail-fast hook for the CoreConfig cross-check; the service installs its halt. */
-    private Runnable configFailFast = () -> { };
     /**
-     * Node-local stop for the part of the cross-check a restart cannot fix (S4 R-A6: exit 78 on a member); null runs
-     * {@link #configFailFast}.
+     * The node-local stop when this build cannot follow the recorded config, or cannot judge a CoreConfig: no restart
+     * fixes either, so a member exits with 78.
      */
-    private Runnable configIncompatibleFailFast;
+    private Runnable configFailFast = () -> { };
 
     public com.openexchange.core.application.engine.config.CoreConfigStateMachine coreConfig() {
         return coreConfig;
@@ -1006,24 +1049,29 @@ public final class CoreEngine {
         this.configFailFast = failFast;
     }
 
-    /** The stop for a recorded behaviour or wire ceiling this jar cannot run (S4 R-A6); null: {@link #setConfigFailFast}'s. */
-    public void setConfigIncompatibleFailFast(Runnable failFast) {
-        this.configIncompatibleFailFast = failFast;
-    }
-
-    /** CoreConfig (70), ADMIN class: contract section 3, then the node-local cross-check (section 4). */
+    /**
+     * CoreConfig (70), ADMIN class. The one decision a build may be unable to take (a step it does not know, under a
+     * newer leader) stops the node first: no state changes, nothing is written and nothing is answered.
+     */
     public void applyCoreConfig(com.openexchange.core.domain.commands.CoreConfigCommand c, long timestamp) {
-        observeLogTime(timestamp);
         var decision = coreConfig.decide(c);
-        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT) {
+        // a genesis on a used ledger is refused by every build, so that rule comes before the stop
+        final String dirty = decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT
+                || (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INCOMPATIBLE
+                && !coreConfig.configured()) ? virginBreach() : null;
+        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INCOMPATIBLE && dirty == null) {
+            LOG.error("CORE-CONFIG CRITICAL: configVersion=%d: %s; this build cannot follow the log (exiting)",
+                    c.configVersion, coreConfig.termReason(c));
+            configFailFast.run();
+            return; // a stop that returns (tests): nothing changed
+        }
+        observeLogTime(timestamp);
+        if (dirty != null) {
             // A genesis installs its behaviour on an empty ledger only: anything a money or order command leaves behind
             // here came from somewhere other than this log (a doctored or foreign image), so it is never adopted
-            final String dirty = virginBreach();
-            if (dirty != null) {
-                adoptOnNonVirginRefusedCount++;
-                LOG.warn("CoreConfig REJECTED INVALID: configVersion=%d: ADOPT on a non-virgin ledger: %s", c.configVersion, dirty);
-                decision = com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID;
-            }
+            adoptOnNonVirginRefusedCount++;
+            LOG.warn("CoreConfig REJECTED INVALID: configVersion=%d: ADOPT on a non-virgin ledger: %s", c.configVersion, dirty);
+            decision = com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID;
         } else if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID) {
             String why = com.openexchange.core.application.engine.config.CoreConfigStateMachine.invalidReason(c);
             if (why == null) {
@@ -1032,11 +1080,15 @@ public final class CoreEngine {
             if (why == null) {
                 why = coreConfig.ceilingLoweredReason(c);
             }
+            if (why == null) {
+                why = coreConfig.termReason(c);
+            }
             if (why != null) {
                 LOG.warn("CoreConfig REJECTED INVALID: configVersion=%d: %s", c.configVersion, why);
             }
         }
         final long version = coreConfig.apply(decision, c);
+        selectWriters(); // the ack of a switch is the first frame of the new behaviour
         final AdminResult result;
         switch (decision) {
             case ADOPT: result = AdminResult.ADOPTED; break;
@@ -1051,7 +1103,6 @@ public final class CoreEngine {
                 || decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ACCEPT
                 || decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.SWITCH) {
             sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.CORE, 0, version, logPosition);
-            crossCheckConfigOrFail(decision.name());
             configApplied(timestamp);
             orders.workingChanged(OrderEntryGate.GLOBAL); // a market this config adds under open gates works from here
         }
@@ -1170,24 +1221,31 @@ public final class CoreEngine {
         @Override public int marketBuySlippageBps(final int index) { return orders.market(market(index).marketId()).marketBuySlippageBps; }
         @Override public int marketGateStateCode(final int index) { return gate.state(market(index).marketId()).code(); }
         @Override public int marketGateReasons(final int index) { return gate.reasons(market(index).marketId()); }
-        @Override public boolean circuitBreaker(final int index) { return orders.market(market(index).marketId()).breakerTripped; }
+        @Override public com.openexchange.core.domain.HaltedBy haltedBy(final int index) { return orders.market(market(index).marketId()).haltedBy; }
         @Override public int assetCount() { return coreConfig.recorded() == null ? 0 : coreConfig.recorded().assets.length; }
         @Override public int assetId(final int index) { return coreConfig.recorded().assets[index].assetId(); }
         @Override public String assetCode(final int index) { return coreConfig.recorded().assets[index].code(); }
         @Override public int assetScale(final int index) { return coreConfig.recorded().assets[index].scale(); }
     }
 
-    /** Section 4: a node whose compiled truth differs from the declared config must not serve (never a reject). */
+    /** A restored config this build cannot run: the node must not serve. */
     public void crossCheckConfigOrFail(String context) {
         final String mismatch = coreConfig.crossCheck();
         if (mismatch != null) {
-            LOG.error("CORE-CONFIG CRITICAL (%s): this node differs from the cluster's declared config: %s; exiting (fail-fast)",
+            LOG.error("CORE-CONFIG CRITICAL (%s): this node cannot run the cluster's recorded config: %s; exiting (fail-fast)",
                     context, mismatch);
-            // a behaviour or ceiling this jar cannot run is not fixed by a restart (exit 78); the rest keeps its seam
-            final Runnable stop = coreConfig.crossCheckIncompatible() != null && configIncompatibleFailFast != null
-                    ? configIncompatibleFailFast : configFailFast;
-            stop.run();
+            configFailFast.run();
         }
+    }
+
+    /**
+     * A leadership term event of the log: which build leads the term. A reader restored from an image can be handed an
+     * event the image already holds; that one changes nothing.
+     *
+     * @return true when the event was new
+     */
+    public boolean onLeadershipTerm(final long eventLogPosition, final int appVersion) {
+        return coreConfig.leadershipTerm(eventLogPosition, appVersion);
     }
 
     // ---- hold and gate effects owned by the order lifecycle (single release owner) ----
@@ -1302,6 +1360,14 @@ public final class CoreEngine {
     private static final long MAX_LEDGER_CAPACITY = (1L << 31) - 1;
     private static final int MIN_WIRE = 12;
     private static final int MAX_WIRE = 65534;
+    /** The newest ME behaviour this build knows the outcomes of. */
+    private static final int NEWEST_ME_BEHAVIOUR = 2;
+    private int newestMeBehaviour = NEWEST_ME_BEHAVIOUR;
+
+    /** Test seam: a build that knows a later ME behaviour. */
+    void useNewestMeBehaviour(final int behaviour) {
+        this.newestMeBehaviour = behaviour;
+    }
 
     /** The replicated feed view (all zero before the bind). */
     public FeedState feed() {
@@ -1316,7 +1382,7 @@ public final class CoreEngine {
     }
 
     /**
-     * A CoreConfig is recorded (behaviour 4, the only one this build runs). Before it no behaviour runs: the demuxer
+     * A CoreConfig is recorded. Before it no behaviour runs: the demuxer
      * refuses every money and order command, and the engine's own entry points refuse them too (nothing moves).
      */
     public boolean configured() {
@@ -1510,7 +1576,7 @@ public final class CoreEngine {
     /**
      * MeEngineConfig 68 (D2 row 1 and 4.2): the FRESH record at journalSeq 1 binds the epoch (trust on first use),
      * is applied and committed, then every FORWARDER/BRIDGE registration with a foreign sourceEpoch is revoked (10.2);
-     * later records must be valid BUMPs.
+     * later records must be valid BUMPs or SWITCHes.
      */
     public boolean onMeEngineConfig(long egressSeq, long journalSeq, long meEpoch, long configVersion, long behaviorVersion,
                                     long ledgerCapacity, int maxWireVersion, ConfigDecision decision, long timestamp,
@@ -1538,9 +1604,13 @@ public final class CoreEngine {
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
-        // 4.2 (bound, s >= 2): only a BUMP of the record the ME journaled before, mirroring rows 9, 11, 13, 14
-        if (!values || decision != ConfigDecision.BUMP || configVersion <= feed.meConfigVersion()
-                || behaviorVersion != feed.meBehaviorVersion() || ledgerCapacity != feed.meLedgerCapacity()
+        // 4.2 (bound, s >= 2): a BUMP of the record the ME journaled before keeps its behaviour, a SWITCH moves it exactly
+        // one step up to one this build knows; every other rule is the same. The record comes before the first outcome of
+        // the new behaviour, so from here on an outcome must carry the new one.
+        final boolean step = decision == ConfigDecision.BUMP ? behaviorVersion == feed.meBehaviorVersion()
+                : decision == ConfigDecision.SWITCH && behaviorVersion == feed.meBehaviorVersion() + 1
+                        && behaviorVersion <= newestMeBehaviour;
+        if (!values || !step || configVersion <= feed.meConfigVersion() || ledgerCapacity != feed.meLedgerCapacity()
                 || maxWireVersion < feed.meMaxWireVersion()) {
             latch(FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, 0L, 0L, 0L, 0L);
             return false;
@@ -1954,8 +2024,9 @@ public final class CoreEngine {
 
     /** The AdmissionState of one gate with its reason set and the market's breaker (GLOBAL has none). */
     private void emitAdmission(final int marketId, final boolean toOrigin) {
-        final boolean breaker = marketId != OrderEntryGate.GLOBAL && orders.market(marketId).breakerTripped;
-        sink.onAdmissionState(marketId, gate.state(marketId), gate.reason(marketId), breaker, lastLogTime, logPosition, toOrigin,
+        final com.openexchange.core.domain.HaltedBy haltedBy = marketId == OrderEntryGate.GLOBAL
+                ? com.openexchange.core.domain.HaltedBy.NONE : orders.market(marketId).haltedBy;
+        sink.onAdmissionState(marketId, gate.state(marketId), gate.reason(marketId), haltedBy, lastLogTime, logPosition, toOrigin,
                 gate.reasons(marketId));
     }
 
@@ -2045,8 +2116,7 @@ public final class CoreEngine {
      * A subsequent operational suspension does not set GENESIS again.
      */
     public boolean catalogGenesisHeld() {
-        return coreConfig.behaviorVersion() >= com.openexchange.core.application.engine.config.CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION
-                && (gate.reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.GENESIS.code())) != 0;
+        return coreConfig.configured() && (gate.reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.GENESIS.code())) != 0;
     }
 
     /** OrderEntryGate (ADMIN, replicated): set one gate; DUPLICATE when unchanged; broadcast the new state. */

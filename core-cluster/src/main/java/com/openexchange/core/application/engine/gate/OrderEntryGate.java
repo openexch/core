@@ -21,7 +21,7 @@ import com.openexchange.core.domain.Market;
 public final class OrderEntryGate {
 
     public static final int GLOBAL = 0;
-    public static final int MARKETS = Market.MAX_ID; // behaviour 4
+    public static final int MARKETS = Market.MAX_ID; // before a catalog is recorded
     private static final int CAPACITY = CoreConfigStateMachine.MAX_MARKETS + 1;
     /** The highest GateReason code (ME_BEHAVIOR 8); a bit above it is refused on restore. */
     public static final int MAX_REASON_BIT = 8;

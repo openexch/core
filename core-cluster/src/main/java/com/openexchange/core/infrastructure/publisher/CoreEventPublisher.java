@@ -13,6 +13,7 @@ import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
+import com.openexchange.core.domain.HaltedBy;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
 import com.openexchange.core.domain.Account;
@@ -51,6 +52,7 @@ import org.agrona.MutableDirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 
 import java.util.function.BooleanSupplier;
+import java.util.function.IntFunction;
 
 /**
  * Outbound adapter: implements the domain {@link CoreEventSink} port by encoding each event to SBE
@@ -119,6 +121,16 @@ public final class CoreEventPublisher implements CoreEventSink {
      */
     private static final int BUFFER_CAPACITY = 16 * 1024;
 
+    /** The money schema version this class writes. A later version gets a writer of its own; this one never moves. */
+    public static final int VERSION = 14;
+
+    static {
+        if (MessageHeaderEncoder.SCHEMA_VERSION != VERSION) {
+            throw new ExceptionInInitializerError("the money codecs are version " + MessageHeaderEncoder.SCHEMA_VERSION
+                    + ", this writer is version " + VERSION);
+        }
+    }
+
     private final Egress egress;
     /**
      * Whether a read-only query command is currently being dispatched (see the class doc): true makes
@@ -127,6 +139,17 @@ public final class CoreEventPublisher implements CoreEventSink {
      */
     private final BooleanSupplier queryReplyContext;
     private final MutableDirectBuffer buffer = new UnsafeBuffer(new byte[BUFFER_CAPACITY]);
+    /** The egress writers of this build by money schema version, over one transport. An unknown version is refused. */
+    public static IntFunction<CoreEventSink> writers(final Egress egress, final BooleanSupplier queryReplyContext) {
+        final CoreEventPublisher v14 = new CoreEventPublisher(egress, queryReplyContext);
+        return version -> {
+            if (version != VERSION) {
+                throw new IllegalStateException("no egress writer for money schema version " + version);
+            }
+            return v14;
+        };
+    }
+
     /** {@code OrderEvent.meReason} for an event that is not ME-sourced (the v6 {@code OrderReject.meReason} convention). */
     static final short NOT_ME_SOURCED = 255;
     private final MessageHeaderEncoder headerEncoder = new MessageHeaderEncoder();
@@ -327,21 +350,14 @@ public final class CoreEventPublisher implements CoreEventSink {
     }
 
     @Override
-    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                 long atUs, long logPosition, boolean toOrigin) {
-        // Single-reason form: OPEN -> 0, SUSPENDED -> 1 << gateReason
-        onAdmissionState(marketId, gateState, gateReason, circuitBreaker, atUs, logPosition, toOrigin,
-                gateReasonsOf(gateState, gateReason));
-    }
-
-    @Override
-    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
+    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, HaltedBy haltedBy,
                                  long atUs, long logPosition, boolean toOrigin, int gateReasons) {
         admissionStateEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .marketId(marketId)
                 .gateState(com.openexchange.core.infrastructure.generated.GateState.get((short) gateState.code()))
                 .gateReason(com.openexchange.core.infrastructure.generated.GateReason.get((short) gateReason.code()))
-                .circuitBreaker(circuitBreaker ? BoolFlag.TRUE : BoolFlag.FALSE)
+                .circuitBreaker(haltedBy != HaltedBy.NONE ? BoolFlag.TRUE : BoolFlag.FALSE)
+                .haltedBy(toSbe(haltedBy))
                 .atUs(atUs).logPosition(logPosition);
         // v7: the D4 bitmask through the generated set encoder
         admissionStateEncoder.gateReasons().clear()
@@ -357,9 +373,8 @@ public final class CoreEventPublisher implements CoreEventSink {
         return (reasons & (1 << r.code())) != 0;
     }
 
-    /** {@code AdmissionState.gateReasons} for the single-reason gate: 0 when OPEN, else the reason's bit. */
-    static int gateReasonsOf(final GateState gateState, final GateReason gateReason) {
-        return gateState == GateState.OPEN ? 0 : 1 << gateReason.code();
+    private static com.openexchange.core.infrastructure.generated.HaltedBy toSbe(final HaltedBy haltedBy) {
+        return com.openexchange.core.infrastructure.generated.HaltedBy.get((short) haltedBy.code());
     }
 
     @Override
@@ -598,7 +613,8 @@ public final class CoreEventPublisher implements CoreEventSink {
                     .minQuantity(r.minQuantity(i)).maxQuantity(r.maxQuantity(i)).minNotional(r.minNotional(i))
                     .maxNotional(r.maxNotional(i)).riskConfigVersion(r.riskConfigVersion(i))
                     .gateState(com.openexchange.core.infrastructure.generated.GateState.get((short) r.marketGateStateCode(i)))
-                    .circuitBreaker(r.circuitBreaker(i) ? BoolFlag.TRUE : BoolFlag.FALSE);
+                    .circuitBreaker(r.haltedBy(i) != HaltedBy.NONE ? BoolFlag.TRUE : BoolFlag.FALSE)
+                    .haltedBy(toSbe(r.haltedBy(i)));
             buffer.putInt(at + CoreConfigReportEncoder.MarketsEncoder.gateReasonsEncodingOffset(), r.marketGateReasons(i),
                     java.nio.ByteOrder.LITTLE_ENDIAN);
         }

@@ -2,7 +2,7 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.cluster.MemberCompat;
-import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
+import com.openexchange.core.application.engine.config.BehaviourTable;
 
 /**
  * The core's member version (the kit's {@link MemberCompat}) and the capabilities it stands for. The level rises by
@@ -16,6 +16,12 @@ import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 public final class CoreMemberCompat {
 
     /**
+     * g9.0 records behaviour 5 at the genesis, the only one it runs, and speaks money schema 14 and snapshot layout 12
+     * only. Every frame and journal record is written in the version of the recorded behaviour. The log now says which
+     * build leads each term, as replicated state, and a behaviour switch or a wire ceiling is judged by it; a pending
+     * command keeps the behaviour it was minted under; a tripped breaker says who tripped it; a timer id in no known band
+     * stops the member. A g8 member would apply the same log differently, so g9 requires a clean genesis and cannot
+     * share a cluster, log or snapshot with g8.
      * g8.0 binds every trade to core's own orders before any money moves: a trade whose sides do not name live orders of
      * their parties, on that market and side, on a leg core accepts, within the leg's quantity, the order's limit and the
      * order's hold, is refused and latches the feed, where a g7 member settled it first. A settle debit no longer draws
@@ -42,7 +48,7 @@ public final class CoreMemberCompat {
      * log term or snapshot). Money schema 12 (the wire floor and top), order journal 2 and snapshot layout v9 as g2.0.
      * g2.0 was money schema 12 at a clean genesis; g1.1 the first build after the member-compat genesis.
      */
-    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(8, 0);
+    public static final MemberCompat MEMBER_COMPAT = MemberCompat.of(BehaviourTable.MEMBER_GENERATION, BehaviourTable.MEMBER_LEVEL);
 
     private CoreMemberCompat() {
     }
@@ -59,11 +65,11 @@ public final class CoreMemberCompat {
 
     /** The highest money-schema version this jar accepts. */
     public static int wireTop() {
-        return CoreConfigStateMachine.SUPPORTED_MAX_WIRE_VERSION;
+        return BehaviourTable.CURRENT.maxWire();
     }
 
     public static int[] behaviors() {
-        return CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS.clone();
+        return BehaviourTable.CURRENT.behaviours();
     }
 
     /** The balance snapshot layouts this build reads (current, and previous when it carries one). */
@@ -77,7 +83,7 @@ public final class CoreMemberCompat {
     public static MemberCompat.Manifest manifest() {
         return MemberCompat.Manifest.builder()
                 .wire(wireFloor(), wireTop())
-                .behaviors(CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS)
+                .behaviors(behaviors())
                 .layouts(BalanceSnapshotCodec.LAYOUTS)
                 .journal("money-schema", com.openexchange.core.infrastructure.generated.MessageHeaderDecoder.SCHEMA_ID,
                         com.openexchange.core.infrastructure.generated.MessageHeaderDecoder.SCHEMA_VERSION)

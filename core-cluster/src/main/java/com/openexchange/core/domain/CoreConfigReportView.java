@@ -91,7 +91,8 @@ public interface CoreConfigReportView {
 
     int marketGateReasons(int index);
 
-    boolean circuitBreaker(int index);
+    /** Who tripped the market's circuit breaker; {@link HaltedBy#NONE} while it is not tripped. */
+    HaltedBy haltedBy(int index);
 
     int assetCount();
 

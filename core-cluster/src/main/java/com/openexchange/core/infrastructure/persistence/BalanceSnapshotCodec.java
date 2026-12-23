@@ -16,6 +16,7 @@ import com.openexchange.core.application.engine.session.SessionAuthority;
 import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
+import com.openexchange.core.domain.HaltedBy;
 import com.openexchange.cluster.SnapshotLayouts;
 import org.agrona.DirectBuffer;
 import org.agrona.MutableDirectBuffer;
@@ -25,22 +26,18 @@ import org.agrona.MutableDirectBuffer;
  * dependency. An infrastructure adapter: it reads the {@link Account} aggregates through their public
  * accessors and writes bytes; the domain never knows about serialization.
  *
- * <p><b>LAYOUTS.</b> The payload starts with a layout tag. {@link #LAYOUTS} is the set this build carries: it reads
- * the current layout and the one before it, and refuses every other tag by name. The layout it WRITES is the one the
- * engine's recorded behaviour version maps to, never a property of the jar, so members running different builds at
- * one log position write identical bytes; a build that knows a newer layout keeps writing the older one until the
- * behaviour switch that adopts the newer one is recorded. An image whose tag is not the one its own recorded
- * behaviour writes is refused.</p>
+ * <p><b>LAYOUTS.</b> The payload starts with a layout tag. {@link #LAYOUTS} is the set this build carries and it
+ * refuses every other tag by name. The layout it WRITES is the one the engine's recorded behaviour version maps to,
+ * never a property of the jar, so members running different builds at one log position write identical bytes. An image
+ * whose tag is not the one its own recorded behaviour writes is refused.</p>
  *
- * <p><b>PAYLOAD v9 (the v8 layout with 20-byte hold records in section 1: the OMS-owned release flag byte is gone;
- * v8 was the v7 layout with 320-byte order records in section 2, the pending clientOrderId of a replace window
- * appended, and 192-byte money-schema v11 OrderEvent records in section 14; v7 was the v6 layout with the wire ceiling
- * in section 8; v6 was the v5 layout plus section 13, the limits record, and section 14, the order-event replay ring;
- * v9 is written by behaviour 4 and before genesis. Behaviour 5 writes v10, with the same header and the same
- * sections except that CORE_CONFIG moves from 8 to 0. It is read first, before allocating the account and position
- * arrays. Its asset count fixes the account width and market count + 1 fixes the risk and gate widths.</b></p>
+ * <p><b>PAYLOAD v12.</b> A header of fixed scalars, then sections in the order of {@link #SECTIONS}: every section is
+ * one row of that table with its own writer and reader, so a new one is a new row, with the next free id, at the end.
+ * An image holds exactly the sections its state calls for, in table order; a missing, unknown or misplaced one is
+ * refused. The catalog is first because its asset count fixes the account width and its market count + 1 the risk and
+ * gate widths.</p>
  * <pre>
- *   [layoutTag          : long]   // LAYOUT_V9_TAG (-9)
+ *   [layoutTag          : long]   // LAYOUT_V12_TAG (-12)
  *   [lastAppliedTradeId : long]
  *   [consumePosition    : long]
  *   [journalSeq         : long]
@@ -52,22 +49,22 @@ import org.agrona.MutableDirectBuffer;
  *   [clusterTimeUnit    : byte]   // 1 MILLISECONDS, 2 MICROSECONDS: the unit of every time field; must equal the
  *                                 // restoring engine's bound unit, anything else is refused by name
  *   [sectionCount       : int]
- *   repeat sectionCount, ids strictly ascending:
+ *   repeat sectionCount, in table order:
  *     [sectionId : short][sectionLength : int][payload : sectionLength bytes]
  * </pre>
  * Section 1 ACCOUNTS: {@code [numAccounts:int]} then per account {@code userId:long, numAssets:int,
- * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long) x numHolds}. A reader refuses an id it does not know. Sections 8 and 10 to 12 are written
- * once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has none of them);
- * sections 13 and 14 are mandatory on every image.
+ * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long) x numHolds}. Sections 0 and 10 to 12
+ * are written once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has
+ * none of them); every other section is on every image.
  *
  * <p>The engine scalars are written first, so the consume position and the journal sequence are restored
  * <em>atomically</em> with the balances they produced: recovery has no skew between "which trades are
  * reflected" and "the balances that reflect them".</p>
  *
- * <p><b>No legacy read paths.</b> v1 (untagged), v2 (-2) and v3 (-3) images are refused, not decoded
- * (clean genesis, K10): every silent "it looked like an old layout" restore is a way to serve a ledger
- * nobody verified. The payload travels inside the kit {@code SnapshotEnvelope} (magic, length, CRC32C);
- * this codec neither writes nor checks the envelope, the service does.</p>
+ * <p><b>No legacy read paths.</b> Every earlier layout is refused, not decoded: every silent "it looked like an old
+ * layout" restore is a way to serve a ledger nobody verified. The payload travels inside the kit
+ * {@code SnapshotEnvelope} (magic, length, CRC32C); this codec neither writes nor checks the envelope, the service
+ * does.</p>
  *
  * <p><b>CANONICAL ORDER (load-bearing).</b> Accounts are written in ascending {@code userId} and each
  * account's holds in ascending {@code orderId}, so the bytes are a function of the engine's STATE and not
@@ -78,38 +75,17 @@ import org.agrona.MutableDirectBuffer;
  */
 public final class BalanceSnapshotCodec {
 
-    /** The v4 tag; refused (the v5 cutover is a clean genesis). */
-    public static final long LAYOUT_V4_TAG = -4L;
-    /** The layout tag after section 12 FEED_HALTS joined the v3 image; refused (the v6 cutover is a clean genesis). */
-    public static final long LAYOUT_V5_TAG = -5L;
-    /** The layout tag after sections 13 LIMITS and 14 ORDER_EVENT_RING joined: both mandatory, every behaviour. */
-    public static final long LAYOUT_V6_TAG = -6L;
-    /**
-     * The layout tag after the wire ceiling joined section 8 (money-schema v10); refuses v6 (the v7 cutover is a clean
-     * genesis).
-     */
-    public static final long LAYOUT_V7_TAG = -7L;
-    /**
-     * The layout tag after the order record (section 2) grew to 320 bytes and the replay-ring record (section 14) to
-     * the 192-byte money-schema v11 OrderEvent; refuses v7 (the v8 cutover is a clean genesis).
-     */
-    public static final long LAYOUT_V8_TAG = -8L;
-    /**
-     * The layout tag after the hold record (section 1) lost its OMS-owned release flag byte (20 bytes per hold); refuses
-     * v8 (the v9 cutover is a clean genesis).
-     */
-    public static final long LAYOUT_V9_TAG = -9L;
-    public static final long LAYOUT_V10_TAG = -10L;
-    public static final short SECTION_CATALOG = 0;
+    /** The tag of the only layout this build writes and reads. */
+    public static final long LAYOUT_V12_TAG = -12L;
 
+    /** The recorded CoreConfig: versions, genesis, wire ceiling, markets and assets. Read first: it fixes the widths. */
+    public static final short SECTION_CATALOG = 0;
     public static final short SECTION_ACCOUNTS = 1;
     public static final short SECTION_ORDERS = 2;
     public static final short SECTION_USER_RISK = 3;
     public static final short SECTION_MARKET_STATE = 4;
     public static final short SECTION_GATES = 5;
     public static final short SECTION_REQUEST_IDS = 6;
-    public static final short SECTION_READER_REGISTRY = 7;
-    public static final short SECTION_CORE_CONFIG = 8;
     /** Live session authorities (K6): replicated-derived, so a restored member agrees with its peers. */
     public static final short SECTION_SESSIONS = 9;
     /**
@@ -119,7 +95,7 @@ public final class BalanceSnapshotCodec {
      */
     public static final short SECTION_FEED_STATE = 10;
     /**
-     * The ME link (head 16 B: meLedgerSize, backlogCount, capacityHigh, reserved; then 56 B per release
+     * The ME link (head 16 B: meLedgerSize, backlogCount, capacityHigh, reserved; then 60 B per release
      * backlog entry, ascending orderId). Written iff a CoreConfig is recorded and mandatory then, refused without one;
      * presence tracked as for section 10. meLedgerCapacity and meBehaviorVersion stay in section 10.
      */
@@ -141,23 +117,33 @@ public final class BalanceSnapshotCodec {
      * records end at the image's eventSeq, and every record carries its own eventSeq; anything else is refused.
      */
     public static final short SECTION_ORDER_EVENT_RING = 14;
+    /**
+     * The newest leadership term event applied: its log position and the leader's build as an app version. A member
+     * restored in mid-term never sees that event again, and a repeat of it must change nothing.
+     */
+    public static final short SECTION_LEADERSHIP_TERM = 15;
+    public static final int LEADERSHIP_TERM_BYTES = 8 + 4;
     public static final int LIMITS_BYTES = 8 + 8 + 4 + 4;
     public static final int ORDER_EVENT_RING_HEAD_BYTES = 4 + 8 + 4;
     /** Section 11 head and entry sizes. */
     public static final int ME_LINK_HEAD_BYTES = 16;
-    public static final int ME_LINK_ENTRY_BYTES = 56;
+    public static final int ME_LINK_ENTRY_BYTES = 60;
     /** Section 1 hold record: orderId, assetId, remaining. */
     public static final int HOLD_BYTES = 8 + 4 + 8;
 
     /** The header's cluster time unit byte: the unit every time field of the image is in. */
     public static final byte UNIT_MILLISECONDS = 1;
     public static final byte UNIT_MICROSECONDS = 2;
-    /** The offset of the unit byte in a v9 payload: the tag, seven scalars, the flags byte. */
+    /** The offset of the unit byte in the payload: the tag, seven scalars, the flags byte. */
     public static final int UNIT_OFFSET = 8 + 7 * 8 + 1;
 
     private static final int FLAG_JOURNAL_ENABLED = 1;
     private static final int KNOWN_FLAGS = FLAG_JOURNAL_ENABLED;
     private static final int SECTION_HEADER = 2 + 4;
+
+    /** The behaviour a genesis of this build records at the earliest; a pre-genesis image is written in its layout. */
+    private static final long PRE_GENESIS_BEHAVIOR = com.openexchange.core.application.engine.config.BehaviourTable.CURRENT
+            .oldest().behaviour();
 
     /** One payload layout: its writer and its reader. The tag is the first long of the payload. */
     public interface Layout {
@@ -191,16 +177,84 @@ public final class BalanceSnapshotCodec {
         }
     }
 
-    /** The original layout stays byte-for-byte identical for behaviour 4 and pre-genesis images. */
     public static final SnapshotLayouts<Layout> LAYOUTS = SnapshotLayouts.<Layout>of("balance snapshot")
-            .current(10, LAYOUT_V10_TAG, CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION, new BalanceLayout(LAYOUT_V10_TAG))
-            .previous(9, LAYOUT_V9_TAG, CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, new BalanceLayout(LAYOUT_V9_TAG))
-            .retired(8, LAYOUT_V8_TAG)
-            .retired(7, LAYOUT_V7_TAG)
-            .retired(6, LAYOUT_V6_TAG)
-            .retired(5, LAYOUT_V5_TAG)
-            .retired(4, LAYOUT_V4_TAG)
+            .current(12, LAYOUT_V12_TAG, PRE_GENESIS_BEHAVIOR, new BalanceLayout(LAYOUT_V12_TAG))
             .build();
+
+    @FunctionalInterface
+    private interface SectionWriter {
+        /** Write the section, header included, at {@code start}; returns its end. */
+        int write(CoreEngine engine, MutableDirectBuffer dst, int start);
+    }
+
+    @FunctionalInterface
+    private interface SectionReader {
+        /** Decode the body in {@code [start, limit)}; returns where it ended, which must be {@code limit}. */
+        int read(DirectBuffer src, int start, int limit, CoreEngine engine);
+    }
+
+    /** @param withConfig on the image exactly when a CoreConfig is recorded; else on every image */
+    private record Section(short id, String name, boolean withConfig, SectionWriter writer, SectionReader reader) {
+    }
+
+    /** The v12 sections in image order. A new section is a new row at the end, with the next free id. */
+    private static final Section[] SECTIONS = {
+        new Section(SECTION_CATALOG, "CORE_CONFIG", true,
+                BalanceSnapshotCodec::writeCoreConfigSection, BalanceSnapshotCodec::readCoreConfigSection),
+        new Section(SECTION_ACCOUNTS, "ACCOUNTS", false,
+                BalanceSnapshotCodec::writeAccountsSection, BalanceSnapshotCodec::readAccountsSection),
+        new Section(SECTION_ORDERS, "ORDERS", false,
+                BalanceSnapshotCodec::writeOrdersSection, BalanceSnapshotCodec::readOrdersSection),
+        new Section(SECTION_USER_RISK, "USER_RISK", false,
+                BalanceSnapshotCodec::writeUserRiskSection, BalanceSnapshotCodec::readUserRiskSection),
+        new Section(SECTION_MARKET_STATE, "MARKET_STATE", false,
+                BalanceSnapshotCodec::writeMarketStateSection, BalanceSnapshotCodec::readMarketStateSection),
+        new Section(SECTION_GATES, "GATES", false,
+                BalanceSnapshotCodec::writeGatesSection, BalanceSnapshotCodec::readGatesSection),
+        new Section(SECTION_REQUEST_IDS, "REQUEST_IDS", false,
+                BalanceSnapshotCodec::writeRequestsSection, BalanceSnapshotCodec::readRequestsSection),
+        new Section(SECTION_SESSIONS, "SESSIONS", false,
+                BalanceSnapshotCodec::writeSessionsSection, BalanceSnapshotCodec::readSessionsSection),
+        new Section(SECTION_FEED_STATE, "FEED_STATE", true,
+                BalanceSnapshotCodec::writeFeedStateSection, wholeBody(BalanceSnapshotCodec::readFeedStateSection)),
+        new Section(SECTION_ME_LINK, "ME_LINK", true,
+                BalanceSnapshotCodec::writeMeLinkSection, wholeBody(BalanceSnapshotCodec::readMeLinkSection)),
+        new Section(SECTION_FEED_HALTS, "FEED_HALTS", true,
+                BalanceSnapshotCodec::writeFeedHaltsSection, wholeBody((src, start, length, engine) ->
+                        engine.feed().readHaltSection(src, start, length, SECTION_FEED_HALTS))),
+        new Section(SECTION_LIMITS, "LIMITS", false,
+                BalanceSnapshotCodec::writeLimitsSection, wholeBody(BalanceSnapshotCodec::readLimitsSection)),
+        new Section(SECTION_ORDER_EVENT_RING, "ORDER_EVENT_RING", false,
+                BalanceSnapshotCodec::writeOrderEventRingSection,
+                wholeBody(BalanceSnapshotCodec::readOrderEventRingSection)),
+        new Section(SECTION_LEADERSHIP_TERM, "LEADERSHIP_TERM", false,
+                BalanceSnapshotCodec::writeLeadershipTermSection,
+                wholeBody(BalanceSnapshotCodec::readLeadershipTermSection)),
+    };
+
+    @FunctionalInterface
+    private interface LengthCheckedReader {
+        void read(DirectBuffer src, int start, int length, CoreEngine engine);
+    }
+
+    /** A reader that checks the length of its body itself. */
+    private static SectionReader wholeBody(final LengthCheckedReader reader) {
+        return (src, start, limit, engine) -> {
+            reader.read(src, start, limit - start, engine);
+            return limit;
+        };
+    }
+
+    /** The section rows an image of a core with or without a recorded CoreConfig holds. */
+    private static int sectionCount(final boolean configured) {
+        int n = 0;
+        for (final Section section : SECTIONS) {
+            if (configured || !section.withConfig()) {
+                n++;
+            }
+        }
+        return n;
+    }
 
     private BalanceSnapshotCodec() {
     }
@@ -259,7 +313,7 @@ public final class BalanceSnapshotCodec {
      */
     public static long layoutBehavior(final CoreEngine engine) {
         return engine.configured() ? engine.coreConfig().behaviorVersion()
-                : com.openexchange.core.application.engine.config.CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION;
+                : PRE_GENESIS_BEHAVIOR;
     }
 
     /** The unit byte of the engine's bound cluster time; an engine with no unit bound has no image to write. */
@@ -286,7 +340,7 @@ public final class BalanceSnapshotCodec {
     }
 
     /**
-     * The cluster time unit a v9 or v10 payload's header names, without decoding the image (a self-check binds its scratch
+     * The cluster time unit a payload's header names, without decoding the image (a self-check binds its scratch
      * engine to it). A payload too short for the header, of another layout, or with a byte that is not a unit is
      * refused by name.
      */
@@ -295,7 +349,7 @@ public final class BalanceSnapshotCodec {
             throw new IllegalStateException("balance snapshot payload too short for its cluster time unit: " + length);
         }
         final long tag = src.getLong(offset);
-        if (tag != LAYOUT_V9_TAG && tag != LAYOUT_V10_TAG) {
+        if (tag != LAYOUT_V12_TAG) {
             throw new IllegalStateException("balance snapshot layout tag " + tag + " carries no cluster time unit byte");
         }
         return unitOf(src.getByte(offset + UNIT_OFFSET));
@@ -338,33 +392,33 @@ public final class BalanceSnapshotCodec {
         dst.putByte(pos[0], unitByte(engine));
         pos[0] += 1;
 
-        // Sections are strictly ascending, with the config first on v10.
-        final boolean withConfig = engine.coreConfig().recorded() != null;
-        final boolean withFeed = withConfig; // Sections 10 to 12 iff a CoreConfig is recorded
-        dst.putInt(pos[0], (withConfig ? 8 : 7) + (withFeed ? 3 : 0) + 2); // 10, 11, 12 together; 13 and 14 always
+        final boolean configured = engine.configured();
+        dst.putInt(pos[0], sectionCount(configured));
         pos[0] += 4;
-        if (tag == LAYOUT_V10_TAG) {
-            pos[0] = writeCoreConfigSection(engine, dst, pos[0], SECTION_CATALOG);
+        for (final Section section : SECTIONS) {
+            if (configured || !section.withConfig()) {
+                pos[0] = section.writer().write(engine, dst, pos[0]);
+            }
         }
-        pos[0] = writeAccountsSection(engine, dst, pos[0]);
-        pos[0] = writeOrdersSection(engine, dst, pos[0]);
-        pos[0] = writeUserRiskSection(engine, dst, pos[0]);
-        pos[0] = writeMarketStateSection(engine, dst, pos[0]);
-        pos[0] = writeGatesSection(engine, dst, pos[0]);
-        pos[0] = writeRequestsSection(engine, dst, pos[0]);
-        if (withConfig && tag == LAYOUT_V9_TAG) {
-            pos[0] = writeCoreConfigSection(engine, dst, pos[0], SECTION_CORE_CONFIG);
-        }
-        pos[0] = writeSessionsSection(engine, dst, pos[0]);
-        if (withFeed) {
-            pos[0] = writeFeedStateSection(engine, dst, pos[0]);
-            pos[0] = writeMeLinkSection(engine, dst, pos[0]);
-            pos[0] = writeFeedHaltsSection(engine, dst, pos[0]);
-        }
-        pos[0] = writeLimitsSection(engine, dst, pos[0]);
-        pos[0] = writeOrderEventRingSection(engine, dst, pos[0]);
 
         return pos[0] - offset;
+    }
+
+    /** Section 15: the newest leadership term event. */
+    private static int writeLeadershipTermSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
+        dst.putShort(start, SECTION_LEADERSHIP_TERM);
+        dst.putInt(start + 2, LEADERSHIP_TERM_BYTES);
+        dst.putLong(start + SECTION_HEADER, engine.coreConfig().termLogPosition());
+        dst.putInt(start + SECTION_HEADER + 8, engine.coreConfig().termAppVersion());
+        return start + SECTION_HEADER + LEADERSHIP_TERM_BYTES;
+    }
+
+    private static void readLeadershipTermSection(DirectBuffer src, int start, int length, CoreEngine engine) {
+        if (length != LEADERSHIP_TERM_BYTES) {
+            throw new IllegalStateException("balance snapshot LEADERSHIP_TERM section is " + length + " bytes, not "
+                    + LEADERSHIP_TERM_BYTES);
+        }
+        engine.coreConfig().restoreLeadershipTerm(src.getLong(start), src.getInt(start + 8));
     }
 
     /** Section 13: the limits record. */
@@ -502,7 +556,7 @@ public final class BalanceSnapshotCodec {
                 o.holdAmount, o.createdAtUs, o.updatedAtUs, o.eventSeq, o.currentLegId, o.pendingPrice, o.pendingQuantity,
                 o.pendingHoldDelta, o.pendingHoldTarget, o.oldLegId, o.pendingDispatchSeq, o.replaceDeadlineUs,
                 o.pendingLegQty, o.pendingExpectedOldRemaining, // after replaceDeadlineUs
-                o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow, // layout v8
+                o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow,
                 o.protectionPrice};
         for (final long v : longs) {
             dst.putLong(p, v);
@@ -512,6 +566,7 @@ public final class BalanceSnapshotCodec {
         dst.putInt(p, o.flags); p += 4;
         dst.putInt(p, o.holdAssetId); p += 4;
         dst.putInt(p, o.attempt); p += 4;
+        dst.putInt(p, o.mintBehaviour); p += 4;
         dst.putShort(p, (short) o.stateFlags); p += 2;
         dst.putByte(p, o.side); p += 1;
         dst.putByte(p, o.orderType); p += 1;
@@ -543,6 +598,7 @@ public final class BalanceSnapshotCodec {
         o.flags = src.getInt(p); p += 4;
         o.holdAssetId = src.getInt(p); p += 4;
         o.attempt = src.getInt(p); p += 4;
+        o.mintBehaviour = src.getInt(p); p += 4;
         o.stateFlags = src.getShort(p) & 0xFFFF; p += 2;
         o.side = src.getByte(p); p += 1;
         o.orderType = src.getByte(p); p += 1;
@@ -603,7 +659,7 @@ public final class BalanceSnapshotCodec {
             dst.putInt(p, m.maxOrdersPerMin); p += 4;
             dst.putInt(p, m.maxOpenOrders); p += 4;
             dst.putInt(p, m.marketBuySlippageBps); p += 4;
-            dst.putByte(p, (byte) (m.breakerTripped ? 1 : 0)); p += 1;
+            dst.putByte(p, (byte) m.haltedBy.code()); p += 1;
             dst.putByte(p, (byte) (m.stopsWait ? 1 : 0)); p += 1;
             dst.putLong(p, m.stopsWaitTradeId); p += 8;
         }
@@ -724,7 +780,11 @@ public final class BalanceSnapshotCodec {
             m.maxOrdersPerMin = src.getInt(pos); pos += 4;
             m.maxOpenOrders = src.getInt(pos); pos += 4;
             m.marketBuySlippageBps = src.getInt(pos); pos += 4;
-            m.breakerTripped = src.getByte(pos) != 0; pos += 1;
+            final int haltedBy = src.getByte(pos) & 0xFF; pos += 1;
+            if (haltedBy != HaltedBy.NONE.code() && haltedBy != HaltedBy.OPERATOR.code()) { // nothing sets AUTOMATIC yet
+                throw new IllegalStateException("balance snapshot MARKET_STATE section: market " + id + " haltedBy " + haltedBy);
+            }
+            m.haltedBy = HaltedBy.fromCode(haltedBy);
             final byte stopsWait = src.getByte(pos); pos += 1;
             if (stopsWait != 0 && stopsWait != 1) {
                 throw new IllegalStateException("balance snapshot MARKET_STATE section: market " + id + " stopsWait " + stopsWait);
@@ -759,8 +819,8 @@ public final class BalanceSnapshotCodec {
     }
 
     /**
-     * Section 5 (layout v2): the order-entry gate, marketId 0 (global) .. MARKETS,
-     * {marketId:int, state:u8, reason:u8, reasons:u32}. Every behaviour (v7 is a clean genesis).
+     * Section 5: the order-entry gate, marketId 0 (global) .. MARKETS,
+     * {marketId:int, state:u8, reason:u8, reasons:u32}.
      */
     private static int writeGatesSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
         int pos = start;
@@ -787,7 +847,7 @@ public final class BalanceSnapshotCodec {
     }
 
     /**
-     * Section 10 FEED_STATE (contract 14, layout v2 with 3.8): the 92-byte head, native order, reserved bytes zero; then
+     * Section 10 FEED_STATE: the 92-byte head, native order, reserved bytes zero; then
      * {@code freshDigest i64 @92}, {@code digestCount u32 @100} ({@code = min(cursor, DIGEST_WINDOW)}) and the digests of
      * journalSeq {@code (cursor - digestCount, cursor]} in order, 8 bytes each.
      */
@@ -893,6 +953,7 @@ public final class BalanceSnapshotCodec {
             dst.putByte(b + 52, (byte) e.orphanTries);
             dst.putByte(b + 53, (byte) 0);
             dst.putShort(b + 54, (short) 0);
+            dst.putInt(b + 56, e.mintBehaviour);
             q[0] = b + ME_LINK_ENTRY_BYTES;
         });
         return q[0];
@@ -900,7 +961,7 @@ public final class BalanceSnapshotCodec {
 
     /**
      * Section 11 read: the length rule and the byte-level ranges (reserved 0, capacityHigh 0..1, scope, stage and
-     * orphanTries codes); the state invariants of rules 1-7 run in {@code verifyRestoredInvariants} after sections 2, 8,
+     * orphanTries codes); the state invariants of rules 1-7 run in {@code verifyRestoredInvariants} after sections 0, 2,
      * 10, each with its live rule (5.0).
      */
     private static void readMeLinkSection(DirectBuffer src, int start, int length, CoreEngine engine) {
@@ -943,6 +1004,7 @@ public final class BalanceSnapshotCodec {
                 throw new IllegalStateException("balance snapshot ME_LINK entry " + e.orderId + ": scope " + e.scope + " stage "
                         + e.stage + " orphanTries " + e.orphanTries + " or a reserved byte this build does not know");
             }
+            e.mintBehaviour = src.getInt(b + 56);
             oe.restoreBacklogEntry(e);
         }
     }
@@ -956,19 +1018,19 @@ public final class BalanceSnapshotCodec {
     private static final int CORE_ASSET_BYTES = 4 + 8 + 1;
 
     /**
-     * Section 8 CORE_CONFIG: configVersion, behaviorVersion, genesisId, maxWireVersion (layout v7), then markets and
+     * Section 0 CORE_CONFIG: configVersion, behaviorVersion, genesisId, maxWireVersion, then markets and
      * assets ascending by id, fixed-size rows.
      */
-    private static int writeCoreConfigSection(CoreEngine engine, MutableDirectBuffer dst, int start, short id) {
+    private static int writeCoreConfigSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
         final com.openexchange.core.domain.commands.CoreConfigCommand c = engine.coreConfig().recorded();
         int p = start;
-        dst.putShort(p, id); p += 2;
+        dst.putShort(p, SECTION_CATALOG); p += 2;
         final int lengthSlot = p; p += 4;
         final int bodyStart = p;
         dst.putLong(p, c.configVersion); p += 8;
         dst.putLong(p, c.behaviorVersion); p += 8;
-        dst.putLong(p, c.genesisId); p += 8; // layout v2
-        dst.putLong(p, c.maxWireVersion); p += 8; // layout v7
+        dst.putLong(p, c.genesisId); p += 8;
+        dst.putLong(p, c.maxWireVersion); p += 8;
         dst.putInt(p, c.markets.length); p += 4;
         for (final com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef m : c.markets) {
             dst.putInt(p, m.marketId()); p += 4;
@@ -1021,9 +1083,9 @@ public final class BalanceSnapshotCodec {
         c.behaviorVersion = src.getLong(pos); pos += 8;
         // An unsupported behaviour is refused before installing the catalog.
         final long behavior = c.behaviorVersion;
-        if (java.util.Arrays.stream(engine.coreConfig().supportedBehaviorVersions()).noneMatch(v -> v == behavior)) {
+        if (!engine.coreConfig().table().runs(behavior)) {
             throw new IllegalStateException("balance snapshot CORE_CONFIG records behaviour " + behavior
-                    + "; this build runs only " + java.util.Arrays.toString(engine.coreConfig().supportedBehaviorVersions()));
+                    + "; this build runs only " + java.util.Arrays.toString(engine.coreConfig().table().behaviours()));
         }
         c.genesisId = src.getLong(pos); pos += 8;
         c.maxWireVersion = src.getLong(pos); pos += 8;
@@ -1060,7 +1122,7 @@ public final class BalanceSnapshotCodec {
             final int scale = src.getByte(pos) & 0xFF; pos += 1;
             c.assets[i] = new com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef(id, code, scale);
         }
-        engine.coreConfig().restore(c);
+        engine.restoreCoreConfig(c);
         engine.crossCheckConfigOrFail("restore"); // section 4: a restored config this node cannot run stops it
         return pos;
     }
@@ -1131,8 +1193,8 @@ public final class BalanceSnapshotCodec {
     /**
      * Decode a payload into {@code engine}, restoring its accounts, holds and scalars. The engine is
      * assumed fresh (empty); recovery constructs a new engine and restores into it. Refuses, with
-     * {@link IllegalStateException}, a layout tag this build does not read (older than the previous layout, or
-     * unknown), unknown flag bits, unknown or out-of-order sections, a section whose declared length does not match
+     * {@link IllegalStateException}, a layout tag this build does not read , unknown flag bits,
+     * a missing, unknown or misplaced section, a section whose declared length does not match
      * what it decodes to, and an image whose layout is not the one its recorded behaviour writes.
      */
     public static Decoded deserialize(DirectBuffer src, int offset, int length, CoreEngine engine) {
@@ -1160,7 +1222,6 @@ public final class BalanceSnapshotCodec {
         if (tag != expectedTag) {
             throw new IllegalStateException("balance snapshot layout tag " + tag + " handed to the v" + (-expectedTag) + " reader");
         }
-        final boolean catalogFirst = tag == LAYOUT_V10_TAG;
         final long lastAppliedTradeId = src.getLong(pos);
         pos += 8;
         final long consumePosition = src.getLong(pos);
@@ -1194,169 +1255,45 @@ public final class BalanceSnapshotCodec {
 
         final int sectionCount = src.getInt(pos);
         pos += 4;
-        if (sectionCount < 0) {
-            throw new IllegalStateException("balance snapshot section count " + sectionCount);
+        // The count says whether the image holds a catalog; the catalog section, read first, then decides configured().
+        final boolean configured = sectionCount == sectionCount(true);
+        if (!configured && sectionCount != sectionCount(false)) {
+            throw new IllegalStateException("balance snapshot holds " + sectionCount + " sections, not "
+                    + sectionCount(true) + " (or " + sectionCount(false) + " before a CoreConfig)");
         }
-        int accounts = 0;
-        int holds = 0;
-        if (catalogFirst && sectionCount != 13) {
-            throw new IllegalStateException("balance snapshot v10 requires a catalog and all 13 sections");
-        }
-        int previousId = catalogFirst ? -1 : 0;
-        boolean feedSection = false;
-        boolean linkSection = false;
-        boolean haltsSection = false;
-        boolean limitsSection = false;
-        boolean ringSection = false;
-        for (int s = 0; s < sectionCount; s++) {
+        for (final Section section : SECTIONS) {
+            if (!configured && section.withConfig()) {
+                continue;
+            }
             if (end - pos < SECTION_HEADER) {
-                throw new IllegalStateException("balance snapshot section " + s + " header runs past the payload");
+                throw new IllegalStateException("balance snapshot section " + section.id() + " (" + section.name()
+                        + ") header runs past the payload");
             }
             final int id = src.getShort(pos);
             pos += 2;
             final int sectionLength = src.getInt(pos);
             pos += 4;
-            if (id <= previousId) {
-                throw new IllegalStateException("balance snapshot section id " + id + " after " + previousId
-                        + ": ids must be strictly ascending and unique");
+            if (id != section.id()) {
+                throw new IllegalStateException("balance snapshot section id " + id + " where " + section.id() + " ("
+                        + section.name() + ") belongs");
             }
             if (sectionLength < 0 || sectionLength > end - pos) {
                 throw new IllegalStateException("balance snapshot section " + id + " length " + sectionLength
                         + " runs past the payload (" + (end - pos) + " left)");
             }
             final int sectionEnd = pos + sectionLength;
-            if (catalogFirst && id != (s <= 6 ? s : s + 2)) {
-                throw new IllegalStateException("balance snapshot v10 missing or misplaced section at index " + s);
-            }
-            switch (id) {
-                case SECTION_ACCOUNTS: {
-                    final int[] counts = readAccountsSection(src, pos, sectionEnd, engine);
-                    accounts = counts[0];
-                    holds = counts[1];
-                    if (counts[2] != sectionEnd) {
-                        throw new IllegalStateException("balance snapshot ACCOUNTS section declares " + sectionLength
-                                + " bytes but decodes " + (counts[2] - pos));
-                    }
-                    break;
-                }
-                case SECTION_ORDERS: {
-                    final int endPos = readOrdersSection(src, pos, sectionEnd, engine);
-                    if (endPos != sectionEnd) {
-                        throw new IllegalStateException("balance snapshot ORDERS section declares " + sectionLength
-                                + " bytes but decodes " + (endPos - pos));
-                    }
-                    break;
-                }
-                case SECTION_USER_RISK: {
-                    final int endPos = readUserRiskSection(src, pos, sectionEnd, engine);
-                    if (endPos != sectionEnd) {
-                        throw new IllegalStateException("balance snapshot USER_RISK section length mismatch");
-                    }
-                    break;
-                }
-                case SECTION_MARKET_STATE: {
-                    final int endPos = readMarketStateSection(src, pos, sectionEnd, engine);
-                    if (endPos != sectionEnd) {
-                        throw new IllegalStateException("balance snapshot MARKET_STATE section length mismatch");
-                    }
-                    break;
-                }
-                case SECTION_REQUEST_IDS: {
-                    final int endPos = readRequestsSection(src, pos, sectionEnd, engine);
-                    if (endPos != sectionEnd) {
-                        throw new IllegalStateException("balance snapshot REQUEST_IDS section length mismatch");
-                    }
-                    break;
-                }
-                case SECTION_GATES: {
-                    final int endPos = readGatesSection(src, pos, sectionEnd, engine);
-                    if (endPos != sectionEnd) {
-                        throw new IllegalStateException("balance snapshot GATES section declares " + sectionLength
-                                + " bytes but decodes " + (endPos - pos));
-                    }
-                    break;
-                }
-                case SECTION_CATALOG:
-                case SECTION_CORE_CONFIG: {
-                    final int endPos = readCoreConfigSection(src, pos, sectionEnd, engine);
-                    if (endPos != sectionEnd) {
-                        throw new IllegalStateException("balance snapshot CORE_CONFIG section length mismatch");
-                    }
-                    break;
-                }
-                case SECTION_SESSIONS: {
-                    final int endPos = readSessionsSection(src, pos, sectionEnd, engine);
-                    if (endPos != sectionEnd) {
-                        throw new IllegalStateException("balance snapshot SESSIONS section declares " + sectionLength
-                                + " bytes but decodes " + (endPos - pos));
-                    }
-                    break;
-                }
-                case SECTION_FEED_STATE:
-                    readFeedStateSection(src, pos, sectionLength, engine);
-                    feedSection = true;
-                    break;
-                case SECTION_ME_LINK:
-                    readMeLinkSection(src, pos, sectionLength, engine);
-                    linkSection = true;
-                    break;
-                case SECTION_LIMITS:
-                    readLimitsSection(src, pos, sectionLength, engine);
-                    limitsSection = true;
-                    break;
-                case SECTION_ORDER_EVENT_RING:
-                    if (!limitsSection) {
-                        throw new IllegalStateException("balance snapshot ORDER_EVENT_RING section (14) without a LIMITS "
-                                + "section (13)");
-                    }
-                    readOrderEventRingSection(src, pos, sectionLength, engine);
-                    ringSection = true;
-                    break;
-                case SECTION_FEED_HALTS:
-                    engine.feed().readHaltSection(src, pos, sectionLength, SECTION_FEED_HALTS);
-                    haltsSection = true;
-                    break;
-                default:
-                    throw new IllegalStateException("balance snapshot section id " + id
-                            + " is not known to this build (layout page sections 2..8 land with their slices)");
+            final int endPos = section.reader().read(src, pos, sectionEnd, engine);
+            if (endPos != sectionEnd) {
+                throw new IllegalStateException("balance snapshot " + section.name() + " section declares " + sectionLength
+                        + " bytes but decodes " + (endPos - pos));
             }
             pos = sectionEnd;
-            previousId = id;
         }
-        // (review 2 FIX-B): section 10 is mandatory once a CoreConfig is recorded and refused without one
-        final boolean configured = engine.configured();
-        if (configured && !feedSection) {
-            throw new IllegalStateException("balance snapshot of a behaviour-" + engine.coreConfig().behaviorVersion()
-                    + " core has no FEED_STATE section (10)");
-        }
-        if (!configured && feedSection) {
-            throw new IllegalStateException("balance snapshot without a CoreConfig carries a FEED_STATE section (10)");
-        }
-        // Section 11 exactly as section 10
-        if (configured && !linkSection) {
-            throw new IllegalStateException("balance snapshot of a behaviour-" + engine.coreConfig().behaviorVersion()
-                    + " core has no ME_LINK section (11)");
-        }
-        if (!configured && linkSection) {
-            throw new IllegalStateException("balance snapshot without a CoreConfig carries an ME_LINK section (11)");
-        }
-        // Section 12 exactly as section 10
-        if (configured && !haltsSection) {
-            throw new IllegalStateException("balance snapshot of a behaviour-" + engine.coreConfig().behaviorVersion()
-                    + " core has no FEED_HALTS section (12)");
-        }
-        if (!configured && haltsSection) {
-            throw new IllegalStateException("balance snapshot without a CoreConfig carries a FEED_HALTS section (12)");
-        }
-        // Sections 13 and 14 are mandatory on every behaviour: an image without them is not a v9 image
-        if (!limitsSection) {
-            throw new IllegalStateException("balance snapshot has no LIMITS section (13)");
-        }
-        if (!ringSection) {
-            throw new IllegalStateException("balance snapshot has no ORDER_EVENT_RING section (14)");
-        }
+        final int accounts = engine.accountCount();
+        final int[] holds = {0};
+        engine.forEachAccountByUserId(account -> holds[0] += account.holdCount());
         engine.orders().rebuildDerived(); // The derived index and gauges, every behaviour
-        return new Decoded(lastAppliedTradeId, consumePosition, journalSeq, lastLogTime, accounts, holds,
+        return new Decoded(lastAppliedTradeId, consumePosition, journalSeq, lastLogTime, accounts, holds[0],
                 sectionCount, pos - offset);
     }
 
@@ -1381,7 +1318,7 @@ public final class BalanceSnapshotCodec {
                 throw new IllegalStateException("balance snapshot GATES section: market " + marketId
                         + " state/reason bytes this build does not know");
             }
-            engine.gate().restore(marketId, state, reason, reasons); // validated after section 8 (verifyRestoredInvariants)
+            engine.gate().restore(marketId, state, reason, reasons); // validated afterwards (verifyRestoredInvariants)
         }
         return pos;
     }
@@ -1425,12 +1362,10 @@ public final class BalanceSnapshotCodec {
         return pos;
     }
 
-    /** @return {accounts, holds, endPosition} */
-    private static int[] readAccountsSection(DirectBuffer src, int start, int limit, CoreEngine engine) {
+    private static int readAccountsSection(DirectBuffer src, int start, int limit, CoreEngine engine) {
         int pos = start;
         final int numAccounts = src.getInt(pos);
         pos += 4;
-        int holdTotal = 0;
         for (int i = 0; i < numAccounts; i++) {
             if (limit - pos < 8 + 4) {
                 throw new IllegalStateException("balance snapshot ACCOUNTS section truncated at account " + i);
@@ -1469,8 +1404,7 @@ public final class BalanceSnapshotCodec {
                 }
                 account.restoreHold(orderId, assetId, remaining);
             }
-            holdTotal += numHolds;
         }
-        return new int[] {numAccounts, holdTotal, pos};
+        return pos;
     }
 }

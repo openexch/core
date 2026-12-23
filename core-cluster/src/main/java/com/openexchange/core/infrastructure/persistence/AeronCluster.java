@@ -159,7 +159,7 @@ public final class AeronCluster {
         // The writer thread starts inside the launch path once the media driver + archive are up.
         final com.openexchange.core.infrastructure.journal.MoneyJournalRuntime journalRuntime =
                 com.openexchange.core.infrastructure.journal.MoneyJournalRuntime.create(nodeId);
-        coreService.setMoneyJournalSink(journalRuntime.journal());
+        coreService.setMoneyJournal(journalRuntime.journal());
 
         // Order journal: on from genesis on every member (no arming command), wired before launch like the money journal;
         // a bad setting refuses boot here, before any Aeron component exists

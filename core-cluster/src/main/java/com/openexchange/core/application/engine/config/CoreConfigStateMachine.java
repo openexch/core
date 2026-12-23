@@ -1,51 +1,56 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.config;
 
+import com.openexchange.cluster.MemberCompat;
 import com.openexchange.cluster.WireCeiling;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.Market;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 import com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef;
 import com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef;
-import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 
 import java.util.Arrays;
 import java.util.Comparator;
 
 /**
- * The replicated CoreConfig record and the behaviour version. Every
- * {@link #decide} reads only the command and the recorded state, so all replicas decide alike; the node-local truth
- * (compiled tables, the jar's supported behaviour versions) is only ever compared in {@link #crossCheck}, whose failure
- * stops the node instead of rejecting (as the ME's EngineConfigStateMachine).
+ * The replicated CoreConfig record, the behaviour version and the member version of the leadership term.
+ *
+ * <p><b>A switch or a wire ceiling this build may not know.</b> Two builds one level apart apply the same log, so a
+ * decision may not depend on the build alone. The log says which build leads each term
+ * ({@link #leadershipTerm}, replicated and in the snapshot), and {@link #decide} judges by it: a build that knows the
+ * step accepts it only in a term whose leader's level is at least the one that brought it; a build that does not know
+ * it refuses when the term's level is not above its own (then nobody accepts) and otherwise answers
+ * {@link Decision#INCOMPATIBLE}, on which the node stops before anything changes.</p>
  */
 public final class CoreConfigStateMachine {
 
-    /** Behaviour 4 keeps its compiled identities. Behaviour 5 takes its identities from the replicated catalog. */
+    /** The behaviour that takes every identity from the replicated catalog; the oldest one there is. */
     public static final int CATALOG_BEHAVIOR_VERSION = 5;
-    public static final int[] SUPPORTED_BEHAVIOR_VERSIONS = {4, CATALOG_BEHAVIOR_VERSION};
 
-    // The complete report (75 + 102 bytes/market + 13 bytes/asset) fits a single 8 KiB frame at both limits.
+    // The complete report (75 + 103 bytes/market + 13 bytes/asset) fits a single 8 KiB frame at both limits.
     public static final int MAX_MARKETS = 64;
     public static final int MAX_ASSETS = 64;
 
-    /** The original genesis behaviour also fixes the empty pre-genesis snapshot layout. */
-    public static final long GENESIS_BEHAVIOR_VERSION = 4L;
-    /** The highest money-schema version this jar decodes; a recorded ceiling above it stops this node. */
-    public static final int SUPPORTED_MAX_WIRE_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
-    /**
-     * The lowest wire ceiling a config may record: the jar floor (money schema 12). A lower ceiling would drop every
-     * frame the floor admits.
-     */
-    public static final int MIN_MAX_WIRE_VERSION = 12;
+    /** The lowest wire ceiling a config may record: the jar floor. A lower one would drop every frame the floor admits. */
+    public static final int MIN_MAX_WIRE_VERSION = 14;
+    /** {@link #termLogPosition()} before the first term event. */
+    public static final long NO_TERM_EVENT = -1L;
     public static final int SCALE = 8;
     private static final int MAX_SYMBOL = 16;
     private static final int MAX_CODE = 8;
 
     /** The outcome of one CoreConfig against the recorded state. */
-    public enum Decision { INVALID, ADOPT, DUPLICATE, STALE, ACCEPT, SWITCH }
+    public enum Decision {
+        INVALID, ADOPT, DUPLICATE, STALE, ACCEPT, SWITCH,
+        /** This build does not know the step and a newer build leads the term: it cannot judge, the node stops. */
+        INCOMPATIBLE
+    }
 
-    private int[] supported = SUPPORTED_BEHAVIOR_VERSIONS.clone();
-    private int supportedMaxWire = SUPPORTED_MAX_WIRE_VERSION;
+    private BehaviourTable table = BehaviourTable.CURRENT;
+    /** The Aeron app version of the build that leads the current term, as its term event carries it; 0 before one. */
+    private int termAppVersion;
+    /** The log position of the last applied term event. */
+    private long termLogPosition = NO_TERM_EVENT;
     private CoreConfigCommand recorded;
     private MarketDef[] byMarketId = new MarketDef[0];
 
@@ -71,13 +76,13 @@ public final class CoreConfigStateMachine {
         return recorded != null;
     }
 
-    /** Dense storage widths. Pre-genesis snapshots and behaviour 4 always use the original widths. */
+    /** Dense storage widths; before a CoreConfig, the fixed widths of an empty ledger. */
     public int marketSlots() {
-        return behaviorVersion() >= CATALOG_BEHAVIOR_VERSION ? recorded.markets.length + 1 : Market.MAX_ID + 1;
+        return recorded != null ? recorded.markets.length + 1 : Market.MAX_ID + 1;
     }
 
     public int assetCount() {
-        return behaviorVersion() >= CATALOG_BEHAVIOR_VERSION ? recorded.assets.length : Asset.count();
+        return recorded != null ? recorded.assets.length : Asset.count();
     }
 
     public boolean validAsset(final int assetId) {
@@ -89,22 +94,99 @@ public final class CoreConfigStateMachine {
         return marketId >= 0 && marketId < byMarketId.length ? byMarketId[marketId] : null;
     }
 
-    /** Test seam: the jar's supported set (contract section 4c). */
-    public void setSupportedBehaviorVersions(final int... versions) {
-        this.supported = versions.clone();
+    /** Test seam: stand in for another build (its rows and its member level). */
+    void useTable(final BehaviourTable other) {
+        this.table = other;
     }
 
-    public int[] supportedBehaviorVersions() {
-        return supported.clone();
+    /** What this build runs. */
+    public BehaviourTable table() {
+        return table;
     }
 
-    /** Test seam: the highest money-schema version this jar decodes, standing in for a later or earlier jar. */
-    public void setSupportedMaxWireVersion(final int version) {
-        this.supportedMaxWire = version;
+    /** The versions every frame and record is written in now: the recorded behaviour's, before a config the newest. */
+    public BehaviourTable.Row versions() {
+        return table.row(behaviorVersion());
     }
 
     public int supportedMaxWireVersion() {
-        return supportedMaxWire;
+        return table.maxWire();
+    }
+
+    // ---------------------------------------------------------------- the build that leads the term
+
+    /**
+     * A term event of the log; {@code appVersion} is the leader's member version. A reader restored from an image can be
+     * handed a term event the image already holds: one at or below the last applied position changes nothing.
+     *
+     * @return true when the event was new
+     */
+    public boolean leadershipTerm(final long logPosition, final int appVersion) {
+        if (logPosition <= termLogPosition) {
+            return false;
+        }
+        termLogPosition = logPosition;
+        termAppVersion = appVersion;
+        return true;
+    }
+
+    /** Restore: the values of the image. */
+    public void restoreLeadershipTerm(final long logPosition, final int appVersion) {
+        if (logPosition < NO_TERM_EVENT || (logPosition == NO_TERM_EVENT && appVersion != 0)) {
+            throw new IllegalStateException("balance snapshot LEADERSHIP_TERM: position " + logPosition
+                    + " with app version " + appVersion);
+        }
+        termLogPosition = logPosition;
+        termAppVersion = appVersion;
+    }
+
+    /** The leader's member version of the current term as Aeron carries it; 0 before the first term event. */
+    public int termAppVersion() {
+        return termAppVersion;
+    }
+
+    /** The log position of the last applied term event, {@link #NO_TERM_EVENT} before one. */
+    public long termLogPosition() {
+        return termLogPosition;
+    }
+
+    private int termLevel() {
+        return MemberCompat.fromAppVersion(termAppVersion).level();
+    }
+
+    private boolean knows(final CoreConfigCommand c) {
+        return table.runs(c.behaviorVersion) && c.maxWireVersion <= table.maxWire();
+    }
+
+    /** The member level that brought everything {@code c} asks for; {@code c} is known to this build. */
+    private int neededLevel(final CoreConfigCommand c) {
+        return Math.max(table.row(c.behaviorVersion).sinceLevel(), table.wireSinceLevel(c.maxWireVersion));
+    }
+
+    /**
+     * {@code accepted} when every member of this term can follow {@code c}; else the refusal or the stop of the class
+     * comment. Called for a step this state would take, after every rule that all builds share.
+     */
+    private Decision judgeByTerm(final CoreConfigCommand c, final Decision accepted) {
+        if (!knows(c)) {
+            return termLevel() > table.memberLevel() ? Decision.INCOMPATIBLE : Decision.INVALID;
+        }
+        return termLevel() >= neededLevel(c) ? accepted : Decision.INVALID;
+    }
+
+    /** The log text when {@link #decide} refuses or stops at the rule of the term's build, else null. */
+    public String termReason(final CoreConfigCommand c) {
+        if (invalidReason(c) != null) {
+            return null;
+        }
+        final String asked = "behaviour " + c.behaviorVersion + " at money wire " + c.maxWireVersion;
+        final String term = "; the term's leader is " + MemberCompat.fromAppVersion(termAppVersion)
+                + ", this build is level " + table.memberLevel();
+        if (!knows(c)) {
+            return asked + " is not known to this build (it runs " + Arrays.toString(table.behaviours()) + " up to wire "
+                    + table.maxWire() + ")" + term;
+        }
+        return termLevel() >= neededLevel(c) ? null : asked + " needs level " + neededLevel(c) + term;
     }
 
     /** The recorded wire ceiling, 0 when nothing is recorded (the ceiling rule is then off). */
@@ -120,8 +202,8 @@ public final class CoreConfigStateMachine {
         if (recorded == null) {
             // Amendment A7: the nonce becomes the shadow identity (H10, alias g<genesisId>) and the replica's
             // genesis, so ADOPT records only [1, 2^63 - 1]; 0 or a negative draw is refused here,
-            // before anything is recorded. As for EngineConfig, every member at genesis must run the same capable jar.
-            return genesisInvalidReason(c) == null ? Decision.ADOPT : Decision.INVALID;
+            // before anything is recorded.
+            return genesisInvalidReason(c) == null ? judgeByTerm(c, Decision.ADOPT) : Decision.INVALID;
         }
         // row 2b: a genesisId other than the recorded one is a re-genesis attempt
         if (c.genesisId != recorded.genesisId) {
@@ -139,16 +221,14 @@ public final class CoreConfigStateMachine {
         }
         // The wire ceiling only rises. ACCEPT and SWITCH below both install the incoming ceiling, so a raise rides
         // either of them.
-        if (WireCeiling.lowers(c.maxWireVersion, recorded.maxWireVersion)) {
+        // One step at a time, the ceiling and the behaviour alike: a jump is refused by every build.
+        if (WireCeiling.lowers(c.maxWireVersion, recorded.maxWireVersion) || c.maxWireVersion > recorded.maxWireVersion + 1) {
             return Decision.INVALID;
         }
         if (c.behaviorVersion == recorded.behaviorVersion) {
-            return Decision.ACCEPT;
+            return c.maxWireVersion == recorded.maxWireVersion ? Decision.ACCEPT : judgeByTerm(c, Decision.ACCEPT);
         }
-        // The mechanism stays for a later rule change: one step up is a SWITCH, decided alike by every jar (a jar that
-        // does not run the new behaviour stops on the cross-check, exit 78, instead of deciding differently). A step
-        // down or a jump is refused.
-        return c.behaviorVersion == recorded.behaviorVersion + 1 ? Decision.SWITCH : Decision.INVALID;
+        return c.behaviorVersion == recorded.behaviorVersion + 1 ? judgeByTerm(c, Decision.SWITCH) : Decision.INVALID;
     }
 
     /** Apply a decision taken by {@link #decide}; returns the recorded configVersion afterwards. */
@@ -159,6 +239,7 @@ public final class CoreConfigStateMachine {
             case SWITCH: acceptedCount++; switchCount++; install(c); break;
             case DUPLICATE: duplicateCount++; break;
             case STALE: staleCount++; break;
+            case INCOMPATIBLE: throw new IllegalStateException("a step this build cannot judge is never applied");
             default: rejectCount++; break;
         }
         return recorded == null ? 0L : recorded.configVersion;
@@ -173,86 +254,49 @@ public final class CoreConfigStateMachine {
         if (invalid != null) {
             throw new IllegalStateException("balance snapshot CORE_CONFIG: " + invalid);
         }
-        if (config.behaviorVersion >= CATALOG_BEHAVIOR_VERSION) {
-            if (config.genesisId <= 0) {
-                throw new IllegalStateException("balance snapshot CORE_CONFIG: invalid genesisId");
-            }
-            // Only a same-table switch can carry a behaviour-4 band or a disabled lot into a v10 image.
-            final String priceError = catalogPriceError(config);
-            if (priceError != null && legacyMismatch(config) != null) {
-                throw new IllegalStateException("balance snapshot CORE_CONFIG: " + priceError);
-            }
+        if (config.genesisId <= 0) {
+            throw new IllegalStateException("balance snapshot CORE_CONFIG: invalid genesisId");
+        }
+        final String priceError = catalogPriceError(config);
+        if (priceError != null) {
+            throw new IllegalStateException("balance snapshot CORE_CONFIG: " + priceError);
         }
         install(config);
     }
 
     /**
-     * The part of {@link #crossCheck} a restart cannot fix (S4 R-A6): the jar does not run the recorded behaviour, or
-     * decodes less than the recorded wire ceiling. The node stops with exit 78 on it. Null when it holds (or nothing is
-     * recorded).
-     */
-    public String crossCheckIncompatible() {
-        if (recorded == null) {
-            return null;
-        }
-        if (Arrays.stream(supported).noneMatch(v -> v == recorded.behaviorVersion)) {
-            return "behaviorVersion " + recorded.behaviorVersion + " is not supported by this jar " + Arrays.toString(supported);
-        }
-        // A jar that decodes less than the recorded ceiling cannot follow the log
-        return WireCeiling.jarBelow(recorded.maxWireVersion, supportedMaxWire, "money-schema");
-    }
-
-    /**
-     * Node-local cross-check (section 4) against the compiled tables and this jar's supported behaviour versions.
-     * Null when it holds (or nothing is recorded), else the reason naming both sides.
+     * What a restart cannot fix: this build does not run the recorded behaviour, or decodes less than the recorded wire
+     * ceiling. The node stops with exit 78 on it. Null when it holds (or nothing is recorded).
      */
     public String crossCheck() {
         if (recorded == null) {
             return null;
         }
-        final String incompatible = crossCheckIncompatible();
-        if (incompatible != null) {
-            return incompatible;
+        if (!table.runs(recorded.behaviorVersion)) {
+            return "behaviorVersion " + recorded.behaviorVersion + " is not supported by this jar "
+                    + Arrays.toString(table.behaviours());
         }
-        return recorded.behaviorVersion >= CATALOG_BEHAVIOR_VERSION ? null : legacyMismatch(recorded);
-    }
-
-    private static String legacyMismatch(final CoreConfigCommand recorded) {
-        if (recorded.markets.length != Market.ALL.length) {
-            return "declared " + recorded.markets.length + " markets, compiled " + Market.ALL.length;
-        }
-        final MarketDef[] declared = sortedMarkets(recorded.markets);
-        for (final Market m : Market.ALL) {
-            final MarketDef d = declared[m.marketId() - 1];
-            if (d.marketId() != m.marketId() || !d.symbol().equals(m.symbol()) || d.baseAssetId() != m.baseAsset().id()
-                    || d.quoteAssetId() != m.quoteAsset().id()) {
-                return "market " + m.marketId() + " declared " + d + " compiled " + m;
-            }
-        }
-        final Asset[] compiled = Asset.values();
-        if (recorded.assets.length != compiled.length) {
-            return "declared " + recorded.assets.length + " assets, compiled " + compiled.length;
-        }
-        for (final AssetDef a : recorded.assets) {
-            if (a.assetId() < 0 || a.assetId() >= compiled.length || !compiled[a.assetId()].name().equals(a.code())
-                    || a.scale() != SCALE) {
-                return "asset " + a + " differs from the compiled " + Arrays.toString(compiled);
-            }
-        }
-        return null;
+        // A jar that decodes less than the recorded ceiling cannot follow the log
+        return WireCeiling.jarBelow(recorded.maxWireVersion, table.maxWire(), "money-schema");
     }
 
     /**
-     * The log text when {@link #decide} refuses {@code c} at the ceiling row (a lowered ceiling), else null. It
+     * The log text when {@link #decide} refuses {@code c} at the ceiling row (a lowered ceiling or a jump), else null. It
      * repeats the rows before that one, so it names the ceiling only when the ceiling is what refused the command.
      * For the log only; {@link #decide} takes the decision.
      */
     public String ceilingLoweredReason(final CoreConfigCommand c) {
         if (recorded != null && invalidReason(c) == null && c.genesisId == recorded.genesisId
                 && c.configVersion > recorded.configVersion && tablesEqual(c, recorded)
-                && WireCeiling.lowers(c.maxWireVersion, recorded.maxWireVersion)) {
-            return "maxWireVersion " + c.maxWireVersion + " below the recorded " + recorded.maxWireVersion
-                    + " (the ceiling only rises)";
+                && c.maxWireVersion != recorded.maxWireVersion) {
+            if (WireCeiling.lowers(c.maxWireVersion, recorded.maxWireVersion)) {
+                return "maxWireVersion " + c.maxWireVersion + " below the recorded " + recorded.maxWireVersion
+                        + " (the ceiling only rises)";
+            }
+            if (c.maxWireVersion > recorded.maxWireVersion + 1) {
+                return "maxWireVersion " + c.maxWireVersion + " is more than one above the recorded "
+                        + recorded.maxWireVersion + " (the ceiling rises by one)";
+            }
         }
         return null;
     }
@@ -269,16 +313,9 @@ public final class CoreConfigStateMachine {
     }
 
     private static String genesisInvalidReason(final CoreConfigCommand c) {
-        if (c.behaviorVersion == CATALOG_BEHAVIOR_VERSION) {
-            if (c.maxWireVersion > SUPPORTED_MAX_WIRE_VERSION) {
-                return "ADOPT above this build's money wire version " + SUPPORTED_MAX_WIRE_VERSION;
-            }
-            final String priceError = catalogPriceError(c);
-            if (priceError != null) {
-                return priceError;
-            }
-        } else if (c.behaviorVersion != GENESIS_BEHAVIOR_VERSION) {
-            return "ADOPT at behaviour " + c.behaviorVersion + ": this build adopts only behaviour 4 or 5";
+        final String priceError = catalogPriceError(c);
+        if (priceError != null) {
+            return priceError;
         }
         if (c.genesisId <= 0) {
             return "ADOPT with genesisId " + c.genesisId + ": a genesis records only [1, 2^63 - 1]";
@@ -288,9 +325,6 @@ public final class CoreConfigStateMachine {
 
     /** Validate an entire proposed catalog without taking a genesis decision or changing recorded state. */
     public static String catalogError(final CoreConfigCommand c) {
-        if (c.behaviorVersion != CATALOG_BEHAVIOR_VERSION) {
-            return "expected a recorded catalog";
-        }
         final String invalid = invalidReason(c);
         return invalid != null ? invalid : catalogPriceError(c);
     }
@@ -309,21 +343,23 @@ public final class CoreConfigStateMachine {
 
     /** Section 3 row 1: structural validity, or null. */
     public static String invalidReason(final CoreConfigCommand c) {
-        if (c.configVersion < 1 || c.behaviorVersion < 1) {
-            return "configVersion and behaviorVersion must be >= 1";
+        if (c.configVersion < 1) {
+            return "configVersion must be >= 1";
+        }
+        if (c.behaviorVersion < CATALOG_BEHAVIOR_VERSION) {
+            return "behaviour " + c.behaviorVersion + " does not exist: the oldest is " + CATALOG_BEHAVIOR_VERSION;
         }
         final String wire = WireCeiling.invalidReason(c.maxWireVersion, MIN_MAX_WIRE_VERSION);
         if (wire != null) {
             return wire;
         }
-        final boolean catalog = c.behaviorVersion >= CATALOG_BEHAVIOR_VERSION;
-        if (catalog && (c.assets.length < 2 || c.assets.length > MAX_ASSETS)) {
+        if (c.assets.length < 2 || c.assets.length > MAX_ASSETS) {
             return "catalog declares " + c.assets.length + " assets, expected 2.." + MAX_ASSETS;
         }
-        if (catalog && (c.markets.length < 1 || c.markets.length > MAX_MARKETS)) {
+        if (c.markets.length < 1 || c.markets.length > MAX_MARKETS) {
             return "catalog declares " + c.markets.length + " markets, expected 1.." + MAX_MARKETS;
         }
-        final String[] codes = catalog ? new String[c.assets.length] : null;
+        final String[] codes = new String[c.assets.length];
         final java.util.Set<String> uniqueCodes = new java.util.HashSet<>();
         final java.util.Set<String> symbols = new java.util.HashSet<>();
         final java.util.Set<Integer> assetIds = new java.util.HashSet<>();
@@ -334,15 +370,13 @@ public final class CoreConfigStateMachine {
             if (!printable(a.code(), MAX_CODE)) {
                 return "asset code " + a.code();
             }
-            if (catalog) {
-                if (a.assetId() < 0 || a.assetId() >= codes.length) {
-                    return "assetId " + a.assetId() + " outside dense range 0.." + (codes.length - 1);
-                }
-                if (!a.code().matches("[A-Z0-9]+") || !uniqueCodes.add(a.code())) {
-                    return "invalid or duplicate asset code " + a.code();
-                }
-                codes[a.assetId()] = a.code();
+            if (a.assetId() < 0 || a.assetId() >= codes.length) {
+                return "assetId " + a.assetId() + " outside dense range 0.." + (codes.length - 1);
             }
+            if (!a.code().matches("[A-Z0-9]+") || !uniqueCodes.add(a.code())) {
+                return "invalid or duplicate asset code " + a.code();
+            }
+            codes[a.assetId()] = a.code();
             if (a.scale() != SCALE) {
                 return "asset scale " + a.scale();
             }
@@ -352,12 +386,8 @@ public final class CoreConfigStateMachine {
             if (m.marketId() <= 0 || !marketIds.add(m.marketId())) {
                 return "marketId " + m.marketId();
             }
-            if (catalog && m.marketId() > c.markets.length) {
+            if (m.marketId() > c.markets.length) {
                 return "marketId " + m.marketId() + " outside dense range 1.." + c.markets.length;
-            }
-            if (!catalog && m.marketId() > Market.MAX_ID) {
-                return "marketId " + m.marketId() + " above " + Market.MAX_ID + ": the core runs markets 1 to "
-                        + Market.MAX_ID + " (Market.MAX_ID)";
             }
             if (!printable(m.symbol(), MAX_SYMBOL)) {
                 return "symbol " + m.symbol();
@@ -365,8 +395,8 @@ public final class CoreConfigStateMachine {
             if (m.baseAssetId() == m.quoteAssetId() || !assetIds.contains(m.baseAssetId()) || !assetIds.contains(m.quoteAssetId())) {
                 return "market " + m.marketId() + " assets";
             }
-            if (catalog && (!symbols.add(m.symbol())
-                    || !m.symbol().equals(codes[m.baseAssetId()] + "-" + codes[m.quoteAssetId()]))) {
+            if (!symbols.add(m.symbol())
+                    || !m.symbol().equals(codes[m.baseAssetId()] + "-" + codes[m.quoteAssetId()])) {
                 return "duplicate symbol or symbol does not match base and quote: " + m.symbol();
             }
             if (m.tickSize() <= 0 || m.minPrice() <= 0 || m.minPrice() >= m.maxPrice() || m.lotSize() < 0

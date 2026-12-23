@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.core.domain.HaltedBy;
+
 /**
  * Per-market replicated state (risk spec B3; layout section 4): the full RiskConfigSet record with its
- * version, the manual circuit breaker, the collar reference (last applied trade) and the top of book from
+ * version, the circuit breaker with who tripped it, the collar reference (last applied trade) and the top of book from
  * the last applied MarketTick (worst price of a market order, market-buy budget; triggers) and what stops wait for after a reopening. Genesis = today's boot defaults for
  * each recorded market with the collar and slippage in basis points.
  */
@@ -31,7 +33,8 @@ public final class MarketRisk {
     public int maxOpenOrders = 500;
     /** Width of a market order's worst price around the quote, both sides, and of the estimate of a buy without a budget. */
     public int marketBuySlippageBps = 500;
-    public boolean breakerTripped;
+    /** Who tripped the circuit breaker, {@link HaltedBy#NONE} while it is not tripped. */
+    public HaltedBy haltedBy = HaltedBy.NONE;
     /** The market reopened and nothing traded since: no stop fires and no trailing extreme moves. */
     public boolean stopsWait;
     /**
@@ -48,6 +51,10 @@ public final class MarketRisk {
 
     public MarketRisk(final int marketId) {
         this.marketId = marketId;
+    }
+
+    public boolean breakerTripped() {
+        return haltedBy != HaltedBy.NONE;
     }
 
     /** Is {@code candidate} a structurally valid full record (risk spec B3 validation table)? */
