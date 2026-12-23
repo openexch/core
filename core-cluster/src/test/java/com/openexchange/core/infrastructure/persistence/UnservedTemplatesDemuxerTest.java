@@ -108,7 +108,7 @@ public class UnservedTemplatesDemuxerTest {
     }
 
     @Test
-    public void onlyTheNamedClassMaySendEachTemplateAndAPermittedOneIsRefusedByName() {
+    public void onlyTheNamedClassMaySendEachTemplateAndAnUnservedOneIsRefusedByName() {
         for (final SessionClass c : SessionClass.values()) {
             if (c == SessionClass.NULL_VAL || c == SessionClass.UNSET || c == SessionClass.REPLICA) {
                 continue; // a REPLICA key has no ingress at all
@@ -126,13 +126,19 @@ public class UnservedTemplatesDemuxerTest {
                     final long unhandled = demuxer.unhandledTemplateCount();
                     final byte[] before = image();
                     final List<CoreEngineEvent> events = dispatch(s, frame(template, part));
-                    assertEquals(what, allowed ? unhandled + 1 : unhandled, demuxer.unhandledTemplateCount());
+                    final boolean served = template >= 83;
+                    assertEquals(what, allowed && !served ? unhandled + 1 : unhandled, demuxer.unhandledTemplateCount());
                     assertArrayEquals(what + ": nothing applied", before, image());
                     if (allowed && c != SessionClass.ADMIN) {
                         assertEquals(what + ": counted, a machine session gets no answer", List.of(), events);
                         continue;
                     }
                     assertEquals(what, 1, events.size());
+                    if (allowed && served) { // no check is open, so there is nothing to pass
+                        assertEquals(what, new CoreEngineEvent.AdminAck(5L, 84, com.openexchange.core.domain.AdminResult.REJECTED,
+                                CoreRejectReason.INVALID.code(), 0L), events.get(0));
+                        continue;
+                    }
                     final CoreEngineEvent.OrderReject r = (CoreEngineEvent.OrderReject) events.get(0);
                     assertEquals(what, allowed ? CoreRejectReason.INVALID : CoreRejectReason.UNAUTHORIZED_CLASS, r.reason());
                     assertEquals(what, template, r.refTemplateId());
@@ -166,13 +172,13 @@ public class UnservedTemplatesDemuxerTest {
         dispatch(price, prices(64));
         dispatch(projector, report(StartCheckPart.MONEY, 8));
         assertEquals("at the caps", shape, demuxer.frameShapeRejectCount());
-        assertEquals(2L, demuxer.unhandledTemplateCount());
+        assertEquals("83 is served", 1L, demuxer.unhandledTemplateCount());
         dispatch(price, prices(65));
         dispatch(projector, report(StartCheckPart.MONEY, 9));
         dispatch(price, prices(2) - 1);
         dispatch(price, prices(2) + 1);
         assertEquals("over the caps, short and long", shape + 4, demuxer.frameShapeRejectCount());
-        assertEquals(2L, demuxer.unhandledTemplateCount());
+        assertEquals(1L, demuxer.unhandledTemplateCount());
         assertEquals(0L, demuxer.applyErrorCount());
     }
 }

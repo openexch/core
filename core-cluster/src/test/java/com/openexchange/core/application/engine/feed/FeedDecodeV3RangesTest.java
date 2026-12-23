@@ -64,7 +64,9 @@ public class FeedDecodeV3RangesTest {
     @Test
     public void outcome64EveryClause() {
         final V3Rig base = V3Rig.open();
-        assertApplies(base, outcome(base, e -> { }), "64 baseline (an unmatched CONFLICT)");
+        base.deposit(1, V3Rig.USD, 1_000 * ONE);
+        final long h = base.create(base.limit(1, 0, 100 * ONE, ONE));
+        assertApplies(base, outcome(base, e -> e.commandIdHigh(h).omsOrderId(h)), "64 baseline (an unmatched CONFLICT)");
         @SuppressWarnings("unchecked")
         final Consumer<MeCommandOutcomeEncoder>[] rows = new Consumer[] {
             (Consumer<MeCommandOutcomeEncoder>) e -> e.commandIdHigh(0).commandIdLow(0),

@@ -36,6 +36,8 @@ public final class TestAuth {
     /** The members' own key (class REPLICA too, but not the replica's: a member never presents the replica's key). */
     private static final String SECRET_MEMBER = "99".repeat(32);
 
+    private static final String SECRET_PROJECTOR = "bb".repeat(32);
+
     /** keyId:class:secret:identity:users=... (A16: any-user scope is the explicit users=*) */
     public static final String KEYS = String.join(";",
             "1:ADMIN:" + SECRET_ADMIN + "::users=*",
@@ -46,7 +48,8 @@ public final class TestAuth {
             "6:FORWARDER:" + SECRET_FORWARDER + "::users=*",
             "7:TREASURY:" + SECRET_TREASURY_ANY + "::users=*",
             "8:REPLICA:" + SECRET_REPLICA + "::users=*",
-            "9:REPLICA:" + SECRET_MEMBER + "::users=*");
+            "9:REPLICA:" + SECRET_MEMBER + "::users=*",
+            "11:PROJECTOR:" + SECRET_PROJECTOR + "::users=*");
 
     /**
      * The members' own credential ({@code CORE_AUTH_CREDENTIAL}, class REPLICA, a key of {@link #KEYS}): what an
@@ -103,6 +106,7 @@ public final class TestAuth {
             case FORWARDER: return new CoreCredentials(sessionClass, 6, HexFormat.of().parseHex(SECRET_FORWARDER));
             case TREASURY: return new CoreCredentials(sessionClass, 7, HexFormat.of().parseHex(SECRET_TREASURY_ANY));
             case REPLICA: return new CoreCredentials(sessionClass, 8, HexFormat.of().parseHex(SECRET_REPLICA));
+            case PROJECTOR: return new CoreCredentials(sessionClass, 11, HexFormat.of().parseHex(SECRET_PROJECTOR));
             default: throw new IllegalArgumentException("no test key for " + sessionClass);
         }
     }

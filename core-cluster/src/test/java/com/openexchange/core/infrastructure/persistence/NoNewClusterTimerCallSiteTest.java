@@ -22,7 +22,7 @@ import static org.junit.Assert.assertTrue;
  * Adds no cluster timer, no timer kind, no deadline kind and no wall-clock read; the feed
  * latch has no deadline and every staleness rule is decided by the cursor. A structural guard over the comment- and
  * literal-stripped main sources ({@link ApplierOwnershipGuardTest#strip}). It does not fail on the base by design; its
- * RED is a mutation probe: {@code -Dtimer.guard.root=<copy of src/main/java>} points the same scan at a mutated tree (a fourth
+ * RED is a mutation probe: {@code -Dtimer.guard.root=<copy of src/main/java>} points the same scan at a mutated tree (a fifth
  * {@code scheduleTimer}, a fourth {@code KIND_}), which must fail. The liveness tick is the third call site and the
  * fourth timer kind, added on purpose when the drain backstop stopped ticking an idle log.
  */
@@ -66,7 +66,7 @@ public class NoNewClusterTimerCallSiteTest {
             }
             cancels += count(cancel, src);
         }
-        assertEquals("exactly three scheduleTimer( call sites (sweep, egress drain, liveness), got " + scheduleSites, 3,
+        assertEquals("exactly four scheduleTimer( call sites (sweep, egress drain, liveness, start check), got " + scheduleSites, 4,
                 scheduleSites.size());
         for (final String site : scheduleSites) {
             assertTrue("every scheduleTimer is in CoreClusteredService: " + site, site.startsWith("CoreClusteredService.java: "));
@@ -77,10 +77,12 @@ public class NoNewClusterTimerCallSiteTest {
                 scheduleSites.stream().anyMatch(s -> s.contains("termTimerId(EGRESS_DRAIN_TIMER_BASE)")));
         assertTrue("one per-term liveness timer: " + scheduleSites,
                 scheduleSites.stream().anyMatch(s -> s.contains("termTimerId(LIVENESS_TIMER_BASE)")));
+        assertTrue("one per-term start check timer: " + scheduleSites,
+                scheduleSites.stream().anyMatch(s -> s.contains("termTimerId(CoreLogApplier.START_CHECK_TIMER_BASE)")));
         assertEquals("no cancelTimer(", 0, cancels);
 
         final String applier = stripped(ROOT.resolve(PKG + "infrastructure/persistence/CoreLogApplier.java"));
-        assertEquals("the applier knows four timer kinds (none, sweep, drain, liveness)", 4,
+        assertEquals("the applier knows four timer kinds (sweep, drain, liveness, start check)", 4,
                 count(Pattern.compile("\\bstatic\\s+final\\s+int\\s+TIMER_[A-Z_]+\\s*="), applier));
         final String deadlines = stripped(ROOT.resolve(PKG + "application/engine/time/DeadlineIndex.java"));
         assertEquals("DeadlineIndex has three kinds", 3, count(Pattern.compile("\\bstatic\\s+final\\s+int\\s+KIND_[A-Z_]+\\s*="),

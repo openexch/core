@@ -22,7 +22,11 @@ public enum RejectReason {
      */
     BALANCE_OVERFLOW,
     /** The same requestId was presented again with a different payload. */
-    REQUEST_ID_MISMATCH;
+    REQUEST_ID_MISMATCH,
+    /** A withdrawal while the start check runs: nothing was recorded, the client may send it again. */
+    START_CHECK,
+    /** A withdrawal while the core is closed with CORE_BEHIND: nothing was recorded. */
+    CORE_BEHIND;
 
     public boolean accepted() {
         return this == NONE;

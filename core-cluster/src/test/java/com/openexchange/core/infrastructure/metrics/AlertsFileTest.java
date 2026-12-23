@@ -36,6 +36,7 @@ public class AlertsFileTest {
     public void everyAlertOfTheTableAndEverySeriesRegistered() throws Exception {
         final String alerts = Files.readString(GRAFANA.resolve("alerts.yml"));
         for (final String name : new String[] {"FeedDuplicateMismatch", "FeedUnverifiedNoLaneBehind", "FeedUnverifiedLong", "FeedLatched",
+                "StartCheckWaiting", "CoreBehind",
                 "GlobalGateClosed", "MeLinkFault", "MeCapacityWhileOpen", "ReleaseBacklogParked", "OrderQuarantined", "DispatchStuck",
                 "ReleasePathStuck",
                 "MeCapacityParked", "CoreTickEpochDrops", "CoreTickInvalid", "CoreIngressUnknownTemplate"}) {

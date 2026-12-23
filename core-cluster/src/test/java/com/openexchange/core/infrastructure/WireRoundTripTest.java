@@ -260,8 +260,8 @@ public class WireRoundTripTest {
         assertEquals(FixedPoint.fromDouble(1.0), engine.account(100).available(Asset.BTC.id()));
         assertEquals(0L, engine.account(100).locked(Asset.BTC.id()));
 
-        // Terminal for an unknown order is a money no-op but still advances the cursor.
-        terminal(demuxer, 8_000L, 4L, 999L, 100, 999L, OrderStatus.CANCELLED);
+        // Terminal for an order that is gone is a money no-op but still advances the cursor.
+        terminal(demuxer, 8_000L, 4L, 999L, 100, 1L, OrderStatus.CANCELLED);
         assertEquals(8_000L, engine.getConsumePosition());
         assertEquals(FixedPoint.fromDouble(1.0), engine.account(100).available(Asset.BTC.id()));
 

@@ -207,8 +207,10 @@ public class CoreLogApplierEntryContractTest {
     @Test
     public void aTimerIdInNoKnownBandIsRefusedByNameAndLatches() {
         assertEquals(CoreLogApplier.TIMER_SWEEP, CoreLogApplier.timerKind(CoreLogApplier.SWEEP_TIMER_END - 1));
+        assertEquals(CoreLogApplier.TIMER_START_CHECK, CoreLogApplier.timerKind(CoreLogApplier.START_CHECK_TIMER_BASE));
         for (final long id : new long[] {Long.MIN_VALUE, -1L, 0L, 1L, CoreLogApplier.EGRESS_DRAIN_TIMER_BASE - 1,
-                CoreLogApplier.SWEEP_TIMER_END, Long.MAX_VALUE}) {
+                CoreLogApplier.START_CHECK_TIMER_BASE + 1, CoreLogApplier.START_CHECK_TIMER_END - 1,
+                CoreLogApplier.START_CHECK_TIMER_END, Long.MAX_VALUE}) {
             final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
             final IllegalStateException refused = assertThrows(IllegalStateException.class, () -> applier.onTimerEvent(id, 64, 1));
             assertEquals("[TIMER-ID] timer id " + id + " is in no band this build knows", refused.getMessage());

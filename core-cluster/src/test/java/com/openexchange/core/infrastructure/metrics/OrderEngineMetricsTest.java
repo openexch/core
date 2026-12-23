@@ -65,6 +65,10 @@ public class OrderEngineMetricsTest {
         "core_feed_duplicate_total", "core_feed_halt_applied_total", "core_feed_halt_stale_total",
         "core_feed_halt_duplicate_total", "core_feed_latch_auto_clear_total", "core_feed_gap_rejects_total",
         "core_gate_auto_reopen_total", "core_feed_lane_halts", "core_feed_halt_table_overflow",
+        // the start check
+        "core_start_checks_open", "core_start_check_open_parts", "core_start_check_older_parts", "core_start_checks_dropped",
+        "core_behind_cause", "core_feed_core_behind_refused_total", "core_order_id_skipped_ranges",
+        "core_order_id_skipped_ranges_forgotten",
     };
 
     @Test
@@ -87,7 +91,7 @@ public class OrderEngineMetricsTest {
         assertEquals(oe.pendingCommands(), (long) m.get("core_pending_commands"));
         assertEquals(oe.meLedgerSize() + oe.pendingCommands(), (long) m.get("core_me_capacity_estimate"));
         assertEquals(4096L, (long) m.get("core_me_ledger_capacity"));
-        assertEquals(4L, (long) m.get("core_behavior_version"));
+        assertEquals(5L, (long) m.get("core_behavior_version"));
         assertEquals(r.cursor(), (long) m.get("core_feed_cursor"));
         assertEquals(r.engine.gate().reasons(0), (long) m.get("core_order_entry_gate_reasons"));
         assertEquals("the summed SEQ discard closes", 7L, (long) m.get("core_egress_discard_closes_total"));

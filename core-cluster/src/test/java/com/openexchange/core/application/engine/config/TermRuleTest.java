@@ -157,7 +157,7 @@ public class TermRuleTest {
     @Test
     public void theTermIsKeptInTheImageAndARepeatedEventChangesNothing() {
         final Member next = recorded(TestBuilds.NEXT);
-        assertTrue(next.engine.onLeadershipTerm(4_096, TestBuilds.appVersion(1)));
+        assertTrue(next.engine.onLeadershipTerm(1, 4_096, 1, TestBuilds.appVersion(1)));
         final byte[] image = next.image();
 
         final Member restored = new Member(TestBuilds.NEXT);
@@ -165,8 +165,8 @@ public class TermRuleTest {
         assertEquals(4_096L, restored.sm().termLogPosition());
         assertEquals(TestBuilds.appVersion(1), restored.sm().termAppVersion());
         for (final Member m : List.of(next, restored)) {
-            assertFalse("the same event again", m.engine.onLeadershipTerm(4_096, TestBuilds.appVersion(0)));
-            assertFalse("an earlier one", m.engine.onLeadershipTerm(64, TestBuilds.appVersion(0)));
+            assertFalse("the same event again", m.engine.onLeadershipTerm(1, 4_096, 1, TestBuilds.appVersion(0)));
+            assertFalse("an earlier one", m.engine.onLeadershipTerm(0, 64, 1, TestBuilds.appVersion(0)));
             assertArrayEquals(image, m.image());
         }
         // restored in mid-term, it judges as the member that saw the event

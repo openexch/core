@@ -54,6 +54,7 @@ public final class FeedState {
     long unboundCount;
     long settleRefusedCount;
     long sourceSchemaCount;
+    long coreBehindCount;
     long egressRegressionCount;
     long haltAppliedCount;
     long haltStaleCount;
@@ -200,6 +201,8 @@ public final class FeedState {
     public long unboundCount() { return unboundCount; }
     public long settleRefusedCount() { return settleRefusedCount; }
     public long sourceSchemaCount() { return sourceSchemaCount; }
+    /** Entries refused because the core is closed with CORE_BEHIND. */
+    public long coreBehindCount() { return coreBehindCount; }
     public long egressRegressionCount() { return egressRegressionCount; }
     public long haltAppliedCount() { return haltAppliedCount; }
     public long haltStaleCount() { return haltStaleCount; }
@@ -710,6 +713,7 @@ public final class FeedState {
     public void countUnbound() { unboundCount++; }
     public void countSettleRefused() { settleRefusedCount++; }
     public void countSourceSchema() { sourceSchemaCount++; }
+    public void countCoreBehind() { coreBehindCount++; }
     public void countEgressRegression() { egressRegressionCount++; }
     public void countHaltApplied() { haltAppliedCount++; }
     public void countHaltStale() { haltStaleCount++; }
@@ -779,7 +783,8 @@ public final class FeedState {
             return "latchSkipSeq " + latchSkipSeq + " is not cursor + 1 (" + (lastAppliedJournalSeq + 1) + ")";
         }
         if ((latchReason == FeedHaltReason.GAP || latchReason == FeedHaltReason.EPOCH_MISMATCH
-                || latchReason == FeedHaltReason.SOURCE_UNBOUND) && latchSkipSeq != 0) {
+                || latchReason == FeedHaltReason.SOURCE_UNBOUND || latchReason == FeedHaltReason.CORE_BEHIND)
+                && latchSkipSeq != 0) {
             return "latch " + latchReason + " names a skip " + latchSkipSeq;
         }
         if (latchTradeId != 0 && (latchSkipSeq == 0 || (latchReason != FeedHaltReason.SOURCE_SCHEMA

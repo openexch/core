@@ -511,6 +511,15 @@ final class CoreFrameStory {
                 kind, o.orderType, o.side, now, leg, reason, result, js());
     }
 
+    /** An order this core gave out and forgot: an id it never gave out would prove a lost part of its log. */
+    private long goneOrderId() {
+        long id = 1;
+        while (model.engine.orders().orders().get(id) != null) {
+            id++;
+        }
+        return id < model.engine.getNextOrderId() ? id : 0; // 0: none is gone yet
+    }
+
     /** A cancel the ME settles by its journal terminal (after a refused cancel), or a stale terminal for a gone leg. */
     private void meTerminal() {
         final List<CoreOrder> c = live(o -> o.has(CoreOrder.F_CANCEL_PENDING) && !o.has(CoreOrder.F_DISPATCH_PENDING)
@@ -519,7 +528,10 @@ final class CoreFrameStory {
             final CoreOrder o = c.get(0);
             frame(enc.terminal(++egress, o.currentLegId, o.userId, o.marketId, 3, now, o.orderId, js()));
         } else {
-            frame(enc.terminal(++egress, 10_000 + rnd.nextInt(50), 1, 1, 2, now, 800_000 + rnd.nextInt(50), js()));
+            final long gone = goneOrderId();
+            if (gone != 0) {
+                frame(enc.terminal(++egress, 10_000 + rnd.nextInt(50), 1, 1, 2, now, gone, js()));
+            }
         }
     }
 

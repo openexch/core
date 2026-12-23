@@ -139,6 +139,8 @@ public final class CoreClusteredService implements ClusteredService {
     void useEgressVersions(final java.util.function.IntUnaryOperator other) {
         this.egressVersions = other;
     }
+    /** Test seam: a leader that is killed after its term began and before its own entry is in the log says nothing. */
+    static java.util.function.BooleanSupplier diesBeforeOwnPass = () -> false;
     /** Test seams (review F8); production: none. */
     ShadowRestore.Faults shadowFaults = ShadowRestore.Faults.NONE;
     /** Runtime-net control only: a watermark other than the floor (must trip watermarkIs). */
@@ -1983,6 +1985,16 @@ public final class CoreClusteredService implements ClusteredService {
             armSweepIfNeeded();
             return;
         }
+        if (kind == CoreLogApplier.TIMER_START_CHECK) {
+            // Replicated like the sweep: the check of the leader's own term closes at this entry on every member.
+            if (!drop) {
+                applier.onTimerEvent(correlationId, rf3(logPosition), timestamp);
+            }
+            drainEgress();
+            armDrainTimerIfNeeded();
+            armSweepIfNeeded();
+            return;
+        }
         if (!drop) {
             applier.onTimerEvent(correlationId, logPosition, timestamp);
         }
@@ -2235,10 +2247,30 @@ public final class CoreClusteredService implements ClusteredService {
             // term's. A follower (and any node replaying) is not leader: a no-op. Same id, same site. The drain
             // backstop is not armed here: onRoleChange emptied every queue, so nothing is pending.
             armLivenessTimerIfNeeded();
+            passOwnStartCheck();
             // Money path, same shape: the deadline sweep is re-armed here too, so GTD and
             // deadline expiry never wait for the next ingress after a failover. A no-op while the index is empty, on
             // a follower, or when already armed. Same id (termTimerId(SWEEP_TIMER_BASE)), same site: no new timer.
             armSweepIfNeeded();
+            // The start check of this term was announced (sessions of the leader before may still be attached).
+            drainEgress();
+            armDrainTimerIfNeeded();
+        }
+    }
+
+    /**
+     * The leader of a new term whose process already saw an election end in an earlier one has lost nothing: it says so
+     * with a timer entry named after its term, due at once, and the check of its own term closes there on every member.
+     * A leader that came from its own disk says nothing, and the check waits for its answers.
+     */
+    private void passOwnStartCheck() {
+        if (!isLeader || cluster == null || consensusReadiness == null || engine.openStartChecks() == 0
+                || !consensusReadiness.sawElectionBefore(leadershipTermId) || diesBeforeOwnPass.getAsBoolean()) {
+            return;
+        }
+        idleStrategy.reset();
+        while (!cluster.scheduleTimer(termTimerId(CoreLogApplier.START_CHECK_TIMER_BASE), cluster.time())) {
+            idleStrategy.idle();
         }
     }
 

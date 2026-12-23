@@ -54,6 +54,7 @@ public class ApplierOwnershipGuardTest {
             "sessions().get",
             "gate().state", "deadlines().size", "deadlines().isEmpty",
             "forEachAccountByUserId", "orders().orders", "metricsView", // The read-only metrics view
+            "openStartChecks", // whether the leader has a check of its own term to close
             "configReport", "configAppliedListenerFailures"); // config-status.json (reads)
     /** Engine members that are sub-component accessors: the access is judged one call deeper. */
     static final Set<String> ENGINE_COMPONENTS = Set.of("sessions", "gate", "deadlines", "orders");

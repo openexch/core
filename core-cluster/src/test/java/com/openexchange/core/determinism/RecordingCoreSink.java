@@ -30,6 +30,24 @@ import java.util.List;
 public final class RecordingCoreSink implements CoreEventSink {
 
     private final List<CoreEngineEvent> events = new ArrayList<>();
+    /** What StartCheckState (120) showed, one line per message; beside {@link #events}, whose rendering is a corpus. */
+    private final List<String> startChecks = new ArrayList<>();
+
+    public List<String> startChecks() {
+        return Collections.unmodifiableList(startChecks);
+    }
+
+    @Override
+    public void onStartCheckState(final com.openexchange.core.domain.StartCheckView s, final long atUs, final long logPosition,
+                                  final boolean toOrigin) {
+        final StringBuilder b = new StringBuilder(toOrigin ? "ORIGIN" : "ALL").append(" at ").append(atUs).append(" checks");
+        for (int i = 0; i < s.openChecks(); i++) {
+            b.append(' ').append(s.checkTerm(i)).append('@').append(s.checkTimeUs(i));
+        }
+        startChecks.add(b.append(" open ").append(s.openParts()).append(" older ").append(s.olderParts()).append(" dropped ")
+                .append(s.checksDropped()).append(' ').append(s.behindCause()).append(' ').append(s.behindSeq()).append(' ')
+                .append(s.behindOrderId()).append(' ').append(s.behindSinceUs()).toString());
+    }
 
     @Override
     public void onDepositAck(long correlationId, long userId, int assetId, long amount, long newAvailable, boolean duplicate) {
