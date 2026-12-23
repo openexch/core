@@ -58,6 +58,6 @@ public class CoreCredentialsTest {
         assertThrows(IllegalArgumentException.class, () -> new CoreCredentials(SessionClass.TOOL, 1, Arrays.copyOf(SECRET, 16)));
         assertThrows(IllegalArgumentException.class, () -> CoreCredentials.fromSpec("1:TOOL"));
         assertThrows(IllegalArgumentException.class, () -> CoreCredentials.fromSpec("1:NOBODY:" + "00".repeat(32)));
-        assertThrows(IllegalArgumentException.class, () -> CoreCredentials.fromSpec("1:9:" + "00".repeat(32)));
+        assertThrows(IllegalArgumentException.class, () -> CoreCredentials.fromSpec("1:10:" + "00".repeat(32)));
     }
 }

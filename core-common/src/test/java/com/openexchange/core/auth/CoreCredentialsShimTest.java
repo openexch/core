@@ -59,7 +59,7 @@ public class CoreCredentialsShimTest {
             assertEquals(hello, HexFormat.of().formatHex(c.sessionSupplier().encodedCredentials()));
             assertArrayEquals(ClusterCredentials.fromSpec(r[0]).encode(), c.encode());
         }
-        for (String bad : new String[] {"1:TOOL", "1:NOBODY:" + SA, "1:9:" + SA, "1:0:" + SA, "1:UNSET:" + SA,
+        for (String bad : new String[] {"1:TOOL", "1:NOBODY:" + SA, "1:10:" + SA, "1:0:" + SA, "1:UNSET:" + SA,
                 "1:NULL_VAL:" + SA, "1:ADMIN:abcd", "x:ADMIN:" + SA, "1:ADMIN:" + SA + ":9", "1:-1:" + SA}) {
             assertThrows(bad, IllegalArgumentException.class, () -> CoreCredentials.fromSpec(bad));
         }

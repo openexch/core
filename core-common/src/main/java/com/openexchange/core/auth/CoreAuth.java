@@ -12,7 +12,7 @@ import java.util.function.Function;
 /**
  * The core's use of the shared K6 v1 authority: the node-local key table is
  * {@code CORE_AUTH_KEYS} (environment only), clients present {@code CORE_AUTH_CREDENTIAL}
- * (environment only: a set {@code -Dcore.auth.credential} is refused, it would put the secret on the command line). Every class 1..7 may hold a key; a key's users
+ * (environment only: a set {@code -Dcore.auth.credential} is refused, it would put the secret on the command line). Every class 1..9 may hold a key; a key's users
  * field is {@code users=*} (any user) or an explicit id list (TREASURY, per-firm GATEWAY). Decision A16: a key
  * line with no users field or an empty {@code users=} fails the load naming the key; it never grants any-user.
  */
@@ -26,7 +26,7 @@ public final class CoreAuth {
             true,
             ClusterSessionClass.GATEWAY, ClusterSessionClass.FORWARDER, ClusterSessionClass.BRIDGE,
             ClusterSessionClass.ADMIN, ClusterSessionClass.TOOL, ClusterSessionClass.TREASURY,
-            ClusterSessionClass.REPLICA);
+            ClusterSessionClass.REPLICA, ClusterSessionClass.PRICE, ClusterSessionClass.PROJECTOR);
 
     /**
      * The consensus-module authorisation table: REPLICA

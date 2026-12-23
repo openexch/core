@@ -55,10 +55,12 @@ public final class SessionAuthority {
         return sessionClass;
     }
 
-    /** Bit for the class-mask table: {@code 1 << class code}; UNSET has no bit. */
+    /** Bit for the class-mask table: {@code 1 << class code}; UNSET, REPLICA and an unknown code have none. */
     public int classBit() {
         final int code = principal.classCode();
-        return code <= 0 || code > 6 ? 0 : 1 << code;
+        final boolean sends = code >= SessionClass.GATEWAY.value() && code <= SessionClass.PROJECTOR.value()
+                && code != SessionClass.REPLICA.value();
+        return sends ? 1 << code : 0;
     }
 
     public boolean isTrusted() {

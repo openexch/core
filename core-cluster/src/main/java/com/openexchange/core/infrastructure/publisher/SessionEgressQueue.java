@@ -352,12 +352,15 @@ public final class SessionEgressQueue {
      * or a future foreign frame appends, and a foreign frame that aliased a batchable templateId would
      * be silently re-encoded into garbage.
      */
+    private static final int BATCH_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
+
     private int batchableTemplateId(final DirectBuffer buffer, final int offset, final int length) {
         if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
             return 0;
         }
         frameHeaderDecoder.wrap(buffer, offset);
-        if (frameHeaderDecoder.schemaId() != BalanceUpdateDecoder.SCHEMA_ID) {
+        if (frameHeaderDecoder.schemaId() != BalanceUpdateDecoder.SCHEMA_ID
+                || frameHeaderDecoder.version() != BATCH_VERSION) { // a batch never mixes or raises versions
             return 0;
         }
         final int templateId = frameHeaderDecoder.templateId();
