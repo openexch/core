@@ -1411,6 +1411,29 @@ final class ShadowClusterRig implements AutoCloseable {
     static final int IMAGE_SECTIONS_OFFSET = IMAGE_SECTION_COUNT_OFFSET + 4;
 
     /**
+     * An image without what a leader change writes, so that a member that started again compares with its state of before:
+     * the log time, the next order id, the gate, the leadership term and the start check. The rest is kept byte by byte.
+     */
+    static byte[] withoutTheTerm(final byte[] image) {
+        final java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(image).order(java.nio.ByteOrder.nativeOrder());
+        final java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(image.length).order(java.nio.ByteOrder.nativeOrder());
+        final int base = com.openexchange.cluster.SnapshotEnvelope.payloadOffset();
+        out.put(image, base, IMAGE_SECTIONS_OFFSET);
+        final List<String> header = List.of(IMAGE_HEADER_FIELDS);
+        out.putLong(8 * header.indexOf("lastLogTime"), 0L);
+        out.putLong(8 * header.indexOf("nextOrderId"), 0L);
+        final int end = base + in.getInt(8);
+        for (int p = base + IMAGE_SECTIONS_OFFSET; p < end; p += 6 + in.getInt(p + 2)) {
+            final short id = in.getShort(p);
+            if (id != BalanceSnapshotCodec.SECTION_GATES && id != BalanceSnapshotCodec.SECTION_LEADERSHIP_TERM
+                    && id != BalanceSnapshotCodec.SECTION_START_CHECK) {
+                out.put(image, p, 6 + in.getInt(p + 2));
+            }
+        }
+        return java.util.Arrays.copyOf(out.array(), out.position());
+    }
+
+    /**
      * Where two enveloped v9 images differ: the envelope's payload length, the payload header fields by name (a vs b),
      * each section whose bytes differ with its first differing offset inside the section, and the envelope's CRC32C
      * trailer. The envelope is the kit's {@code SnapshotEnvelope} (a {@code HEADER_LENGTH} header with the payload
