@@ -169,6 +169,7 @@
                                 <exclude>**/ReplicaAlignmentTrustTest.java</exclude>
                                 <exclude>**/ReplicaReGenesisMatrixTest.java</exclude>
                                 <exclude>**/ReplicaReGenesisStandbyWindowTest.java</exclude>
+                                <exclude>**/ReplicaReGenesisOtherTermTest.java</exclude>
                                 <exclude>**/ReplicaBootstrapTest.java</exclude>
                                 <exclude>**/ReplicaPartialCopyTest.java</exclude>
                                 <exclude>**/ReplicaHousekeepingTest.java</exclude>
