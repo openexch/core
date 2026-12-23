@@ -504,7 +504,8 @@ command line; 78 a refused setting. The settings are those of `order-dump`.
 ### Reference price
 
 The core can hold an outside price per market next to the market's own last trade. It checks, stores and shows that price;
-no order, stop, limit or halt is decided by it. Every market is off after the genesis.
+no order, stop, limit or halt is decided by it. Every market is off after the genesis. Prices are taken during a start check
+and in `CORE_BEHIND` too, and change neither.
 
 A price sender uses a key of class `PRICE`, which may send prices and nothing else. A market follows one sender at a time,
 by the key's identity: every price key needs an identity no other key of any class has (a blank identity field is the key

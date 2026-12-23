@@ -399,8 +399,10 @@ public class OrderEngineMetricsTest {
                 .render();
         assertEquals("one HELP line for the family", 1, body.split("# HELP core_sessions ", -1).length - 1);
         assertTrue(body, body.contains("core_sessions{class=\"BRIDGE\"} 2\n"));
-        for (final String cls : new String[] {"ADMIN", "TOOL", "GATEWAY", "TREASURY", "FORWARDER", "REPLICA"}) {
-            assertTrue(body, body.contains("core_sessions{class=\"" + cls + "\"} 0\n"));
+        for (final SessionClass cls : SessionClass.values()) { // every class a session can have has its line
+            if (cls != SessionClass.NULL_VAL && cls != SessionClass.UNSET && cls != SessionClass.BRIDGE) {
+                assertTrue(cls + ": " + body, body.contains("core_sessions{class=\"" + cls + "\"} 0\n"));
+            }
         }
         assertFalse("no unlabelled core_sessions sample", body.contains("\ncore_sessions "));
         r.engine.sessions().close(b);

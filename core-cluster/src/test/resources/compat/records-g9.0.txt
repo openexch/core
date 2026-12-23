@@ -4,4 +4,7 @@ record=hold bytes=20
 record=limits bytes=24
 record=market bytes=254
 record=order bytes=332
+record=start-check-head bytes=72
+record=start-check-open bytes=40
+record=start-check-range bytes=16
 record=user-risk-head bytes=32

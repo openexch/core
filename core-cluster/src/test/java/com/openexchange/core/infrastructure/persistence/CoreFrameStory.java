@@ -36,9 +36,9 @@ final class CoreFrameStory {
     static final long UNREGISTERED_BRIDGE = 502L;
     static final int USERS = 10;
 
-    enum Kind { FRAME, SWEEP, OPEN_SESSION }
+    enum Kind { FRAME, SWEEP, OPEN_SESSION, TERM }
 
-    /** One log entry: a session message (frame), a TimerEvent (sweep) or a SessionOpen (principal bytes). */
+    /** One log entry: a session message (frame), a TimerEvent (sweep), a SessionOpen (principal bytes) or a new leader (its term as the session). */
     record Step(Kind kind, byte[] bytes, long timestamp, long sessionId, long logPosition) {
         int templateId() {
             return kind == Kind.FRAME && bytes.length >= 4 ? (bytes[2] & 0xFF) | (bytes[3] & 0xFF) << 8 : -1;
@@ -53,6 +53,16 @@ final class CoreFrameStory {
      */
     static List<Step> build(final long seed, final int frames) {
         return new CoreFrameStory(seed).run(frames);
+    }
+
+    /**
+     * {@link #build} with a new leader every 200 frames: a start check opens, the traffic goes on for 40 frames while order
+     * entry waits, then the match engine and the money database answer. Every third time another leader comes first.
+     */
+    static List<Step> buildWithLeaderChanges(final long seed, final int frames) {
+        final CoreFrameStory b = new CoreFrameStory(seed);
+        b.nextLeaderAt = 400; // after the scheduled beats, whose orders have to be taken
+        return b.run(frames);
     }
 
     /**
@@ -112,6 +122,9 @@ final class CoreFrameStory {
     private int scheduled;
 
     private long jseq;
+    private long term;
+    private int nextLeaderAt = Integer.MAX_VALUE;
+    private int answerAt = Integer.MAX_VALUE;
 
     private CoreFrameStory(final long seed) {
         this.rnd = new Random(seed);
@@ -150,6 +163,37 @@ final class CoreFrameStory {
         steps.add(s);
     }
 
+    private void leader() {
+        position += 64;
+        final Step s = new Step(Kind.TERM, new byte[0], now, ++term, position);
+        model.apply(s);
+        steps.add(s);
+    }
+
+    private void leaderChanges() {
+        if (frameCount >= nextLeaderAt) {
+            leader();
+            if (term % 3 == 1) {
+                advance(10);
+                leader();
+            }
+            nextLeaderAt += 200;
+            answerAt = frameCount + 40;
+        } else if (frameCount >= answerAt) {
+            answerAt = Integer.MAX_VALUE;
+            final var check = model.engine.startCheck();
+            final long[][] open = new long[check.openChecks()][];
+            for (int i = 0; i < open.length; i++) {
+                open[i] = new long[] {check.checkTerm(i), check.checkTimeUs(i)};
+            }
+            // the money answer first: without a money journal the match answer alone closes the check
+            frame(enc.startCheckReport(com.openexchange.core.infrastructure.generated.StartCheckPart.MONEY, 0L, open));
+            frame(enc.startCheckReport(com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH, jseq,
+                    open[open.length - 1]));
+            require(check.openChecks() == 0 && !check.behind(), "the check closes");
+        }
+    }
+
     private void advance(final long ms) {
         now += ms;
     }
@@ -165,6 +209,7 @@ final class CoreFrameStory {
         setup();
         while (frameCount < target) {
             schedule();
+            leaderChanges();
             advance(1 + rnd.nextInt(30));
             final int r = rnd.nextInt(100);
             if (r < 24) {

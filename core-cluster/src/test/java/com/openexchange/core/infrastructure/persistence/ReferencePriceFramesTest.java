@@ -311,7 +311,7 @@ public class ReferencePriceFramesTest {
 
     /** What one run of the order traffic says, without the answers of the reference price commands themselves. */
     private record Run(List<String> events, List<byte[]> egress, List<byte[]> moneyJournal, List<byte[]> orderJournal, byte[] state,
-                       long taken, FrameReplica replica) {
+                       long taken, long takenInACheck, FrameReplica replica) {
     }
 
     /** {@code mode} -1: no reference price frame at all; else the settings' mode with a price frame before every entry. */
@@ -321,6 +321,7 @@ public class ReferencePriceFramesTest {
         wire.attach(r.engine, r.sink);
         final java.util.Random rnd = new java.util.Random(7);
         long taken = 0;
+        long takenInACheck = 0;
         long corr = 1_000_000;
         int index = 0;
         boolean ready = false;
@@ -341,7 +342,9 @@ public class ReferencePriceFramesTest {
                 final int from = r.eventCount();
                 r.apply(new CoreFrameStory.Step(CoreFrameStory.Kind.FRAME, prices(++corr, entries), before,
                         CoreFrameStory.TRUSTED, s.logPosition() - 32));
-                taken += ((CoreEngineEvent.ReferencePriceAck) r.sink.events().get(from)).accepted();
+                final int accepted = ((CoreEngineEvent.ReferencePriceAck) r.sink.events().get(from)).accepted();
+                taken += accepted;
+                takenInACheck += r.engine.startCheck().openChecks() == 0 ? 0 : accepted;
             }
             r.apply(s);
             if (++index == 1) { // the genesis is recorded: the journal is on for every run, the settings for two
@@ -378,7 +381,7 @@ public class ReferencePriceFramesTest {
         // the checksum of the envelope covers the stored prices: compare the payload without it
         return new Run(events, egress, wire.moneyJournal, wire.orderJournal,
                 java.util.Arrays.copyOfRange(state, com.openexchange.cluster.SnapshotEnvelope.payloadOffset(),
-                        state.length - com.openexchange.cluster.SnapshotEnvelope.TRAILER_LENGTH), taken, r);
+                        state.length - com.openexchange.cluster.SnapshotEnvelope.TRAILER_LENGTH), taken, takenInACheck, r);
     }
 
     private byte[] journalOn() {
@@ -432,22 +435,111 @@ public class ReferencePriceFramesTest {
     @Test
     public void theSameOrdersMakeTheSameEventsBalancesAndJournalsWithAndWithoutPrices() {
         for (final long seed : new long[] {3, 11, 29}) {
-            final List<CoreFrameStory.Step> story = CoreFrameStory.build(seed, 3_000);
-            final Run without = run(story, -1);
-            final Run off = run(story, 0);
-            final Run record = run(story, 1);
-            assertTrue("prices were taken: " + record.taken, record.taken > 5_000);
-            assertEquals("none while off", 0L, off.taken);
-            assertTrue("orders " + without.orderJournal.size(), without.orderJournal.size() > 500);
-            assertTrue("money " + without.moneyJournal.size(), without.moneyJournal.size() > 100);
-            for (final Run other : new Run[] {off, record}) {
-                assertEquals(0L, other.replica.demuxer.applyErrorCount());
-                assertEquals(without.events, other.events);
-                assertSame("egress", without.egress, other.egress);
-                assertSame("money journal", without.moneyJournal, other.moneyJournal);
-                assertSame("order journal", without.orderJournal, other.orderJournal);
-                assertSameState(without.state, other.state);
-            }
+            assertPricesDecideNothing(CoreFrameStory.build(seed, 3_000));
         }
+    }
+
+    /** The same with new leaders in the log: prices go on while the start checks are open. */
+    @Test
+    public void pricesDecideNothingAroundAStartCheckEither() {
+        for (final long seed : new long[] {3, 11, 29}) {
+            final Run run = assertPricesDecideNothing(CoreFrameStory.buildWithLeaderChanges(seed, 3_000));
+            assertTrue("prices taken while a check was open: " + run.takenInACheck, run.takenInACheck > 500);
+            final com.openexchange.core.domain.StartCheckView check = run.replica.engine.startCheck();
+            assertEquals(com.openexchange.core.domain.CoreBehindCause.NONE, check.behindCause());
+            assertTrue("ids moved up", run.replica.engine.startCheck().rangeCount() > 5);
+            assertTrue("orders waited for it", run.events.stream().filter(e -> e.contains("START_CHECK")).count() > 20);
+        }
+    }
+
+    /** @return the run with prices taken */
+    private Run assertPricesDecideNothing(final List<CoreFrameStory.Step> story) {
+        final Run without = run(story, -1);
+        final Run off = run(story, 0);
+        final Run record = run(story, 1);
+        assertTrue("prices were taken: " + record.taken, record.taken > 5_000);
+        assertEquals("none while off", 0L, off.taken);
+        assertTrue("orders " + without.orderJournal.size(), without.orderJournal.size() > 500);
+        assertTrue("money " + without.moneyJournal.size(), without.moneyJournal.size() > 100);
+        for (final Run other : new Run[] {off, record}) {
+            assertEquals(0L, other.replica.demuxer.applyErrorCount());
+            assertEquals(without.events, other.events);
+            assertSame("egress", without.egress, other.egress);
+            assertSame("money journal", without.moneyJournal, other.moneyJournal);
+            assertSame("order journal", without.orderJournal, other.orderJournal);
+            assertEquals("start checks", without.replica.sink.startChecks(), other.replica.sink.startChecks());
+            assertSameState(without.state, other.state);
+        }
+        return record;
+    }
+
+    // ---------------------------------------------------------------- beside a start check
+
+    /** The body of one section of a sealed image. */
+    private static byte[] section(final byte[] image, final short id) {
+        final UnsafeBuffer b = new UnsafeBuffer(image);
+        final int body = SnapshotSections.body(b, com.openexchange.cluster.SnapshotEnvelope.payloadOffset(), id);
+        return java.util.Arrays.copyOfRange(image, body, body + b.getInt(body - 4));
+    }
+
+    /** A price and new settings are taken, move no byte of the check, the gates or the feed, and survive a restart with them. */
+    private FrameReplica assertTakenBeside(final String what, final FrameReplica r, final long price, final long version,
+                                           final long now) {
+        final byte[] before = r.image();
+        final int from = r.eventCount();
+        final int told = r.sink.startChecks().size();
+        send(r, price, prices(20, Entry.live(1, 100 * ONE + version, now), new Entry(2, 7, NONE, 0, 0, now, 0)), now);
+        send(r, CoreFrameStory.TRUSTED, config(21, version, 3, 1), now);
+        final List<CoreEngineEvent> answers = since(r, from);
+        assertEquals(what, new CoreEngineEvent.ReferencePriceAck(20, 2, 0, 0, ReferencePriceRefusal.NONE), answers.get(0));
+        assertEquals(what, AdminResult.ACCEPTED, ((CoreEngineEvent.AdminAck) answers.get(1)).result());
+        assertEquals(what + ": the answers and the new settings, no gate and no check", 3, answers.size());
+        assertEquals(what, told, r.sink.startChecks().size());
+        assertEquals(what, 100 * ONE + version, r.engine.orders().market(1).reference.price);
+        final byte[] after = r.image();
+        for (final short id : new short[] {BalanceSnapshotCodec.SECTION_START_CHECK, BalanceSnapshotCodec.SECTION_GATES,
+                BalanceSnapshotCodec.SECTION_FEED_STATE, BalanceSnapshotCodec.SECTION_FEED_HALTS}) {
+            assertArrayEquals(what + ": section " + id, section(before, id), section(after, id));
+        }
+        final FrameReplica restored = FrameReplica.restore(after);
+        assertArrayEquals(what + ": both restore together", after, restored.image());
+        assertEquals(what, r.engine.startCheck().openChecks(), restored.engine.startCheck().openChecks());
+        assertEquals(what, 100 * ONE + version, restored.engine.orders().market(1).reference.price);
+        return restored;
+    }
+
+    @Test
+    public void pricesAreTakenBesideAStartCheckAndWhenTheCoreIsBehind() {
+        final FrameReplica r = booted();
+        long now = 1_000L * SECOND;
+        final long price = session(r, 5, SessionClass.PRICE, 31);
+        send(r, CoreFrameStory.TRUSTED, journalOn(), now);
+        for (int m = 1; m <= 5; m++) {
+            send(r, CoreFrameStory.TRUSTED, config(m, 1, m, 1), now);
+        }
+        now += SECOND;
+        r.apply(new CoreFrameStory.Step(CoreFrameStory.Kind.TERM, new byte[0], now, 1, position += 64));
+        assertEquals(1, r.engine.startCheck().openChecks());
+        final FrameReplica restored = assertTakenBeside("open", r, price, 2, now + 5);
+        // the restored member and the one that ran on say the same: the money database is ahead of this core
+        final long[] check = {1, r.engine.startCheck().checkTimeUs(0)};
+        final byte[] ahead = new CoreFrameEncoders().startCheckReport(
+                com.openexchange.core.infrastructure.generated.StartCheckPart.MONEY, r.engine.getJournalSeq() + 1, check);
+        now += SECOND;
+        for (final FrameReplica member : new FrameReplica[] {r, restored}) {
+            send(member, CoreFrameStory.TRUSTED, ahead, now);
+            assertEquals(com.openexchange.core.domain.CoreBehindCause.MONEY_AHEAD, member.engine.startCheck().behindCause());
+        }
+        final long same = position;
+        final FrameReplica one = assertTakenBeside("behind", r, price, 3, now + 5);
+        position = same;
+        final FrameReplica other = assertTakenBeside("behind, after a restart", restored, price, 3, now + 5);
+        assertTrue(one.engine.startCheck().behind());
+        assertEquals("the same log time", one.engine.getLastLogTime(),
+                other.engine.getLastLogTime());
+        assertArrayEquals(section(one.image(), BalanceSnapshotCodec.SECTION_MARKET_STATE),
+                section(other.image(), BalanceSnapshotCodec.SECTION_MARKET_STATE));
+        assertArrayEquals(section(one.image(), BalanceSnapshotCodec.SECTION_START_CHECK),
+                section(other.image(), BalanceSnapshotCodec.SECTION_START_CHECK));
     }
 }

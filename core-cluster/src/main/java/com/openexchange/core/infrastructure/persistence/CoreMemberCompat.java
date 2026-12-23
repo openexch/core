@@ -107,6 +107,9 @@ public final class CoreMemberCompat {
                 + "record=limits bytes=" + BalanceSnapshotCodec.LIMITS_BYTES + "\n"
                 + "record=market bytes=" + com.openexchange.core.application.engine.order.MarketRisk.SNAPSHOT_BYTES + "\n"
                 + "record=order bytes=" + com.openexchange.core.application.engine.order.CoreOrder.SNAPSHOT_BYTES + "\n"
+                + "record=start-check-head bytes=" + com.openexchange.core.application.engine.startcheck.StartCheck.HEAD_BYTES + "\n"
+                + "record=start-check-open bytes=" + com.openexchange.core.application.engine.startcheck.StartCheck.CHECK_BYTES + "\n"
+                + "record=start-check-range bytes=" + com.openexchange.core.application.engine.startcheck.StartCheck.RANGE_BYTES + "\n"
                 + "record=user-risk-head bytes="
                 + com.openexchange.core.application.engine.order.UserRisk.snapshotBytes(0) + "\n";
     }
