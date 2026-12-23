@@ -247,6 +247,44 @@ public class CoreDumpDriverModeTest {
         assertEquals(EMBEDDED_IN_EXTERNAL, e.getMessage());
     }
 
+    private static String marketCommand(final boolean halt, final String market, final int expectedExit) {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        final int exit = CoreMarketHalt.run(CoreMarketHalt.parse(halt, new String[] {market}),
+                CoreDumpDriver.parse("external", clusterDriverDir), dumpConfig(),
+                java.util.Map.of("CORE_AUTH_CREDENTIAL", "1:ADMIN:" + ADMIN_SECRET)::get,
+                new PrintStream(out, true, StandardCharsets.UTF_8));
+        final String text = out.toString(StandardCharsets.UTF_8);
+        assertEquals(text, expectedExit, exit);
+        return text;
+    }
+
+    private static void assertSays(final String text, final String... parts) {
+        for (final String part : parts) {
+            assertTrue("expected '" + part + "' in: " + text, text.contains(part));
+        }
+    }
+
+    /** market-halt and market-reopen against the real core, over the external driver: each state read back from it. */
+    @Test
+    public void aMarketIsHaltedAndReopenedAndReadBackFromTheCore() {
+        assertSays(marketCommand(false, "1", 0), "result=DUPLICATE", "market 1 was already open");
+        assertSays(marketCommand(true, "1", 0), "result=ACCEPTED", "circuitBreaker=TRIPPED", "done: market 1 is halted");
+        assertSays(marketCommand(true, "1", 0), "result=DUPLICATE", "circuitBreaker=TRIPPED", "market 1 was already halted");
+        assertSays(marketCommand(false, "2", 0), "market 2 was already open");
+        try (FundingClient admin = new FundingClient(clusterDriverDir, SessionClass.ADMIN, 1, ADMIN_SECRET)) {
+            admin.gate(1, GateState.SUSPENDED);
+            admin.awaitAtLeast(admin.gateAccepted, 1, "the gate of market 1 closed");
+            assertSays(marketCommand(false, "1", 0), "result=ACCEPTED", "circuitBreaker=RESET", "done: market 1 is open",
+                    "gate: market=SUSPENDED reasons={admin} global=OPEN", "still takes NO orders");
+            admin.gate(1, GateState.OPEN);
+            admin.awaitAtLeast(admin.gateAccepted, 2, "the gate of market 1 opened");
+        }
+        assertSays(marketCommand(false, "1", 0), "gate: market=OPEN reasons={} global=OPEN reasons={}");
+        final String unknown = marketCommand(true, "999", 4);
+        assertSays(unknown, "result=REJECTED reason=UNKNOWN_MARKET");
+        assertFalse(unknown, unknown.contains("done"));
+    }
+
     /**
      * Funds the ledger through the cluster's own driver with the TOOL key, as the bridge end-to-end test does; with the
      * ADMIN key it sends the genesis CoreConfig first.
@@ -355,8 +393,12 @@ public class CoreDumpDriverModeTest {
 
         /** ADMIN: the global gate OPEN. */
         void gateOpen() {
+            gate(0, GateState.OPEN);
+        }
+
+        void gate(final int marketId, final GateState state) {
             final OrderEntryGateEncoder e = new OrderEntryGateEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
-                    .correlationId(0x73).marketId(0).state(GateState.OPEN).reason(GateReason.ADMIN);
+                    .correlationId(0x73).marketId(marketId).state(state).reason(GateReason.ADMIN);
             offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 
