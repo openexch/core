@@ -945,6 +945,10 @@ public final class CoreEngine {
                 throw new IllegalStateException("restored gates fail their invariants: " + g);
             }
         }
+        if (feed.boundMeEpoch() != 0 && !matchBehaviours.knows(feed.meBehaviorVersion())) {
+            throw new IllegalStateException("restored match behaviour " + feed.meBehaviorVersion()
+                    + " is not known to this build");
+        }
         final String f = feed.invariantBreach(lastAppliedTradeId);
         if (f != null) {
             throw new IllegalStateException("restored feed state fails its invariants: " + f);
@@ -1230,7 +1234,10 @@ public final class CoreEngine {
 
     /** A restored config this build cannot run: the node must not serve. */
     public void crossCheckConfigOrFail(String context) {
-        final String mismatch = coreConfig.crossCheck();
+        String mismatch = coreConfig.crossCheck();
+        if (mismatch == null && feed.boundMeEpoch() != 0 && !matchBehaviours.knows(feed.meBehaviorVersion())) {
+            mismatch = "match behaviour " + feed.meBehaviorVersion() + " is not known to this build";
+        }
         if (mismatch != null) {
             LOG.error("CORE-CONFIG CRITICAL (%s): this node cannot run the cluster's recorded config: %s; exiting (fail-fast)",
                     context, mismatch);
@@ -1360,13 +1367,12 @@ public final class CoreEngine {
     private static final long MAX_LEDGER_CAPACITY = (1L << 31) - 1;
     private static final int MIN_WIRE = 12;
     private static final int MAX_WIRE = 65534;
-    /** The newest ME behaviour this build knows the outcomes of. */
-    private static final int NEWEST_ME_BEHAVIOUR = 2;
-    private int newestMeBehaviour = NEWEST_ME_BEHAVIOUR;
+    private com.openexchange.core.application.engine.config.MatchBehaviours matchBehaviours =
+            com.openexchange.core.application.engine.config.MatchBehaviours.CURRENT;
 
-    /** Test seam: a build that knows a later ME behaviour. */
-    void useNewestMeBehaviour(final int behaviour) {
-        this.newestMeBehaviour = behaviour;
+    /** Test seam: a build that knows other match behaviours. */
+    public void useMatchBehaviours(final com.openexchange.core.application.engine.config.MatchBehaviours behaviours) {
+        this.matchBehaviours = behaviours;
     }
 
     /** The replicated feed view (all zero before the bind). */
@@ -1584,15 +1590,38 @@ public final class CoreEngine {
         if (refuseUnconfigured()) {
             return false;
         }
-        observeLogTime(timestamp);
         final boolean values = configVersion >= 1 && behaviorVersion >= 2 && ledgerCapacity >= 1
                 && ledgerCapacity <= MAX_LEDGER_CAPACITY && maxWireVersion >= MIN_WIRE && maxWireVersion <= MAX_WIRE;
         final long digest = configDigest(egressSeq, journalSeq, meEpoch, configVersion, behaviorVersion, ledgerCapacity,
                 maxWireVersion, decision);
         // D2 row 1 with the 3.8 belt: the epoch must be the recorded genesisId (meEpoch := genesisId), so a core
         // re-genesised without its ME never binds the old ME's retained FRESH (4.4, review 2 NOTE-I)
-        if (feed.boundMeEpoch() == 0 && journalSeq == 1 && meEpoch > 0 && decision == ConfigDecision.FRESH && values
-                && meEpoch == coreConfig.recorded().genesisId) {
+        final boolean fresh = feed.boundMeEpoch() == 0 && journalSeq == 1 && meEpoch > 0
+                && decision == ConfigDecision.FRESH && values && meEpoch == coreConfig.recorded().genesisId;
+        // 4.2 (bound, s >= 2): a BUMP of the record the ME journaled before keeps its behaviour, a SWITCH moves it exactly
+        // one step up; every other rule is the same. The record comes before the first outcome of the new behaviour, so
+        // from here on an outcome must carry the new one.
+        final boolean switched = decision == ConfigDecision.SWITCH && behaviorVersion == feed.meBehaviorVersion() + 1;
+        final boolean step = values && (switched || (decision == ConfigDecision.BUMP
+                && behaviorVersion == feed.meBehaviorVersion())) && configVersion > feed.meConfigVersion()
+                && ledgerCapacity == feed.meLedgerCapacity() && maxWireVersion >= feed.meMaxWireVersion();
+        // A behaviour that begins here, the first one or the next, is judged by the build that leads the term, so that no
+        // two members judge one entry differently: a build that cannot know the answer stops before anything changes
+        final var known = matchBehaviours.judge(behaviorVersion, coreConfig.termLevel());
+        if (known == com.openexchange.core.application.engine.config.MatchBehaviours.Verdict.STOP
+                && (fresh || (step && switched && isNext(journalSeq, meEpoch, egressSeq)))) {
+            LOG.error("CORE-CONFIG CRITICAL: match behaviour %d at journalSeq %d is not known to this build and the term's"
+                    + " leader is a newer one; this build cannot follow the log (exiting)", behaviorVersion, journalSeq);
+            configFailFast.run();
+            return false; // a stop that returns (tests): nothing changed
+        }
+        final boolean agreed = known == com.openexchange.core.application.engine.config.MatchBehaviours.Verdict.ACCEPT;
+        observeLogTime(timestamp);
+        if (fresh && !agreed) {
+            latch(FeedHaltReason.SOURCE_SCHEMA, 1L, 1L, 0L, 0L, 0L, 0L, 0L);
+            return false;
+        }
+        if (fresh) {
             feed.bind(meEpoch);
             feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
             commit(journalSeq, egressSeq, digest);
@@ -1604,14 +1633,7 @@ public final class CoreEngine {
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
-        // 4.2 (bound, s >= 2): a BUMP of the record the ME journaled before keeps its behaviour, a SWITCH moves it exactly
-        // one step up to one this build knows; every other rule is the same. The record comes before the first outcome of
-        // the new behaviour, so from here on an outcome must carry the new one.
-        final boolean step = decision == ConfigDecision.BUMP ? behaviorVersion == feed.meBehaviorVersion()
-                : decision == ConfigDecision.SWITCH && behaviorVersion == feed.meBehaviorVersion() + 1
-                        && behaviorVersion <= newestMeBehaviour;
-        if (!values || !step || configVersion <= feed.meConfigVersion() || ledgerCapacity != feed.meLedgerCapacity()
-                || maxWireVersion < feed.meMaxWireVersion()) {
+        if (!step || (switched && !agreed)) {
             latch(FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, 0L, 0L, 0L, 0L);
             return false;
         }
@@ -1863,6 +1885,11 @@ public final class CoreEngine {
             consumePosition = g;
         }
         reachClear();
+    }
+
+    /** The entry whose turn it is: the bound epoch, exactly the next sequence, no egress below the one consumed. */
+    private boolean isNext(final long s, final long m, final long g) {
+        return m == feed.boundMeEpoch() && s == feed.lastAppliedJournalSeq() + 1 && g >= consumePosition;
     }
 
     /**
