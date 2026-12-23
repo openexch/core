@@ -82,13 +82,15 @@ public final class BehaviourTable {
     }
 
     /**
-     * The row of a recorded behaviour; 0 (nothing recorded yet) is the newest.
+     * The row of a recorded behaviour; 0 (nothing recorded yet) is the oldest, which every build of the generation has:
+     * members on two builds write the same before a genesis, and a sender that answers in the version it received is
+     * understood by all of them.
      *
      * @throws IllegalStateException for a behaviour this build does not run
      */
     public Row row(final long behaviour) {
         if (behaviour == 0) {
-            return newest();
+            return oldest();
         }
         if (!runs(behaviour)) {
             throw new IllegalStateException("core behaviour " + behaviour + " is not in this build's table "

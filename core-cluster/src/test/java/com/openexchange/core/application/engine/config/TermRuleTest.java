@@ -180,6 +180,15 @@ public class TermRuleTest {
         assertEquals("a behaviour of wire 14 needs no raise", AdminResult.ADOPTED, recordedAnswer());
     }
 
+    @Test
+    public void beforeAConfigFramesAndJournalsHaveTheVersionsOfTheOldestRow() {
+        final BehaviourTable table = new BehaviourTable(1, new BehaviourTable.Row(5, 0, 14, 2, 2),
+                new BehaviourTable.Row(6, 1, 15, 3, 3));
+        final Member m = new Member(table);
+        assertEquals(table.oldest(), m.sm().versions());
+        assertEquals("what it decodes stays the newest", 15, m.sm().supportedMaxWireVersion());
+    }
+
     private static AdminResult recordedAnswer() {
         final Member m = new Member(TestBuilds.NEXT_WIRE);
         TestBuilds.term(m.sm(), 1);

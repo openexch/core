@@ -2,22 +2,28 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.cluster.auth.ClusterPrincipal;
+import com.openexchange.core.application.engine.config.BehaviourTable;
 import com.openexchange.core.application.engine.config.TestBuilds;
 import com.openexchange.core.auth.CoreSessionClasses;
+import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CoreConfigDecoder;
+import com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionDecoder;
+import com.openexchange.core.infrastructure.generated.RequestCoreConfigDecoder;
 import com.openexchange.core.infrastructure.generated.RequestPendingDispatchDecoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalDecoder;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder;
 import com.openexchange.core.infrastructure.generated.SubscribeDecoder;
 import com.openexchange.core.infrastructure.persistence.ApplierParityRig.ApplierArm;
+import com.openexchange.core.infrastructure.publisher.CoreEventPublisher;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
 import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -83,6 +89,57 @@ public class WireBeforeGenesisTest {
     private static boolean send(final ApplierArm arm, final int template, final int version) {
         final byte[] frame = frame(template, version);
         return arm.applier.onSessionMessage(sender(template), 10_000L, TS, new UnsafeBuffer(frame), 0, frame.length);
+    }
+
+    /** The egress writers of {@code arm}: the production writer; the next build's one writes the same under 15. */
+    private static List<byte[]> egress(final ApplierArm arm) {
+        final List<byte[]> frames = new ArrayList<>();
+        arm.applier.setEventSinks(version -> new CoreEventPublisher((buffer, offset, length, channel, routing) -> {
+            final byte[] frame = new byte[length];
+            buffer.getBytes(offset, frame);
+            new UnsafeBuffer(frame).putShort(6, (short) version, ByteOrder.LITTLE_ENDIAN);
+            frames.add(frame);
+        }, () -> false));
+        return frames;
+    }
+
+    private static List<Integer> versions(final List<byte[]> frames) {
+        return frames.stream().map(f -> (int) new UnsafeBuffer(f).getShort(6, ByteOrder.LITTLE_ENDIAN)).distinct().toList();
+    }
+
+    private static boolean has(final List<byte[]> frames, final int template) {
+        return frames.stream().anyMatch(f -> new UnsafeBuffer(f).getShort(2, ByteOrder.LITTLE_ENDIAN) == template);
+    }
+
+    @Test
+    public void whatIsWrittenBeforeTheGenesisIsTheSameInEveryBuild() {
+        assertEquals("the version every build writes first is the one every build takes", LOWEST,
+                BehaviourTable.CURRENT.oldest().moneyEgress());
+        final ApplierArm old = member(LOWEST);
+        final ApplierArm next = member(NEXT);
+        final List<byte[]> oldFrames = egress(old);
+        final List<byte[]> nextFrames = egress(next);
+        for (final ApplierArm m : List.of(old, next)) {
+            send(m, RegisterSessionDecoder.TEMPLATE_ID, LOWEST);
+            send(m, RequestCoreConfigDecoder.TEMPLATE_ID, LOWEST);
+        }
+        assertTrue("the answer to the registration", has(nextFrames, AdminAckDecoder.TEMPLATE_ID));
+        assertTrue("the answer to the query", has(nextFrames, CoreConfigReportDecoder.TEMPLATE_ID));
+        assertEquals(List.of(LOWEST), versions(nextFrames));
+        assertEquals(oldFrames.size(), nextFrames.size());
+        for (int i = 0; i < oldFrames.size(); i++) {
+            assertArrayEquals("frame " + i, oldFrames.get(i), nextFrames.get(i));
+        }
+        assertArrayEquals("the image before the genesis", old.image(), next.image());
+
+        nextFrames.clear();
+        TestBuilds.term(next.engine().coreConfig(), 1);
+        final byte[] genesis = new WireVersionFrames().coreConfig(LOWEST, 5, 1, 6, NEXT);
+        next.applier.onSessionMessage(SessionedLog.sessionOf(SessionClass.ADMIN), 10_000L, TS, new UnsafeBuffer(genesis),
+                0, genesis.length);
+        assertEquals(6L, next.engine().coreConfig().behaviorVersion());
+        assertTrue(has(nextFrames, AdminAckDecoder.TEMPLATE_ID));
+        assertEquals("from the genesis on, its behaviour's version", List.of(NEXT), versions(nextFrames));
     }
 
     @Test

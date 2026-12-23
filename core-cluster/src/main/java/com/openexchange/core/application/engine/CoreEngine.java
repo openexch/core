@@ -223,7 +223,7 @@ public final class CoreEngine {
     }
 
     /**
-     * Take the writers of the recorded behaviour's versions (before a config: the newest). Runs when a writer set is
+     * Take the writers of the recorded behaviour's versions (before a config: the oldest one's). Runs when a writer set is
      * wired and whenever the recorded behaviour changes, a restore included, before anything of that behaviour is
      * written; so a frame or a record never carries the version of the build that happened to write it.
      */

@@ -63,11 +63,11 @@ public class RecordedVersionWritersTest {
     }
 
     @Test
-    public void beforeAConfigTheNewestVersionIsWritten() {
+    public void beforeAConfigTheOldestVersionIsWritten() {
         final CoreEngine e = nextBuild();
         e.applyCoreConfig(V3Genesis.config(0, 5), NOW); // refused: no version 0
-        assertEquals(1, written(15));
-        assertEquals(0, written(14));
+        assertEquals(0, written(15));
+        assertEquals(1, written(14));
     }
 
     @Test

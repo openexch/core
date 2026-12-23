@@ -107,7 +107,7 @@ public final class CoreConfigStateMachine {
         return table;
     }
 
-    /** The versions every frame and record is written in now: the recorded behaviour's, before a config the newest. */
+    /** The versions every frame and record is written in now: the recorded behaviour's, before a config the oldest one's. */
     public BehaviourTable.Row versions() {
         return table.row(behaviorVersion());
     }
