@@ -29,7 +29,7 @@ public class KitAuthenticatorInstalledTest {
         assertTrue("installed: " + a.getClass().getName(), a instanceof ClusterAuthenticator);
         final ClusterAuthenticator kit = (ClusterAuthenticator) a;
         assertSame(CoreAuth.POLICY, kit.keys().policy());
-        assertEquals("the test table's nine keys (the replica's REPLICA key 8 and the members' REPLICA key 9)", 9,
+        assertEquals("the test table's ten keys (the replica's REPLICA key 8, the members' REPLICA key 9, the PROJECTOR key 11)", 10,
                 kit.keys().size());
     }
 }

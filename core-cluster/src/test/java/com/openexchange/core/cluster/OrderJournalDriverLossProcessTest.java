@@ -454,6 +454,8 @@ public class OrderJournalDriverLossProcessTest {
         }
 
         void reconnectGateway() throws InterruptedException {
+            CoreRestoreRig.passStartCheck(node.clientDir(), "0=localhost:" + ClusterConfig.calculatePort(0, node.portBase,
+                    ClusterConfig.CLIENT_FACING_PORT_OFFSET)); // a member that came from its own disk waits for it
             gateway = session(SessionClass.GATEWAY);
             CoreRestoreRig.register(gateway, SessionClass.GATEWAY, false, false, all);
         }

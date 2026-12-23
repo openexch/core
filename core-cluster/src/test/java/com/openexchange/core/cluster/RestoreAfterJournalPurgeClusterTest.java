@@ -253,6 +253,7 @@ public class RestoreAfterJournalPurgeClusterTest {
                         ServiceProbe.probeDetail(s.m.service).contains("holes=none"));
 
                 // the journal goes on: more orders, the reader follows, the old recording goes whole
+                s.rig.passStartCheck(s.m); // it came from its own disk
                 final ShadowClusterRig.Client gw = s.rig.connect(SessionClass.GATEWAY, s.m);
                 CoreRestoreRig.register(gw.session, SessionClass.GATEWAY, false, false, s.rig.sessions());
                 place(s, gw, 1_701, 100);

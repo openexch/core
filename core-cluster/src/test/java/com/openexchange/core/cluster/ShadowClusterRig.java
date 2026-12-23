@@ -766,6 +766,11 @@ final class ShadowClusterRig implements AutoCloseable {
         throw new IllegalStateException("could not connect a " + cls + " session via member " + host.id, last);
     }
 
+    /** {@link CoreRestoreRig#passStartCheck} through the driver of {@code host}. */
+    void passStartCheck(final Member host) throws InterruptedException {
+        CoreRestoreRig.passStartCheck(host.driverDir, ingressEndpoints());
+    }
+
     void forget(final Client c) {
         clients.remove(c);
         CloseHelper.quietClose(c.session.client);
