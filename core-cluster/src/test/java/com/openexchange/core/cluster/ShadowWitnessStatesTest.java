@@ -116,8 +116,11 @@ public class ShadowWitnessStatesTest {
         ShadowProducerRoleTest.awaitArmed(r.rig);
     }
 
-    private static ShadowFloor.Evaluation floor(final Member m) {
-        return ServiceProbe.shadowFloor(m.service).evaluate();
+    /** Read beside the pruner, never through its archive client: this thread keeps the clients' sessions alive. */
+    private ShadowFloor.Evaluation floor(final Member m) {
+        final List<long[]> snapshots = r.rig.snapshots(m);
+        final long[] newest = snapshots.isEmpty() ? new long[] {-1, -1} : snapshots.get(snapshots.size() - 1);
+        return ServiceProbe.shadowFloorEvaluation(m.service, newest[0], newest[1]);
     }
 
     private void standing(final String state) {
@@ -149,7 +152,7 @@ public class ShadowWitnessStatesTest {
     }
 
     private boolean anchored(final long p) {
-        return r.rig.live().stream().filter(m -> !ServiceProbe.isLeader(m.service)).map(ShadowWitnessStatesTest::floor)
+        return r.rig.live().stream().filter(m -> !ServiceProbe.isLeader(m.service)).map(this::floor)
                 .allMatch(e -> e.anchorPosition() == p && e.witnesses() >= 2);
     }
 

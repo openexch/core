@@ -32,12 +32,16 @@ public final class ServiceProbe {
     }
 
     private static Object field(final CoreClusteredService service, final String name) {
+        return field(CoreClusteredService.class, service, name);
+    }
+
+    private static Object field(final Class<?> type, final Object owner, final String name) {
         try {
-            final Field f = CoreClusteredService.class.getDeclaredField(name);
+            final Field f = type.getDeclaredField(name);
             f.setAccessible(true);
-            return f.get(service);
+            return f.get(owner);
         } catch (final ReflectiveOperationException e) {
-            throw new AssertionError("cannot read CoreClusteredService." + name, e);
+            throw new AssertionError("cannot read " + type.getSimpleName() + "." + name, e);
         }
     }
 
@@ -295,6 +299,26 @@ public final class ServiceProbe {
     public static com.openexchange.cluster.shadow.ShadowFloor shadowFloor(final CoreClusteredService service) {
         final MemberShadowHousekeeping hk = (MemberShadowHousekeeping)field(service, "shadowHousekeeping");
         return hk == null ? null : hk.floor();
+    }
+
+    /**
+     * The floor's table over the member's latest scan, for a thread that is not the pruner. {@code ShadowFloor.evaluate()}
+     * reads the newest snapshot's kind through the member's archive client, which has no lock and belongs to the pruner
+     * thread: a second caller can lose its response and block for the client's message timeout. This reads only what the
+     * pruner published: the kind it cached for {@code serviceRecordingId}, UNKNOWN until it has read that recording.
+     *
+     * @param latestSnapshotPosition the member's newest valid snapshot
+     * @param serviceRecordingId     that snapshot's service recording
+     */
+    public static com.openexchange.cluster.shadow.ShadowFloor.Evaluation shadowFloorEvaluation(
+            final CoreClusteredService service, final long latestSnapshotPosition, final long serviceRecordingId) {
+        final MemberShadowHousekeeping hk = (MemberShadowHousekeeping)field(service, "shadowHousekeeping");
+        final boolean read = (long)field(MemberShadowHousekeeping.class, hk, "peekedRecordingId")
+                == serviceRecordingId;
+        final var kind = read ? (com.openexchange.cluster.shadow.ShadowFloor.NewestImage)field(
+                MemberShadowHousekeeping.class, hk, "peekedKind")
+                : com.openexchange.cluster.shadow.ShadowFloor.NewestImage.UNKNOWN;
+        return hk.floor().evaluate(latestSnapshotPosition, kind, hk.floor().scan());
     }
 
     /** A shadow puller counter by its metric name: the running puller's plus the startup pull's. */
