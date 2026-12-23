@@ -153,6 +153,45 @@ public class OffBoxRetentionClusterTest {
             }, WAIT_MS, () -> "member " + id + " off-box state " + state + ": " + state());
         }
 
+        /**
+         * Every live member holds a snapshot at or above {@code position}, and one newer than member {@code id} held
+         * before: a snapshot already above {@code position} would start no purge pass. Returns the passes member
+         * {@code id} had completed before the load, for {@link #assertHeldThroughAPass}.
+         */
+        long loadThroughANewSnapshot(final int id, final long position) {
+            final long before = passes(id);
+            final java.util.List<long[]> held = rig.snapshots(member(id));
+            loadUntilSnapshotsReach(Math.max(position, held.isEmpty() ? 0 : held.get(held.size() - 1)[0] + 1));
+            return before;
+        }
+
+        /** The purge passes member {@code id} has completed since it started. */
+        long passes(final int id) {
+            return ServiceProbe.prunerPasses(member(id).service);
+        }
+
+        /**
+         * Member {@code id} completed a purge pass of its own after {@code before}, and its log still starts at
+         * {@code start}. Each member's pruner polls on its own, so another member's purge says nothing about this one:
+         * a log start read before this member's own pass proves nothing.
+         */
+        void assertHeldThroughAPass(final int id, final long before, final long start, final String why) {
+            rig.await(() -> passes(id) > before, WAIT_MS,
+                    () -> "a purge pass of member " + id + " after its pass " + before + ": " + state());
+            assertEquals(why, start, rig.logStart(member(id)));
+        }
+
+        /**
+         * Member {@code id} says why it holds. Its state can be seen one poll of its pruner before its error text: a
+         * re-check that purges nothing reads the file too, and the text follows on the next poll.
+         */
+        void awaitSaysWhy(final int id, final OffBoxWatermark.State state) {
+            rig.await(() -> {
+                final String error = ServiceProbe.prunerLastError(member(id).service);
+                return error != null && error.contains("off-box watermark " + state);
+            }, WAIT_MS, () -> "member " + id + " says off-box watermark " + state + ": " + state());
+        }
+
         String state() {
             final StringBuilder sb = new StringBuilder();
             for (final Member m : rig.live()) {
@@ -192,8 +231,7 @@ public class OffBoxRetentionClusterTest {
             rig.pumpMs(12_000);
             for (final Member m : rig.members) {
                 assertEquals("member " + m.id + " holds its whole log with no watermark", 0, rig.logStart(m));
-                assertTrue(ServiceProbe.prunerLastError(m.service),
-                        ServiceProbe.prunerLastError(m.service).contains("off-box watermark ABSENT"));
+                s.awaitSaysWhy(m.id, OffBoxWatermark.State.ABSENT);
                 assertEquals("1", ServiceProbe.seriesValue(ServiceProbe.metricsText(m.service),
                         "core_retention_offbox_state"));
                 assertEquals("2", ServiceProbe.seriesValue(ServiceProbe.metricsText(m.service),
@@ -223,12 +261,11 @@ public class OffBoxRetentionClusterTest {
             Files.delete(OffBoxWatermark.file(s.member(1).clusterDir()));
             s.allowed[1] = rig.logStart(s.member(1));
             s.awaitState(1, OffBoxWatermark.State.ABSENT);
-            s.loadUntilSnapshotsReach(base(5));
+            long passes = s.loadThroughANewSnapshot(1, base(5));
             s.set(at(4), 0, 2);
             s.awaitLogStart(base(4), 0, 2);
-            assertEquals("the member without a file did not move", base(2), rig.logStart(s.member(1)));
-            assertTrue(ServiceProbe.prunerLastError(s.member(1).service),
-                    ServiceProbe.prunerLastError(s.member(1).service).contains("off-box watermark ABSENT"));
+            s.assertHeldThroughAPass(1, passes, base(2), "the member without a file did not move");
+            s.awaitSaysWhy(1, OffBoxWatermark.State.ABSENT);
             s.set(at(4), 1);
             s.awaitLogStart(base(4), 1);
             s.awaitState(1, OffBoxWatermark.State.VALID);
@@ -238,10 +275,11 @@ public class OffBoxRetentionClusterTest {
             s.allowed[2] = rig.logStart(s.member(2));
             OffBoxTool.set(s.member(2).clusterDir(), GENESIS + 1, at(6));
             s.awaitState(2, OffBoxWatermark.State.FOREIGN);
-            s.loadUntilSnapshotsReach(base(7));
+            passes = s.loadThroughANewSnapshot(2, base(7));
             s.set(at(6), 0, 1);
             s.awaitLogStart(base(6), 0, 1);
-            assertEquals("the member with a foreign file did not move", base(4), rig.logStart(s.member(2)));
+            s.assertHeldThroughAPass(2, passes, base(4), "the member with a foreign file did not move");
+            s.awaitSaysWhy(2, OffBoxWatermark.State.FOREIGN);
             assertEquals("the command refuses to overwrite another genesis", 65,
                     OffBoxTool.run("set", "--cluster-dir", s.member(2).clusterDir().getAbsolutePath(), "--engine",
                             "core", "--cluster-id", "0", "--genesis-id", Long.toString(GENESIS),
@@ -278,20 +316,21 @@ public class OffBoxRetentionClusterTest {
             rig.kill(f);
             rig.restart(f);
             rig.awaitReady(f, WAIT_MS);
-            s.loadUntilSnapshotsReach(base(11));
+            passes = s.loadThroughANewSnapshot(1, base(11));
             s.set(at(10), 0, 2);
             s.awaitLogStart(base(10), 0, 2);
-            assertEquals("the restarted member holds at the file it kept", base(8), rig.logStart(f));
+            s.assertHeldThroughAPass(1, passes, base(8), "the restarted member holds at the file it kept");
             rig.kill(f);
             Files.delete(OffBoxWatermark.file(f.clusterDir()));
             s.allowed[1] = base(8);
             rig.restart(f);
             rig.awaitReady(f, WAIT_MS);
             s.awaitState(1, OffBoxWatermark.State.ABSENT);
-            s.loadUntilSnapshotsReach(base(13));
+            passes = s.loadThroughANewSnapshot(1, base(13));
             s.set(at(12), 0, 2);
             s.awaitLogStart(base(12), 0, 2);
-            assertEquals("restarted with the file gone: nothing purged", base(8), rig.logStart(f));
+            s.assertHeldThroughAPass(1, passes, base(8), "restarted with the file gone: nothing purged");
+            s.awaitSaysWhy(1, OffBoxWatermark.State.ABSENT);
             // and the last hold recovers too
             s.set(at(12), 1);
             s.awaitLogStart(base(12), 1);
