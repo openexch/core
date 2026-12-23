@@ -23,7 +23,8 @@ import java.util.function.ToIntBiFunction;
 import java.util.function.ToIntFunction;
 
 /**
- * What the operator commands with an ADMIN key share ({@link CoreQuarantine}, {@link CoreMarketHalt}): the settings and
+ * What the commands with a key of their own share ({@link CoreQuarantine}, {@link CoreMarketHalt},
+ * {@link CoreReferencePrice}): the settings and
  * the refused starts, the media driver, the session to the core, and the names of the core's answers.
  */
 final class AdminSession {
@@ -88,9 +89,16 @@ final class AdminSession {
     static int run(final String tool, final String embeddedDir, final CoreDumpDriver driverChoice, final BridgeConfig config,
                    final Function<String, String> env, final EgressListener listener, final ToIntFunction<Link> talk,
                    final IntSupplier lost) {
+        return run(tool, ClusterSessionClass.ADMIN, embeddedDir, driverChoice, config, env, listener, talk, lost);
+    }
+
+    /** The same with the credential of {@code sessionClass}. */
+    static int run(final String tool, final ClusterSessionClass sessionClass, final String embeddedDir,
+                   final CoreDumpDriver driverChoice, final BridgeConfig config, final Function<String, String> env,
+                   final EgressListener listener, final ToIntFunction<Link> talk, final IntSupplier lost) {
         final ClusterCredentials credentials;
         try {
-            credentials = com.openexchange.core.auth.CoreAuth.requireCredential(env, ClusterSessionClass.ADMIN);
+            credentials = com.openexchange.core.auth.CoreAuth.requireCredential(env, sessionClass);
         } catch (final IllegalStateException refused) {
             System.err.println(tool + ": refusing to start: " + refused.getMessage());
             return EXIT_SETTING_REFUSED;

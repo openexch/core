@@ -15,7 +15,9 @@ import java.util.Arrays;
  *   <li>{@code quarantine-order <orderId>} and {@code quarantine-exit <userId> <orderId>}: stop an order and later cancel
  *       it at the matching engine, with an ADMIN key ({@link CoreQuarantine});</li>
  *   <li>{@code market-halt <marketId>} and {@code market-reopen <marketId>}: trip or reset one market's circuit breaker,
- *       with an ADMIN key, and read it back ({@link CoreMarketHalt}).</li>
+ *       with an ADMIN key, and read it back ({@link CoreMarketHalt});</li>
+ *   <li>{@code reference-config}: set one market's reference price settings, with an ADMIN key, and
+ *       {@code reference-price}: send one test price, with a PRICE key ({@link CoreReferencePrice}).</li>
  * </ul>
  * The settlement bridge itself is the C++ {@code ct-bridge} (cluster-tools); this jar no longer
  * runs one. A start without a known subcommand prints the usage and exits 64.
@@ -25,7 +27,10 @@ public final class BridgeMain {
     static final int EXIT_USAGE = 64;
     static final String USAGE = "usage: java -jar core-bridge.jar dump | order-dump | set-money-journal on|off"
             + " | quarantine-order <orderId> | quarantine-exit <userId> <orderId> [<requestIdHigh>:<requestIdLow>]"
-            + " | market-halt <marketId> | market-reopen <marketId>";
+            + " | market-halt <marketId> | market-reopen <marketId>"
+            + " | reference-config <marketId> <configVersion> off"
+            + " | reference-config <marketId> <configVersion> record <sourceId> <maxAgeUs> <stepBps> <stepConfirm> <maxSkewUs>"
+            + " | reference-price <marketId> <sourceId> <price>|none";
 
     public static void main(final String[] args) {
         // First, for every subcommand: a deployment written for the retired names refuses before any setting is read.
@@ -56,6 +61,12 @@ public final class BridgeMain {
         }
         if (args.length > 0 && "market-reopen".equals(args[0])) {
             return CoreMarketHalt.runReopen(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "reference-config".equals(args[0])) {
+            return CoreReferencePrice.runConfig(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "reference-price".equals(args[0])) {
+            return CoreReferencePrice.runPrice(Arrays.copyOfRange(args, 1, args.length));
         }
         System.err.println(USAGE);
         return EXIT_USAGE;

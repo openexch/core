@@ -77,7 +77,7 @@ v1 is six repositories:
 |---|---|---|
 | `core-common` | shared kernel: money value objects and the SBE wire codecs, generated at build time from `src/main/resources/sbe/money-schema.xml` (schema id 2, version 12; version 11 appended the fill liquidity, the cumulative quote quantity and the clientOrderId on the other side of a replace to OrderEvent, cumulative quantities to OrderAck, a new clientOrderId to AmendOrder, and cumQuoteQty and the correlationId to OrderSnapshotBatch; version 12 removes the manual Hold and Release commands with their HoldAck, HoldReject and HoldAckBatch replies, and the legacy Settle, TerminalRelease, SettleBatch and InitTradeHighWater templates; the ingress accepts version 12 only and takes each frame in exactly the layout of its header's version: the root block, every group entry and the frame's end, no byte more or less) and `money-journal-schema.xml` (schema id 3, version 2: every record carries `logPosition`, the core log position of the entry that produced it, and a deposit or withdrawal the requestId of the command that applied it) | library |
 | `core-cluster` | the engine: domain model, deterministic engine, Aeron cluster service. Entry point `com.openexchange.core.Main` | `core-cluster/target/core-cluster.jar` |
-| `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump), `set-money-journal on\|off`, `quarantine-order` / `quarantine-exit` (see Quarantined orders), and `market-halt` / `market-reopen` (see Halting a market). The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
+| `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump), `set-money-journal on\|off`, `quarantine-order` / `quarantine-exit` (see Quarantined orders), `market-halt` / `market-reopen` (see Halting a market), and `reference-config` / `reference-price` (see Reference price). The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
 | `core-projector` | follows the money journal (an Aeron Archive recording) and projects every money movement into PostgreSQL, resumable from the PostgreSQL high-water mark. Entry point `com.openexchange.core.projector.ProjectorMain` | `core-projector/target/core-projector.jar` |
 | `core-loadgen` | the order load generator `com.openexchange.core.loadgen.CoreOrderLoadGenerator` (see Order load generator), with latencies measured from the scheduled send time | `core-loadgen/target/core-loadgen.jar` |
 
@@ -483,6 +483,36 @@ gate of the market and the global one: while either is closed the market takes n
 Exit codes: 0 done; 1 no active external media driver; 3 no answer (repeat it, a repeat is harmless); 4 the core refused,
 for example `UNKNOWN_MARKET`; 5 the core took the command and the read-back says otherwise or did not come; 64 a wrong
 command line; 78 a refused setting. The settings are those of `order-dump`.
+
+### Reference price
+
+The core can hold an outside price per market next to the market's own last trade. It checks, stores and shows that price;
+no order, stop, limit or halt is decided by it. Every market is off after the genesis.
+
+A price sender uses a key of class `PRICE`, which may send prices and nothing else. A market follows one sender at a time,
+by the key's identity: every price key needs an identity of its own (a blank identity field is the key id). Another sender
+is refused with `NOT_FOLLOWED` until the followed sender's price is stale or it says it has none.
+
+An operator switches a market on with an ADMIN key, and a test price is sent with a PRICE key:
+
+```
+java -jar core-bridge.jar reference-config <marketId> <configVersion> record <sourceId> <maxAgeUs> <stepBps> <stepConfirm> <maxSkewUs>
+java -jar core-bridge.jar reference-config <marketId> <configVersion> off
+java -jar core-bridge.jar reference-price <marketId> <sourceId> <price>|none
+```
+
+`configVersion` rises with every change of the market. `maxAgeUs` (1 s to 300 s) is how old a price may be; an older one is
+stale. A price more than `stepBps` (1 to 10000) from the one in use is `STEP_PENDING` until `stepConfirm` (1 to 100) further
+prices in a row stay within one step of the one before; until then the old price stays in use. `maxSkewUs` (0 to 60 s) is how
+far a price time may run ahead of the cluster's time. Another source or mode ends the stored price.
+
+Exit codes: 0 the core took it; 1 no active external media driver; 3 no answer; 4 the core refused, by name; 64 a wrong
+command line; 78 a refused setting. The settings are those of `order-dump`.
+
+Each member shows, by market: `core_market_reference_state` (0 off, 1 live, 2 stale, 3 none), `_price`, `_age_ms`,
+`_valid_until_cluster_ms`, `_sources`, `_difference_bps` (against the own last trade), `_candidate_waiting` and
+`_followed_sender`; `core_reference_price_refused_total{reason}` counts refused prices and `core_market_halted_by` says who
+holds a market halted.
 
 ### Money projector
 
