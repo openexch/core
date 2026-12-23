@@ -246,6 +246,18 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .labelledGauge("core_market_reference_followed_sender",
                  "Authenticated id of the price sender the market follows, by market (-1 = nobody)", "market",
                  MARKET_LABELS, marketSuppliers(v::marketReferenceFollowed), v::marketCount)
+         .labelledGauge("core_market_reference_config_version", "Version of the recorded reference price settings, by market (0 = none recorded)",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceConfigVersion), v::marketCount)
+         .labelledGauge("core_market_reference_source_id", "Recorded source id of the outside price, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceSourceId), v::marketCount)
+         .labelledGauge("core_market_reference_max_age_us", "Recorded age limit (us) of the outside price, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceMaxAgeUs), v::marketCount)
+         .labelledGauge("core_market_reference_step_bps", "Recorded step (bps) an outside price may move without confirmation, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceStepBps), v::marketCount)
+         .labelledGauge("core_market_reference_step_confirm", "Recorded confirmations a price more than one step away needs, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceStepConfirm), v::marketCount)
+         .labelledGauge("core_market_reference_max_skew_us", "Recorded time (us) an outside price may run ahead of the cluster, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceMaxSkewUs), v::marketCount)
          .labelledCounter("core_reference_price_refused_total", "Outside price entries this node refused, by reason", "reason",
                  REFERENCE_REFUSAL_LABELS, referenceRefusals(v));
     }

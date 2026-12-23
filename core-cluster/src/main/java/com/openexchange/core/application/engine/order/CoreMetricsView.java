@@ -162,6 +162,19 @@ public final class CoreMetricsView {
                 : Math.round((outside - own) * 10_000.0 / own);
     }
 
+    // The recorded settings, as the core judges by them (on a coarser cluster unit the times are rounded down to it)
+    public long marketReferenceConfigVersion(final int marketId) { return o().market(marketId).reference.configVersion; }
+    public long marketReferenceSourceId(final int marketId) { return o().market(marketId).reference.sourceId; }
+    public long marketReferenceMaxAgeUs(final int marketId) { return micros(o().market(marketId).reference.maxAge); }
+    public long marketReferenceStepBps(final int marketId) { return o().market(marketId).reference.stepBps; }
+    public long marketReferenceStepConfirm(final int marketId) { return o().market(marketId).reference.stepConfirm; }
+    public long marketReferenceMaxSkewUs(final int marketId) { return micros(o().market(marketId).reference.maxSkew); }
+
+    private long micros(final long units) {
+        final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
+        return time == null ? 0L : time.toMicros(units);
+    }
+
     /** The authenticated id of the sender the market follows; -1 = nobody. */
     public long marketReferenceFollowed(final int marketId) {
         final long followed = o().market(marketId).reference.followed;

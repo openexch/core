@@ -200,15 +200,19 @@ public class OrderEngineMetricsTest {
         long now = 1_700_000_000L * second;
         assertReference(r, "off", 0, 0, 0, 0, 0, 0, -1);
         final var c = new com.openexchange.core.domain.commands.ReferencePriceConfigSetCommand();
-        c.configVersion = 1;
+        c.configVersion = 41;
         c.marketId = 1;
         c.mode = 1;
         c.sourceId = 7;
         c.maxAgeUs = 10 * second;
         c.stepBps = 100;
         c.stepConfirm = 3;
+        c.maxSkewUs = 2 * second;
         final var prices = r.engine.referencePrices();
+        assertReferenceSettings(r, 1, 0, 0, 0, 0, 0, 0);
         prices.applyConfigSet(c, now);
+        assertReferenceSettings(r, 1, 41, 7, 10 * second, 100, 3, 2 * second);
+        assertReferenceSettings(r, 2, 0, 0, 0, 0, 0, 0);
         assertReference(r, "nothing received", 3, 0, 0, 0, 0, 0, -1);
         r.engine.orders().applyMarketTick(1, 1, 99 * one, 101 * one, 100 * one, 5L, V3Rig.EPOCH, now);
         prices.begin(now);
@@ -240,6 +244,14 @@ public class OrderEngineMetricsTest {
         assertEquals(0L, series(m, "core_market_halted_by{market=\"1\"}"));
         r.engine.orders().applyCircuitBreaker(1, 1, true, now);
         assertEquals(1L, series(scrapeAll(r.engine.metricsView()), "core_market_halted_by{market=\"1\"}"));
+    }
+
+    private static void assertReferenceSettings(final V3Rig r, final int market, final long... expected) {
+        final Map<String, Long> m = scrapeAll(r.engine.metricsView());
+        final String[] gauges = {"config_version", "source_id", "max_age_us", "step_bps", "step_confirm", "max_skew_us"};
+        for (int i = 0; i < gauges.length; i++) {
+            assertEquals(gauges[i], expected[i], series(m, "core_market_reference_" + gauges[i] + "{market=\"" + market + "\"}"));
+        }
     }
 
     private static void assertReference(final V3Rig r, final String when, final long... expected) {

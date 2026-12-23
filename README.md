@@ -213,7 +213,7 @@ The main engine settings:
 | `CORE_LEADER_HEARTBEAT_INTERVAL_MS` | `100` | how often the leader sends a heartbeat |
 | `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval |
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |
-| `CORE_AUTH_KEYS` | unset (a member rejects every session; the replica refuses to start) | the key table, the same on every member and on the replica: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78). Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
+| `CORE_AUTH_KEYS` | unset (a member rejects every session; the replica refuses to start) | the key table, the same on every member and on the replica: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78), and so does, on a member, a `PRICE` key whose identity (blank = the key id) another key has: the message names both key ids. Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
 | `CORE_AUTH_CREDENTIAL` | none, required on a member | this member's own credential `keyId:REPLICA:secretHex`, a key of `CORE_AUTH_KEYS`; each member has a key of its own. The member presents it to its peers' archives (see "Archive access"). Unset, malformed, another class or not in the table refuses the boot (exit 78). The replica and the client tools read the same setting for their own credential; the replica's backup queries prove it through a challenge, so members and replica must run the same release. It is read from the environment only (`secrets.env` on a deployed node): it is a secret, and a set `-Dcore.auth.credential` (any value) refuses the start, since a property would put it on the process command line |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + node id x CLUSTER_PORT_STRIDE + 6` | HTTP probe port (`/health`, `/ready`, `/metrics`): the same on every host at stride 0. Optional; a value that disagrees with the computed port refuses the boot |
 | `NODE_HTTP_CPU_SET` | none, required for the HTTP endpoint | the CPUs of `/health`, `/ready` and `/metrics` (a list such as `0-1`), on physical cores the engine does not run on (`CPU_SET` in the deploy files). Without it, or when a core is shared, a member runs, but nothing answers `/health`, `/ready` or `/metrics`; the replica does not start |
@@ -490,7 +490,8 @@ The core can hold an outside price per market next to the market's own last trad
 no order, stop, limit or halt is decided by it. Every market is off after the genesis.
 
 A price sender uses a key of class `PRICE`, which may send prices and nothing else. A market follows one sender at a time,
-by the key's identity: every price key needs an identity of its own (a blank identity field is the key id). Another sender
+by the key's identity: every price key needs an identity no other key of any class has (a blank identity field is the key
+id), else a member refuses to start (exit 78). Another sender
 is refused with `NOT_FOLLOWED` until the followed sender's price is stale or it says it has none.
 
 An operator switches a market on with an ADMIN key, and a test price is sent with a PRICE key:
@@ -511,7 +512,8 @@ command line; 78 a refused setting. The settings are those of `order-dump`.
 
 Each member shows, by market: `core_market_reference_state` (0 off, 1 live, 2 stale, 3 none), `_price`, `_age_ms`,
 `_valid_until_cluster_ms`, `_sources`, `_difference_bps` (against the own last trade), `_candidate_waiting` and
-`_followed_sender`; `core_reference_price_refused_total{reason}` counts refused prices and `core_market_halted_by` says who
+`_followed_sender`, and the recorded settings as `_config_version` (0 = none), `_source_id`, `_max_age_us`, `_step_bps`,
+`_step_confirm` and `_max_skew_us`; `core_reference_price_refused_total{reason}` counts refused prices and `core_market_halted_by` says who
 holds a market halted.
 
 ### Money projector
