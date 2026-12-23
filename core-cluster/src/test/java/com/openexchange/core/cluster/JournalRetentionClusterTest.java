@@ -185,12 +185,13 @@ public class JournalRetentionClusterTest {
                 "journal.retention.required.readers.order", "oe-projector",
                 "journal.retention.poll.ms", "1000", "journal.retention.alarm.bytes", "1048576",
                 "journal.retention.stale.ms", "2000").boot(600)) {
-            // no reader at all: held, CRITICAL, on /health, still ready
+            // the required reader has not registered yet: held, a warning, on /health, still ready
             s.orders(300);
             s.pump(List.of(), List.of(), 1_000, () -> s.rig.members.stream().allMatch(m ->
                     ServiceProbe.probeDetail(m.service).contains("journal-retention: journal retention order NO_READERS")),
                     30_000, () -> "NO_READERS on /health: " + s.describe(order()));
-            assertTrue(s.lines.toString(), s.said("CRITICAL: no reader is registered for the order journal"));
+            assertTrue(s.lines.toString(), s.said("WARNING: the required reader oe-projector of the order"
+                    + " journal has no file: it has not registered since this member started"));
             for (final ShadowClusterRig.Member m : s.rig.members) {
                 assertTrue("a hold never fails /ready on member " + m.id, ServiceProbe.ready(m.service));
             }
