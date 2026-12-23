@@ -45,14 +45,14 @@ public class IngressExactShapeTest {
             mark = sink.events().size();
         }
 
-        /** A v12 deposit of {@code amount} to user 1, correlationId 7; returns its exact length. */
+        /** A v14 deposit of {@code amount} to user 1, correlationId 7; returns its exact length. */
         int deposit(final long amount) {
             final DepositEncoder e = new DepositEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
                     .correlationId(7).userId(1).assetId(0).amount(amount).requestIdHigh(0).requestIdLow(0);
             return HEADER + e.encodedLength();
         }
 
-        /** An exactly sized v12 MeJournalTradeBatch frame with zeroed entries. */
+        /** An exactly sized v14 MeJournalTradeBatch frame with zeroed entries. */
         int tradeBatchShape(final int count) {
             final int root = MeJournalTradeBatchDecoder.BLOCK_LENGTH;
             final int entry = MeJournalTradeBatchDecoder.TradesDecoder.sbeBlockLength();
@@ -61,7 +61,7 @@ public class IngressExactShapeTest {
             buf.putShort(0, (short) root, ByteOrder.LITTLE_ENDIAN);
             buf.putShort(2, (short) MeJournalTradeBatchDecoder.TEMPLATE_ID, ByteOrder.LITTLE_ENDIAN);
             buf.putShort(4, (short) CoreSbeDemuxer.EXPECTED_SCHEMA_ID, ByteOrder.LITTLE_ENDIAN);
-            buf.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
+            buf.putShort(6, (short) 14, ByteOrder.LITTLE_ENDIAN);
             buf.putShort(HEADER + root, (short) entry, ByteOrder.LITTLE_ENDIAN);
             buf.putShort(HEADER + root + 2, (short) count, ByteOrder.LITTLE_ENDIAN);
             return length;
@@ -101,7 +101,7 @@ public class IngressExactShapeTest {
     @Test
     public void theExactFrameIsApplied() {
         final Rig r = new Rig();
-        assertEquals("fixture: the v12 deposit root", 44, MoneySchemaLayout.blockLength(DEPOSIT, 12));
+        assertEquals("fixture: the v14 deposit root", 44, MoneySchemaLayout.blockLength(DEPOSIT, 14));
         r.dispatch(r.deposit(100));
         assertEquals(100, r.available());
         assertEquals(0, r.demuxer.frameShapeRejectCount());
@@ -156,7 +156,7 @@ public class IngressExactShapeTest {
         b.putShort(0, (short) root, ByteOrder.LITTLE_ENDIAN);
         b.putShort(2, (short) template, ByteOrder.LITTLE_ENDIAN);
         b.putShort(4, (short) CoreSbeDemuxer.EXPECTED_SCHEMA_ID, ByteOrder.LITTLE_ENDIAN);
-        b.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
+        b.putShort(6, (short) 14, ByteOrder.LITTLE_ENDIAN);
         b.putShort(HEADER + root, (short) entry, ByteOrder.LITTLE_ENDIAN);
         b.putShort(HEADER + root + 2, (short) 0, ByteOrder.LITTLE_ENDIAN);
         final int exact = HEADER + root + 4;
@@ -214,17 +214,17 @@ public class IngressExactShapeTest {
     public void aVersionOutOfRangeOrAForeignSchemaIsRefusedAndAnswered() {
         final Rig r = new Rig();
         int len = r.deposit(100);
-        r.buf.putShort(6, (short) 11, ByteOrder.LITTLE_ENDIAN); // below the floor
-        r.dispatch(len);
-        assertOnlyReject(r.events(), 7L, DEPOSIT, 11);
-        len = r.deposit(100);
-        r.buf.putShort(6, (short) 13, ByteOrder.LITTLE_ENDIAN); // above the recorded ceiling 12
+        r.buf.putShort(6, (short) 13, ByteOrder.LITTLE_ENDIAN); // below the floor
         r.dispatch(len);
         assertOnlyReject(r.events(), 7L, DEPOSIT, 13);
         len = r.deposit(100);
+        r.buf.putShort(6, (short) 15, ByteOrder.LITTLE_ENDIAN); // above the recorded ceiling 14
+        r.dispatch(len);
+        assertOnlyReject(r.events(), 7L, DEPOSIT, 15);
+        len = r.deposit(100);
         r.buf.putShort(4, (short) 1, ByteOrder.LITTLE_ENDIAN); // the ME's schema id
         r.dispatch(len);
-        assertOnlyReject(r.events(), 7L, DEPOSIT, 12);
+        assertOnlyReject(r.events(), 7L, DEPOSIT, 14);
         assertEquals(2, r.demuxer.schemaRejectCount());
         assertEquals(1, r.demuxer.aboveCeilingDropCount());
         assertEquals(0, r.available());

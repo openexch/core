@@ -79,7 +79,7 @@ public class ConfigStatusServiceTest {
         final StringBuilder b = new StringBuilder();
         b.append("{\"format\":\"oe-config-status/1\",\"engine\":\"core\",\"member\":").append(member)
                 .append(",\"build\":\"").append(BUILD).append("\",\"genesisId\":").append(CoreFrameStory.GENESIS)
-                .append(",\"configVersion\":").append(configVersion).append(",\"behaviourVersion\":4,\"maxWireVersion\":")
+                .append(",\"configVersion\":").append(configVersion).append(",\"behaviourVersion\":5,\"maxWireVersion\":")
                 .append(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION)
                 .append(",\"moneyJournalEnabled\":").append(journal)
                 .append(",\"appliedAt\":")
