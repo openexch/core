@@ -263,6 +263,7 @@ public class ReferencePriceSnapshotTest {
         refused(1, SOURCES, 0, 1);
         refused(1, PRICE_TIME, 0, 8);
         refused(1, PRICE_TIME, now + skew + 1, 8);
+        refused(5, PRICE_TIME, now + skew + 1, 8); // no candidate whose own check would catch it
         refused(1, VALID_UNTIL, -1, 8);
         refused(1, VALID_UNTIL, now + 300_000_001, 8);
         refused(1, FOLLOWED, ReferencePrice.NOBODY, 8);
