@@ -23,7 +23,7 @@
 
     <dependencies>
         <!-- Internal: money-journal SBE schema + generated decoders + the shared ArchiveJournalSource
-             follow helper. Deliberately does NOT depend on core-cluster (never connects to the core). -->
+             follow helper. Deliberately does NOT depend on core-cluster (it answers the core over the wire only). -->
         <dependency>
             <groupId>com.openexchange.core</groupId>
             <artifactId>core-common</artifactId>

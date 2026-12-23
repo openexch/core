@@ -267,7 +267,7 @@ final class CoreSession implements Runnable, EgressListener {
                 .correlationId(1L)
                 .sessionClass(SessionClass.PROJECTOR)
                 .readerKind((short) 0)
-                .resumable(BoolFlag.FALSE)
+                .resumable(BoolFlag.TRUE) // a lost session is opened again; the core admits no other
                 .identity(0L)
                 .sourceEpoch(0L);
         registerEncoder.channels().clear().control(true);

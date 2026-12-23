@@ -8,6 +8,7 @@ import com.openexchange.core.auth.CoreAuth;
 import com.openexchange.core.infrastructure.generated.AdminAckEncoder;
 import com.openexchange.core.infrastructure.generated.AdminResult;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
+import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CoreBehindCause;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
@@ -263,8 +264,12 @@ public class CoreSessionTest {
                         + ClusterPrincipal.decode(from.encodedPrincipal()).sessionClass());
                 final AdminAckEncoder ack = new AdminAckEncoder().wrapAndApplyHeader(out, 0, header)
                         .correlationId(r.correlationId()).refTemplateId(RegisterSessionDecoder.TEMPLATE_ID)
-                        .result(AdminResult.ACCEPTED).reason((short) 0);
+                        // the core refuses a session that does not say it is resumable
+                        .result(r.resumable() == BoolFlag.TRUE ? AdminResult.ACCEPTED : AdminResult.REJECTED).reason((short) 0);
                 offer(from, MessageHeaderEncoder.ENCODED_LENGTH + ack.encodedLength());
+                if (r.resumable() != BoolFlag.TRUE) {
+                    return;
+                }
                 tell(from, checks);
                 cluster.scheduleTimer(1, timestamp + 50);
             } else if (in.templateId() == StartCheckReportDecoder.TEMPLATE_ID) {
