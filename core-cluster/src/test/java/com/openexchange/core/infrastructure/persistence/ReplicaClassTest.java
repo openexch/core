@@ -13,10 +13,12 @@ import com.openexchange.core.infrastructure.generated.CoreConfigDecoder;
 import com.openexchange.core.infrastructure.generated.MeCommandReleaseDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
+import com.openexchange.core.infrastructure.generated.ReferencePricesDecoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionDecoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
 import com.openexchange.core.infrastructure.generated.RequestOrderSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
+import com.openexchange.core.infrastructure.generated.StartCheckReportDecoder;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
@@ -105,6 +107,8 @@ public class ReplicaClassTest {
             case MeCommandReleaseDecoder.TEMPLATE_ID: return new int[] {MeCommandReleaseDecoder.ReleasesDecoder.sbeBlockLength()};
             case CoreConfigDecoder.TEMPLATE_ID:
                 return new int[] {CoreConfigDecoder.MarketsDecoder.sbeBlockLength(), CoreConfigDecoder.AssetsDecoder.sbeBlockLength()};
+            case ReferencePricesDecoder.TEMPLATE_ID: return new int[] {ReferencePricesDecoder.PricesDecoder.sbeBlockLength()};
+            case StartCheckReportDecoder.TEMPLATE_ID: return new int[] {StartCheckReportDecoder.ChecksDecoder.sbeBlockLength()};
             default: return new int[0];
         }
     }
@@ -132,11 +136,11 @@ public class ReplicaClassTest {
     }
 
     @Test
-    public void classEightIsADecodeReject() {
+    public void classTenIsADecodeReject() {
         final Rig r = new Rig();
         final long replica = r.open(20, SessionClass.REPLICA);
         r.markNow();
-        r.dispatch(replica, r.register(1, 8));
+        r.dispatch(replica, r.register(1, 10));
         assertEquals(1, r.demuxer.decodeRejectCount());
         assertEquals(List.of(), r.events());
         assertFalse(r.engine.sessions().get(20).isRegistered());
