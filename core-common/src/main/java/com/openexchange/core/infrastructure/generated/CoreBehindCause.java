@@ -14,7 +14,7 @@ public enum CoreBehindCause
 
 
     /**
-     * an outcome for a known order with a higher attempt than this core has sent
+     * an outcome for a known order with a higher attempt than this core has sent, or a trade on a leg of a known order that no command of this core can have made
      */
     NEWER_ATTEMPT((short)2),
 
