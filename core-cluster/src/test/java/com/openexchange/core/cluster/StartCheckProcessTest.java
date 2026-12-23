@@ -274,6 +274,8 @@ public class StartCheckProcessTest {
         final SetMoneyJournalEncoder journal = new SetMoneyJournalEncoder()
                 .wrapAndApplyHeader(enc.buf, 0, new MessageHeaderEncoder()).correlationId(1).enabled(BoolFlag.TRUE);
         admin.offer(enc.buf, MessageHeaderEncoder.ENCODED_LENGTH + journal.encodedLength());
+        // the deposit comes from another session: without the wait it can be sequenced before the switch, never journaled
+        await("the money journal is on", () -> metric("core_money_journal_enabled") == 1);
         assertEquals("DEPOSITED", deposit());
         bridge.offer(enc.buf, enc.meFresh(ShadowClusterRig.GENESIS));
         await("bound and journaled", () -> metric("core_consume_position") == 1 && metric("core_journal_seq") > 0);
