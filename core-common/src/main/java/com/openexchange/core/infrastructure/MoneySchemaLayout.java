@@ -101,7 +101,7 @@ public final class MoneySchemaLayout {
     private static final int[] ROOT_117 = {8, 25}; // UserBalances
     private static final int[] ENTRY_117_20 = {8, 20}; // UserBalances.balances
     private static final int[] ROOT_118 = {8, 49, 9, 57, 10, 59}; // CoreConfigReport
-    private static final int[] ENTRY_118_20 = {8, 102}; // CoreConfigReport.markets
+    private static final int[] ENTRY_118_20 = {8, 102, 14, 103}; // CoreConfigReport.markets
     private static final int[] ENTRY_118_21 = {8, 13}; // CoreConfigReport.assets
     private static final int[] ROOT_119 = {14, 21}; // ReferencePriceAck
     private static final int[] ROOT_120 = {14, 44}; // StartCheckState

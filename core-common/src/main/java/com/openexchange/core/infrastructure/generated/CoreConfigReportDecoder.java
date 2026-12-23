@@ -810,7 +810,7 @@ public final class CoreConfigReportDecoder
 
         public static int sbeBlockLength()
         {
-            return 102;
+            return 103;
         }
 
         public int actingBlockLength()
@@ -1693,6 +1693,57 @@ public final class CoreConfigReportDecoder
         }
 
 
+        public static int haltedById()
+        {
+            return 17;
+        }
+
+        public static int haltedBySinceVersion()
+        {
+            return 14;
+        }
+
+        public static int haltedByEncodingOffset()
+        {
+            return 102;
+        }
+
+        public static int haltedByEncodingLength()
+        {
+            return 1;
+        }
+
+        public static String haltedByMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public short haltedByRaw()
+        {
+            if (parentMessage.actingVersion < 14)
+            {
+                return (short)255;
+            }
+
+            return ((short)(buffer.getByte(offset + 102) & 0xFF));
+        }
+
+        public HaltedBy haltedBy()
+        {
+            if (parentMessage.actingVersion < 14)
+            {
+                return HaltedBy.NULL_VAL;
+            }
+
+            return HaltedBy.get(((short)(buffer.getByte(offset + 102) & 0xFF)));
+        }
+
+
         public StringBuilder appendTo(final StringBuilder builder)
         {
             if (null == buffer)
@@ -1759,6 +1810,9 @@ public final class CoreConfigReportDecoder
             builder.append('|');
             builder.append("circuitBreaker=");
             builder.append(this.circuitBreaker());
+            builder.append('|');
+            builder.append("haltedBy=");
+            builder.append(this.haltedBy());
             builder.append(')');
 
             return builder;

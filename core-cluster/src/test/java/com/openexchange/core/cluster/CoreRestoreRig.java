@@ -628,16 +628,7 @@ final class CoreRestoreRig {
             }
         }
 
-        /**
-         * AdminAck.reason is a uint8: the money-schema enum, plus the AdminAck-only codes (DUPLICATE_IDENTITY 44,
-         * HALT_HOLDER_PENDING 45) the enum does not name.
-         */
         private static String adminAckReason(final short code) {
-            for (final com.openexchange.core.domain.CoreRejectReason r : com.openexchange.core.domain.CoreRejectReason.values()) {
-                if (r.adminAckOnly() && r.code() == code) {
-                    return r.name();
-                }
-            }
             return String.valueOf(com.openexchange.core.infrastructure.generated.CoreRejectReason.get(code));
         }
 

@@ -62,8 +62,8 @@ public class MoneySchemaV12LayoutTest {
     @Test
     public void schemaIdentity() {
         assertEquals(2, MessageHeaderDecoder.SCHEMA_ID);
-        assertEquals(12, MessageHeaderDecoder.SCHEMA_VERSION);
-        assertEquals("0.12", MessageHeaderDecoder.SEMANTIC_VERSION);
+        assertEquals(14, MessageHeaderDecoder.SCHEMA_VERSION);
+        assertEquals("0.14", MessageHeaderDecoder.SEMANTIC_VERSION);
     }
 
     /** Version 8: the gateway queries 54 to 56, the limits record 77 and the replies 115 to 118. */
@@ -81,7 +81,7 @@ public class MoneySchemaV12LayoutTest {
                 final Class<?> c = Class.forName(g + row[0]);
                 assertEquals(row[0] + " templateId", row[1], c.getField("TEMPLATE_ID").get(null));
                 assertEquals(row[0] + " block length", row[2], c.getField("BLOCK_LENGTH").get(null));
-                assertEquals(row[0] + " is generated from the v12 schema", 12, c.getField("SCHEMA_VERSION").get(null));
+                assertEquals(row[0] + " is generated from the v14 schema", 14, c.getField("SCHEMA_VERSION").get(null));
                 // the ingress templates are in the demuxer's table; the replies are egress and are not
                 assertEquals(row[0] + " in the ingress table", (Integer) row[1] < 100 ? row[2] : (Object) (-1),
                         CoreSbeDemuxerAccess.blockLength((Integer) row[1]));
@@ -152,14 +152,15 @@ public class MoneySchemaV12LayoutTest {
         assertEquals(2, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.maxWireVersionEncodingLength());
         assertEquals(12, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.maxWireVersionId());
         assertEquals(10, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.maxWireVersionSinceVersion());
-        assertEquals(102, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.sbeBlockLength());
+        assertEquals(103, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.sbeBlockLength());
         assertEquals(60, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.minQuantityEncodingOffset());
         assertEquals(92, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.riskConfigVersionEncodingOffset());
         assertEquals(96, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.gateStateEncodingOffset());
         assertEquals(97, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.gateReasonsEncodingOffset());
         assertEquals(101, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.circuitBreakerEncodingOffset());
+        assertEquals(102, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.haltedByEncodingOffset());
         assertEquals(13, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.AssetsDecoder.sbeBlockLength());
-        assertEquals("118 with five markets and four assets is one small frame", true, HEADER + 59 + 4 + 5 * 102 + 4 + 4 * 13 < 1408);
+        assertEquals("118 with five markets and four assets is one small frame", true, HEADER + 59 + 4 + 5 * 103 + 4 + 4 * 13 < 1408);
         // the new ConfigKind value, wire and domain
         assertEquals(4, com.openexchange.core.infrastructure.generated.ConfigKind.LIMITS.value());
         assertEquals(4, com.openexchange.core.domain.ConfigKind.LIMITS.code());
@@ -279,7 +280,8 @@ public class MoneySchemaV12LayoutTest {
         assertEquals(80, MeDispatchBatchDecoder.DispatchesDecoder.releaseScopeEncodingOffset());
         assertEquals(81, MeDispatchBatchDecoder.DispatchesDecoder.expectedOldRemainingEncodingOffset());
 
-        assertEquals(27, AdmissionStateDecoder.BLOCK_LENGTH);
+        assertEquals(28, AdmissionStateDecoder.BLOCK_LENGTH);
+        assertEquals(27, AdmissionStateDecoder.haltedByEncodingOffset());
         assertEquals(23, AdmissionStateDecoder.gateReasonsEncodingOffset());
         assertEquals(4, GateReasonsDecoder.ENCODED_LENGTH);
     }
@@ -300,22 +302,22 @@ public class MoneySchemaV12LayoutTest {
         assertEquals(40, CoreRejectReason.FEED_HALTED.code());
         assertEquals(41, CoreRejectReason.ME_LANE_INACTIVE.code());
         assertEquals(42, CoreRejectReason.ME_INVALID.code());
-        for (final CoreRejectReason c : CoreRejectReason.values()) {
-            if (c.adminAckOnly()) {
-                // An AdminAck-only code (AdminAck.reason is a uint8): never in the schema enum, no schema change
-                for (final com.openexchange.core.infrastructure.generated.CoreRejectReason g
-                        : com.openexchange.core.infrastructure.generated.CoreRejectReason.values()) {
-                    assertTrue(c + " is not a money-schema value", !g.name().equals(c.name()) && g.value() != c.code());
-                }
-                continue;
+        // Equal value by value in both directions: a code only one side has is a code the other side can give away.
+        final java.util.Map<String, Integer> wire = new java.util.TreeMap<>();
+        for (final com.openexchange.core.infrastructure.generated.CoreRejectReason g
+                : com.openexchange.core.infrastructure.generated.CoreRejectReason.values()) {
+            if (g != com.openexchange.core.infrastructure.generated.CoreRejectReason.NULL_VAL) {
+                wire.put(g.name(), (int) g.value());
             }
-            assertEquals(c.name(), c.code(), com.openexchange.core.infrastructure.generated.CoreRejectReason.valueOf(c.name()).value());
         }
+        final java.util.Map<String, Integer> domain = new java.util.TreeMap<>();
+        for (final CoreRejectReason c : CoreRejectReason.values()) {
+            domain.put(c.name(), c.code());
+        }
+        assertEquals(wire, domain);
+        assertEquals("no code twice", domain.size(), new java.util.HashSet<>(domain.values()).size());
         assertEquals(44, CoreRejectReason.DUPLICATE_IDENTITY.code());
-        // HALT_HOLDER_PENDING is AdminAck-only, code 45, absent from the schema enum
-        final CoreRejectReason pending = CoreRejectReason.valueOf("HALT_HOLDER_PENDING");
-        assertEquals(45, pending.code());
-        assertTrue("HALT_HOLDER_PENDING is AdminAck-only", pending.adminAckOnly());
+        assertEquals(45, CoreRejectReason.HALT_HOLDER_PENDING.code());
         for (final OrderFaultKind k : OrderFaultKind.values()) {
             assertEquals(k.name(), k.code(), com.openexchange.core.infrastructure.generated.OrderFaultKind.valueOf(k.name()).value());
         }

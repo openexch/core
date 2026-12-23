@@ -18,7 +18,7 @@ public enum FeedHaltReason
 
 
     /**
-     * v14: the feed stopped before the entry that proved it; not cleared by FeedLatchClear and not sent by a bridge
+     * v14: set with gate reason CORE_BEHIND, whatever its cause. The feed stopped before the entry that proved it, or, when the money database proved it, before the next entry; not cleared by FeedLatchClear and not sent by a bridge
      */
     CORE_BEHIND((short)6),
 

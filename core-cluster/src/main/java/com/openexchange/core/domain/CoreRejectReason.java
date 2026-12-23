@@ -52,23 +52,19 @@ public enum CoreRejectReason {
     ME_INVALID(42),
     /** v7: terminal REJECTED or the REPLACED abort after RELEASED 7 on a pending command. */
     ME_RELEASED(43),
-    /**
-     * A BRIDGE RegisterSession whose identity a different registered, live session holds.
-     * AdminAck only: the AdminAck reason is a {@code uint8} on the wire, so this code is not in the money-schema
-     * {@code CoreRejectReason} enum (no schema change) and is never put on an OrderReject.
-     */
+    /** AdminAck only: a BRIDGE RegisterSession whose identity a different registered, live session holds. */
     DUPLICATE_IDENTITY(44),
     /**
-     * An OPEN of GLOBAL while a halt holder awaits the operator's acknowledgement
-     * (HOLDER_NONGAP_AWAITING_OPEN) that does not name BRIDGE_HALT. AdminAck only, like {@link #DUPLICATE_IDENTITY}:
-     * a uint8 on AdminAck.reason, not in the money-schema enum, no schema change.
+     * AdminAck only: an OPEN of GLOBAL while a halt holder awaits the operator's acknowledgement
+     * (HOLDER_NONGAP_AWAITING_OPEN) that does not name BRIDGE_HALT.
      */
-    HALT_HOLDER_PENDING(45);
-
-    /** True for a code that only an AdminAck carries (not in the money-schema enum). */
-    public boolean adminAckOnly() {
-        return this == DUPLICATE_IDENTITY || this == HALT_HOLDER_PENDING;
-    }
+    HALT_HOLDER_PENDING(45),
+    /** v14: the start check after a leader change runs; nothing was recorded, the client may send again. */
+    START_CHECK(46),
+    /** v14: the core is behind its match engine or its money database. */
+    CORE_BEHIND(47),
+    /** v14: the match engine is older than the core. */
+    MATCH_BEHIND(48);
 
     private final int code;
 

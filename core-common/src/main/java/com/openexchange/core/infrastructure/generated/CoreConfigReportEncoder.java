@@ -736,7 +736,7 @@ public final class CoreConfigReportEncoder
             final int limit = parentMessage.limit();
             initialLimit = limit;
             parentMessage.limit(limit + HEADER_SIZE);
-            buffer.putShort(limit + 0, (short)102, BYTE_ORDER);
+            buffer.putShort(limit + 0, (short)103, BYTE_ORDER);
             buffer.putShort(limit + 2, (short)count, BYTE_ORDER);
         }
 
@@ -779,7 +779,7 @@ public final class CoreConfigReportEncoder
 
         public static int sbeBlockLength()
         {
-            return 102;
+            return 103;
         }
 
         public static int marketIdId()
@@ -1633,6 +1633,42 @@ public final class CoreConfigReportEncoder
         public MarketsEncoder circuitBreaker(final BoolFlag value)
         {
             buffer.putByte(offset + 101, (byte)value.value());
+            return this;
+        }
+
+        public static int haltedById()
+        {
+            return 17;
+        }
+
+        public static int haltedBySinceVersion()
+        {
+            return 14;
+        }
+
+        public static int haltedByEncodingOffset()
+        {
+            return 102;
+        }
+
+        public static int haltedByEncodingLength()
+        {
+            return 1;
+        }
+
+        public static String haltedByMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public MarketsEncoder haltedBy(final HaltedBy value)
+        {
+            buffer.putByte(offset + 102, (byte)value.value());
             return this;
         }
     }

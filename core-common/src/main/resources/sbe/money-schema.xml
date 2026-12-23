@@ -149,9 +149,11 @@
             <validValue name="ME_LANE_INACTIVE" description="v7: ADMIN OPEN refused while meBehaviorVersion &lt; 2 under core behaviour v3 (RC2 S7/S8)" sinceVersion="7">41</validValue>
             <validValue name="ME_INVALID" description="v7: terminal REJECTED after an INVALID 8 outcome on a pending command, or the REPLACED abort of an AMEND (RC2 S8)" sinceVersion="7">42</validValue>
             <validValue name="ME_RELEASED" description="v7 (RC2 S8, appended D-S8-1): terminal REJECTED or the REPLACED abort after RELEASED 7 on a pending command" sinceVersion="7">43</validValue>
-            <validValue name="START_CHECK" description="v14: the start check after a leader change runs. On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not end the check" sinceVersion="14">44</validValue>
-            <validValue name="CORE_BEHIND" description="v14: the core is behind its match engine or its money database (gate reason CORE_BEHIND). Create, amend, ADMIN OPEN and FeedLatchClear are refused" sinceVersion="14">45</validValue>
-            <validValue name="MATCH_BEHIND" description="v14: the match engine is older than the core (gate reason MATCH_BEHIND); also StartCheckPass for a part whose latest answer is older" sinceVersion="14">46</validValue>
+            <validValue name="DUPLICATE_IDENTITY" description="named in v14, sent before: AdminAck only. A BRIDGE RegisterSession whose identity a different live session holds" sinceVersion="14">44</validValue>
+            <validValue name="HALT_HOLDER_PENDING" description="named in v14, sent before: AdminAck only. An OPEN of GLOBAL that does not name BRIDGE_HALT while a halt holder awaits the operator" sinceVersion="14">45</validValue>
+            <validValue name="START_CHECK" description="v14: the start check after a leader change runs. On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not end the check" sinceVersion="14">46</validValue>
+            <validValue name="CORE_BEHIND" description="v14: the core is behind its match engine or its money database (gate reason CORE_BEHIND). Create, amend, ADMIN OPEN and FeedLatchClear are refused; a FeedHalt is not" sinceVersion="14">47</validValue>
+            <validValue name="MATCH_BEHIND" description="v14: the match engine is older than the core (gate reason MATCH_BEHIND); also StartCheckPass for a part whose latest answer is older" sinceVersion="14">48</validValue>
         </enum>
         <!-- Session classes (K6; critic C5 + D10). The authoritative class comes from the authenticator's principal;
              RegisterSession.sessionClass is an assertion checked against it. -->
@@ -253,7 +255,7 @@
             <validValue name="SOURCE_SCHEMA" sinceVersion="7">3</validValue>
             <validValue name="SOURCE_UNBOUND" sinceVersion="7">4</validValue>
             <validValue name="SETTLE_REFUSED" sinceVersion="7">5</validValue>
-            <validValue name="CORE_BEHIND" description="v14: the feed stopped before the entry that proved it; not cleared by FeedLatchClear and not sent by a bridge" sinceVersion="14">6</validValue>
+            <validValue name="CORE_BEHIND" description="v14: set with gate reason CORE_BEHIND, whatever its cause. The feed stopped before the entry that proved it, or, when the money database proved it, before the next entry; not cleared by FeedLatchClear and not sent by a bridge" sinceVersion="14">6</validValue>
         </enum>
         <!-- v7: numerically equal to ME schema 4. -->
         <enum name="ReleaseScope" encodingType="uint8">
@@ -1186,6 +1188,7 @@
             <field name="gateState"         id="14" type="GateState"/>
             <field name="gateReasons"       id="15" type="GateReasons"/>
             <field name="circuitBreaker"    id="16" type="BoolFlag"/>
+            <field name="haltedBy"          id="17" type="HaltedBy" sinceVersion="14" description="who halted this market: NONE exactly when circuitBreaker is FALSE. A session that registers gets no AdmissionState per market, so it reads this one"/>
         </group>
         <group name="assets" id="21" dimensionType="groupSizeEncoding">
             <field name="assetId" id="1" type="int32"/>

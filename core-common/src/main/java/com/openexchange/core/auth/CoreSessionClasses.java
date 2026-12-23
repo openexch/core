@@ -13,7 +13,7 @@ public final class CoreSessionClasses {
     private CoreSessionClasses() {
     }
 
-    /** Wire class code to enum; unknown codes map to UNSET (no authority). 7 is REPLICA (money-schema v7). */
+    /** Wire class code to enum; unknown codes map to UNSET (no authority). 8 and 9 came with money-schema v14. */
     public static SessionClass of(final int code) {
         switch (code) {
             case 1: return SessionClass.GATEWAY;
@@ -23,6 +23,8 @@ public final class CoreSessionClasses {
             case 5: return SessionClass.TOOL;
             case 6: return SessionClass.TREASURY;
             case 7: return SessionClass.REPLICA;
+            case 8: return SessionClass.PRICE;
+            case 9: return SessionClass.PROJECTOR;
             default: return SessionClass.UNSET;
         }
     }

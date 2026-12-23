@@ -9,7 +9,7 @@ import static org.junit.Assert.assertEquals;
 
 /**
  * Guard: the kit's class registry and the money-schema {@code SessionClass} agree on every code and
- * name 1..7, and {@link CoreSessionClasses} is the identity between them (contract 2.1, A4).
+ * name 1..9, and {@link CoreSessionClasses} is the identity between them (contract 2.1, A4).
  */
 public class SessionClassParityTest {
 
@@ -26,8 +26,8 @@ public class SessionClassParityTest {
             assertEquals(k, CoreSessionClasses.toKit(s));
             checked++;
         }
-        assertEquals("UNSET + 7 classes", 8, checked);
-        assertEquals(ClusterSessionClass.MAX_CODE, SessionClass.REPLICA.value());
+        assertEquals("UNSET + 9 classes", 10, checked);
+        assertEquals(ClusterSessionClass.MAX_CODE, SessionClass.PROJECTOR.value());
         for (ClusterSessionClass k : ClusterSessionClass.values()) {
             assertEquals(k.code(), CoreSessionClasses.of(k).value());
         }
