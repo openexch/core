@@ -2291,6 +2291,20 @@ public final class OrderEngine {
         return o != null && v.commandIdLow >> 2 > o.attempt;
     }
 
+    /**
+     * A trade names a leg of a known order that no command of this core can have made: newer than every leg the order has
+     * had, with no CREATE or AMEND in flight. A pending CREATE or AMEND ends only with its leg learned, with an answer that
+     * says there is none, or with a broken link; so the match engine executed a command this core does not know. An order
+     * whose link is broken (quarantined, or a command of it came back RELEASED) may have a leg the core was never told:
+     * it proves nothing.
+     */
+    public boolean legOfNoCommand(final long orderId, final long legId) {
+        final CoreOrder o = orders.get(orderId);
+        return o != null && !beltRefuses(o, legId)
+                && !(o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind != CoreOrder.PK_CANCEL)
+                && !o.has(CoreOrder.F_QUARANTINED) && !o.has(CoreOrder.F_ME_RELEASED);
+    }
+
     private void outcomeV3(final MeOutcomeView v, final long now) {
         linkCheck(v.ledgerSize, v.ledgerCapacity, v.behaviorVersion != ledger.feed().meBehaviorVersion(),
                 v.result == RESULT_CAPACITY);

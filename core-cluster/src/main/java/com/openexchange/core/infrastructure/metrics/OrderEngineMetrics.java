@@ -161,8 +161,8 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .labelledCounter("core_start_check_passes_total", "Operator passes of a start check part, by answer",
                  "result", new String[] {"accepted", "refused"},
                  new LongSupplier[] {v::startCheckPasses, v::startCheckPassesRefused})
-         .gauge("core_behind_cause", "0, or what proved that this core lost a part of its log: 1 unknown order, 2 newer attempt,"
-                 + " 3 money database ahead", v::coreBehindCause)
+         .gauge("core_behind_cause", "0, or what proved that this core lost a part of its log: 1 unknown order, 2 a command of a"
+                 + " known order that this core has not sent, 3 money database ahead", v::coreBehindCause)
          .counter("core_feed_core_behind_refused_total", "Feed entries refused while the core is closed with CORE_BEHIND",
                  v::feedCoreBehindRefused)
          .gauge("core_order_id_skipped_ranges", "Order id ranges skipped at leader changes since the genesis", v::skippedIdRanges)

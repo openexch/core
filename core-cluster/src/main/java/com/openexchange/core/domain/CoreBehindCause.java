@@ -6,7 +6,10 @@ public enum CoreBehindCause {
     NONE(0),
     /** A match entry names an order id this core skipped or has not given out yet. */
     UNKNOWN_ORDER(1),
-    /** An outcome of a known order carries a higher attempt than this core has sent. */
+    /**
+     * The match engine executed a command of a known order that this core has not sent: an outcome carries a higher attempt,
+     * or a trade names a newer leg while no create or amend of the order is pending.
+     */
     NEWER_ATTEMPT(2),
     /** The money database holds a record from before a check that this core never wrote. */
     MONEY_AHEAD(3);

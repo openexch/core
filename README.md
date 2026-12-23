@@ -475,7 +475,7 @@ While a check is open, a new order, an amend and a withdrawal are refused with `
 
 If a part cannot answer, an ADMIN session passes it with `StartCheckPass`, which names the check and the part. A part that answered and is older than the other side cannot be passed. If the match engine is older than the core the gate says `MATCH_BEHIND`; that ends by itself when the match engine answers with a higher head.
 
-If the core is older, the exchange closes with `CORE_BEHIND`, for good: the feed stops before the entry that proved it, withdrawals are refused, customers can still cancel, and this release has no command that leaves the state. `core_behind_cause` says what proved it: 1 an order this core does not know, 2 a newer attempt of an order it knows, 3 a money database that is ahead.
+If the core is older, the exchange closes with `CORE_BEHIND`, for good: the feed stops before the entry that proved it, withdrawals are refused, customers can still cancel, and this release has no command that leaves the state. `core_behind_cause` says what proved it: 1 an order this core does not know, 2 a command of a known order that this core has not sent (seen by its outcome, or by a trade on a leg no command of this core can have made), 3 a money database that is ahead.
 
 At every leader change the next order id also jumps to the microseconds since the genesis, so an id given out in a lost part of the log is not given out again.
 

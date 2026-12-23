@@ -331,7 +331,7 @@
         <enum name="CoreBehindCause" encodingType="uint8" sinceVersion="14">
             <validValue name="NONE" sinceVersion="14">0</validValue>
             <validValue name="UNKNOWN_ORDER" description="an outcome, terminal or trade for an order id this core does not know, in a skipped range or at or above its next id" sinceVersion="14">1</validValue>
-            <validValue name="NEWER_ATTEMPT" description="an outcome for a known order with a higher attempt than this core has sent" sinceVersion="14">2</validValue>
+            <validValue name="NEWER_ATTEMPT" description="an outcome for a known order with a higher attempt than this core has sent, or a trade on a leg of a known order that no command of this core can have made" sinceVersion="14">2</validValue>
             <validValue name="MONEY_AHEAD" description="the money database holds entries from before the check that this core does not have" sinceVersion="14">3</validValue>
         </enum>
         <type name="Symbol" primitiveType="char" length="16" characterEncoding="ASCII" description="market symbol, as the ME's Symbol"/>

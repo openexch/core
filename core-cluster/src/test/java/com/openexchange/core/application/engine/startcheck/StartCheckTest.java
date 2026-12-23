@@ -804,42 +804,210 @@ public class StartCheckTest {
         assertEquals(btc, older.total(2, BTC));
     }
 
-    /**
-     * The match engine journals a command's trades before its outcome, so the child's trade comes first. The order is
-     * known and the leg is not: the trade is refused, no money moves, and the check stays open because the cursor cannot
-     * pass it. Only an admin's skip goes on, and the outcome behind it is the proof.
-     */
+    private static long stop(final V3Rig r, final int type) {
+        final CreateOrderCommand c = r.limit(2, 1, type == OrderEngine.TYPE_STOP_LIMIT ? 90 * ONE : 0L, ONE);
+        c.orderType = type;
+        c.stopPrice = 95 * ONE;
+        return r.create(c);
+    }
+
+    /** The match engine journals a command's trades before its outcome, so the child's trade is the first word about it. */
     @Test
-    public void theTradeOfALostChildIsRefusedAndTheOutcomeBehindItIsTheProof() {
+    public void theTradeOfALostStopChildClosesTheExchange() {
+        for (final int type : new int[] {OrderEngine.TYPE_STOP_LOSS, OrderEngine.TYPE_STOP_LIMIT}) {
+            final V3Rig taker = running();
+            taker.tick(1, 100 * ONE, 101 * ONE, EPOCH);
+            assertProves("the child takes, type " + type, taker, stop(taker, type), CoreBehindCause.NEWER_ATTEMPT,
+                    (r, id) -> r.trade(1, id, 900, 2, 1, 101, 1, 100 * ONE, ONE, false));
+        }
+        final V3Rig maker = running();
+        maker.tick(1, 100 * ONE, 101 * ONE, EPOCH);
+        assertProves("the child rested", maker, stop(maker, OrderEngine.TYPE_STOP_LIMIT), CoreBehindCause.NEWER_ATTEMPT,
+                (r, id) -> r.trade(1, 1, 101, 1, id, 900, 2, 100 * ONE, ONE, true));
+    }
+
+    @Test
+    public void theTradeOfALostAmendClosesTheExchange() {
+        assertProves("the new leg takes", running(), 1, CoreBehindCause.NEWER_ATTEMPT,
+                (r, id) -> r.trade(1, 1, 303, 1, 2, 202, 2, 100 * ONE, ONE, true));
+        assertProves("the new leg rested", running(), 1, CoreBehindCause.NEWER_ATTEMPT,
+                (r, id) -> r.trade(1, 2, 202, 2, 1, 303, 1, 100 * ONE, ONE, false));
+        assertProves("before the settle rules: a later trade id", running(), 1, CoreBehindCause.NEWER_ATTEMPT,
+                (r, id) -> r.trade(9, 2, 202, 2, 1, 303, 1, 100 * ONE, ONE, false));
+        assertProves("after the unknown ids", running(), 77, CoreBehindCause.UNKNOWN_ORDER,
+                (r, id) -> r.trade(1, 1, 303, 1, 77, 900, 2, 100 * ONE, ONE, true));
+    }
+
+    /** A batch stops at the entry that proves it: what came before is applied, nothing behind it is. */
+    @Test
+    public void aBatchWithTheTradeOfALostCommandClosesTheExchange() {
+        for (final boolean taker : new boolean[] {true, false}) {
+            final V3Rig r = V3Rig.open();
+            r.deposit(1, USD, 1_000 * ONE);
+            r.deposit(2, BTC, 10 * ONE);
+            r.create(r.limit(1, 0, 100 * ONE, 2 * ONE));
+            r.create(r.limit(2, 1, 100 * ONE, 2 * ONE));
+            r.ack(1, 0, taker ? 101 : 50); // the batch names leg 101 of order 1 and leg 202 of order 2
+            r.ack(2, 0, taker ? 150 : 202);
+            final long cursor = r.cursor();
+            final long btc = r.total(1, BTC);
+            r.dispatchTrusted(r.tradeBatch(List.of(new V3Rig.BatchEntry(cursor + 1, EPOCH, 40, 1, 0, ONE),
+                    new V3Rig.BatchEntry(cursor + 2, EPOCH, 41, 2, 0, ONE))));
+            assertEquals(CoreBehindCause.NEWER_ATTEMPT, check(r).behindCause());
+            assertEquals(taker ? 2 : 1, check(r).behindOrderId());
+            assertEquals(cursor + 1, check(r).behindSeq());
+            assertEquals(cursor, r.cursor());
+            assertEquals(btc, r.total(1, BTC));
+        }
+    }
+
+    /** The whole way of a lost stop child: the check is open, the trade proves it, and no skip gets past the fill. */
+    @Test
+    public void noSkipGetsPastTheTradeOfALostStopChild() {
         final V3Rig r = running();
         r.tick(1, 100 * ONE, 101 * ONE, EPOCH);
-        final CreateOrderCommand c = r.limit(2, 1, 0L, ONE);
-        c.orderType = OrderEngine.TYPE_STOP_LOSS;
-        c.stopPrice = 95 * ONE;
-        final long stop = r.create(c);
+        final long stop = stop(r, OrderEngine.TYPE_STOP_LOSS);
         r.now += 1_000_000;
         term(r, 1);
-        final long head = r.cursor() + 2;
-        match(r, head);
+        match(r, r.cursor() + 2);
         final long btc = r.total(2, BTC);
         final long usd = r.total(1, USD);
         final long at = r.jseq + 1;
         assertFalse(r.trade(1, stop, 900, 2, 1, 101, 1, 90 * ONE, ONE, false));
-        assertEquals(FeedHaltReason.SETTLE_REFUSED, r.feed().latchReason());
-        assertEquals("not a proof by the rules", CoreBehindCause.NONE, check(r).behindCause());
-        assertTrue("and the check cannot pass", r.globalHas(GateReason.START_CHECK));
-        assertEquals(btc, r.total(2, BTC));
-        assertEquals(usd, r.total(1, USD));
-
-        r.clear(FeedHaltReason.SETTLE_REFUSED, at);
-        assertEquals(at, r.cursor());
-        assertTrue(r.globalHas(GateReason.START_CHECK));
+        assertEquals(CoreBehindCause.NEWER_ATTEMPT, check(r).behindCause());
+        for (final FeedHaltReason reason : new FeedHaltReason[] {FeedHaltReason.SETTLE_REFUSED, FeedHaltReason.CORE_BEHIND}) {
+            r.mark();
+            r.clear(reason, at);
+            assertEquals(CoreRejectReason.CORE_BEHIND.code(), r.onlyAck().reason());
+        }
+        assertEquals("the feed stays before the trade", at - 1, r.cursor());
         r.mark();
         r.tick(2, 90 * ONE, 91 * ONE, EPOCH);
         assertEquals("the stop does not fire", 0, r.count(CoreEngineEvent.MeDispatch.class));
         assertFalse(r.outcome(stop, r.order(stop).attempt + 1, KIND_CREATE, 0, 900, 0, false));
-        assertEquals(CoreBehindCause.NEWER_ATTEMPT, check(r).behindCause());
+        assertEquals("the first proof is kept", at, check(r).behindSeq());
         assertEquals(btc, r.total(2, BTC));
+        assertEquals(usd, r.total(1, USD));
+    }
+
+    /** States in which no command of this core can have made a newer leg, though the order is not simply resting. */
+    @Test
+    public void aNewerLegIsAProofWheneverNoCreateOrAmendIsPending() {
+        final V3Rig cancelling = running();
+        cancel(cancelling, 1);
+        assertTrue(cancelling.order(1).has(CoreOrder.F_DISPATCH_PENDING));
+        final V3Rig refused = running();
+        refused.amend(1, 1, 0, 3 * ONE);
+        assertTrue(refused.outcome(1, 1, KIND_AMEND, 1, 101, 3, false));
+        final V3Rig replaced = running();
+        replaced.amend(1, 1, 0, 3 * ONE);
+        assertTrue(replaced.outcome(1, 1, KIND_AMEND, 0, 250, 0, true));
+        for (final V3Rig r : List.of(cancelling, refused, replaced)) {
+            assertProves("a newer leg", r, 1, CoreBehindCause.NEWER_ATTEMPT,
+                    (x, id) -> x.trade(1, 2, 202, 2, 1, 303, 1, 100 * ONE, ONE, false));
+        }
+        final V3Rig waiting = running();
+        final long iceberg = waitingIceberg(waiting);
+        assertProves("an iceberg that waits for its next slice", waiting, iceberg, CoreBehindCause.NEWER_ATTEMPT,
+                (x, id) -> x.trade(2, id, 402, 2, 1, 101, 1, 100 * ONE, ONE, false));
+    }
+
+    /** An iceberg of user 2 whose first slice (leg 401) is used up while its market is closed: no leg, nothing pending. */
+    private static long waitingIceberg(final V3Rig r) {
+        final long id = r.create(r.iceberg(2, 1, 100 * ONE, 3 * ONE, ONE));
+        assertTrue(r.ack(id, 0, 401));
+        r.adminGate(MKT, GateState.SUSPENDED, GateReason.ADMIN);
+        assertTrue(r.trade(1, id, 401, 2, 1, 101, 1, 100 * ONE, ONE, false));
+        assertEquals(0L, r.order(id).currentLegId);
+        assertFalse(r.order(id).has(CoreOrder.F_DISPATCH_PENDING));
+        return id;
+    }
+
+    private static void cancel(final V3Rig r, final long orderId) {
+        final var c = new com.openexchange.core.domain.commands.CancelOrderCommand();
+        c.reset();
+        c.userId = r.order(orderId).userId;
+        c.orderId = orderId;
+        r.engine.orders().applyCancel(c, r.now);
+    }
+
+    @Test
+    public void theFirstTradeOfAPendingCreateOrAmendIsNoProof() {
+        final V3Rig create = running();
+        final long id = create.create(create.limit(1, 0, 100 * ONE, ONE));
+        assertTrue(create.trade(1, 2, 202, 2, id, 303, 1, 100 * ONE, ONE / 2, false));
+        assertEquals(303L, create.order(id).currentLegId);
+        final V3Rig oldLeg = running();
+        oldLeg.amend(1, 1, 0, 3 * ONE);
+        final V3Rig newLeg = oldLeg.fork();
+        assertTrue("a fill of the old leg", oldLeg.trade(1, 2, 202, 2, 1, 101, 1, 100 * ONE, ONE / 2, false));
+        assertTrue("then one of the new", oldLeg.trade(2, 2, 202, 2, 1, 303, 1, 100 * ONE, ONE / 2, false));
+        assertTrue("the new leg at once", newLeg.trade(1, 1, 303, 1, 2, 202, 2, 100 * ONE, ONE / 2, true));
+        final V3Rig slice = running();
+        final long iceberg = slice.create(slice.iceberg(2, 1, 100 * ONE, 3 * ONE, ONE));
+        assertTrue(slice.trade(1, 1, 101, 1, iceberg, 401, 2, 100 * ONE, ONE, true));
+        assertTrue("the next slice", slice.trade(2, 1, 101, 1, iceberg, 402, 2, 100 * ONE, ONE / 2, true));
+        for (final V3Rig r : List.of(create, oldLeg, newLeg, slice)) {
+            assertFalse(check(r).behind());
+            r.assertNotLatched("applied");
+        }
+    }
+
+    private static void assertOnlyRefused(final String what, final V3Rig r, final long id, final long leg) {
+        final long usd = r.total(1, USD);
+        final long btc = r.total(1, BTC);
+        final long trade = r.engine.getLastAppliedTradeId() + 1;
+        final long seq = r.jseq + 1;
+        final boolean buys = id == 1;
+        assertFalse(what, buys ? r.trade(trade, 2, 202, 2, id, leg, 1, 100 * ONE, ONE / 2, false)
+                : r.trade(trade, 1, 101, 1, id, leg, 2, 100 * ONE, ONE / 2, true));
+        assertFalse(what + ": no proof", check(r).behind());
+        assertEquals(what, FeedHaltReason.SETTLE_REFUSED, r.feed().latchReason());
+        r.clear(FeedHaltReason.SETTLE_REFUSED, seq);
+        assertEquals(what + ": the operator can skip it", seq, r.cursor());
+        assertEquals(what, usd, r.total(1, USD));
+        assertEquals(what, btc, r.total(1, BTC));
+    }
+
+    @Test
+    public void aTradeOnAnOldLegOrOnABrokenLinkIsOnlyRefused() {
+        final V3Rig older = running();
+        older.amend(1, 1, 0, 3 * ONE);
+        assertTrue(older.outcome(1, 1, KIND_AMEND, 0, 303, 0, true));
+        assertOnlyRefused("the leg before the replace", older, 1, 101);
+
+        final V3Rig slice = running();
+        assertOnlyRefused("the used-up slice", slice, waitingIceberg(slice), 401);
+
+        assertOnlyRefused("leg 0", running(), 1, 0);
+
+        final V3Rig unseen = running();
+        final long id = unseen.create(unseen.limit(2, 1, 100 * ONE, ONE));
+        assertTrue(unseen.outcome(id, 0, KIND_CREATE, 2, 0, 0, false));
+        assertTrue("a CONFLICT quarantines", unseen.order(id).has(CoreOrder.F_QUARANTINED));
+        assertOnlyRefused("a create answered CONFLICT", unseen, id, 900);
+
+        final V3Rig amend = running();
+        amend.amend(1, 1, 0, 3 * ONE);
+        assertTrue(amend.outcome(1, 1, KIND_AMEND, 2, 0, 0, false));
+        assertTrue(amend.order(1).has(CoreOrder.F_QUARANTINED));
+        assertOnlyRefused("an amend answered CONFLICT", amend, 1, 900);
+
+        final V3Rig byHand = running();
+        byHand.engine.orders().applyQuarantine(1L, 1L, byHand.now);
+        assertOnlyRefused("quarantined by the operator", byHand, 1, 900);
+
+        final V3Rig released = running();
+        released.amend(1, 1, 0, 3 * ONE);
+        assertTrue(released.outcome(1, 1, KIND_AMEND, 7, 0, 0, false));
+        assertTrue(released.order(1).has(CoreOrder.F_ME_RELEASED));
+        assertOnlyRefused("an amend answered RELEASED", released, 1, 900);
+
+        final V3Rig gone = running();
+        final long ended = gone.create(gone.limit(2, 1, 100 * ONE, ONE));
+        assertTrue(gone.ack(ended, 0, 303));
+        assertTrue(gone.terminal(ended, 303, 2, V3Rig.ME_CANCELLED, 0));
+        assertOnlyRefused("an order that ended", gone, ended, 900);
     }
 
     @Test

@@ -84,6 +84,38 @@ public class OrderConservationFuzzTest {
                 && roundTrips > 0);
     }
 
+    /**
+     * A core that lost nothing never takes itself for an older one: stops, icebergs, amends, trades journaled before the
+     * outcome of their command, commands sent twice, entries delivered twice and leader changes. The driver asserts after
+     * every apply that the feed is not latched, which every proof does.
+     */
+    @Test
+    public void aCoreThatLostNothingIsNeverProvedBehind() {
+        long leaders = 0, redelivered = 0, resyncs = 0, stops = 0, creates = 0, amends = 0, later = 0, roundTrips = 0, slices = 0;
+        for (long seed = 301; seed <= 360; seed++) {
+            final V3CoreFuzzDriver d = V3CoreFuzzDriver.story(seed);
+            d.run(1_500);
+            d.drainAndCheckLedger();
+            org.junit.Assert.assertFalse("seed " + seed, d.r.engine.startCheck().behind());
+            org.junit.Assert.assertEquals("seed " + seed, 0L, d.r.feed().coreBehindCount());
+            leaders += d.leaderChanges;
+            redelivered += d.redelivered;
+            resyncs += d.resyncs;
+            stops += d.stopsFired;
+            creates += d.createLegsFirstSeenInATrade;
+            amends += d.amendLegsFirstSeenInATrade;
+            later += d.tradesOnALaterLeg;
+            roundTrips += d.roundTrips;
+            slices += d.r.engine.orders().sliceCount();
+        }
+        final String seen = "leader changes " + leaders + ", entries delivered again " + redelivered + ", resyncs " + resyncs
+                + ", stops fired " + stops + ", slices " + slices + ", legs first seen in a trade: of a create " + creates
+                + ", of an amend " + amends + ", on an order with an older leg " + later + ", round trips " + roundTrips;
+        System.out.println("[story-fuzz] seeds 301-360 x 1500 steps: " + seen);
+        org.junit.Assert.assertTrue(seen, leaders > 100 && redelivered > 500 && resyncs > leaders && stops > 100 && slices > 100
+                && creates > 100 && amends > 30 && later > 100);
+    }
+
     // ---------------------------------------------------------------- behaviour 5: retries across gate closes and deadlines
 
     /**

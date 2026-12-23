@@ -1435,6 +1435,18 @@ public final class CoreEngine {
         return true;
     }
 
+    /**
+     * The match engine journals the trades of a command before its outcome. So the first word about a lost stop child or a
+     * lost amend is a trade on a leg that no command of this core can have made.
+     */
+    private boolean provesUnknownLeg(final long journalSeq, final long orderId, final long legId) {
+        if (!orders.legOfNoCommand(orderId, legId)) {
+            return false;
+        }
+        coreBehind(CoreBehindCause.NEWER_ATTEMPT, journalSeq, orderId);
+        return true;
+    }
+
     // ---- hold and gate effects owned by the order lifecycle (single release owner) ----
 
     /**
@@ -1636,7 +1648,9 @@ public final class CoreEngine {
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
-        if (provesUnknownOrder(journalSeq, takerOmsOrderId) || provesUnknownOrder(journalSeq, makerOmsOrderId)) {
+        if (provesUnknownOrder(journalSeq, takerOmsOrderId) || provesUnknownOrder(journalSeq, makerOmsOrderId)
+                || provesUnknownLeg(journalSeq, takerOmsOrderId, takerLegId)
+                || provesUnknownLeg(journalSeq, makerOmsOrderId, makerLegId)) {
             return false;
         }
         // 3.4: the second invariant (dense tradeId) and the apply; a refusal latches SETTLE_REFUSED, skip s,
