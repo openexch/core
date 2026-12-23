@@ -33,22 +33,31 @@ public class SyntheticFuzzTest {
         new SyntheticFuzzDriver(3).run(OPS);
     }
 
-    /** Eight more seeds; together they answer exits in every way, so the exit's checks are not vacuous. */
+    /** Twelve more seeds; together they answer exits in every way, so the exit's checks are not vacuous. */
     @Test
     public void exitsOfEveryKindAreDriven() {
         final OrderEngine.ExitResult[] results = OrderEngine.ExitResult.values();
         final long[] total = new long[results.length];
         int unknownLeg = 0;
-        for (long seed = 4; seed <= 11; seed++) {
+        final int[] halts = new int[4];
+        for (long seed = 4; seed <= 15; seed++) {
             final SyntheticFuzzDriver d = new SyntheticFuzzDriver(seed);
             d.run(2 * OPS);
             for (int i = 0; i < total.length; i++) {
                 total[i] += d.exits[i];
             }
             unknownLeg += d.unknownLeg.size();
+            halts[0] += d.reopenings;
+            halts[1] += d.firedAfterAReopening;
+            halts[2] += d.refilledByAReopening;
+            halts[3] += d.endedWhileWaiting;
         }
         for (final OrderEngine.ExitResult result : results) {
             org.junit.Assert.assertTrue("exits answered " + result + ": " + java.util.Arrays.toString(total), total[result.ordinal()] > 5);
+        }
+        for (final int seen : halts) {
+            org.junit.Assert.assertTrue("reopenings, stops fired after one, icebergs refilled by one, cancelled while waiting: "
+                    + java.util.Arrays.toString(halts), seen > 2);
         }
         org.junit.Assert.assertTrue("orders with a leg the core does not know", unknownLeg > 0);
     }

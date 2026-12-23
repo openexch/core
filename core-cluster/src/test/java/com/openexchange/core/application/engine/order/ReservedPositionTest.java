@@ -178,6 +178,7 @@ public class ReservedPositionTest {
         stop.orderType = OrderEngine.TYPE_STOP_LIMIT;
         stop.stopPrice = PRICE;
         accept(r, stop);
+        r.tick(1, PRICE - 2 * ONE, PRICE - ONE, 1); // a market order needs the quote it takes; the stop is not reached
         final var market = r.market(1, 1, SIDE_BUY, ONE, PRICE);
         market.timeInForce = OrderEngine.TIF_IOC;
         accept(r, market);

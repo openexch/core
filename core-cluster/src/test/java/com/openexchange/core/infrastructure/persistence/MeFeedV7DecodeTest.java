@@ -59,6 +59,7 @@ public class MeFeedV7DecodeTest {
             engine.setEventSink(sink);
             V3Genesis.boot(engine, TS);
             engine.gate().clearAll(OrderEntryGate.GLOBAL);
+            engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         }
 
         void deposit(final long user, final int asset, final long amount) {

@@ -106,6 +106,12 @@ public final class CoreMetricsView {
     public long ticksUnbound() { return engine.feed().tickUnboundCount(); }
     public int marketCount() { return engine.configured() ? engine.coreConfig().marketSlots() - 1 : 0; }
     public long marketBookVersion(final int marketId) { return o().market(marketId).bookVersion; }
+    /** 1 = the market's circuit breaker is tripped. */
+    public long marketCircuitBreaker(final int marketId) { return o().breakerGauge(marketId); }
+    /** The market gate's own reason bits, 0 = open; the GLOBAL gate has its own series. */
+    public long marketGateReasons(final int marketId) { return o().gateReasonsGauge(marketId); }
+    /** 1 from a reopening until the market's first trade after it. */
+    public long marketStopsWaiting(final int marketId) { return o().stopsWaitGauge(marketId); }
     public long marketBestBid(final int marketId) { return o().market(marketId).bestBid; }
     public long marketBestAsk(final int marketId) { return o().market(marketId).bestAsk; }
     public long marketLastTradeId(final int marketId) { return o().market(marketId).lastTradeId; }

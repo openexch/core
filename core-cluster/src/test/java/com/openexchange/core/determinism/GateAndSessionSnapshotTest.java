@@ -52,6 +52,7 @@ public class GateAndSessionSnapshotTest {
         assertEquals(GateReason.GENESIS, a.gate().reason(OrderEntryGate.GLOBAL));
         assertFalse(a.gate().admits(1));
         a.gate().clearAll(OrderEntryGate.GLOBAL);
+        a.orders().workingChanged(OrderEntryGate.GLOBAL);
         a.gate().addReason(3, GateReason.ME_CAPACITY);
         final CoreEngine b = restore(bytes(a));
         assertTrue(b.gate().admits(1));

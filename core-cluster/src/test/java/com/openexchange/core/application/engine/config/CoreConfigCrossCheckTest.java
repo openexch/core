@@ -111,6 +111,7 @@ public class CoreConfigCrossCheckTest {
 
         void openGate() {
             engine.gate().clearAll(OrderEntryGate.GLOBAL);
+            engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         }
     }
 

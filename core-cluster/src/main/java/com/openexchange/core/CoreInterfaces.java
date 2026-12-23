@@ -17,9 +17,9 @@ import java.util.TreeSet;
  * as one JSON line ({@link PackageDescription#json}); the package manifest is written from that line.
  *
  * <p>Every version is the one the code speaks: the schema version of the generated codecs, the highest behaviour version
- * the jar runs, the format of the config status file. The three interfaces below with no version constant elsewhere in
+ * the jar runs, the format of the config status file. The four interfaces below with no version constant elsewhere in
  * this repository are declared here; {@code CoreInterfacesTest} ties each to what it names (the kit's session hello, the
- * pinned Aeron release and its codec schemas, the metric names other repositories read).</p>
+ * pinned Aeron release and its codec schemas, the metric names other repositories read, the price of a MARKET create).</p>
  */
 public final class CoreInterfaces {
 
@@ -42,6 +42,13 @@ public final class CoreInterfaces {
      */
     public static final int ENGINE_HTTP = 1;
 
+    /**
+     * Every MARKET create the core sends carries in {@code price} the worst price it may trade at. The matching engine
+     * must keep to it ({@code market-worst-price-bound}, required in {@code interfaces.json}): one that does not trades
+     * beyond it, and the core refuses that trade and halts settlement.
+     */
+    public static final int MARKET_WORST_PRICE_SENT = 1;
+
     private static final String CONFIG_STATUS_PREFIX = "oe-config-status/";
 
     private CoreInterfaces() {
@@ -58,6 +65,7 @@ public final class CoreInterfaces {
         p.put("aeron-protocol", AERON_PROTOCOL);
         p.put("config-status", configStatusVersion());
         p.put("engine-http", ENGINE_HTTP);
+        p.put("market-worst-price-sent", MARKET_WORST_PRICE_SENT);
         return p;
     }
 

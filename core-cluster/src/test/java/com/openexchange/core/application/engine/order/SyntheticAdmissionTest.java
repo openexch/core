@@ -194,6 +194,7 @@ public class SyntheticAdmissionTest {
     @Test
     public void section1_trailingStopRequiresDeltaAndForbidsPriceStopDisplay() {
         final OrderRig r = seeded();
+        r.tick(MKT, 100 * ONE, 102 * ONE, 1); // a price-less SELL TRAILING is valued at the bid
         invalid(r, trailing(r, SELL, 0L, ONE), "TRAILING_STOP trailingDelta 0");
         CreateOrderCommand c = trailing(r, SELL, 5 * ONE, ONE);
         c.price = 90 * ONE;
@@ -373,6 +374,7 @@ public class SyntheticAdmissionTest {
     @Test
     public void section1_sellStopsLockTheBaseQuantity() {
         final OrderRig r = funded();
+        r.tick(MKT, 100 * ONE, 102 * ONE, 1); // a price-less SELL TRAILING is valued at the bid
         final long[] qty = {2 * ONE, 3 * ONE, 5 * ONE};
         final CreateOrderCommand[] cmds = {stopLoss(r, SELL, 90 * ONE, qty[0]), stopLimit(r, SELL, 90 * ONE, 89 * ONE, qty[1]),
                 trailing(r, SELL, 5 * ONE, qty[2])};
@@ -458,6 +460,7 @@ public class SyntheticAdmissionTest {
     @Test
     public void section1_armedTrailingIsPendingTriggerWithoutDispatch() {
         final OrderRig r = funded();
+        r.tick(MKT, 100 * ONE, 102 * ONE, 1); // a price-less SELL TRAILING is valued at the bid
         final long id = admit(r, trailing(r, SELL, 5 * ONE, ONE), "SELL TRAILING").orderId();
         assertArmed(r, id, "SELL TRAILING");
         assertEquals(1, r.orders.armedTrailingCount(MKT));
@@ -497,7 +500,7 @@ public class SyntheticAdmissionTest {
     }
 
     @Test
-    public void section1_trailingArmAtAdmissionIsTheReferenceSideOrZero() {
+    public void section1_trailingArmAtAdmissionIsTheReferenceSide() {
         final OrderRig r = funded();
         r.tick(MKT, 100 * ONE, 102 * ONE, 1);
         final long sell = admit(r, trailing(r, SELL, 5 * ONE, ONE), "SELL TRAILING with bid").orderId();
@@ -505,9 +508,8 @@ public class SyntheticAdmissionTest {
         assertEquals("SELL arm = bestBid", 100 * ONE, r.orders.orders().get(sell).trailingArmPrice);
         assertEquals("BUY arm = bestAsk", 102 * ONE, r.orders.orders().get(buy).trailingArmPrice);
         r.tick(MKT, 0L, 102 * ONE, 2);
-        final long sellNoBid = admit(r, trailing(r, SELL, 5 * ONE, ONE), "SELL TRAILING without bid").orderId();
-        assertEquals("SELL arm = 0 when bestBid is 0", 0L, r.orders.orders().get(sellNoBid).trailingArmPrice);
-        assertEquals(3, r.orders.armedTrailingCount(MKT));
+        refused(r, trailing(r, SELL, 5 * ONE, ONE), CoreRejectReason.NO_REFERENCE_PRICE, "SELL TRAILING without bid");
+        assertEquals(2, r.orders.armedTrailingCount(MKT));
     }
 
     // ---------------------------------------------------------------- R16
@@ -515,6 +517,7 @@ public class SyntheticAdmissionTest {
     @Test
     public void R16_degenerateShapesAreRejectedInvalid() {
         final OrderRig r = seeded();
+        r.tick(MKT, 100 * ONE, 102 * ONE, 1); // a price-less SELL TRAILING is valued at the bid
         invalid(r, stopLoss(r, SELL, 0L, ONE), "R16 STOP_LOSS stopPrice 0");
         invalid(r, stopLimit(r, SELL, 0L, 89 * ONE, ONE), "R16 STOP_LIMIT stopPrice 0");
         invalid(r, trailing(r, SELL, 0L, ONE), "R16 TRAILING_STOP trailingDelta 0");

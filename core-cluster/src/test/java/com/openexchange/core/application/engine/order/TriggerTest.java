@@ -42,7 +42,7 @@ public class TriggerTest {
         t.r.markNow();
         t.tick(99 * ONE, PX); // bestAsk = 100 >= stop 100
         final CoreEngineEvent.MeDispatch d = t.onlyDispatch("R1");
-        t.assertChild("R1 BUY STOP_LOSS", d, id, 1, BUY, WIRE_MARKET, 0L, ONE, hold);
+        t.assertChild("R1 BUY STOP_LOSS", d, id, 1, BUY, WIRE_MARKET, 105 * ONE, ONE, hold);
         assertTrue("R1 / K11 #1: the MARKET BUY child budget is never 0", d.budget() > 0);
         t.assertTriggered("R1", id, d);
         assertEquals("3.2: the BUY budget is stored in the record at trigger", hold, t.order(id).budget);
@@ -85,7 +85,7 @@ public class TriggerTest {
         t.r.markNow();
         t.tick(100 * ONE, 101 * ONE); // 101 - 96 = 5 >= 5
         final CoreEngineEvent.MeDispatch d = t.onlyDispatch("R2");
-        t.assertChild("R2 BUY TRAILING", d, id, 1, BUY, WIRE_MARKET, 0L, ONE, budget);
+        t.assertChild("R2 BUY TRAILING", d, id, 1, BUY, WIRE_MARKET, 10_605 * ONE / 100, ONE, budget);
         t.assertTriggered("R2", id, d);
         assertEquals("R2: the child budget is the hold remaining", t.holdRemaining(1, id), d.budget());
         assertEquals("contract 2: a triggered trailing order leaves the book", 0, t.r.orders.armedTrailingCount(MKT));
@@ -105,7 +105,8 @@ public class TriggerTest {
         t.assertNoDispatch("3.1 #4: the arming tick never fires");
         t.r.markNow();
         t.tick(125 * ONE, 126 * ONE); // 126 - 120 = 6 >= 5
-        t.assertChild("R2 armed late", t.onlyDispatch("R2 armed late"), id, 1, BUY, WIRE_MARKET, 0L, ONE, 200 * ONE);
+        t.assertChild("R2 armed late", t.onlyDispatch("R2 armed late"), id, 1, BUY, WIRE_MARKET, 13_230 * ONE / 100, ONE,
+                200 * ONE);
     }
 
     @Test
@@ -118,7 +119,7 @@ public class TriggerTest {
         t.r.markNow();
         t.tick(99 * ONE, 100 * ONE); // bestBid 99 <= stop 99
         final CoreEngineEvent.MeDispatch d = t.onlyDispatch("SELL STOP_LOSS");
-        t.assertChild("SELL STOP_LOSS", d, id, 2, SELL, WIRE_MARKET, 0L, qty, 0L);
+        t.assertChild("SELL STOP_LOSS", d, id, 2, SELL, WIRE_MARKET, 9_405 * ONE / 100, qty, 0L);
         t.assertTriggered("SELL STOP_LOSS", id, d);
         assertEquals("contract 2: stop book empty after the trigger", 0, t.r.orders.armedStopCount(MKT));
     }
@@ -143,7 +144,7 @@ public class TriggerTest {
         t.r.markNow();
         t.tick(101 * ONE, 105 * ONE); // 104 - 101 = 3 >= 3
         final CoreEngineEvent.MeDispatch d = t.onlyDispatch("SELL TRAILING");
-        t.assertChild("SELL TRAILING", d, id, 2, SELL, WIRE_MARKET, 0L, qty, 0L);
+        t.assertChild("SELL TRAILING", d, id, 2, SELL, WIRE_MARKET, 9_595 * ONE / 100, qty, 0L);
         t.assertTriggered("SELL TRAILING", id, d);
         assertEquals("contract 2: trailing book empty after the trigger", 0, t.r.orders.armedTrailingCount(MKT));
     }
@@ -184,7 +185,7 @@ public class TriggerTest {
         t.r.markNow();
         t.tick(97 * ONE, 101 * ONE); // best bid 100 deleted, next bid 97
         final CoreEngineEvent.MeDispatch d = t.onlyDispatch("R4");
-        t.assertChild("R4", d, id, 2, SELL, WIRE_MARKET, 0L, ONE, 0L);
+        t.assertChild("R4", d, id, 2, SELL, WIRE_MARKET, 9_215 * ONE / 100, ONE, 0L);
         t.assertTriggered("R4", id, d);
     }
 
@@ -212,7 +213,7 @@ public class TriggerTest {
         t.r.tick(MKT, 98 * ONE, 101 * ONE, v + 1); // forwarder A
         t.r.tick(MKT, 98 * ONE, 101 * ONE, v + 1); // forwarder B, same tick
         final CoreEngineEvent.MeDispatch d = t.onlyDispatch("R6 duplicated tick");
-        t.assertChild("R6", d, id, 2, SELL, WIRE_MARKET, 0L, ONE, 0L);
+        t.assertChild("R6", d, id, 2, SELL, WIRE_MARKET, 9_310 * ONE / 100, ONE, 0L);
         assertEquals("R6: the second copy is a counted stale drop", stale0 + 3, t.r.orders.staleTicks());
         assertEquals("R6: one trigger", 1L, t.r.orders.triggeredCount());
     }
@@ -247,7 +248,7 @@ public class TriggerTest {
         t.r.markNow();
         t.r.tick(MKT, 98 * ONE, 101 * ONE, v + 1); // the version an invalid tick carried is still free
         t.assertChild("valid tick after invalid ones", t.onlyDispatch("valid tick after invalid ones"), id, 2, SELL,
-                WIRE_MARKET, 0L, ONE, 0L);
+                WIRE_MARKET, 9_310 * ONE / 100, ONE, 0L);
     }
 
     // ---------------------------------------------------------------- firing order (3.1 #5)
@@ -275,7 +276,7 @@ public class TriggerTest {
             }
         }
         t.assertChild("ordered BUY STOP_LIMIT", d.get(1), buyStopLimit, 1, BUY, WIRE_LIMIT, 102 * ONE, ONE, 0L);
-        t.assertChild("ordered SELL TRAILING", d.get(2), sellTrailing, 2, SELL, WIRE_MARKET, 0L, ONE, 0L);
+        t.assertChild("ordered SELL TRAILING", d.get(2), sellTrailing, 2, SELL, WIRE_MARKET, 9_310 * ONE / 100, ONE, 0L);
         assertEquals("contract 4: four triggered", 4L, t.r.orders.triggeredCount());
         assertEquals("both books empty", 0, t.r.orders.armedStopCount(MKT) + t.r.orders.armedTrailingCount(MKT));
         for (final long id : expected) {

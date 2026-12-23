@@ -1053,6 +1053,7 @@ public final class CoreEngine {
             sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.CORE, 0, version, logPosition);
             crossCheckConfigOrFail(decision.name());
             configApplied(timestamp);
+            orders.workingChanged(OrderEntryGate.GLOBAL); // a market this config adds under open gates works from here
         }
     }
 
@@ -1216,7 +1217,7 @@ public final class CoreEngine {
         }
         // D4: add the bit, AdmissionState only when it is new
         if (gate.addReason(marketId, reason)) {
-            emitAdmission(marketId, false);
+            admissionChanged(marketId);
         }
     }
 
@@ -1706,7 +1707,7 @@ public final class CoreEngine {
     /** D4 internal clear of one engine-owned bit (ME_CAPACITY auto-clear). */
     public void clearGateInternally(int marketId, GateReason reason) {
         if (gate.clearReason(marketId, reason)) {
-            emitAdmission(marketId, false);
+            admissionChanged(marketId);
         }
     }
 
@@ -1847,12 +1848,13 @@ public final class CoreEngine {
         if (!cleared) {
             return;
         }
-        emitAdmission(OrderEntryGate.GLOBAL, false);
-        final boolean opened = gate.state(OrderEntryGate.GLOBAL) == GateState.OPEN;
+        final int left = gate.reasons(OrderEntryGate.GLOBAL); // read first: the refills of a reopening may close the gate again
+        final boolean opened = left == 0;
+        admissionChanged(OrderEntryGate.GLOBAL);
         if (opened) {
             feed.countGateAutoReopen();
         }
-        sink.onGateAutoReopen(c, opened, gate.reasons(OrderEntryGate.GLOBAL), feed.laneHaltCount());
+        sink.onGateAutoReopen(c, opened, left, feed.laneHaltCount());
     }
 
     /** Exit class of a latch reason (5.1): 1 auto, 2 admin, 3 genesis. */
@@ -1941,9 +1943,19 @@ public final class CoreEngine {
         sink.onFeedLatch(FeedHaltReason.GAP, expected, seen, 0L, rawTradeId);
     }
 
-    /** The AdmissionState of one gate with its reason set (all four emission sites go through here or pass it). */
+    /**
+     * The one place a gate or a circuit breaker change goes through once it is applied: announce it, then let the order
+     * engine halt or reopen the markets it moved. GLOBAL moves every market.
+     */
+    public void admissionChanged(final int marketId) {
+        emitAdmission(marketId, false);
+        orders.workingChanged(marketId);
+    }
+
+    /** The AdmissionState of one gate with its reason set and the market's breaker (GLOBAL has none). */
     private void emitAdmission(final int marketId, final boolean toOrigin) {
-        sink.onAdmissionState(marketId, gate.state(marketId), gate.reason(marketId), false, lastLogTime, logPosition, toOrigin,
+        final boolean breaker = marketId != OrderEntryGate.GLOBAL && orders.market(marketId).breakerTripped;
+        sink.onAdmissionState(marketId, gate.state(marketId), gate.reason(marketId), breaker, lastLogTime, logPosition, toOrigin,
                 gate.reasons(marketId));
     }
 
@@ -2080,7 +2092,7 @@ public final class CoreEngine {
         }
         sink.onAdminAck(correlationId, 73, changed ? AdminResult.ACCEPTED : AdminResult.DUPLICATE, 0, 0L);
         if (changed) {
-            emitAdmission(marketId, false);
+            admissionChanged(marketId);
         }
     }
 }

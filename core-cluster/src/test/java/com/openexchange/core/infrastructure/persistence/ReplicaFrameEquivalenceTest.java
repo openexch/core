@@ -138,6 +138,23 @@ public class ReplicaFrameEquivalenceTest {
                 + " ms=" + (System.nanoTime() - t0) / 1_000_000);
     }
 
+    /** Markets reopened, and a stop fired after one of them did: the halt rules are inside what the replicas are compared on. */
+    static void assertHaltsWereDriven(final FrameReplica r) {
+        assertTrue("reopenings", r.engine.orders().reopenedCount() > 0);
+        boolean reopened = false;
+        boolean closed = false;
+        int firedAfter = 0;
+        for (final CoreEngineEvent e : r.sink.events()) {
+            if (e instanceof CoreEngineEvent.AdmissionState s && s.marketId() == 5) {
+                reopened |= closed && !s.circuitBreaker();
+                closed = s.circuitBreaker();
+            } else if (e instanceof CoreEngineEvent.OrderEvent o && o.kind() == EventKind.TRIGGERED && o.marketId() == 5 && reopened) {
+                firedAfter++;
+            }
+        }
+        assertTrue("stops fired after market 5 reopened", firedAfter > 0);
+    }
+
     @Test
     public void storyCoversEveryTemplateAndLifecyclePath() {
         final Set<Integer> templates = new TreeSet<>();
@@ -194,6 +211,7 @@ public class ReplicaFrameEquivalenceTest {
                         && cfg.switchCount() == 0);
         assertTrue("unauthorised traffic is refused by class/scope/registration", r.engine.getUnauthorisedCount() >= 1);
         assertTrue("stale ticks and stale terminals appear", o.staleTicks() > 0 && o.staleTerminalCount() > 0);
+        assertHaltsWereDriven(r);
         assertEquals(expectedDrops(), r.dropTotal());
         assertEquals(0, r.demuxer.applyErrorCount());
         final var f = r.engine.feed();

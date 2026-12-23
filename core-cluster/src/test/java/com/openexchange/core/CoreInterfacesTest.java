@@ -68,6 +68,7 @@ public class CoreInterfacesTest {
         expected.put("aeron-protocol", CoreInterfaces.AERON_PROTOCOL);
         expected.put("config-status", Integer.parseInt(ConfigStatusJson.FORMAT.replace("oe-config-status/", "")));
         expected.put("engine-http", CoreInterfaces.ENGINE_HTTP);
+        expected.put("market-worst-price-sent", 1);
         assertEquals(expected, CoreInterfaces.provides());
     }
 
@@ -149,7 +150,7 @@ public class CoreInterfacesTest {
             requires.put(m.group(1), new int[]{Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3))});
         }
         // every range in the file is checked below: a new one needs its check here
-        assertEquals(new TreeSet<>(List.of("aeron-protocol", "core-behaviour", "money-wire")), requires.keySet());
+        assertEquals(new TreeSet<>(List.of("aeron-protocol", "core-behaviour", "market-worst-price-bound", "money-wire")), requires.keySet());
 
         // the money schema versions a member decodes and replays: the ingress floor and the jar's wire ceiling
         assertArrayEquals(new int[]{CoreMemberCompat.wireFloor(), CoreMemberCompat.wireTop()},
@@ -165,5 +166,22 @@ public class CoreInterfacesTest {
 
         assertArrayEquals(new int[]{CoreInterfaces.AERON_PROTOCOL, CoreInterfaces.AERON_PROTOCOL},
                 requires.get("aeron-protocol"));
+
+        // the matching engine must keep to the worst price this core sends
+        assertArrayEquals(new int[]{1, 1}, requires.get("market-worst-price-bound"));
+    }
+
+    /** market-worst-price-sent 1: a MARKET create on the wire carries its worst price, 5 % beyond the quote it takes. */
+    @Test
+    public void marketWorstPriceSentIsThePriceOfAMarketCreate() {
+        assertEquals(1, CoreInterfaces.MARKET_WORST_PRICE_SENT);
+        final com.openexchange.core.determinism.CoreReplica r = new com.openexchange.core.determinism.CoreReplica();
+        for (final String line : List.of("CLOCK 1700000000000", "V3GENESIS", "GATE market=0 open=1",
+                "DEPOSIT u=2 asset=1 amt=10.0", "MARKETTICK market=1 bid=100.0 ask=101.0 ver=1 epoch=24301",
+                "CREATE u=2 market=1 side=1 type=1 qty=1.0 rid=1")) {
+            r.apply(line);
+        }
+        assertTrue(r.events().toString(), r.events().stream().anyMatch(
+                e -> e.startsWith("MEDISPATCH ") && e.contains(" kind=CREATE ") && e.contains(" type=1 side=1 px=9500000000 ")));
     }
 }

@@ -33,6 +33,7 @@ public class CoreEngineTest {
         engine.setEventSink(new RecordingCoreSink());
         V3Genesis.boot(engine, TS);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);
+        engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         sink = new RecordingCoreSink();
         engine.setEventSink(sink);
     }

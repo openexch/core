@@ -246,7 +246,7 @@ final class CoreFrameStory {
 
     /** One forced story beat per threshold, so every lifecycle path appears whatever the seed. */
     private void schedule() {
-        final int[] at = {40, 55, 70, 90, 100, 104, 120, 125, 140, 141, 150, 165, 170, 185, 200, 205, 215, 230, 240, 260};
+        final int[] at = {40, 55, 70, 90, 100, 104, 120, 125, 140, 141, 150, 165, 170, 185, 200, 205, 215, 230, 240, 260, 275};
         if (scheduled >= at.length || frameCount < at[scheduled]) {
             return;
         }
@@ -271,7 +271,47 @@ final class CoreFrameStory {
             case 17 -> { create(5, 1, false); tick(1, 3); tick(1, -8); }
             case 18 -> lostAndRedelivered();
             case 19 -> poisonedAndSkipped();
+            case 20 -> haltAndReopen();
             default -> { }
+        }
+    }
+
+    /**
+     * Market 5 halts under an armed stop, a resting iceberg and a resting sell: the trade the ME made before it knew uses the
+     * slice up, the quote falls through the stop, the reopening sends the next slice, and the first trade after it fires
+     * the stop.
+     */
+    private void haltAndReopen() {
+        final int m = 5;
+        final long st = step(m);
+        final int buyer = 1;
+        final int seller = m;
+        frame(enc.tick(m, ++bookVersion[m], mid[m] - st, mid[m] + st, 0, 0), FORWARDER_SESSION);
+        final CoreOrder iceberg = acked(enc.create(corr++, buyer, 0, 0x5EEDL, request++, m, 0, 6, 0, mid[m], 3 * ONE, 0, 0, 0, ONE, 0));
+        final CoreOrder sell = acked(enc.create(corr++, seller, 0, 0x5EEDL, request++, m, 1, 0, 0, mid[m], 2 * ONE, 0, 0, 0, 0, 0));
+        frame(enc.create(corr++, seller, 0, 0x5EEDL, request++, m, 1, 3, 0, 0, ONE, 0, mid[m] - 2 * st, 0, 0, 0));
+        final CoreOrder stop = model.engine.orders().orders().get(newestOrderId());
+        frame(enc.breaker(corr++, m, true));
+        frame(tradeOf(iceberg, sell, m));
+        require(iceberg.sliceRemainingQty == 0 && iceberg.currentLegId == 0, "the slice waits");
+        frame(enc.tick(m, ++bookVersion[m], mid[m] - 3 * st, mid[m] + st, 0, 0), FORWARDER_SESSION);
+        frame(enc.breaker(corr++, m, false));
+        require(iceberg.sliceRemainingQty == ONE && stop.status == 7, "the next slice is out, the stop waits");
+        frame(outcome(iceberg, (long) iceberg.attempt << 2, 0, 0L, ++legSeq, 0, 0));
+        frame(tradeOf(iceberg, sell, m));
+        frame(enc.tick(m, ++bookVersion[m], mid[m] - 3 * st, mid[m] + st, 0, 0), FORWARDER_SESSION);
+        require(stop.status != 7 && stop.protectionPrice > 0, "the first trade fires the stop");
+    }
+
+    /** One fill of 1 at {@code m}'s mid: the iceberg makes, the sell takes. */
+    private byte[] tradeOf(final CoreOrder buy, final CoreOrder sell, final int m) {
+        return enc.trade(new CoreFrameEncoders.Trade(++egress, ++tradeId, m, sell.currentLegId, sell.userId, buy.currentLegId,
+                buy.userId, mid[m], ONE, false, now, sell.orderId, buy.orderId, js()));
+    }
+
+    private void require(final boolean held, final String what) {
+        if (!held) {
+            throw new IllegalStateException(what + ": " + model.rendered(Math.max(0, model.eventCount() - 6)));
         }
     }
 
@@ -574,6 +614,9 @@ final class CoreFrameStory {
             final CoreOrder maker = b.orderId < s.orderId ? b : s;
             final CoreOrder taker = maker == b ? s : b;
             final long px = limitOf(maker) > 0 ? limitOf(maker) : limitOf(taker) > 0 ? limitOf(taker) : mid[m];
+            if (b.protectionPrice > 0 && px > b.protectionPrice || s.protectionPrice > 0 && px < s.protectionPrice) {
+                continue; // the ME takes no level beyond a market order's worst price
+            }
             long q = Math.min(avail(b), avail(s));
             if (rnd.nextBoolean()) {
                 q = q * (1 + rnd.nextInt(3)) / 4 / (ONE / 1000) * (ONE / 1000);

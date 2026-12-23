@@ -110,6 +110,15 @@ class ManifestContract2Test(unittest.TestCase):
         self.assertEqual(["CORE_AUTH_KEYS", "CORE_ROLE"], m["settings"])
         self.assertEqual(4, len(m["artifacts"]))
 
+    def test_the_repository_interfaces_json_is_accepted(self):
+        with open(os.path.join(ROOT, "interfaces.json")) as f:
+            text = f.read()
+        cluster = dict(CLUSTER, provides=dict(CLUSTER["provides"], **{"market-worst-price-sent": 1}))
+        m = manifest(Package(self.tmp.name, text), {package.CLUSTER_JAR: cluster, package.PROJECTOR_JAR: PROJECTOR,
+                                                    package.BRIDGE_JAR: BRIDGE})
+        self.assertEqual(json.loads(text)["requires"], m["requires"])
+        self.assertEqual(1, m["provides"]["market-worst-price-sent"])
+
     def test_markers_absent_provide_nothing(self):
         m = manifest(Package(self.tmp.name, markers=False))
         self.assertNotIn("market-catalog", m["provides"])

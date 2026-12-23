@@ -502,7 +502,8 @@ public final class BalanceSnapshotCodec {
                 o.holdAmount, o.createdAtUs, o.updatedAtUs, o.eventSeq, o.currentLegId, o.pendingPrice, o.pendingQuantity,
                 o.pendingHoldDelta, o.pendingHoldTarget, o.oldLegId, o.pendingDispatchSeq, o.replaceDeadlineUs,
                 o.pendingLegQty, o.pendingExpectedOldRemaining, // after replaceDeadlineUs
-                o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow}; // layout v8
+                o.pendingClientOrderIdHigh, o.pendingClientOrderIdLow, // layout v8
+                o.protectionPrice};
         for (final long v : longs) {
             dst.putLong(p, v);
             p += 8;
@@ -522,7 +523,7 @@ public final class BalanceSnapshotCodec {
     }
 
     private static int readOrder(DirectBuffer src, int p, CoreOrder o) {
-        final long[] longs = new long[37];
+        final long[] longs = new long[38];
         for (int i = 0; i < longs.length; i++) {
             longs[i] = src.getLong(p);
             p += 8;
@@ -537,6 +538,7 @@ public final class BalanceSnapshotCodec {
         o.pendingHoldTarget = longs[29]; o.oldLegId = longs[30]; o.pendingDispatchSeq = longs[31]; o.replaceDeadlineUs = longs[32];
         o.pendingLegQty = longs[33]; o.pendingExpectedOldRemaining = longs[34];
         o.pendingClientOrderIdHigh = longs[35]; o.pendingClientOrderIdLow = longs[36];
+        o.protectionPrice = longs[37];
         o.marketId = src.getInt(p); p += 4;
         o.flags = src.getInt(p); p += 4;
         o.holdAssetId = src.getInt(p); p += 4;
@@ -602,6 +604,8 @@ public final class BalanceSnapshotCodec {
             dst.putInt(p, m.maxOpenOrders); p += 4;
             dst.putInt(p, m.marketBuySlippageBps); p += 4;
             dst.putByte(p, (byte) (m.breakerTripped ? 1 : 0)); p += 1;
+            dst.putByte(p, (byte) (m.stopsWait ? 1 : 0)); p += 1;
+            dst.putLong(p, m.stopsWaitTradeId); p += 8;
         }
         dst.putInt(lengthSlot, p - bodyStart);
         return p;
@@ -721,6 +725,12 @@ public final class BalanceSnapshotCodec {
             m.maxOpenOrders = src.getInt(pos); pos += 4;
             m.marketBuySlippageBps = src.getInt(pos); pos += 4;
             m.breakerTripped = src.getByte(pos) != 0; pos += 1;
+            final byte stopsWait = src.getByte(pos); pos += 1;
+            if (stopsWait != 0 && stopsWait != 1) {
+                throw new IllegalStateException("balance snapshot MARKET_STATE section: market " + id + " stopsWait " + stopsWait);
+            }
+            m.stopsWait = stopsWait == 1;
+            m.stopsWaitTradeId = src.getLong(pos); pos += 8;
         }
         return pos;
     }

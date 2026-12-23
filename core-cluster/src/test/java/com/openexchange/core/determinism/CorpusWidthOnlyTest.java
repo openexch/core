@@ -76,10 +76,11 @@ public class CorpusWidthOnlyTest {
     private static final Pattern EXPIRED_DETAIL = Pattern.compile("(reason=EXPIRED detail=)(\\d+)");
 
     /**
-     * The goldens added with microsecond cluster time: no money schema 10 form (a replace window crossed while open, the
-     * armed money journal), pinned by {@code DeterminismCorpusTest} alone.
+     * The goldens added since cluster time is microseconds: no money schema 10 form (a replace window crossed while open,
+     * the armed money journal, the worst price and the wait of a halted market), pinned by {@code DeterminismCorpusTest} alone.
      */
-    static final Set<String> ADDED_IN_MICROSECONDS = Set.of("money_journal_times", "order_amend_window_slow");
+    static final Set<String> ADDED_IN_MICROSECONDS = Set.of("money_journal_times", "order_amend_window_slow",
+            "market_halt_and_reopen");
 
     /** The goldens added since money schema 10 (AmendOrder newClientOrderId has no money schema 10 form). */
     static final Set<String> ADDED_SINCE_V10 =
@@ -104,12 +105,16 @@ public class CorpusWidthOnlyTest {
             "CONFIGAPPLIED kind=CORE market=0 version=4");
     /** Fields only behaviour 4 renders: the AMEND's expectedOldRemaining and a terminal's ME reason. */
     private static final Pattern BEHAVIOUR_4_FIELDS = Pattern.compile(" (eor|meReason)=\\S+");
+    /** The worst price a MARKET create carries: behaviour 1 sent 0. */
+    private static final Pattern MARKET_CREATE_PRICE =
+            Pattern.compile("^((?:MEDISPATCH|DISPATCHREPLY) .* kind=CREATE .* type=1 side=[01] )px=\\d+ ");
     private static final Pattern TIF = Pattern.compile(" tif=\\S+");
     private static final Pattern SEQ = Pattern.compile(" seq=(\\d+)");
 
     /**
      * {@code golden} as behaviour 1 rendered the same story: without the genesis lines, the {@code RELEASE_ID} mints and
      * their resync replies, {@code RELEASEFX} and {@code FEEDPOS} lines, and the {@code eor} and {@code meReason} fields;
+     * with {@code px=0} on every MARKET create (its worst price is newer);
      * without {@code tif} on dispatch lines (the behaviour-4 wire timeInForce sends GTD and every non-CREATE kind as 0);
      * every {@code MEDISPATCH} / {@code DISPATCHREPLY} {@code seq} renumbered to the rank of that dispatch among the
      * trading dispatches (CREATE, CANCEL, AMEND), each {@code PENDINGEND} {@code head} to the rank of the highest trading
@@ -131,7 +136,7 @@ public class CorpusWidthOnlyTest {
                     || l.startsWith("FEEDPOS ")) {
                 continue;
             }
-            l = BEHAVIOUR_4_FIELDS.matcher(l).replaceAll("");
+            l = MARKET_CREATE_PRICE.matcher(BEHAVIOUR_4_FIELDS.matcher(l).replaceAll("")).replaceFirst("$1px=0 ");
             if (l.startsWith("MEDISPATCH ") || l.startsWith("DISPATCHREPLY ")) {
                 final Integer r = rank.get(seqOf(l));
                 if (r == null) {

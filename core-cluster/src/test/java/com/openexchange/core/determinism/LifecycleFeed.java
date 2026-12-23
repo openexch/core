@@ -46,10 +46,37 @@ final class LifecycleFeed {
     long legSeq = 100_000;
     int outcomes, trades, duplicateTrades, journalTerminals, marketTicks, staleTicks, oneSidedTicks;
     int triggers, slices, fokKills;
+    /** The last trade of each market at its last reopening while its stops wait for a later one, else -1. */
+    private final long[] stopsWaitFor = new long[MARKETS + 1];
 
     LifecycleFeed(final Random rnd, final Consumer<String> sink) {
         this.rnd = rnd;
         this.sink = sink;
+        java.util.Arrays.fill(stopsWaitFor, -1L);
+    }
+
+    /** The GLOBAL gate is closed: ticks move the quote and nothing else. */
+    private boolean halted;
+
+    void halted() {
+        halted = true;
+    }
+
+    /** The GLOBAL gate opened again. No order reaches the ME while it is closed, so no slice ran out meanwhile. */
+    void reopened() {
+        halted = false;
+        System.arraycopy(lastTid, 0, stopsWaitFor, 0, stopsWaitFor.length);
+    }
+
+    /** The core's worst price of a MARKET create minted now: 500 bps beyond the quote, rounded back to the tick. */
+    long worstPrice(final LifecycleModelOrder o) {
+        final long tick = LifecycleTrafficGenerator.TICK_SIZE;
+        if (o.buy()) {
+            final long raw = ask[o.market] + LifecycleTrafficGenerator.bps(ask[o.market], 500);
+            return raw / tick * tick;
+        }
+        final long raw = bid[o.market] - LifecycleTrafficGenerator.bps(bid[o.market], 500);
+        return Math.max(tick, (raw + tick - 1) / tick * tick);
     }
 
 
@@ -104,6 +131,9 @@ final class LifecycleFeed {
                 emit(line); // the same journal entry delivered again: a DUPLICATE at the belt, a no-op
             }
             lastPx[taker.market] = f.price();
+            if (halted) {
+                throw new IllegalStateException("a trade while the gate is closed: the model has no waiting iceberg");
+            }
             lastTid[taker.market] = tradeId;
             final LifecycleModelOrder buyer = taker.buy() ? taker : mk;
             final LifecycleModelOrder seller = taker.buy() ? mk : taker;
@@ -190,6 +220,15 @@ final class LifecycleFeed {
     /** #4-5 mirrored: stops on the quote they watch, trailing arms advance, fired in ascending orderId. */
     private List<LifecycleModelOrder> evaluate(final int m) {
         final List<LifecycleModelOrder> fired = new ArrayList<>();
+        if (halted) {
+            return fired;
+        }
+        if (stopsWaitFor[m] >= 0) {
+            if (lastTid[m] <= stopsWaitFor[m]) {
+                return fired; // nothing traded since the reopening
+            }
+            stopsWaitFor[m] = -1L;
+        }
         for (final LifecycleModelOrder o : live.values()) {
             if (o.market != m || !o.armed) {
                 continue;
@@ -222,7 +261,7 @@ final class LifecycleFeed {
         o.attempt++;
         final boolean marketChild = o.type != LifecycleModelOrder.STOP_LIMIT;
         o.meType = marketChild ? LifecycleModelOrder.MARKET : LifecycleModelOrder.LIMIT;
-        o.legPrice = marketChild ? 0L : o.price;
+        o.legPrice = marketChild ? worstPrice(o) : o.price;
         o.legRemaining = o.remaining();
         o.legBudget = marketChild && o.buy() ? o.hold : 0L;
         ack(o);

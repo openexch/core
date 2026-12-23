@@ -61,9 +61,10 @@ public class CoreSnapshotSizingTest {
     private static final int ACCOUNT_ROW_BYTES = 8 + 4 + 6 * 16 + 4;    // userId, numAssets, 6 x (avail, locked), numHolds
     private static final int HOLD_ROW_BYTES = 8 + 4 + 8;               // orderId, assetId, remaining (v9)
     // 288 -> 304 (pendingLegQty, pendingExpectedOldRemaining) -> 320 (pendingClientOrderIdHigh, pendingClientOrderIdLow)
-    private static final int ORDER_BYTES = 320;
+    // -> 328 (protectionPrice)
+    private static final int ORDER_BYTES = 328;
     private static final int USER_RISK_BYTES = 80;
-    private static final int MARKET_STATE_BYTES = 117;
+    private static final int MARKET_STATE_BYTES = 126;           // 117 + stopsWait 1 + stopsWaitTradeId 8
     private static final int MARKET_SLOTS = 6;
     private static final int GATE_ROW_BYTES = 4 + 1 + 1 + 4;            // + reasons u32 (layout v2)
     private static final int REQUEST_ROW_BYTES = 58;
@@ -120,7 +121,7 @@ public class CoreSnapshotSizingTest {
 
     @Test
     public void declaredRecordSizesMatchTheCodeConstants() {
-        assertEquals("order record (37 longs, 4 ints, 1 short, 6 bytes)", ORDER_BYTES, CoreOrder.SNAPSHOT_BYTES);
+        assertEquals("order record (38 longs, 4 ints, 1 short, 6 bytes)", ORDER_BYTES, CoreOrder.SNAPSHOT_BYTES);
         assertEquals("user risk record", USER_RISK_BYTES, UserRisk.SNAPSHOT_BYTES);
         assertEquals("market state record", MARKET_STATE_BYTES, MarketRisk.SNAPSHOT_BYTES);
         assertEquals("market slots (0 = defaults, 1..5)", MARKET_SLOTS, UserRisk.MARKET_SLOTS);

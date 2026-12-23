@@ -4,7 +4,7 @@ package com.openexchange.core.application.engine.order;
 /**
  * Per-market replicated state (risk spec B3; layout section 4): the full RiskConfigSet record with its
  * version, the manual circuit breaker, the collar reference (last applied trade) and the top of book from
- * the last applied MarketTick (market-buy budget; triggers). Genesis = today's boot defaults for
+ * the last applied MarketTick (worst price of a market order, market-buy budget; triggers) and what stops wait for after a reopening. Genesis = today's boot defaults for
  * each recorded market with the collar and slippage in basis points.
  */
 public final class MarketRisk {
@@ -12,8 +12,11 @@ public final class MarketRisk {
     /** The highest basis-point value of the collar and the market-buy slippage: 100%. */
     public static final int MAX_BPS = 10_000;
 
-    /** Section 4 record: 12 longs, 5 ints, 1 byte (layout page). */
-    public static final int SNAPSHOT_BYTES = 8 * 12 + 4 * 5 + 1;
+    /** Section 4 record: 13 longs, 5 ints, 2 bytes (layout page). */
+    public static final int SNAPSHOT_BYTES = 8 * 13 + 4 * 5 + 2;
+
+    /** {@link #stopsWaitTradeId} of a market that never worked: its first opening is no reopening. */
+    public static final long NEVER_WORKED = -1L;
 
     public final int marketId;
     public long configVersion;
@@ -26,8 +29,16 @@ public final class MarketRisk {
     public int maxOrdersPerSec = 100;
     public int maxOrdersPerMin = 1_000;
     public int maxOpenOrders = 500;
+    /** Width of a market order's worst price around the quote, both sides, and of the estimate of a buy without a budget. */
     public int marketBuySlippageBps = 500;
     public boolean breakerTripped;
+    /** The market reopened and nothing traded since: no stop fires and no trailing extreme moves. */
+    public boolean stopsWait;
+    /**
+     * While {@link #stopsWait}: {@link #lastTradeId} at the reopening; a tick with a later trade ends the wait. Else 0, or
+     * {@link #NEVER_WORKED} before the market's first opening.
+     */
+    public long stopsWaitTradeId = NEVER_WORKED;
     public long lastTradePrice;
     public long lastTradeId;
     public long bestBid;

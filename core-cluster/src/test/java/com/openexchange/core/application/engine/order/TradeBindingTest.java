@@ -144,7 +144,8 @@ public class TradeBindingTest {
     public void b9_aHoldThatDoesNotCoverTheDebitIsRefused() {
         final FeedRig f = book();
         f.r.deposit(3, USD, 1_000 * ONE);
-        f.r.create(f.r.market(3, MKT, BUY, ONE, 50 * ONE)); // MARKET BUY 1 with a 50 USD budget: no limit row (B8)
+        f.r.tick(MKT, 99 * ONE, 100 * ONE, 1);
+        f.r.create(f.r.market(3, MKT, BUY, ONE, 50 * ONE)); // MARKET BUY 1 with a 50 USD budget, worst price 105 (B8 holds)
         final long mkt = f.r.engine.getNextOrderId() - 1;
         assertTrue("precondition: the MARKET BUY is live", f.r.orders.orders().get(mkt) != null);
         f.ack(mkt, 3, LEG3);
@@ -243,6 +244,7 @@ public class TradeBindingTest {
         f.r.deposit(2, BTC, 10 * ONE);
         f.r.create(f.r.limit(2, MKT, SELL, 100 * ONE, ONE));
         f.ack(1, 2, LEG2);
+        f.r.tick(MKT, 99 * ONE, 100 * ONE, 1);
         f.r.create(f.r.market(1, MKT, BUY, ONE, 150 * ONE));
         f.ack(2, 1, LEG1);
         f.r.markNow();
