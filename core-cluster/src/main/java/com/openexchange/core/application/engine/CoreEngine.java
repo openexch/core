@@ -2019,6 +2019,7 @@ public final class CoreEngine {
             // added it, only clearAll removes it, and OPEN is refused while the slot is set), so this never opens the gate;
             // it only keeps "no record at its reach" true.
             reopen(feed.reopenAction(clearReachedRecords(journalSeq)), journalSeq);
+            startCheckCursor(journalSeq);
         }
     }
 
@@ -2115,10 +2116,15 @@ public final class CoreEngine {
             consumePosition = g;
         }
         reachClear();
+        startCheckCursor(s);
+    }
+
+    /** The feed cursor moved to {@code s}, by an applied entry or by a skip: it may have reached the match engine's head. */
+    private void startCheckCursor(final long s) {
         if (startCheck.openChecks() != 0) {
             final int before = startCheck.visible();
             startCheck.cursorAt(s);
-            startCheckChanged(startCheck.visible() != before); // the cursor may have reached the match engine's head
+            startCheckChanged(startCheck.visible() != before);
         }
     }
 

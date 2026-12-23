@@ -61,8 +61,8 @@ public class CoreSnapshotSizingTest {
     private static final int ACCOUNT_ROW_BYTES = 8 + 4 + 6 * 16 + 4;    // userId, numAssets, 6 x (avail, locked), numHolds
     private static final int HOLD_ROW_BYTES = 8 + 4 + 8;               // orderId, assetId, remaining (v9)
     // 288 -> 304 (pendingLegQty, pendingExpectedOldRemaining) -> 320 (pendingClientOrderIdHigh, pendingClientOrderIdLow)
-    // -> 328 (protectionPrice) -> 332 (mintBehaviour)
-    private static final int ORDER_BYTES = 332;
+    // -> 328 (protectionPrice) -> 332 (mintBehaviour) -> 333 (lastKind)
+    private static final int ORDER_BYTES = 333;
     private static final int USER_RISK_BYTES = 80;
     private static final int MARKET_STATE_BYTES = 254;           // 126 + lastTradeTime 8 + reference price 120
     private static final int MARKET_SLOTS = 6;

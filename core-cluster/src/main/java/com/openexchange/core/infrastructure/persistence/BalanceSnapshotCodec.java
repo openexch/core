@@ -590,6 +590,7 @@ public final class BalanceSnapshotCodec {
         dst.putByte(p, o.status); p += 1;
         dst.putByte(p, o.rejectReason); p += 1;
         dst.putByte(p, o.pendingKind); p += 1;
+        dst.putByte(p, o.lastKind); p += 1;
         return p;
     }
 
@@ -622,6 +623,7 @@ public final class BalanceSnapshotCodec {
         o.status = src.getByte(p); p += 1;
         o.rejectReason = src.getByte(p); p += 1;
         o.pendingKind = src.getByte(p); p += 1;
+        o.lastKind = src.getByte(p); p += 1;
         return p;
     }
 

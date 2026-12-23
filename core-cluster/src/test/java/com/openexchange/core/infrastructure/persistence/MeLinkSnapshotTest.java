@@ -22,7 +22,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
-/** Section 11 ME_LINK (5.2) and the 332-byte section 2 record (5.1), with every restore rule (5.0). */
+/** Section 11 ME_LINK (5.2) and the 333-byte section 2 record (5.1), with every restore rule (5.0). */
 public class MeLinkSnapshotTest {
 
     private static final long PX = 100 * ONE;
@@ -32,6 +32,7 @@ public class MeLinkSnapshotTest {
     private static final int ATTEMPT = MARKET + 3 * 4;
     private static final int MINT_BEHAVIOUR = MARKET + 4 * 4;
     private static final int FLAGS = MARKET + 5 * 4;
+    private static final int LAST_KIND = CoreOrder.SNAPSHOT_BYTES - 1;
     private static final int SIDE = FLAGS + 2;
 
     /**
@@ -233,8 +234,8 @@ public class MeLinkSnapshotTest {
     }
 
     @Test
-    public void orderRecord332() {
-        assertEquals("5.1: 38 longs, 5 ints, 1 short, 6 bytes", 332, CoreOrder.SNAPSHOT_BYTES);
+    public void orderRecord333() {
+        assertEquals("5.1: 38 longs, 5 ints, 1 short, 7 bytes", 333, CoreOrder.SNAPSHOT_BYTES);
         final V3Rig r = funded();
         final long h = restingBuy(r, 101);
         r.amend(1, h, 0, 2 * ONE);
@@ -269,6 +270,20 @@ public class MeLinkSnapshotTest {
         final byte[] broken = img.clone();
         new UnsafeBuffer(broken).putLong(rec + 34 * 8, ONE + 1);
         assertThrows("5.1 d: the 3.7 invariant", IllegalStateException.class, () -> ReleaseTestSupport.restore(broken));
+        assertEquals("the kind of the last command, the last byte", CoreOrder.PK_AMEND, b.getByte(rec + LAST_KIND));
+        lastKindRefused(img, CoreOrder.PK_CANCEL, "a pending command of another kind");
+        assertTrue(r.outcome(h, 1, V3Rig.KIND_AMEND, 1, 101, 3, false));
+        final byte[] answered = image(r.engine);
+        assertEquals("it stays when the command was answered", CoreOrder.PK_AMEND, answered[rec + LAST_KIND]);
+        lastKindRefused(answered, CoreOrder.PK_NONE, "an order at the match engine that never sent a command");
+        lastKindRefused(answered, CoreOrder.PK_AMEND + 1, "no kind");
+    }
+
+    private static void lastKindRefused(final byte[] image, final int kind, final String what) {
+        final byte[] x = image.clone();
+        x[section(x, BalanceSnapshotCodec.SECTION_ORDERS)[0] + 4 + LAST_KIND] = (byte) kind;
+        final IllegalStateException e = assertThrows(what, IllegalStateException.class, () -> ReleaseTestSupport.restore(x));
+        assertTrue(e.getMessage(), e.getMessage().contains("its last command was of kind " + kind));
     }
 
     /**

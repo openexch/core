@@ -39,7 +39,7 @@ public class OrderQueryAndSnapshotTest {
     private static final int T_REQUEST_ORDER_SNAPSHOT = 53;
     private static final int PAGE = 512;
     /** Contract section 1 (amended 2026-10-26): 33 longs (pendingDispatchSeq, replaceDeadlineUs), 4 ints, 1 short, 6 bytes. */
-    private static final int SECTION2_RECORD_BYTES = 38 * 8 + 5 * 4 + 2 + 6;
+    private static final int SECTION2_RECORD_BYTES = 38 * 8 + 5 * 4 + 2 + 7;
 
     private static byte[] bytes(final CoreEngine e) {
         final ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
@@ -196,17 +196,18 @@ public class OrderQueryAndSnapshotTest {
     }
 
     @Test
-    public void section2RecordIs332BytesPerLiveOrder() {
+    public void section2RecordIs333BytesPerLiveOrder() {
         // contract 1 (2026-10-26): CoreOrder gains pendingDispatchSeq and replaceDeadlineUs (288 B); adds
         // pendingLegQty and pendingExpectedOldRemaining after replaceDeadlineUs: 304 B; snapshot layout v8 adds the
-        // pending clientOrderId (two longs): 320 B, every behaviour; the worst price of a MARKET create: 328 B; mintBehaviour: 332 B
+        // pending clientOrderId (two longs): 320 B, every behaviour; the worst price of a MARKET create: 328 B; mintBehaviour: 332 B;
+        // the kind of the last command: 333 B
         final OrderRig r = threeUsersFiveOrders();
-        assertEquals("CoreOrder.SNAPSHOT_BYTES must be 38 longs + 5 ints + 1 short + 6 bytes",
+        assertEquals("CoreOrder.SNAPSHOT_BYTES must be 38 longs + 5 ints + 1 short + 7 bytes",
                 SECTION2_RECORD_BYTES, CoreOrder.SNAPSHOT_BYTES);
         final byte[] image = bytes(r.engine);
         final int[] section2 = ordersSection(image);
         assertEquals("section 2 declares the five live records", 5, section2[0]);
-        assertEquals("section 2 body = 4-byte count + 332 B per record", 4 + 5 * SECTION2_RECORD_BYTES, section2[1]);
+        assertEquals("section 2 body = 4-byte count + 333 B per record", 4 + 5 * SECTION2_RECORD_BYTES, section2[1]);
         final CoreEngine b = restore(image);
         assertEquals(5, b.orders().orders().size());
         assertArrayEquals("bytes are a function of state", image, bytes(b));

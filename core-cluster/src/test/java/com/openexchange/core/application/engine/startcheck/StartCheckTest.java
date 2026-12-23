@@ -11,6 +11,7 @@ import com.openexchange.core.domain.AdminResult;
 import com.openexchange.core.domain.CoreBehindCause;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.DispatchKind;
+import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.FeedHaltReason;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
@@ -639,16 +640,276 @@ public class StartCheckTest {
 
     @Test
     public void anOutcomeWithAnAttemptThisCoreHasNotSentClosesTheExchange() {
-        for (final int kind : new int[] {KIND_CANCEL, KIND_AMEND}) {
-            final V3Rig r = running();
-            assertProves("kind " + kind, r, 1, CoreBehindCause.NEWER_ATTEMPT,
-                    (x, id) -> x.outcome(id, 1, kind, 0, 900, 0, true));
-        }
+        assertProves("a lost amend", running(), 1, CoreBehindCause.NEWER_ATTEMPT,
+                (x, id) -> x.outcome(id, 1, KIND_AMEND, 0, 900, 0, true));
         final V3Rig r = running();
         r.amend(1, 1, 0, 3 * ONE);
         assertEquals(1, r.order(1).attempt);
         assertTrue("the last one sent is no proof", r.outcome(1, 1, KIND_AMEND, 0, 102, 0, true));
         assertFalse(check(r).behind());
+    }
+
+    /** The match engine journals the end of the order before the outcome of its cancel, so the core is right without it. */
+    @Test
+    public void aLostCancelIsNoProof() {
+        final V3Rig r = running();
+        term(r, 1);
+        match(r, r.cursor() + 2);
+        assertTrue(r.terminal(1, 101, 1, V3Rig.ME_CANCELLED, 0));
+        assertNull(r.order(1));
+        assertEquals(0L, r.locked(1, USD));
+        assertTrue(r.outcome(1, 1, KIND_CANCEL, 0, 101, 0, true));
+        assertFalse(check(r).behind());
+        assertBits("closed", r);
+    }
+
+    /** A command of this core may take the number of one it lost; the kind tells them apart, also when it was answered. */
+    @Test
+    public void anOutcomeWithTheLastAttemptAndAnotherKindClosesTheExchange() {
+        final V3Rig r = running();
+        r.now += 1_000_000;
+        term(r, 1);
+        match(r, r.cursor() + 1); // the lost amend: leg 303 rests at the match engine
+        cancel(r, 1);
+        assertEquals("the number of the amend", 1, r.order(1).attempt);
+        assertProves("the cancel is pending", r.fork(), 1, CoreBehindCause.NEWER_ATTEMPT,
+                (x, id) -> x.outcome(id, 1, KIND_AMEND, 0, 303, 0, true));
+
+        final V3Rig answered = running();
+        answered.amend(1, 1, 0, 3 * ONE);
+        assertTrue("the match engine refuses it", answered.outcome(1, 1, KIND_AMEND, 1, 101, 3, false));
+        assertFalse(answered.order(1).has(CoreOrder.F_DISPATCH_PENDING));
+        for (final V3Rig x : List.of(answered, answered.fork())) {
+            final V3Rig same = x.fork();
+            assertTrue("the same kind again", same.outcome(1, 1, KIND_AMEND, 1, 101, 3, false));
+            assertFalse(check(same).behind());
+            assertProves("another kind", x, 1, CoreBehindCause.NEWER_ATTEMPT, (y, id) -> y.outcome(id, 1, KIND_CANCEL, 4, 0, 0, false));
+        }
+    }
+
+    // ---------------------------------------------------------------- an order that waits in the core, during a check
+
+    /** The orders that wait in the core, each made on a running exchange; GTD ones end at {@code until}. */
+    private enum Waiting {
+        STOP, ICEBERG;
+
+        long make(final V3Rig r, final long until) {
+            if (this == ICEBERG) {
+                final CreateOrderCommand c = r.iceberg(2, 1, 100 * ONE, 3 * ONE, ONE);
+                gtd(c, until);
+                final long id = r.create(c);
+                assertTrue(r.ack(id, 0, 401));
+                r.adminGate(MKT, GateState.SUSPENDED, GateReason.ADMIN);
+                assertTrue(r.trade(1, id, 401, 2, 1, 101, 1, 100 * ONE, ONE, false));
+                return id;
+            }
+            final CreateOrderCommand c = r.limit(2, 1, 90 * ONE, ONE);
+            c.orderType = OrderEngine.TYPE_STOP_LIMIT;
+            c.stopPrice = 95 * ONE;
+            gtd(c, until);
+            return r.create(c);
+        }
+
+        private static void gtd(final CreateOrderCommand c, final long until) {
+            if (until != 0) {
+                c.timeInForce = OrderEngine.TIF_GTD;
+                c.expiresAtUs = until;
+            }
+        }
+    }
+
+    /** An exchange in a check, with one order that waits in the core and whose end was asked for during the check; {@code other} is an older stop. */
+    private record Held(V3Rig r, long id, long other, long locked) {
+        static Held of(final Waiting what, final boolean expiry, final long missing) {
+            final V3Rig r = running();
+            r.tick(1, 100 * ONE, 101 * ONE, EPOCH);
+            final long other = stop(r, OrderEngine.TYPE_STOP_LOSS);
+            final long id = what.make(r, expiry ? r.now + 2_000_000 : 0);
+            final long locked = r.locked(2, BTC);
+            r.now += 1_000_000;
+            assertTrue(r.engine.onLeadershipTerm(1, 90_000, r.now, TestBuilds.appVersion(0)));
+            match(r, r.cursor() + missing);
+            r.mark();
+            if (expiry) {
+                r.now += 2_000_000;
+                r.engine.sweep(r.now);
+            } else {
+                cancel(r, id);
+                final CoreEngineEvent.OrderAck a = r.first(CoreEngineEvent.OrderAck.class);
+                assertEquals(com.openexchange.core.domain.OrderStatus.PENDING_CANCEL, a.status());
+                assertEquals("it has not ended", r.order(id).remainingQty, a.remainingQty());
+            }
+            assertNotNull("kept", r.order(id));
+            assertEquals("its hold too", locked, r.locked(2, BTC));
+            assertEquals(0, r.count(CoreEngineEvent.OrderEvent.class));
+            assertEquals(0, r.count(CoreEngineEvent.MeDispatch.class));
+            return new Held(r, id, other, locked);
+        }
+    }
+
+    private static List<CoreEngineEvent.OrderEvent> ends(final V3Rig r) {
+        return r.all(CoreEngineEvent.OrderEvent.class).stream().filter(e -> e.kind() == EventKind.CANCELLED
+                || e.kind() == EventKind.EXPIRED).toList();
+    }
+
+    /** The whole way: the lost part sent the child or the next slice, the user (or the clock) ends the order, the trade comes. */
+    @Test
+    public void theTradeOfALostChildFindsAnOrderThatWasCancelledOrExpiredDuringTheCheck() {
+        for (final Waiting what : Waiting.values()) {
+            for (final boolean expiry : new boolean[] {false, true}) {
+                final Held h = Held.of(what, expiry, 2);
+                for (final V3Rig r : List.of(h.r, h.r.fork())) {
+                    final String at = what + (expiry ? " expired" : " cancelled");
+                    final long trade = r.engine.getLastAppliedTradeId() + 1;
+                    assertProves(at, r, h.id, CoreBehindCause.NEWER_ATTEMPT,
+                            (x, id) -> x.trade(trade, id, 900, 2, 1, 101, 1, 100 * ONE, ONE / 2, false));
+                    r.engine.onOwnStartCheckPassed(1, r.now);
+                    assertBits(at + ", no check open any more", r, GateReason.CORE_BEHIND);
+                    r.mark();
+                    r.tick(9, 90 * ONE, 91 * ONE, EPOCH);
+                    assertEquals(at + ": it stays", List.of(), ends(r));
+                    assertNotNull(r.order(h.id));
+                    assertEquals(at, h.locked, r.locked(2, BTC));
+                }
+            }
+        }
+    }
+
+    @Test
+    public void anOrderThatWaitsInTheCoreDoesNotEndWhenTheCoreIsBehind() {
+        final V3Rig r = running();
+        r.tick(1, 100 * ONE, 101 * ONE, EPOCH);
+        final long id = stop(r, OrderEngine.TYPE_STOP_LOSS);
+        assertFalse(r.outcome(900, 0, KIND_CREATE, 0, 900, 0, false));
+        assertBits("no check", r, GateReason.CORE_BEHIND);
+        cancel(r, id);
+        r.mark();
+        r.tick(2, 90 * ONE, 91 * ONE, EPOCH);
+        assertEquals(List.of(), r.events());
+        assertTrue(r.order(id).has(CoreOrder.F_CANCEL_PENDING));
+        assertArrayEquals(image(r), image(r.fork()));
+    }
+
+    /** Nothing was lost: the order ends at the first tick after the opening, once, and its hold goes back once. */
+    @Test
+    public void anOrderCancelledOrExpiredDuringACheckEndsAtTheFirstTickAfterIt() {
+        for (final Waiting what : Waiting.values()) {
+            for (final boolean expiry : new boolean[] {false, true}) {
+                final Held h = Held.of(what, expiry, 1);
+                final V3Rig f = h.r.fork();
+                for (final V3Rig r : List.of(h.r, f)) {
+                    final String at = what + (expiry ? " expired" : " cancelled");
+                    r.engine.setLogPosition(95_000);
+                    final long hold = r.order(h.id).remainingQty;
+                    r.mark();
+                    r.amend(2, h.id, 0, 5 * ONE);
+                    assertEquals(at + ": no amend", 1, r.count(CoreEngineEvent.OrderReject.class));
+                    r.tick(2, 90 * ONE, 91 * ONE, EPOCH);
+                    cancel(r, h.id);
+                    assertEquals(at + ": no tick of the check ends it", List.of(), ends(r));
+                    assertTrue(at + ": a second cancel changes nothing", r.first(CoreEngineEvent.OrderAck.class).duplicate());
+                    assertArrayEquals(at, image(r), image(r.fork()));
+                    assertTrue(r.release());
+                    assertBits(at, r);
+                    r.adminGate(MKT, GateState.OPEN, GateReason.ADMIN);
+                    assertEquals(at + ": the opening ends nothing", List.of(), ends(r));
+                    assertEquals(at + ": and sends nothing", 0, r.count(CoreEngineEvent.MeDispatch.class));
+                    assertArrayEquals(at + ": restored between the opening and the tick", image(r), image(r.fork()));
+                    final long locked = r.locked(2, BTC);
+                    r.mark();
+                    r.engine.orders().applyMarketTick(MKT, 3, 90 * ONE, 91 * ONE, 90 * ONE, 77, EPOCH, r.now);
+                    assertEquals(at, 1, ends(r).size());
+                    assertEquals(at, expiry ? EventKind.EXPIRED : EventKind.CANCELLED, ends(r).get(0).kind());
+                    assertEquals(at + ": before any stop fires", h.id, r.first(CoreEngineEvent.OrderEvent.class).orderId());
+                    assertEquals(h.other, r.all(CoreEngineEvent.MeDispatch.class).stream()
+                            .filter(d -> d.kind() == DispatchKind.CREATE).findFirst().orElseThrow().omsOrderId());
+                    assertNull(r.order(h.id));
+                    assertEquals(at + ": its hold, once", locked - hold, r.locked(2, BTC));
+                    r.mark();
+                    r.tick(4, 90 * ONE, 91 * ONE, EPOCH);
+                    assertEquals(at, List.of(), ends(r));
+                    assertEquals(at, locked - hold, r.locked(2, BTC));
+                }
+                assertArrayEquals(image(h.r), image(f));
+            }
+        }
+    }
+
+    /** A cancel is on its way when the slice is used up: the lost part may have sent the next slice under that number. */
+    @Test
+    public void aSliceUsedUpWithItsCancelOnTheWayDoesNotEndTheIcebergDuringACheck() {
+        final V3Rig r = running();
+        r.tick(1, 100 * ONE, 101 * ONE, EPOCH);
+        final long id = r.create(r.iceberg(2, 1, 100 * ONE, 3 * ONE, ONE));
+        assertTrue(r.ack(id, 0, 401));
+        r.now += 1_000_000;
+        term(r, 1);
+        cancel(r, id);
+        assertTrue(r.trade(1, id, 401, 2, 1, 101, 1, 100 * ONE, ONE, false));
+        assertNotNull(r.order(id));
+        assertArrayEquals(image(r), image(r.fork()));
+        assertProves("the next slice trades", r.fork(), id, CoreBehindCause.NEWER_ATTEMPT,
+                (x, o) -> x.trade(2, 1, 101, 1, o, 402, 2, 100 * ONE, ONE / 2, true));
+        assertProves("or it rests", r.fork(), id, CoreBehindCause.NEWER_ATTEMPT,
+                (x, o) -> x.outcome(o, 1, KIND_CREATE, 0, 402, 0, false));
+        assertTrue("nothing lost: the cancel finds no leg", r.outcome(id, 1, KIND_CANCEL, 4, 0, 0, false));
+        match(r, r.cursor());
+        assertBits("closed", r);
+        assertNotNull(r.order(id));
+        r.tick(2, 100 * ONE, 101 * ONE, EPOCH);
+        assertNull(r.order(id));
+        assertEquals("only the resting order of the setup", r.order(2).remainingQty, r.locked(2, BTC));
+    }
+
+    /** The operator's exit of a quarantined order that waits in the core. */
+    @Test
+    public void aQuarantineExitDuringACheckEndsTheOrderAfterIt() {
+        for (final Waiting what : Waiting.values()) {
+            final V3Rig r = running();
+            r.tick(1, 100 * ONE, 101 * ONE, EPOCH);
+            final long id = what.make(r, 0);
+            r.engine.orders().applyQuarantine(1, id, r.now);
+            r.now += 1_000_000;
+            term(r, 1);
+            final var c = new com.openexchange.core.domain.commands.CancelOrderCommand();
+            c.reset();
+            c.userId = 2;
+            c.orderId = id;
+            c.requestIdHigh = 0xE1;
+            c.requestIdLow = 1;
+            assertEquals(OrderEngine.ExitResult.WAITING, r.engine.orders().applyQuarantineExit(c, r.now).result());
+            c.requestIdLow = 2;
+            assertEquals(OrderEngine.ExitResult.DUPLICATE, r.engine.orders().applyQuarantineExit(c, r.now).result());
+            assertNotNull(r.order(id));
+            final V3Rig f = r.fork();
+            assertArrayEquals(image(r), image(f));
+            for (final V3Rig x : List.of(r, f)) {
+                x.engine.setLogPosition(95_000);
+                match(x, x.cursor());
+                x.mark();
+                x.tick(2, 90 * ONE, 91 * ONE, EPOCH);
+                assertEquals(what.name(), 1, ends(x).size());
+                assertNull(x.order(id));
+                assertEquals(0L, x.engine.orders().quarantinedLive());
+            }
+            assertArrayEquals(image(r), image(f));
+        }
+    }
+
+    /** An operator's skip moves the cursor: when it reaches the head of the match engine, the check ends with it. */
+    @Test
+    public void aSkipOfTheLastMissingEntryEndsTheCheck() {
+        final V3Rig r = running();
+        term(r, 1);
+        match(r, r.cursor() + 1);
+        assertFalse(r.trade(1, 2, 202, 2, 1, 0, 1, 100 * ONE, ONE / 2, false));
+        assertEquals(FeedHaltReason.SETTLE_REFUSED, r.feed().latchReason());
+        assertBits("not reached", r, GateReason.START_CHECK);
+        r.clear(FeedHaltReason.SETTLE_REFUSED, r.jseq);
+        assertEquals(r.jseq, r.cursor());
+        assertBits("reached", r);
+        assertEquals(0, check(r).openChecks());
+        assertArrayEquals(image(r), image(r.fork()));
     }
 
     @Test

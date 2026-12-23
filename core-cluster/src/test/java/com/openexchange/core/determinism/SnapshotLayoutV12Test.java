@@ -19,7 +19,7 @@ import static org.junit.Assert.fail;
 
 /**
  * Snapshot layout v12, byte by byte: the catalog comes first and fixes the widths, section 1 carries 20-byte hold
- * records (orderId, assetId, remaining), section 2 carries 332-byte order records (the behaviour the terminal release
+ * records (orderId, assetId, remaining), section 2 carries 333-byte order records (the behaviour the terminal release
  * was minted under is their last field), the limits record, the order-event ring and the leadership term follow. No
  * other layout is read. Every section is present once and in order. A ceiling outside [14, 65534] is refused by the
  * same rule as a config command. A ring section that disagrees with the limits record, with the image's eventSeq or
@@ -132,19 +132,19 @@ public class SnapshotLayoutV12Test {
         assertEquals("five replayed, two terminators, one report", 8, a.events().size());
     }
 
-    /** Section 2: seven live orders of 332 bytes, the pending clientOrderId 0/0 outside a window, then the worst price. */
+    /** Section 2: seven live orders of 333 bytes, the pending clientOrderId 0/0 outside a window, then the worst price. */
     @Test
-    public void theOrderRecordIs332BytesWithThePendingClientOrderIdAfterTheAmendReference() {
+    public void theOrderRecordIs333BytesWithThePendingClientOrderIdAfterTheAmendReference() {
         final CoreEngine engine = story();
         final byte[] image = image(engine);
         final UnsafeBuffer b = new UnsafeBuffer(image);
-        assertEquals(332, com.openexchange.core.application.engine.order.CoreOrder.SNAPSHOT_BYTES);
+        assertEquals(333, com.openexchange.core.application.engine.order.CoreOrder.SNAPSHOT_BYTES);
         final int[] orders = section(image, BalanceSnapshotCodec.SECTION_ORDERS);
         final int count = b.getInt(orders[0]);
         assertEquals("seven live orders", 7, count);
-        assertEquals(4 + count * 332, orders[1]);
+        assertEquals(4 + count * 333, orders[1]);
         for (int i = 0; i < count; i++) {
-            final int rec = orders[0] + 4 + i * 332;
+            final int rec = orders[0] + 4 + i * 333;
             assertEquals("record " + i + " orderId", i + 1L, b.getLong(rec));
             assertEquals("record " + i + " pendingClientOrderIdHigh (long 35)", 0L, b.getLong(rec + 35 * 8));
             assertEquals("record " + i + " pendingClientOrderIdLow (long 36)", 0L, b.getLong(rec + 36 * 8));

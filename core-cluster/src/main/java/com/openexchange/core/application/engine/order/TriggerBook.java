@@ -10,7 +10,7 @@ import java.util.TreeMap;
 
 /**
  * The armed synthetic orders per market. Derived state: an order is here iff its record is
- * PENDING_TRIGGER and not quarantined, the book is rebuilt from the records at restore and never serialized. Stops are
+ * PENDING_TRIGGER and not quarantined (or its quarantine exit waits for the end of a start check), the book is rebuilt from the records at restore and never serialized. Stops are
  * keyed by stop price (orders at one price kept ascending by id), trailing orders are an ascending id list. The firing
  * order is decided by the caller (ascending order id across sides and types), so the internal order only has to be a
  * function of the records.
@@ -77,6 +77,17 @@ final class TriggerBook {
                 appendAll(e.getValue(), out);
             }
         }
+    }
+
+    /** Every armed order of a market into {@code out}, unsorted. */
+    void collectAll(final int marketId, final LongArrayList out) {
+        for (final LongArrayList ids : sellStops[marketId].values()) {
+            appendAll(ids, out);
+        }
+        for (final LongArrayList ids : buyStops[marketId].values()) {
+            appendAll(ids, out);
+        }
+        appendAll(trailing[marketId], out);
     }
 
     /** The trailing orders of a market, ascending by id (the caller mutates arms in this order). */

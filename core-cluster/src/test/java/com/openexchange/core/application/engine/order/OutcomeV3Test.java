@@ -465,12 +465,14 @@ public class OutcomeV3Test {
         assertEquals("top-up released", PX, r.locked(2, V3Rig.USD));
         assertTrue(marketHas(r, 2, GateReason.ME_LEG_LIVE));
         oneRelease(r, "carrier AMEND", h, 6, ReleaseScope.UP_TO);
-        // an unmatched carrier (another kind of command) stays pending; pendingOldestSeq does not move
+        // a carrier for an earlier command of the order matches nothing: the amend stays pending, pendingOldestSeq does not move
         r = funded();
         h = r.create(r.limit(1, 0, PX, ONE));
+        r.ack(h, 0, 101);
+        r.amend(1, h, 0, 2 * ONE);
         final long oldest = r.engine.orders().pendingOldestSeq();
         assertTrue(oldest > 0);
-        r.dispatchTrusted(carrier(r, h, 1, 1, 0, 0));
+        r.dispatchTrusted(carrier(r, h, 0, 0, 0, 0));
         assertTrue("still pending", r.order(h).has(CoreOrder.F_DISPATCH_PENDING));
         assertEquals(oldest, r.engine.orders().pendingOldestSeq());
         assertEquals(FeedHaltReason.NONE, r.feed().latchReason());

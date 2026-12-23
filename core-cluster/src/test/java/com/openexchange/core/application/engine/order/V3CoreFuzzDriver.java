@@ -105,6 +105,14 @@ final class V3CoreFuzzDriver {
     long amendLegsFirstSeenInATrade;
     /** Trades on an order that had been given an older leg before. */
     long tradesOnALaterLeg;
+    /** Orders that wait in the core whose cancel or expiry was accepted during a start check, and those that ended later. */
+    long heldByACancel;
+    long heldByAnExpiry;
+    long heldEnded;
+    /** Cancels minted while a check was open. */
+    long cancelsDuringACheck;
+    /** Outcomes of the last command of an order that arrived when that command was no longer pending. */
+    long lastCommandAnsweredLate;
 
     V3CoreFuzzDriver(final long seed, final boolean faults) {
         this(seed, faults, 5, false);
@@ -151,6 +159,10 @@ final class V3CoreFuzzDriver {
             step = i;
             if (retries && rng.nextInt(100) < 15) {
                 retryVerb();
+                continue;
+            }
+            if (story && r.engine.startCheck().openChecks() != 0 && rng.nextInt(100) < 25) {
+                duringACheck();
                 continue;
             }
             if (story && rng.nextInt(100) < 25) {
@@ -206,6 +218,48 @@ final class V3CoreFuzzDriver {
         }
     }
 
+    private static boolean waitsInTheCore(final CoreOrder o) {
+        return o.status == com.openexchange.core.domain.OrderStatus.PENDING_TRIGGER.code()
+                || (o.orderType == OrderEngine.TYPE_ICEBERG && o.sliceRemainingQty == 0 && o.hiddenQty > 0);
+    }
+
+    private Set<Long> held() {
+        final Set<Long> out = new HashSet<>();
+        r.engine.orders().orders().forEachByOrderId(o -> {
+            if (o.has(CoreOrder.F_CANCEL_PENDING) && waitsInTheCore(o)) {
+                out.add(o.orderId);
+            }
+        });
+        return out;
+    }
+
+    /** What a user, the clock and the market do while a check is open, the orders that wait in the core first. */
+    private void duringACheck() {
+        final int v = rng.nextInt(100);
+        final Set<Long> before = held();
+        if (v < 45) {
+            final List<CoreOrder> l = live();
+            l.removeIf(o -> !waitsInTheCore(o) || o.has(CoreOrder.F_CANCEL_PENDING));
+            if (!l.isEmpty()) {
+                final CoreOrder o = l.get(rng.nextInt(l.size()));
+                final long user = o.userId, id = o.orderId;
+                core(() -> ReleaseTestSupport.cancel(r, user, id));
+                assertTrue(tag() + ": not ended during the check", r.engine.orders().orders().get(id) == o);
+            }
+            heldByACancel += held().size() - before.size();
+        } else if (v < 65) {
+            sweep();
+            heldByAnExpiry += held().size() - before.size();
+        } else if (v < 90) {
+            final long minted = r.engine.getDispatchSeq();
+            userCancel();
+            cancelsDuringACheck += r.engine.getDispatchSeq() - minted;
+        } else {
+            quote();
+            assertEquals(tag() + ": no tick ends one during the check", before, held());
+        }
+    }
+
     private void userStop() {
         final int side = rng.nextInt(2);
         final boolean limit = rng.nextBoolean();
@@ -217,20 +271,37 @@ final class V3CoreFuzzDriver {
         } else if (side == 0) {
             c.budget = 200 * c.quantity;
         }
+        if (limit) {
+            sometimesGtd(c);
+        }
         core(() -> r.engine.orders().applyCreate(c, r.now));
     }
 
     private void userIceberg() {
         final CreateOrderCommand c = r.iceberg(1 + rng.nextInt(3), rng.nextInt(2), (97 + rng.nextInt(7)) * ONE,
                 (4 + rng.nextInt(8)) * (ONE / 10), (1 + rng.nextInt(3)) * (ONE / 10));
+        sometimesGtd(c);
         core(() -> r.engine.orders().applyCreate(c, r.now));
+    }
+
+    private void sometimesGtd(final CreateOrderCommand c) {
+        if (rng.nextInt(3) == 0) {
+            c.timeInForce = OrderEngine.TIF_GTD;
+            c.expiresAtUs = r.now + 1_000 + rng.nextInt(8_000);
+        }
     }
 
     private void quote() {
         final long bid = (95 + rng.nextInt(10)) * ONE;
         final long before = r.engine.orders().triggeredCount();
+        if (r.engine.startCheck().openChecks() == 0) {
+            heldEnded += held().size();
+        }
         core(() -> r.tick(++quotes, bid, bid + ONE, V3Rig.EPOCH));
         stopsFired += r.engine.orders().triggeredCount() - before;
+        if (r.engine.startCheck().openChecks() == 0) {
+            assertTrue(tag() + ": the first tick after the opening ends them", held().isEmpty());
+        }
     }
 
     private void leaderChange() {
@@ -660,6 +731,10 @@ final class V3CoreFuzzDriver {
             v.ledgerSize = size;
             v.ledgerCapacity = C;
             v.behaviorVersion = V3Genesis.ME_BEHAVIOR;
+            final CoreOrder known = r.engine.orders().orders().get(d.commandIdHigh());
+            if (known != null && !known.has(CoreOrder.F_DISPATCH_PENDING) && d.commandIdLow() >> 2 == known.attempt) {
+                lastCommandAnsweredLate++;
+            }
             resolvedAtCore.add(key(d.commandIdHigh(), d.commandIdLow())); // applied in the next line, before any mint it causes
             core(() -> r.apply(v));
         });
@@ -919,6 +994,9 @@ final class V3CoreFuzzDriver {
         for (int round = 0; round < 400; round++) {
             adminOpen();
             matchAnswers();
+            if (story) {
+                quote(); // what a check held ends at the first tick after it
+            }
             if (story && round % 50 == 49) {
                 r.now += 86_400_000_000L; // a day: the requests of the counter orders are forgotten, so new ones are admitted
                 core(() -> r.engine.sweep(r.now));

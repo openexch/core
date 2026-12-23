@@ -453,7 +453,7 @@ a `CancelOrder` from an ADMIN session, with the order's owner, the order id and 
 frame is still the user's own cancel. While a create or an amend of the order is in flight the cancel waits for its answer.
 The order stays quarantined until it ends, so when the engine refuses the cancel, a second exit (a new request id) is
 accepted. The core ends an order itself only when it cannot trade: a stop that never fired, or an iceberg whose slice is filled
-and whose next one was not sent. An order whose create the engine answered with CONFLICT may have a leg the core does not know:
+and whose next one was not sent; during a start check it ends after the opening. An order whose create the engine answered with CONFLICT may have a leg the core does not know:
 that exit is refused with `ME_UNKNOWN_LEG` and changes nothing.
 
 The tool prints the request and the whole answer, waits until the order left the book, and exits 5 when it did not within a
@@ -473,11 +473,11 @@ Every leader change after the genesis opens a check. When the new leader was alr
 - match: the forwarder reports how far the match engine's journal goes. The part passes when the core has read that far without finding something it does not know.
 - money: the money projector reports the highest movement its database holds from before the check. The part passes when the core has written that movement too. It does not apply while the money journal is off.
 
-While a check is open, a new order, an amend and a withdrawal are refused with `START_CHECK` (try again), and stops do not trigger. Cancels, deposits, the feed and queries go on. The metrics `core_start_checks_open` and `core_start_check_open_parts` (1 match, 2 money) say what is missing.
+While a check is open, a new order, an amend and a withdrawal are refused with `START_CHECK` (try again), and stops do not trigger. Cancels, deposits, the feed and queries go on. An order that waits in the core (a stop that did not fire, an iceberg between two slices) may have been sent in the lost part, so its cancel or expiry is accepted (the answer is `PENDING_CANCEL`) but the order and its hold stay; it ends at the first price tick of its market after the opening, before any stop fires. After `CORE_BEHIND` it stays. The metrics `core_start_checks_open` and `core_start_check_open_parts` (1 match, 2 money) say what is missing.
 
 If a part cannot answer, an ADMIN session passes it with `StartCheckPass`, which names the check and the part. A part that answered and is older than the other side cannot be passed. If the match engine is older than the core the gate says `MATCH_BEHIND`; that ends by itself when the match engine answers with a higher head.
 
-If the core is older, the exchange closes with `CORE_BEHIND`, for good: the feed stops before the entry that proved it, withdrawals are refused, customers can still cancel, and this release has no command that leaves the state. `core_behind_cause` says what proved it: 1 an order this core does not know, 2 a command of a known order that this core has not sent (seen by its outcome, or by a trade on a leg no command of this core can have made), 3 a money database that is ahead.
+If the core is older, the exchange closes with `CORE_BEHIND`, for good: the feed stops before the entry that proved it, withdrawals are refused, customers can still cancel, and this release has no command that leaves the state. `core_behind_cause` says what proved it: 1 an order this core does not know, 2 a command of a known order that this core has not sent (seen by its outcome, which has a higher number than the last one sent or the same number and another kind, or by a trade on a leg no command of this core can have made), 3 a money database that is ahead.
 
 At every leader change the next order id also jumps to the microseconds since the genesis, so an id given out in a lost part of the log is not given out again.
 
