@@ -156,7 +156,8 @@
              re-bootstrap; the external-driver load row of ReplicaExternalDriverProcessTest with -Dcore.lag.external=true)
              and the load generator smoke (-Dcore.loadgen.smoke=true) are nightly only, and so is the rig's deposit
              identity row under a leader kill (ShadowClusterRigDepositIdentityTest; the two-member role story above uses
-             the same re-offer on every PR). -->
+             the same re-offer on every PR), and the start check with killed member processes (StartCheckProcessTest;
+             StartCheckTest and StartCheckWireTest hold its rules on every PR). -->
         <profile>
             <id>fast</id>
             <build>
@@ -195,6 +196,7 @@
                                 <exclude>**/ReplicaWipePullBootstrapUnderLoadTest.java</exclude>
                                 <exclude>**/ReBootstrapUnderLoadTest.java</exclude>
                                 <exclude>**/ShadowClusterRigDepositIdentityTest.java</exclude>
+                                <exclude>**/StartCheckProcessTest.java</exclude>
                                 <exclude>**/*$*</exclude>
                             </excludes>
                             <systemPropertyVariables>

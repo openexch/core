@@ -242,6 +242,7 @@ public class StartCheckProcessTest {
         assertNotEquals("a check of its own", behind.checks, again.checks);
         report(StartCheckPart.MATCH, again.checks, 2); // its journal is one entry further than the core
         assertEquals("the head is not reached yet", "REJECT START_CHECK", order());
+        connect(SessionClass.BRIDGE);
         final Client bridge = clients.get(SessionClass.BRIDGE);
         bridge.offer(enc.buf, enc.createApplied(id(lostOrder), USER, 1, 77, ShadowClusterRig.GENESIS, 2));
         awaitState("closed", s -> s.cause.equals("UNKNOWN_ORDER") && s.behindOrderId == id(lostOrder));
@@ -262,6 +263,7 @@ public class StartCheckProcessTest {
     private long[] trade() throws Exception {
         startAll();
         connectAll();
+        connect(SessionClass.BRIDGE);
         final Client admin = clients.get(SessionClass.ADMIN);
         final Client bridge = clients.get(SessionClass.BRIDGE);
         final UnsafeBuffer big = new UnsafeBuffer(new byte[4096]);
@@ -523,11 +525,14 @@ public class StartCheckProcessTest {
         clients.values().forEach(Client::poll);
     }
 
-    /** Fresh sessions of every class, registered with the leader of now. */
+    /**
+     * Fresh sessions of every class but BRIDGE, registered with the leader of now. A story connects its BRIDGE itself:
+     * the core admits one per identity, and the one a killed leader served stays open until it times out.
+     */
     private void connectAll() throws Exception {
         clients.values().forEach(c -> CloseHelper.quietClose(c.client));
         clients.clear();
-        for (final SessionClass cls : new SessionClass[] {SessionClass.ADMIN, SessionClass.TOOL, SessionClass.BRIDGE,
+        for (final SessionClass cls : new SessionClass[] {SessionClass.ADMIN, SessionClass.TOOL,
                 SessionClass.GATEWAY, SessionClass.FORWARDER, SessionClass.PROJECTOR}) {
             connect(cls);
         }
