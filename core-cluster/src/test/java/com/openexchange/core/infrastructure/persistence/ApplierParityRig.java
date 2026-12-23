@@ -209,6 +209,13 @@ final class ApplierParityRig {
             }
         }
 
+        /** The term event of the log, as the container hands it to the service. */
+        void term(final long leadershipTermId, final long logPosition, final long timestamp, final int appVersion) {
+            cluster.time = timestamp;
+            cluster.logPosition = logPosition;
+            service.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, 0, 0, 7, cluster.timeUnit(), appVersion);
+        }
+
         public CoreEngine engine() { return service.engine(); }
         public CoreSbeDemuxer demuxer() { return service.demuxer(); }
         public StampSink sink() { return sink; }

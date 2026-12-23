@@ -29,6 +29,9 @@ public final class V3Genesis {
     /** The finest tick whose price levels up to 10^15 the matching engine still holds: 0.005. */
     public static final long TICK = 500_000L;
 
+    /** The highest price of {@link #fineTick()}. */
+    public static final long FINE_MAX = Integer.MAX_VALUE;
+
     private V3Genesis() {
     }
 
@@ -40,9 +43,25 @@ public final class V3Genesis {
         return c;
     }
 
+    /**
+     * The genesis CoreConfig with a tick of one raw unit, for tests about raw-unit rounding. The matching engine's price
+     * level limit then ends the band at {@link #FINE_MAX}, 21.47483647.
+     */
+    public static CoreConfigCommand fineTick() {
+        final CoreConfigCommand c = CoreScenarioRunner.coreConfigFor(GENESIS_CONFIG_VERSION,
+                CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION, 1L, 1L, FINE_MAX, 1L, 7_000L + GENESIS_CONFIG_VERSION);
+        c.genesisId = GENESIS_ID;
+        return c;
+    }
+
     /** The genesis CoreConfig: ADOPT at behaviour 5; the feed stays unbound. */
     public static void adopt(final CoreEngine engine, final long now) {
-        engine.applyCoreConfig(config(GENESIS_CONFIG_VERSION, CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION), now);
+        adopt(engine, config(GENESIS_CONFIG_VERSION, CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION), now);
+    }
+
+    /** {@link #adopt(CoreEngine, long)} with {@code genesis}. */
+    public static void adopt(final CoreEngine engine, final CoreConfigCommand genesis, final long now) {
+        engine.applyCoreConfig(genesis, now);
         if (engine.coreConfig().behaviorVersion() != CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION) {
             throw new IllegalStateException("V3Genesis: the genesis CoreConfig was not recorded (behaviour "
                     + engine.coreConfig().behaviorVersion() + ")");

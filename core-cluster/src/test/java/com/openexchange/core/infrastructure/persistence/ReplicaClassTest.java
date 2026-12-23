@@ -187,4 +187,28 @@ public class ReplicaClassTest {
         assertEquals(0, r.demuxer.unhandledTemplateCount());
         assertTrue(probed > 30);
     }
+
+    /** The classes 8 (PRICE) and 9 (PROJECTOR) are no decode reject: the registry refuses them to a key of another class. */
+    @Test
+    public void classesEightAndNineAreJudgedByTheRegistry() {
+        long session = 50;
+        for (final SessionClass asked : new SessionClass[] {SessionClass.PRICE, SessionClass.PROJECTOR}) {
+            final Rig r = new Rig();
+            final long replica = r.open(++session, SessionClass.REPLICA);
+            r.markNow();
+            r.dispatch(replica, r.register(1, asked.value()));
+            assertEquals(asked + " is not poison", 0, r.demuxer.decodeRejectCount());
+            final CoreEngineEvent.AdminAck refused = (CoreEngineEvent.AdminAck) r.events().get(0);
+            assertEquals(asked + " with a REPLICA key", AdminResult.REJECTED, refused.result());
+            assertEquals(CoreRejectReason.UNAUTHORIZED_CLASS.code(), refused.reason());
+            assertFalse(r.engine.sessions().get(session).isRegistered());
+
+            final long own = r.open(++session, asked);
+            r.markNow();
+            r.dispatch(own, r.register(2, asked.value()));
+            assertEquals(asked + " with its own key", AdminResult.ACCEPTED,
+                    ((CoreEngineEvent.AdminAck) r.events().get(0)).result());
+            assertEquals(asked, r.engine.sessions().get(session).sessionClass());
+        }
+    }
 }

@@ -7,6 +7,7 @@ import com.openexchange.core.application.engine.order.ReleaseTestSupport;
 import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.application.engine.time.DeadlineIndex;
 import com.openexchange.core.determinism.CoreEngineEvent;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.commands.WithdrawCommand;
@@ -47,12 +48,17 @@ public class ReplaceResolveHoldTest {
 
     /** A rig with the buyer's deposit, a seller of {@code sellQty} at {@code sellPx}; the trade ids run from 1. */
     private static final class Book {
-        final V3Rig r = V3Rig.open();
+        final V3Rig r;
         long buy;
         long sell;
         long tradeId;
 
         Book(final long usd, final long buyPx, final long buyQty, final long sellPx, final long sellQty) {
+            this(V3Rig.open(), usd, buyPx, buyQty, sellPx, sellQty);
+        }
+
+        Book(final V3Rig rig, final long usd, final long buyPx, final long buyQty, final long sellPx, final long sellQty) {
+            r = rig;
             r.deposit(1, USD, usd);
             r.deposit(2, BTC, 1_000 * ONE);
             buy = r.create(r.limit(1, BUY, buyPx, buyQty));
@@ -293,7 +299,7 @@ public class ReplaceResolveHoldTest {
         // floor(op*R) = 10^18 and floor(np*L) = 9 x 10^18 fit, floor(op*R + np*(L-R)) = 9.9 x 10^18 does not
         final long op = 1_000_000_000_000_000L;
         final long np = 100_000_000_000_000L;
-        final Book b = new Book(2_000_000_000_000_000_000L, op, 1_000 * ONE, 1L, ONE);
+        final Book b = new Book(2_000_000_000_000_000_000L, op, 1_000 * ONE, V3Genesis.TICK, ONE);
         final byte[] before = image(b.r);
         final RequestTable requests = b.r.engine.orders().requests();
         final long seq = requests.nextRequestSeq();
@@ -317,7 +323,7 @@ public class ReplaceResolveHoldTest {
         });
         final RequestTable.Entry e = amendRow[0];
         assertEquals("one remembered row", seq + 1, requests.nextRequestSeq());
-        final Book twin = new Book(2_000_000_000_000_000_000L, op, 1_000 * ONE, 1L, ONE);
+        final Book twin = new Book(2_000_000_000_000_000_000L, op, 1_000 * ONE, V3Genesis.TICK, ONE);
         twin.r.engine.orders().requests().put(e.userId, e.high, e.low, e.fingerprint, e.expiresAtUs, e.kind, e.orderId, e.reason);
         twin.r.engine.deadlines().add(e.expiresAtUs, e.requestSeq, DeadlineIndex.KIND_REQUEST_TTL);
         // an amend past the rate check counts toward the user's rate whatever its outcome
@@ -417,12 +423,12 @@ public class ReplaceResolveHoldTest {
             final long newQty = raw ? 3 + rnd.nextInt(3_000) : qty(rnd);
             final long px = price(rnd);
             final long newPx = rnd.nextBoolean() ? 0L : price(rnd);
-            final V3Rig r = V3Rig.open();
+            final V3Rig r = V3Rig.openFineTick();
             final long deposit = 2 * oldQty + 2 * newQty + rnd.nextInt(1_000);
             r.deposit(1, USD, Long.MAX_VALUE / 4);
             r.deposit(2, BTC, deposit);
             final long sell = r.create(r.limit(2, SELL, px, oldQty));
-            final long buy = r.create(r.limit(1, BUY, 300 * ONE, 100 * ONE));
+            final long buy = r.create(r.limit(1, BUY, V3Genesis.FINE_MAX, 100 * ONE));
             r.ack(sell, 0, SELL_LEG);
             r.ack(buy, 0, OLD_BUY_LEG);
             long tradeId = 0;
@@ -530,8 +536,8 @@ public class ReplaceResolveHoldTest {
      * replace resolved by the outcome or by a new-leg trade (or the old leg cancelled when the window took the whole new
      * leg), then the new leg filled at prices within the new limit: no trade is ever refused, the resolve never moves money
      * out of available, right after the resolve the hold is {@code floor(newPrice * remaining)}, and the buyer pays exactly
-     * the sum of its fills. The rig's market has tick 1 and lot 1 raw unit, so tick*lot is not a whole raw unit and the
-     * floors bite.
+     * the sum of its fills. The market has tick 1 and lot 1 raw unit ({@link V3Rig#openFineTick}),
+     * so tick*lot is not a whole raw unit and the floors bite.
      */
     @Test
     public void noWindowEverNeedsMoreThanTheAcceptHeld() {
@@ -556,8 +562,8 @@ public class ReplaceResolveHoldTest {
     @Test
     public void theInteriorWindowsTwoFloorsMissAreCovered() {
         final long[][] cases = {
-                {14_159_433_414L, 14_138_929_913L, 136, 318, 133},
-                {25_369_265_289L, 25_369_124_728L, 267, 1_895, 91},
+                {1_462_147_818L, 1_461_590_268L, 925, 1_641, 795},
+                {151_013_383L, 150_761_029L, 235, 1_178, 51},
                 {437_652_812L, 434_174_657L, 1_094, 1_967, 1_089}};
         for (final long[] c : cases) {
             final long m = Math.min(c[2], c[3]);
@@ -589,7 +595,7 @@ public class ReplaceResolveHoldTest {
         }
         final long deposit = FixedPoint.multiply(op, oldQty) + w0 + rnd.nextInt(1_000);
         // a fill before the amend sets the market's reference price: its price is np less up to 2%, inside the collar
-        final Book b = new Book(deposit, op, oldQty, 1L, 1_000 * ONE);
+        final Book b = new Book(V3Rig.openFineTick(), deposit, op, oldQty, 1L, 1_000 * ONE);
         long paid = 0;
         long filled = 0;
         if (pre > 0) {
@@ -677,9 +683,9 @@ public class ReplaceResolveHoldTest {
         }
     }
 
-    /** A price between 0.01 and 200 with eight decimals. */
+    /** A price between 0.01 and 20 with eight decimals: inside the band of {@link V3Rig#openFineTick}. */
     private static long price(final Random rnd) {
-        return ONE / 100 + (long) (rnd.nextDouble() * 200 * ONE);
+        return ONE / 100 + (long) (rnd.nextDouble() * 20 * ONE);
     }
 
     /** A quantity between 0.5 and 20 with eight decimals. */

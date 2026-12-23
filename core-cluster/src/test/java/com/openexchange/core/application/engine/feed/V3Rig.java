@@ -98,6 +98,15 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
         return r;
     }
 
+    /** {@link #open()} on {@link V3Genesis#fineTick()}: every raw price up to {@link V3Genesis#FINE_MAX} is on the tick. */
+    public static V3Rig openFineTick() {
+        final V3Rig r = new V3Rig();
+        V3Genesis.adopt(r.engine, V3Genesis.fineTick(), r.now);
+        r.bindFresh();
+        r.engine.applyOrderEntryGate(1L, OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN, r.now);
+        return r;
+    }
+
     /** {@link #open()}, which records behaviour 5 at genesis: the only behaviour a rig can be at. */
     public static V3Rig openAt(final long behavior) {
         if (behavior != 5L) {

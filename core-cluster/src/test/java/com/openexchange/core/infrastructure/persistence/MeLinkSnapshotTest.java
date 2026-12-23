@@ -22,11 +22,17 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
-/** Section 11 ME_LINK (5.2) and the 328-byte section 2 record (5.1), with every restore rule (5.0). */
+/** Section 11 ME_LINK (5.2) and the 332-byte section 2 record (5.1), with every restore rule (5.0). */
 public class MeLinkSnapshotTest {
 
     private static final long PX = 100 * ONE;
     private static final int HEADER = 8 + 7 * 8 + 1 + 1 + 4;
+    /** In a section 2 record: 38 longs, marketId, flags, holdAssetId, attempt, mintBehaviour, the u16 state flags, six bytes. */
+    private static final int MARKET = 38 * 8;
+    private static final int ATTEMPT = MARKET + 3 * 4;
+    private static final int MINT_BEHAVIOUR = MARKET + 4 * 4;
+    private static final int FLAGS = MARKET + 5 * 4;
+    private static final int SIDE = FLAGS + 2;
 
     /**
      * Orders 1..5: 1 live with its UP_TO; 2 dead, ORDER at RELEASE; 3 dead, ORPHAN_CANCEL; 4 REJECTED (leg 0) then C4: PARKED,
@@ -89,6 +95,14 @@ public class MeLinkSnapshotTest {
         assertTrue(what + ": " + e.getMessage(), e.getMessage() != null);
     }
 
+    /** {@link #refused}, and the refusal names what is wrong. */
+    private static void refusedNaming(final byte[] good, final String text, final BiConsumer<UnsafeBuffer, Integer> corrupt) {
+        final byte[] img = good.clone();
+        corrupt.accept(new UnsafeBuffer(img), section(img, BalanceSnapshotCodec.SECTION_ME_LINK)[0]);
+        final IllegalStateException e = assertThrows(text, IllegalStateException.class, () -> ReleaseTestSupport.restore(img));
+        assertTrue(text + ": " + e.getMessage(), e.getMessage().contains(text));
+    }
+
     private static int entry(final int body, final int i) {
         return body + BalanceSnapshotCodec.ME_LINK_HEAD_BYTES + i * BalanceSnapshotCodec.ME_LINK_ENTRY_BYTES;
     }
@@ -99,7 +113,7 @@ public class MeLinkSnapshotTest {
         final byte[] good = image(r.engine);
         roundTrip(r.engine, "the rich image");
         final int[] s11 = section(good, BalanceSnapshotCodec.SECTION_ME_LINK);
-        assertEquals("16 + 5 x 56", 16 + 5 * 56, s11[1]);
+        assertEquals("16 + 5 x 60", 16 + 5 * 60, s11[1]);
 
         // ---- refused, one corruption per rule (5.2) ----
         refused(good, "rule 1: meLedgerSize above C", (b, s) -> b.putLong(s, 5_000L));
@@ -139,6 +153,13 @@ public class MeLinkSnapshotTest {
         refused(good, "rule 5: dispatchSeq above the head", (b, s) -> b.putLong(entry(s, 1) + 16, 1_000L));
         refused(good, "rule 5: a dispatchSeq held twice", (b, s) -> b.putLong(entry(s, 4) + 16,
                 b.getLong(entry(s, 3) + 16)));
+        // the behaviour the pending command was minted under: 5 here, and none on an entry that has no command out
+        assertEquals("fixture: an entry at RELEASE", 5, new UnsafeBuffer(good).getInt(entry(s11[0], 1) + 56));
+        assertEquals("fixture: a PARKED entry", 0, new UnsafeBuffer(good).getInt(entry(s11[0], 3) + 56));
+        for (final int behaviour : new int[] {0, 4, 6, -1}) {
+            refusedNaming(good, "mint behaviour " + behaviour + " at stage", (b, s) -> b.putInt(entry(s, 1) + 56, behaviour));
+        }
+        refusedNaming(good, "mint behaviour 5 at stage", (b, s) -> b.putInt(entry(s, 3) + 56, 5));
         refused(good, "the length rule", (b, s) -> b.putInt(s + 8, 4));
         // rule 7: a hold under an ORDER entry's orderId in B.userId's account (crafted state, written through the account)
         final V3Rig h = rich();
@@ -171,7 +192,7 @@ public class MeLinkSnapshotTest {
     }
 
     @Test
-    public void v3ImageWithoutSection11Refused() {
+    public void anImageWithoutSection11IsRefused() {
         final byte[] img = image(rich().engine);
         final int[] s11 = section(img, BalanceSnapshotCodec.SECTION_ME_LINK);
         final int[] s12 = section(img, BalanceSnapshotCodec.SECTION_FEED_HALTS);
@@ -179,9 +200,14 @@ public class MeLinkSnapshotTest {
         final byte[] cut = new byte[img.length - (s12[0] - s11[0])];
         System.arraycopy(img, 0, cut, 0, s11[0] - 6);
         System.arraycopy(img, s12[0] - 6, cut, s11[0] - 6, img.length - (s12[0] - 6));
-        new UnsafeBuffer(cut).putInt(HEADER - 4, new UnsafeBuffer(img).getInt(HEADER - 4) - 1);
+        final int all = new UnsafeBuffer(img).getInt(HEADER - 4);
+        new UnsafeBuffer(cut).putInt(HEADER - 4, all - 1);
         final IllegalStateException e = assertThrows(IllegalStateException.class, () -> ReleaseTestSupport.restore(cut));
-        assertTrue(e.getMessage(), e.getMessage().contains("no ME_LINK section (11)"));
+        assertTrue(e.getMessage(), e.getMessage().contains("holds " + (all - 1) + " sections, not " + all));
+        // a count that still claims all of them does not hide the hole: the refusal names the missing section
+        new UnsafeBuffer(cut).putInt(HEADER - 4, all);
+        final IllegalStateException named = assertThrows(IllegalStateException.class, () -> ReleaseTestSupport.restore(cut));
+        assertTrue(named.getMessage(), named.getMessage().contains("section id 12 where 11 (ME_LINK) belongs"));
     }
 
     @Test
@@ -190,17 +216,25 @@ public class MeLinkSnapshotTest {
         final byte[] img = image(v2.engine);
         // spliced in where section 11 belongs: before the limits record (13), which with the event ring ends the image
         final byte[] longer = FeedStateSnapshotTest.appendSection(img, BalanceSnapshotCodec.SECTION_ME_LINK, new byte[16]);
-        final IllegalStateException e = assertThrows(IllegalStateException.class, () -> {
-            final CoreEngine x = new CoreEngine(com.openexchange.core.TestClusterTime.US);
-            x.setEventSink(new RecordingCoreSink());
-            BalanceSnapshotCodec.deserialize(new UnsafeBuffer(longer), 0, longer.length, x);
-        });
-        assertTrue(e.getMessage(), e.getMessage().contains("without a CoreConfig carries an ME_LINK section (11)"));
+        final IllegalStateException e = assertThrows(IllegalStateException.class, () -> restoreFresh(longer));
+        assertTrue(e.getMessage(), e.getMessage().contains("holds 11 sections, not ")
+                && e.getMessage().contains(" (or 10 before a CoreConfig)"));
+        // with the count of an image without a config, the section itself is what is refused
+        new UnsafeBuffer(longer).putInt(HEADER - 4, 10);
+        final IllegalStateException named = assertThrows(IllegalStateException.class, () -> restoreFresh(longer));
+        assertTrue(named.getMessage(), named.getMessage().contains("section id 11 where 13 (LIMITS) belongs"));
+        restoreFresh(img); // the unmodified image restores
+    }
+
+    private static void restoreFresh(final byte[] img) {
+        final CoreEngine x = new CoreEngine(com.openexchange.core.TestClusterTime.US);
+        x.setEventSink(new RecordingCoreSink());
+        BalanceSnapshotCodec.deserialize(new UnsafeBuffer(img), 0, img.length, x);
     }
 
     @Test
-    public void orderRecord328() {
-        assertEquals("5.1: 38 longs, 4 ints, 1 short, 6 bytes", 328, CoreOrder.SNAPSHOT_BYTES);
+    public void orderRecord332() {
+        assertEquals("5.1: 38 longs, 5 ints, 1 short, 6 bytes", 332, CoreOrder.SNAPSHOT_BYTES);
         final V3Rig r = funded();
         final long h = restingBuy(r, 101);
         r.amend(1, h, 0, 2 * ONE);
@@ -217,18 +251,20 @@ public class MeLinkSnapshotTest {
         assertEquals("then pendingExpectedOldRemaining", ONE, b.getLong(rec + 34 * 8));
         assertEquals("then pendingClientOrderIdHigh, 0 until a new id is set", 0L, b.getLong(rec + 35 * 8));
         assertEquals("then pendingClientOrderIdLow", 0L, b.getLong(rec + 36 * 8));
+        assertEquals("the behaviour the pending amend was minted under, the last int", 5, b.getInt(rec + MINT_BEHAVIOUR));
+        assertEquals("then the state flags", o.stateFlags, b.getShort(rec + FLAGS) & 0xFFFF);
         final CoreEngine back = roundTrip(r.engine, "an open window");
         assertEquals(2 * ONE, back.orders().orders().get(h).pendingLegQty);
         // 5.1 a-d refusals
         final byte[] flags = img.clone();
-        new UnsafeBuffer(flags).putShort(rec + 38 * 8 + 16, (short) (o.stateFlags | (1 << 9)));
+        new UnsafeBuffer(flags).putShort(rec + FLAGS, (short) (o.stateFlags | (1 << 9)));
         assertThrows("5.1 a: an unknown flag bit", IllegalStateException.class, () -> ReleaseTestSupport.restore(flags));
         final byte[] wait = img.clone();
-        new UnsafeBuffer(wait).putShort(rec + 38 * 8 + 16, (short) ((o.stateFlags | CoreOrder.F_ME_CAPACITY_WAIT)
+        new UnsafeBuffer(wait).putShort(rec + FLAGS, (short) ((o.stateFlags | CoreOrder.F_ME_CAPACITY_WAIT)
                 & ~CoreOrder.F_DISPATCH_PENDING));
         assertThrows("5.1 b: CAPACITY_WAIT without a pending dispatch", IllegalStateException.class, () -> ReleaseTestSupport.restore(wait));
         final byte[] outside = img.clone();
-        new UnsafeBuffer(outside).putShort(rec + 38 * 8 + 16, (short) (o.stateFlags & ~CoreOrder.F_REPLACE_PENDING));
+        new UnsafeBuffer(outside).putShort(rec + FLAGS, (short) (o.stateFlags & ~CoreOrder.F_REPLACE_PENDING));
         assertThrows("5.1 c: a reference outside a window", IllegalStateException.class, () -> ReleaseTestSupport.restore(outside));
         final byte[] broken = img.clone();
         new UnsafeBuffer(broken).putLong(rec + 34 * 8, ONE + 1);
@@ -246,8 +282,9 @@ public class MeLinkSnapshotTest {
         final byte[] img = image(r.engine);
         final int rec = section(img, BalanceSnapshotCodec.SECTION_ORDERS)[0] + 4;
         final Object[][] rows = {
-            {"userId 0", 8, 8, 0L}, {"marketId 0", 304, 4, 0L}, {"marketId MARKETS + 1", 304, 4, (long) OrderEngine.MARKETS + 1},
-            {"side 2", 322, 1, 2L}, {"orderType 7", 323, 1, 7L}, {"timeInForce 4", 324, 1, 4L}, {"attempt -1", 316, 4, -1L},
+            {"userId 0", 8, 8, 0L}, {"marketId 0", MARKET, 4, 0L}, {"marketId MARKETS + 1", MARKET, 4, (long) OrderEngine.MARKETS + 1},
+            {"side 2", SIDE, 1, 2L}, {"orderType 7", SIDE + 1, 1, 7L}, {"timeInForce 4", SIDE + 2, 1, 4L},
+            {"attempt -1", ATTEMPT, 4, -1L},
             {"currentLegId -1", 25 * 8, 8, -1L}, {"oldLegId -1", 30 * 8, 8, -1L},
         };
         for (final Object[] row : rows) {

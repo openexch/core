@@ -3,6 +3,7 @@ package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.application.engine.time.DeadlineIndex;
 import com.openexchange.core.determinism.CoreEngineEvent;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
@@ -40,13 +41,17 @@ public class SyntheticAdmissionTest {
     private static final int IOC = 1;
     private static final int FOK = 2;
     private static final int GTD = 3;
+    private static final long TICK = V3Genesis.TICK;
     private static final long USD_FUNDS = 1_000_000 * ONE;
     private static final long BTC_FUNDS = 1_000 * ONE;
 
     // ---------------------------------------------------------------- fixtures
 
     private static OrderRig funded() {
-        final OrderRig r = OrderRig.open();
+        return funded(OrderRig.open());
+    }
+
+    private static OrderRig funded(final OrderRig r) {
         r.deposit(1, USD, USD_FUNDS);
         r.deposit(1, BTC, BTC_FUNDS);
         return r;
@@ -275,7 +280,7 @@ public class SyntheticAdmissionTest {
         assertEquals("a replay returns the stored decision and consumes nothing", 2, r.orders.user(1).secCount);
         refused(r, stopLimit(r, SELL, 105 * ONE, 104 * ONE, ONE), CoreRejectReason.STOP_WOULD_TRIGGER_IMMEDIATELY,
                 "SELL STOP_LIMIT stop above bestBid");
-        admit(r, stopLoss(r, SELL, 100 * ONE - 1, ONE), "SELL STOP_LOSS one unit below bestBid");
+        admit(r, stopLoss(r, SELL, 100 * ONE - TICK, ONE), "SELL STOP_LOSS one tick below bestBid");
         assertEquals(1, r.orders.armedStopCount(MKT));
     }
 
@@ -290,7 +295,7 @@ public class SyntheticAdmissionTest {
         assertEquals("a replay returns the stored decision and consumes nothing", 2, r.orders.user(1).secCount);
         refused(r, stopLimit(r, BUY, 95 * ONE, 96 * ONE, ONE), CoreRejectReason.STOP_WOULD_TRIGGER_IMMEDIATELY,
                 "BUY STOP_LIMIT stop below bestAsk");
-        admit(r, stopLoss(r, BUY, 101 * ONE + 1, ONE), "BUY STOP_LOSS one unit above bestAsk");
+        admit(r, stopLoss(r, BUY, 101 * ONE + TICK, ONE), "BUY STOP_LOSS one tick above bestAsk");
         assertEquals(1, r.orders.armedStopCount(MKT));
     }
 
@@ -309,8 +314,8 @@ public class SyntheticAdmissionTest {
 
     @Test
     public void section1_buyStopLossBudgetZeroHoldsStopPriceTimesSlippageTimesQtyExactly() {
-        final OrderRig r = funded();
-        final long stop = 12_345_678_901L; // 123.45678901
+        final OrderRig r = funded(OrderRig.open(V3Genesis.fineTick())); // a tick of 1 raw unit, so both products truncate
+        final long stop = 1_234_567_891L;  // 12.34567891
         final long qty = 33_333_333L;      // 0.33333333
         final long expected = FixedPoint.multiply(slip(stop, 500), qty);
         final CoreEngineEvent.OrderAck ack = admit(r, stopLoss(r, BUY, stop, qty), "BUY STOP_LOSS budget 0");
@@ -525,7 +530,7 @@ public class SyntheticAdmissionTest {
         invalid(r, iceberg(r, SELL, 100 * ONE, 10 * ONE, 11 * ONE), "R16 ICEBERG displayQty > qty");
         invalid(r, iceberg(r, SELL, 100 * ONE, 10 * ONE, 0L), "R16 ICEBERG displayQty 0");
         // the nearest legal shapes are admitted (reject, never degrade: Q7)
-        admit(r, stopLoss(r, SELL, 1L, ONE), "STOP_LOSS stopPrice 1 unit");
+        admit(r, stopLoss(r, SELL, TICK, ONE), "STOP_LOSS stopPrice 1 tick");
         admit(r, trailing(r, SELL, 1L, ONE), "TRAILING delta 1 unit");
         admit(r, iceberg(r, SELL, 100 * ONE, 10 * ONE, 10 * ONE - 1), "ICEBERG displayQty qty - 1 unit");
         admit(r, iceberg(r, SELL, 100 * ONE, 10 * ONE, 1L), "ICEBERG displayQty 1 unit");

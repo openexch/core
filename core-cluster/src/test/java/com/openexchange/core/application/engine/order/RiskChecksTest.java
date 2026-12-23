@@ -2,6 +2,7 @@
 package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.determinism.CoreEngineEvent;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.AdminResult;
 import com.openexchange.core.domain.ConfigKind;
 import com.openexchange.core.domain.CoreRejectReason;
@@ -111,7 +112,8 @@ public class RiskChecksTest {
 
     @Test
     public void c9_collarVectorsOnTheLastAppliedTrade() {
-        final OrderRig r = funded(1_000_000 * ONE);
+        final OrderRig r = OrderRig.open(V3Genesis.fineTick()); // a tick of 1 raw unit: the exact bps edge is a price
+        r.deposit(1, USD, 1_000_000 * ONE);
         r.orders.market(1).lastTradePrice = 199;
         final RiskConfigSetCommand c = r.riskConfig(1, 1);
         c.priceCollarBps = 2_000;
@@ -125,7 +127,7 @@ public class RiskChecksTest {
         assertEquals(CoreRejectReason.PRICE_COLLAR, r.reject().reason());
         r.orders.market(1).lastTradePrice = 0;
         r.markNow();
-        r.create(r.limit(1, 1, 0, 1_000 * ONE, 1));
+        r.create(r.limit(1, 1, 0, 20 * ONE, 1));
         assertEquals("no reference: collar skipped", 1, r.count(CoreEngineEvent.OrderAck.class));
     }
 
