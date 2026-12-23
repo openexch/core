@@ -134,7 +134,7 @@ public final class OrderEngine {
      * A quarantined one is not here: it never gets a next slice.
      */
     private final java.util.TreeSet<Long> waitingIcebergs = new java.util.TreeSet<>();
-    /** Derived: the market may have an order whose end waits ({@link #isHeld}), so its next tick looks for them. */
+    /** Derived: the market may have an order whose end waits ({@link #isHeld}), so its next tick or sweep looks for them. */
     private final boolean[] held = new boolean[CoreConfigStateMachine.MAX_MARKETS + 1];
     private final org.agrona.collections.LongArrayList heldScratch = new org.agrona.collections.LongArrayList();
     /** Derived: {@link #notHalted} of each market at the last {@link #workingChanged}; only a transition is read from it. */
@@ -1376,6 +1376,7 @@ public final class OrderEngine {
             }
             working[id] = works;
             publishMarketState(id);
+            sweepHeld(id);
         }
         if (waitingIcebergs.isEmpty()) {
             return;
@@ -1535,7 +1536,7 @@ public final class OrderEngine {
 
     // ---------------------------------------------------------------- the sweep
 
-    /** A deadline popped by the single sweep (one-shot): GTD expiry of an order, or a requestId TTL. */
+    /** A deadline popped by the single sweep (one-shot): GTD expiry, a slow replace, a requestId TTL, or held orders. */
     public void onDeadline(final long deadlineUs, final long id, final int kind, final long now) {
         deadlineBody(deadlineUs, id, kind, now);
         endApply();
@@ -1582,6 +1583,11 @@ public final class OrderEngine {
             }
             case DeadlineIndex.KIND_REQUEST_TTL:
                 requests.expire(id);
+                break;
+            case DeadlineIndex.KIND_HELD:
+                if (held[(int) id] && !endsWait()) { // else a tick was first, or another check opened, whose end says it again
+                    endHeld((int) id, now);
+                }
                 break;
             default:
                 break;
@@ -1914,7 +1920,17 @@ public final class OrderEngine {
                 || (o.orderType == TYPE_ICEBERG && o.sliceRemainingQty == 0 && o.hiddenQty > 0));
     }
 
-    /** Keep {@code o} until the first tick after the opening: the trigger book or the waiting icebergs name it. */
+    /**
+     * After an opening the held orders of a market are due at the next sweep: a quiet or halted market sends no tick. The
+     * deadline is a constant, so a member restored before the sweep has the same one.
+     */
+    private void sweepHeld(final int marketId) {
+        if (held[marketId] && !endsWait()) {
+            ledger.deadlines().add(0L, marketId, DeadlineIndex.KIND_HELD);
+        }
+    }
+
+    /** Keep {@code o} until the first tick or sweep after the opening: the trigger book or the waiting icebergs name it. */
     private void hold(final CoreOrder o) {
         if (o.has(CoreOrder.F_QUARANTINED)) {
             o.set(CoreOrder.F_EXIT_WAITING); // the accepted exit, which now waits for the opening
@@ -1928,9 +1944,10 @@ public final class OrderEngine {
         held[o.marketId] = true;
     }
 
-    /** The first tick of a market after the opening: the orders whose end waited end now, ascending, before any stop fires. */
+    /** The first tick of a market or the first sweep after the opening: the orders whose end waited end now, ascending. */
     private void endHeld(final int marketId, final long now) {
         held[marketId] = false;
+        ledger.deadlines().remove(0L, marketId, DeadlineIndex.KIND_HELD);
         final org.agrona.collections.LongArrayList waiting = heldScratch;
         waiting.clear();
         triggers.collectAll(marketId, waiting);
@@ -2862,6 +2879,9 @@ public final class OrderEngine {
                 k[0]++;
             }
         });
+        for (int market = 1; market < held.length; market++) {
+            sweepHeld(market);
+        }
         index.rebuild(seqs, refs, tags, k[0]);
         orphanCapacityWait.clear(); // Node-local, not snapshotted
         capacityParked = parked[0];

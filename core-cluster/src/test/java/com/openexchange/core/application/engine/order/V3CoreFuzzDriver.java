@@ -41,7 +41,13 @@ final class V3CoreFuzzDriver {
     private static final long ONE = V3Rig.ONE;
     private static final int C = (int) V3Genesis.ME_CAPACITY;
 
-    final V3Rig r;
+    /** Final but for {@link #loseATail}, which goes on with the core that lost its tail. */
+    V3Rig r;
+    /** The entries delivered since the loss, and whether the older core runs now (its story checks do not apply). */
+    private List<Runnable> lost;
+    private boolean older;
+    /** Trades the older core refused and an operator skipped. */
+    long skipped;
     private final Random rng;
     private final boolean faults;
     private final long seed;
@@ -398,6 +404,10 @@ final class V3CoreFuzzDriver {
 
     /** Run one core apply: mark, apply, then the invariant set, density and the inbox capture. */
     private void core(final Runnable apply) {
+        if (older) {
+            apply.run();
+            return;
+        }
         final long before = r.engine.getDispatchSeq();
         final Set<Long> flagged = new HashSet<>();
         r.engine.orders().orders().forEachByOrderId(o -> {
@@ -625,7 +635,12 @@ final class V3CoreFuzzDriver {
 
     private void sweep() {
         r.now += 1 + rng.nextInt(5_000);
+        final int before = held().size();
         core(() -> r.engine.sweep(r.now));
+        if (story && r.engine.startCheck().openChecks() == 0) {
+            heldEnded += before;
+            assertTrue(tag() + ": the first sweep after the opening ends them", held().isEmpty());
+        }
     }
 
     private void legZero() {
@@ -663,6 +678,9 @@ final class V3CoreFuzzDriver {
     private void deliver(final int n) {
         for (int i = 0; i < n && !journal.isEmpty(); i++) {
             final Runnable entry = journal.pollFirst();
+            if (lost != null) {
+                lost.add(entry);
+            }
             entry.run();
             if (story) {
                 delivered.addLast(entry);
@@ -980,6 +998,120 @@ final class V3CoreFuzzDriver {
         // bookkeeping only (no core apply, no journalSeq): the trade right behind this marker is the evidence
         implicitEvidence(a);
         implicitEvidence(b);
+    }
+
+    // ---------------------------------------------------------------- a core that lost its tail
+
+    enum Loss { PROVED, NOTHING_MISSED }
+
+    /**
+     * Runs {@code steps}, then goes on for a few steps whose log is lost: an image from before them opens a start check and
+     * reads the whole journal of the ME, while users cancel, orders expire, ticks come and the member restores. Either an
+     * entry proves that the core is older, or it missed nothing: no trade was skipped, every leg that rests at the ME is
+     * the live leg of its order, and no order stays held.
+     */
+    Loss loseATail(final int steps) {
+        run(steps);
+        for (int i = 0; i < 6; i++) {
+            settle();
+        }
+        if (rng.nextBoolean()) {
+            quote();
+        }
+        while (!inbox.isEmpty()) {
+            meProcess();
+        }
+        deliver(rng.nextInt(20));
+        final V3Rig image = r.fork();
+        lost = new ArrayList<>();
+        for (int i = 1 + rng.nextInt(6); i > 0; i--) {
+            lostStep();
+            for (int k = rng.nextInt(12); k > 0 && !inbox.isEmpty(); k--) {
+                meProcess();
+            }
+        }
+        final List<Runnable> entries = lost;
+        lost = null;
+        entries.addAll(journal);
+        final long head = r.jseq;
+        image.now = r.now + 1_000 + rng.nextInt(20_000);
+        r = image;
+        older = true;
+        assertTrue(r.engine.onLeadershipTerm(terms + 1, position += 64, r.now,
+                com.openexchange.core.application.engine.config.TestBuilds.appVersion(0)));
+        final var check = r.engine.startCheck();
+        assertEquals(tag() + ": the only check", 1, check.openChecks());
+        r.engine.startCheckEntry(0, check.checkTerm(0), check.checkTimeUs(0), head);
+        r.engine.applyStartCheckReport(true, 1, r.now);
+        for (final Runnable entry : entries) {
+            if (r.engine.startCheck().openChecks() != 0) {
+                whileTheOlderCoreWaits();
+            }
+            entry.run();
+            if (r.engine.startCheck().behind()) {
+                return Loss.PROVED;
+            }
+            final var latch = r.feed().latchReason();
+            if (latch == com.openexchange.core.domain.FeedHaltReason.SETTLE_REFUSED) {
+                // an order whose link to the ME broke before (its command came back RELEASED): the trade alone proves
+                // nothing, so the operator skips it, and the outcome behind it has to prove it
+                skipped++;
+                r.clear(latch, r.feed().latchSkipSeq());
+            } else {
+                assertEquals(tag() + ": the feed", com.openexchange.core.domain.FeedHaltReason.NONE, latch);
+            }
+        }
+        assertEquals(tag() + ": the check ended well although a trade was skipped", 0L, skipped);
+        assertEquals(tag() + ": the head is reached", head, r.cursor());
+        assertEquals(tag() + ": the check ended", 0, r.engine.startCheck().openChecks());
+        for (final Map.Entry<Long, long[]> e : rest.entrySet()) {
+            final CoreOrder o = r.engine.orders().orders().get(e.getKey());
+            assertTrue(tag() + ": the resting order " + e.getKey() + " is known", o != null);
+            assertEquals(tag() + ": the resting leg of order " + e.getKey(), e.getValue()[0], o.currentLegId);
+        }
+        r.engine.sweep(r.now);
+        assertTrue(tag() + ": no order stays held", held().isEmpty());
+        return Loss.NOTHING_MISSED;
+    }
+
+    /** Close the check and let the ME and the core work off what they have, so that the lost part is about new commands. */
+    private void settle() {
+        matchAnswers();
+        while (!inbox.isEmpty()) {
+            meProcess();
+        }
+        deliver(Integer.MAX_VALUE);
+        resyncWanted = true;
+        resync();
+        adminOpen();
+    }
+
+    private void lostStep() {
+        switch (rng.nextInt(7)) {
+            case 0 -> userAmend();
+            case 1 -> userCancel();
+            case 2 -> meTrade();
+            case 3 -> sweep();
+            case 4 -> deliver(5);
+            default -> quote();
+        }
+    }
+
+    private void whileTheOlderCoreWaits() {
+        for (int k = rng.nextInt(4); k > 0; k--) {
+            userCancel();
+        }
+        if (rng.nextInt(10) == 0) {
+            r.now += rng.nextInt(5_000);
+            r.engine.sweep(r.now);
+        }
+        if (rng.nextInt(10) == 0) {
+            final long bid = (95 + rng.nextInt(10)) * ONE;
+            r.tick(++quotes, bid, bid + ONE, V3Rig.EPOCH);
+        }
+        if (rng.nextInt(12) == 0) {
+            r = r.fork();
+        }
     }
 
     // ---------------------------------------------------------------- the end

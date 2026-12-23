@@ -126,6 +126,23 @@ public class OrderConservationFuzzTest {
                 && cancels > 50 && late > 100);
     }
 
+    /**
+     * A core that lost the end of its log is proved older, or it missed nothing at the ME. {@code -DlostTail.seeds} sets how
+     * many stories run.
+     */
+    @Test
+    public void aCoreThatLostItsTailIsProvedOlderOrMissedNothing() {
+        final int seeds = Integer.getInteger("lostTail.seeds", 300);
+        int proved = 0;
+        for (int i = 1; i <= seeds; i++) {
+            if (V3CoreFuzzDriver.story(50_000 + i).loseATail(50 + i % 400) == V3CoreFuzzDriver.Loss.PROVED) {
+                proved++;
+            }
+        }
+        System.out.println("[lost-tail-fuzz] " + seeds + " stories: proved older " + proved + ", missed nothing " + (seeds - proved));
+        org.junit.Assert.assertTrue("proved " + proved + " of " + seeds, proved > seeds / 10 && proved < seeds);
+    }
+
     // ---------------------------------------------------------------- behaviour 5: retries across gate closes and deadlines
 
     /**

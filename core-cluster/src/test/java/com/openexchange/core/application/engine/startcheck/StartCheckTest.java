@@ -835,6 +835,112 @@ public class StartCheckTest {
         }
     }
 
+    /** One end of the held order and its hold, once; nothing is sent to the match engine but the order's release. */
+    private static void assertEndedOnce(final String at, final V3Rig r, final long id, final long lockedAfter, final Runnable by) {
+        r.mark();
+        by.run();
+        assertEquals(at, List.of(id), ends(r).stream().map(CoreEngineEvent.OrderEvent::orderId).toList());
+        assertNull(at, r.order(id));
+        assertEquals(at, lockedAfter, r.locked(2, BTC));
+        r.mark();
+        r.engine.sweep(r.now);
+        r.tick(20, 99 * ONE, 101 * ONE, EPOCH);
+        r.engine.sweep(r.now);
+        assertEquals(at + ": once", List.of(), ends(r));
+        assertEquals(at + ": once", lockedAfter, r.locked(2, BTC));
+    }
+
+    /** No tick comes: the next sweep ends the order, whether its market works or not. */
+    @Test
+    public void aHeldOrderOfAQuietOrHaltedMarketEndsAtTheNextSweep() {
+        for (final Waiting what : Waiting.values()) {
+            for (final boolean expiry : new boolean[] {false, true}) {
+                for (final boolean halted : new boolean[] {false, true}) {
+                    final String at = what + (expiry ? " expired" : " cancelled") + (halted ? ", halted" : ", quiet");
+                    final Held h = Held.of(what, expiry, 1);
+                    final long after = h.locked - h.r.order(h.id).remainingQty;
+                    final V3Rig duringCheck = h.r.fork();
+                    final List<V3Rig> all = new ArrayList<>(List.of(h.r, duringCheck));
+                    for (final V3Rig r : List.of(h.r, duringCheck)) {
+                        r.engine.setLogPosition(95_000);
+                        r.adminGate(MKT, halted ? GateState.SUSPENDED : GateState.OPEN, GateReason.ADMIN);
+                        r.mark();
+                        r.engine.sweep(r.now);
+                        assertEquals(at + ": not during the check", List.of(), ends(r));
+                        assertTrue(r.release());
+                        assertBits(at, r);
+                        assertEquals(at + ": not by the opening", List.of(), ends(r));
+                    }
+                    final V3Rig afterOpening = h.r.fork();
+                    afterOpening.engine.setLogPosition(95_000);
+                    all.add(afterOpening);
+                    for (final V3Rig r : all) {
+                        assertEndedOnce(at, r, h.id, after, () -> r.engine.sweep(r.now));
+                        assertArrayEquals(at, image(h.r), image(r));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    public void aTickBeforeTheSweepEndsAHeldOrderAndTheSweepFindsNothing() {
+        for (final Waiting what : Waiting.values()) {
+            final Held h = Held.of(what, false, 1);
+            final long after = h.locked - h.r.order(h.id).remainingQty;
+            assertTrue(h.r.release());
+            for (final V3Rig r : List.of(h.r, h.r.fork())) {
+                assertEndedOnce(what.name(), r, h.id, after, () -> r.tick(3, 99 * ONE, 101 * ONE, EPOCH));
+            }
+        }
+    }
+
+    /** Another leader before the sweep: the order is held again, until that check ends too or proves the core older. */
+    @Test
+    public void aSecondCheckBeforeTheSweepKeepsTheOrder() {
+        for (final Waiting what : Waiting.values()) {
+            final Held h = Held.of(what, false, 1);
+            final long after = h.locked - h.r.order(h.id).remainingQty;
+            assertTrue(h.r.release());
+            final V3Rig opened = h.r.fork();
+            for (final V3Rig r : List.of(h.r, opened)) {
+                assertTrue(r.engine.onLeadershipTerm(2, 96_000, r.now, TestBuilds.appVersion(0)));
+                r.mark();
+                r.engine.sweep(r.now);
+                r.tick(3, 99 * ONE, 101 * ONE, EPOCH);
+                assertEquals(what + ": held again", List.of(), ends(r));
+                assertEquals(h.locked, r.locked(2, BTC));
+                final V3Rig older = r.fork();
+                assertFalse(older.outcome(900, 0, KIND_CREATE, 0, 900, 0, false));
+                older.engine.onOwnStartCheckPassed(2, older.now);
+                assertBits("proved", older, GateReason.CORE_BEHIND);
+                for (final V3Rig x : List.of(older, older.fork())) {
+                    x.mark();
+                    x.engine.sweep(x.now);
+                    assertEquals(what + ": nothing ends", List.of(), ends(x));
+                    assertNotNull(x.order(h.id));
+                }
+                match(r, r.cursor());
+                assertBits("closed", r);
+                assertEndedOnce(what.name(), r, h.id, after, () -> r.engine.sweep(r.now));
+            }
+        }
+    }
+
+    /** The proof can also come between the opening and the sweep. */
+    @Test
+    public void aProofBeforeTheSweepKeepsTheOrder() {
+        final Held h = Held.of(Waiting.STOP, false, 1);
+        assertTrue(h.r.release());
+        assertFalse(h.r.outcome(900, 0, KIND_CREATE, 0, 900, 0, false));
+        for (final V3Rig r : List.of(h.r, h.r.fork())) {
+            r.mark();
+            r.engine.sweep(r.now);
+            assertEquals(List.of(), ends(r));
+            assertEquals(h.locked, r.locked(2, BTC));
+        }
+    }
+
     /** A cancel is on its way when the slice is used up: the lost part may have sent the next slice under that number. */
     @Test
     public void aSliceUsedUpWithItsCancelOnTheWayDoesNotEndTheIcebergDuringACheck() {
