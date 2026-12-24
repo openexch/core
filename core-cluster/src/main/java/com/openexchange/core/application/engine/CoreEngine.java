@@ -799,6 +799,7 @@ public final class CoreEngine {
     public void observeLogTime(long timestamp) {
         if (timestamp > lastLogTime) {
             lastLogTime = timestamp;
+            orders.matchClock().logTime(timestamp);
         }
     }
 

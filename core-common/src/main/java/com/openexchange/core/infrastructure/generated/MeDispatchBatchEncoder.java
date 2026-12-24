@@ -142,7 +142,7 @@ public final class MeDispatchBatchEncoder
             final int limit = parentMessage.limit();
             initialLimit = limit;
             parentMessage.limit(limit + HEADER_SIZE);
-            buffer.putShort(limit + 0, (short)89, BYTE_ORDER);
+            buffer.putShort(limit + 0, (short)97, BYTE_ORDER);
             buffer.putShort(limit + 2, (short)count, BYTE_ORDER);
         }
 
@@ -185,7 +185,7 @@ public final class MeDispatchBatchEncoder
 
         public static int sbeBlockLength()
         {
-            return 89;
+            return 97;
         }
 
         public static int dispatchSeqId()
@@ -984,6 +984,58 @@ public final class MeDispatchBatchEncoder
         public DispatchesEncoder expectedOldRemaining(final long value)
         {
             buffer.putLong(offset + 81, value, BYTE_ORDER);
+            return this;
+        }
+
+
+        public static int executeBeforeUsId()
+        {
+            return 17;
+        }
+
+        public static int executeBeforeUsSinceVersion()
+        {
+            return 14;
+        }
+
+        public static int executeBeforeUsEncodingOffset()
+        {
+            return 89;
+        }
+
+        public static int executeBeforeUsEncodingLength()
+        {
+            return 8;
+        }
+
+        public static String executeBeforeUsMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public static long executeBeforeUsNullValue()
+        {
+            return -9223372036854775808L;
+        }
+
+        public static long executeBeforeUsMinValue()
+        {
+            return -9223372036854775807L;
+        }
+
+        public static long executeBeforeUsMaxValue()
+        {
+            return 9223372036854775807L;
+        }
+
+        public DispatchesEncoder executeBeforeUs(final long value)
+        {
+            buffer.putLong(offset + 89, value, BYTE_ORDER);
             return this;
         }
 

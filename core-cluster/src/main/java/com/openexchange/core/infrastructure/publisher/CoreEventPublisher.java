@@ -450,16 +450,16 @@ public final class CoreEventPublisher implements CoreEventSink {
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode) {
         onMeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, ReleaseScope.UP_TO, 0L);
+                sideCode, price, quantity, budget, timeInForceCode, ReleaseScope.UP_TO, 0L, 0L);
     }
 
     @Override
     public void onMeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                             long expectedOldRemaining) {
+                             long expectedOldRemaining, long executeBeforeUs) {
         encodeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining);
+                sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining, executeBeforeUs);
         flush(meDispatchEncoder.encodedLength(), CH_DISPATCH, Routing.BROADCAST);
     }
 
@@ -467,7 +467,7 @@ public final class CoreEventPublisher implements CoreEventSink {
     private void encodeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                                 long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                 long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                                long expectedOldRemaining) {
+                                long expectedOldRemaining, long executeBeforeUs) {
         meDispatchEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .dispatchSeq(dispatchSeq).commandIdHigh(commandIdHigh).commandIdLow(commandIdLow)
                 .kind(com.openexchange.core.infrastructure.generated.DispatchKind.get((short) kind.code()))
@@ -477,7 +477,7 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .releaseScope(kind == DispatchKind.RELEASE_ID && releaseScope == ReleaseScope.ORDER
                         ? com.openexchange.core.infrastructure.generated.ReleaseScope.ORDER
                         : com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO)
-                .expectedOldRemaining(expectedOldRemaining);
+                .expectedOldRemaining(expectedOldRemaining).executeBeforeUs(executeBeforeUs);
     }
 
     @Override
@@ -561,16 +561,16 @@ public final class CoreEventPublisher implements CoreEventSink {
                                   long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                   long quantity, long budget, int timeInForceCode) {
         onMeDispatchReply(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, ReleaseScope.UP_TO, 0L);
+                sideCode, price, quantity, budget, timeInForceCode, ReleaseScope.UP_TO, 0L, 0L);
     }
 
     @Override
     public void onMeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                                   long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                   long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                                  long expectedOldRemaining) {
+                                  long expectedOldRemaining, long executeBeforeUs) {
         encodeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining);
+                sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining, executeBeforeUs);
         flush(meDispatchEncoder.encodedLength(), CH_DISPATCH, Routing.ORIGIN);
     }
 

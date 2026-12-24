@@ -211,17 +211,17 @@ public final class RecordingCoreSink implements CoreEventSink {
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode) {
         onMeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L);
+                sideCode, price, quantity, budget, timeInForceCode, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L, 0L);
     }
 
     @Override
     public void onMeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode, com.openexchange.core.domain.ReleaseScope releaseScope,
-                             long expectedOldRemaining) {
+                             long expectedOldRemaining, long executeBeforeUs) {
         events.add(new CoreEngineEvent.MeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId,
                 oldOrderId, marketId, orderTypeCode, sideCode, price, quantity, budget, timeInForceCode, releaseScope,
-                expectedOldRemaining));
+                expectedOldRemaining, executeBeforeUs));
     }
 
     @Override
@@ -279,17 +279,18 @@ public final class RecordingCoreSink implements CoreEventSink {
                                   long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                   long quantity, long budget, int timeInForceCode) {
         onMeDispatchReply(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L);
+                sideCode, price, quantity, budget, timeInForceCode, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L, 0L);
     }
 
     @Override
     public void onMeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                                   long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                   long quantity, long budget, int timeInForceCode,
-                                  com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining) {
+                                  com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining,
+                                  long executeBeforeUs) {
         events.add(new CoreEngineEvent.MeDispatchReply(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId,
                 oldOrderId, marketId, orderTypeCode, sideCode, price, quantity, budget, timeInForceCode, releaseScope,
-                expectedOldRemaining));
+                expectedOldRemaining, executeBeforeUs));
     }
 
     // ---- gateway query replies ----

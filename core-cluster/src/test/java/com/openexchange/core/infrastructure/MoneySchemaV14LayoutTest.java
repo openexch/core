@@ -274,10 +274,15 @@ public class MoneySchemaV14LayoutTest {
         assertEquals(166, OrderEventBatchDecoder.EventsDecoder.meReasonEncodingOffset());
         assertEquals("103 at cap 42 inside the 8 KiB scratch", 8076, HEADER + 4 + 42 * OrderEventBatchDecoder.EventsDecoder.sbeBlockLength());
 
-        assertEquals(89, MeDispatchDecoder.BLOCK_LENGTH);
+        assertEquals(97, MeDispatchDecoder.BLOCK_LENGTH);
+        assertEquals(89, MeDispatchDecoder.executeBeforeUsEncodingOffset());
+        assertEquals(17, MeDispatchDecoder.executeBeforeUsId());
+        assertEquals(14, MeDispatchDecoder.executeBeforeUsSinceVersion());
         assertEquals(80, MeDispatchDecoder.releaseScopeEncodingOffset());
         assertEquals(81, MeDispatchDecoder.expectedOldRemainingEncodingOffset());
-        assertEquals(89, MeDispatchBatchDecoder.DispatchesDecoder.sbeBlockLength());
+        assertEquals(97, MeDispatchBatchDecoder.DispatchesDecoder.sbeBlockLength());
+        assertEquals(89, MeDispatchBatchDecoder.DispatchesDecoder.executeBeforeUsEncodingOffset());
+        assertEquals(17, MeDispatchBatchDecoder.DispatchesDecoder.executeBeforeUsId());
         assertEquals(80, MeDispatchBatchDecoder.DispatchesDecoder.releaseScopeEncodingOffset());
         assertEquals(81, MeDispatchBatchDecoder.DispatchesDecoder.expectedOldRemainingEncodingOffset());
 

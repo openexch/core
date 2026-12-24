@@ -980,6 +980,7 @@
         <!-- v7 (RC2 S1): 0, 0 in S1. releaseScope is read only when kind == RELEASE_ID (written 0 otherwise); expectedOldRemaining is the old leg's remainingQty at mint on AMEND (S8). -->
         <field name="releaseScope"         id="15" type="ReleaseScope" sinceVersion="7"/>
         <field name="expectedOldRemaining" id="16" type="int64"        sinceVersion="7"/>
+        <field name="executeBeforeUs"      id="17" type="int64"        sinceVersion="14" description="v14: epoch microseconds of the core's cluster time. The match engine does not execute the command when its own cluster time is above it, and answers REJECTED with reason 19 (TOO_LATE). 0 = no limit: every command but the CREATE of a MARKET, IOC or FOK order, and the CREATE that a fired stop sends"/>
     </sbe:message>
 
     <sbe:message name="MeDispatchBatch" id="105" sinceVersion="6" description="A run of MeDispatch entries (cap 64).">
@@ -1000,6 +1001,7 @@
             <field name="timeInForce"   id="14" type="uint8"/>
             <field name="releaseScope"         id="15" type="ReleaseScope" sinceVersion="7"/>
             <field name="expectedOldRemaining" id="16" type="int64"        sinceVersion="7"/>
+            <field name="executeBeforeUs"      id="17" type="int64"        sinceVersion="14" description="v14: epoch microseconds of the core's cluster time. The match engine does not execute the command when its own cluster time is above it, and answers REJECTED with reason 19 (TOO_LATE). 0 = no limit: every command but the CREATE of a MARKET, IOC or FOK order, and the CREATE that a fired stop sends"/>
         </group>
     </sbe:message>
 

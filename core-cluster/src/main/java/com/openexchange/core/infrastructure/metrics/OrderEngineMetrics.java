@@ -114,6 +114,20 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
         return out;
     }
 
+    /** Two gauges in seconds without a sample while there is nothing to say: 0 would read as equal clocks. */
+    private String matchClock() {
+        final com.openexchange.core.application.engine.order.MatchClock.Bounds ahead = v.matchClockAhead();
+        return clockGauge("core_match_clock_ahead_min_seconds", "at least", ahead == null ? null : ahead.minUs())
+                + clockGauge("core_match_clock_ahead_max_seconds", "at most", ahead == null ? null : ahead.maxUs());
+    }
+
+    private static String clockGauge(final String name, final String bound, final Long us) {
+        return "# HELP " + name + " The match engine's cluster time is ahead of this core's by " + bound + " this, from the"
+                + " creates answered in the last full 10 s of log time (no sample when none was; negative: behind)\n"
+                + "# TYPE " + name + " gauge\n"
+                + (us == null ? "" : name + ' ' + java.math.BigDecimal.valueOf(us, 6).toPlainString() + '\n');
+    }
+
     @Override
     public void accept(final CoreMetricsBody b) {
         // Order counters and the quarantine gauge
@@ -128,6 +142,10 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .labelledCounter("core_trade_unbound_total",
                  "Trades refused before any money moved because core could not bind them to its own orders, by binding row",
                  "row", UNBOUND_ROW_LABELS, unboundSuppliers(v))
+         .counter("core_wrongly_late_orders_total",
+                 "Orders the match engine refused as too late (reason 19) less than 10 s after this core took them: the clocks"
+                         + " of the two clusters differ", v::wronglyLateOrders)
+         .text(this::matchClock)
          .counter("core_order_faults_total", "OrderFault events emitted by the order core", v::faults)
          .counter("core_order_leg_regressions_total", "Leg installs refused by the monotonicity belt", v::legRegressions)
          .gauge("core_order_quarantined", "Live quarantined core orders", v::quarantinedLive)

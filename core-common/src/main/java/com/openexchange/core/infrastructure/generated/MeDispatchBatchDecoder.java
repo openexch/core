@@ -211,7 +211,7 @@ public final class MeDispatchBatchDecoder
 
         public static int sbeBlockLength()
         {
-            return 89;
+            return 97;
         }
 
         public int actingBlockLength()
@@ -1055,6 +1055,62 @@ public final class MeDispatchBatchDecoder
         }
 
 
+        public static int executeBeforeUsId()
+        {
+            return 17;
+        }
+
+        public static int executeBeforeUsSinceVersion()
+        {
+            return 14;
+        }
+
+        public static int executeBeforeUsEncodingOffset()
+        {
+            return 89;
+        }
+
+        public static int executeBeforeUsEncodingLength()
+        {
+            return 8;
+        }
+
+        public static String executeBeforeUsMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public static long executeBeforeUsNullValue()
+        {
+            return -9223372036854775808L;
+        }
+
+        public static long executeBeforeUsMinValue()
+        {
+            return -9223372036854775807L;
+        }
+
+        public static long executeBeforeUsMaxValue()
+        {
+            return 9223372036854775807L;
+        }
+
+        public long executeBeforeUs()
+        {
+            if (parentMessage.actingVersion < 14)
+            {
+                return -9223372036854775808L;
+            }
+
+            return buffer.getLong(offset + 89, BYTE_ORDER);
+        }
+
+
         public StringBuilder appendTo(final StringBuilder builder)
         {
             if (null == buffer)
@@ -1110,6 +1166,9 @@ public final class MeDispatchBatchDecoder
             builder.append('|');
             builder.append("expectedOldRemaining=");
             builder.append(this.expectedOldRemaining());
+            builder.append('|');
+            builder.append("executeBeforeUs=");
+            builder.append(this.executeBeforeUs());
             builder.append(')');
 
             return builder;

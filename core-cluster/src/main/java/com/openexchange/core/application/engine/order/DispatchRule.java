@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.cluster.time.ClusterTime;
 import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.ReleaseScope;
@@ -13,8 +14,8 @@ import com.openexchange.core.domain.ReleaseScope;
  */
 interface DispatchRule {
 
-    /** The command in flight of {@code o}, computed from the record alone. */
-    void trading(CoreEventSink sink, boolean repeat, CoreOrder o);
+    /** The command in flight of {@code o}, computed from the record alone; {@code time} is the unit its times are in. */
+    void trading(CoreEventSink sink, boolean repeat, CoreOrder o, ClusterTime time);
 
     /** The release of {@code b}. */
     void release(CoreEventSink sink, boolean repeat, ReleaseBacklog.Entry b);
@@ -34,13 +35,14 @@ interface DispatchRule {
     static void send(final CoreEventSink sink, final boolean repeat, final long seq, final long idHigh, final long idLow,
                      final DispatchKind kind, final long userId, final long orderId, final long oldLeg, final int marketId,
                      final int orderType, final int side, final long price, final long quantity, final long budget,
-                     final int timeInForce, final ReleaseScope scope, final long expectedOldRemaining) {
+                     final int timeInForce, final ReleaseScope scope, final long expectedOldRemaining,
+                     final long executeBeforeUs) {
         if (repeat) {
             sink.onMeDispatchReply(seq, idHigh, idLow, kind, userId, orderId, oldLeg, marketId, orderType, side, price,
-                    quantity, budget, timeInForce, scope, expectedOldRemaining);
+                    quantity, budget, timeInForce, scope, expectedOldRemaining, executeBeforeUs);
         } else {
             sink.onMeDispatch(seq, idHigh, idLow, kind, userId, orderId, oldLeg, marketId, orderType, side, price,
-                    quantity, budget, timeInForce, scope, expectedOldRemaining);
+                    quantity, budget, timeInForce, scope, expectedOldRemaining, executeBeforeUs);
         }
     }
 
@@ -49,11 +51,14 @@ interface DispatchRule {
 
         static final Behaviour5 INSTANCE = new Behaviour5();
 
+        /** So long after the core took it a MARKET, IOC or FOK order may still execute. A constant of this behaviour. */
+        static final long EXECUTE_WITHIN_US = 10_000_000L;
+
         private Behaviour5() {
         }
 
         @Override
-        public void trading(final CoreEventSink sink, final boolean repeat, final CoreOrder o) {
+        public void trading(final CoreEventSink sink, final boolean repeat, final CoreOrder o, final ClusterTime time) {
             final DispatchKind kind;
             long oldLeg = 0L;
             long price = 0L;
@@ -61,6 +66,7 @@ interface DispatchRule {
             long budget = 0L;
             long expectedOldRemaining = 0L;
             int timeInForce = 0; // only a create carries one
+            long executeBeforeUs = 0L;
             switch (o.pendingKind) {
                 case CoreOrder.PK_CANCEL:
                     kind = DispatchKind.CANCEL;
@@ -79,26 +85,39 @@ interface DispatchRule {
                     quantity = OrderEngine.createQuantity(o);
                     budget = o.budget;
                     timeInForce = OrderEngine.createTimeInForce(o);
+                    executeBeforeUs = executeBefore(o, time);
                     break;
                 default:
                     throw new IllegalStateException("order " + o.orderId + " has no command in flight");
             }
             send(sink, repeat, o.pendingDispatchSeq, o.orderId, ((long) o.attempt << 2) | kind.code(), kind, o.userId,
                     o.orderId, oldLeg, o.marketId, OrderEngine.meOrderType(o), o.side, price, quantity, budget,
-                    timeInForce, ReleaseScope.UP_TO, expectedOldRemaining);
+                    timeInForce, ReleaseScope.UP_TO, expectedOldRemaining, executeBeforeUs);
+        }
+
+        /**
+         * An order that trades now or not at all is not executed late: the customer would get the price of another
+         * moment. It is judged by the order's own type, not by the one that is sent: what a fired stop sends protects
+         * the customer and has no limit. From the record alone, so a repeat carries the same value.
+         */
+        private static long executeBefore(final CoreOrder o, final ClusterTime time) {
+            final boolean immediate = o.orderType == OrderEngine.TYPE_MARKET
+                    || OrderEngine.createTimeInForce(o) != OrderEngine.TIF_GTC;
+            return immediate && !OrderEngine.isTriggered(o.orderType) ? time.toMicros(o.createdAtUs) + EXECUTE_WITHIN_US
+                    : 0L;
         }
 
         @Override
         public void release(final CoreEventSink sink, final boolean repeat, final ReleaseBacklog.Entry b) {
             send(sink, repeat, b.dispatchSeq, b.orderId, b.floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, 0, 0, 0, 0L, 0L,
-                    0L, 0, OrderEngine.scopeOf(b.scope), 0L);
+                    0L, 0, OrderEngine.scopeOf(b.scope), 0L, 0L);
         }
 
         @Override
         public void orphanCancel(final CoreEventSink sink, final boolean repeat, final ReleaseBacklog.Entry b) {
             send(sink, repeat, b.dispatchSeq, b.orderId, ((long) b.attempt << 2) | DispatchKind.CANCEL.code(),
                     DispatchKind.CANCEL, b.userId, b.orderId, b.legId, b.marketId, b.meOrderType, b.side, 0L, 0L, 0L, 0,
-                    ReleaseScope.UP_TO, 0L);
+                    ReleaseScope.UP_TO, 0L, 0L);
         }
     }
 }

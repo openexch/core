@@ -209,25 +209,26 @@ public interface CoreEventSink {
     default void onGateAutoReopen(long journalSeq, boolean opened, int gateReasons, int laneHalts) { }
 
     // ---- (contract section 4). Defaults delegate to the forms, so every existing sink compiles unchanged; the
-    //      engine calls these, the publisher overrides them and writes MeDispatch fields 15 and 16. ----
+    //      engine calls these, the publisher overrides them and writes MeDispatch fields 15 to 17. ----
 
     /**
      * {@link #onMeDispatch} with the v7 fields: {@code releaseScope} (read only on RELEASE_ID, UP_TO otherwise) and
-     * {@code expectedOldRemaining} (the old leg's remainingQty at an AMEND mint under behaviour v3, else 0).
+     * {@code expectedOldRemaining} (the old leg's remainingQty at an AMEND mint under behaviour v3, else 0), and v14's
+     * {@code executeBeforeUs} (the match engine does not execute the command after it; 0 = no limit).
      */
     default void onMeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                               long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                               long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                              long expectedOldRemaining) {
+                              long expectedOldRemaining, long executeBeforeUs) {
         onMeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
                 sideCode, price, quantity, budget, timeInForceCode);
     }
 
-    /** {@link #onMeDispatchReply} with the v7 fields, equal to the minted frame field for field. */
+    /** {@link #onMeDispatchReply} with the same fields, equal to the minted frame field for field. */
     default void onMeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                                    long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                    long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                                   long expectedOldRemaining) {
+                                   long expectedOldRemaining, long executeBeforeUs) {
         onMeDispatchReply(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
                 sideCode, price, quantity, budget, timeInForceCode);
     }

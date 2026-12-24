@@ -51,6 +51,25 @@ groups:
         annotations:
           summary: "This core lost a part of its log that the match engine or the money database still has (CORE_BEHIND); the exchange is closed and stays closed"
 
+      - alert: MatchClockAhead
+        # immediate orders have 10 s of match time: a match clock that is ahead takes from it, at 10 s every one is refused
+        expr: max(core_match_clock_ahead_min_seconds) > 1
+        labels: {severity: page}
+        annotations:
+          summary: "The match engine's clock is more than 1 s ahead of the core's: MARKET, IOC and FOK orders end early as too late"
+
+      - alert: MatchClockBehind
+        expr: min(core_match_clock_ahead_max_seconds) < -1
+        labels: {severity: page}
+        annotations:
+          summary: "The match engine's clock is more than 1 s behind the core's: MARKET, IOC and FOK orders can execute later than 10 s"
+
+      - alert: OrdersWronglyLate
+        expr: increase(core_wrongly_late_orders_total[5m]) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "The match engine refused orders as too late before their 10 s had passed: the clocks of the two clusters differ"
+
       - alert: MeLinkFault
         expr: >-
           increase(core_me_leg_live_total[5m]) > 0

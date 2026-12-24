@@ -38,24 +38,25 @@ public class DispatchRuleAcrossASwitchTest {
         private static final long MARK = 77L;
 
         @Override
-        public void trading(final CoreEventSink sink, final boolean repeat, final CoreOrder o) {
+        public void trading(final CoreEventSink sink, final boolean repeat, final CoreOrder o,
+                            final com.openexchange.cluster.time.ClusterTime time) {
             final DispatchKind kind = o.pendingKind == CoreOrder.PK_CANCEL ? DispatchKind.CANCEL
                     : o.pendingKind == CoreOrder.PK_AMEND ? DispatchKind.AMEND : DispatchKind.CREATE;
             DispatchRule.send(sink, repeat, o.pendingDispatchSeq, o.orderId, ((long) o.attempt << 2) | kind.code(), kind,
-                    o.userId, o.orderId, 0L, o.marketId, 0, o.side, 0L, 0L, MARK, 0, ReleaseScope.UP_TO, 0L);
+                    o.userId, o.orderId, 0L, o.marketId, 0, o.side, 0L, 0L, MARK, 0, ReleaseScope.UP_TO, 0L, 0L);
         }
 
         @Override
         public void release(final CoreEventSink sink, final boolean repeat, final ReleaseBacklog.Entry b) {
             DispatchRule.send(sink, repeat, b.dispatchSeq, b.orderId, b.floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, 0, 0, 0,
-                    0L, 0L, MARK, 0, OrderEngine.scopeOf(b.scope), 0L);
+                    0L, 0L, MARK, 0, OrderEngine.scopeOf(b.scope), 0L, 0L);
         }
 
         @Override
         public void orphanCancel(final CoreEventSink sink, final boolean repeat, final ReleaseBacklog.Entry b) {
             DispatchRule.send(sink, repeat, b.dispatchSeq, b.orderId, ((long) b.attempt << 2) | DispatchKind.CANCEL.code(),
                     DispatchKind.CANCEL, b.userId, b.orderId, b.legId, b.marketId, b.meOrderType, b.side, 0L, 0L, MARK, 0,
-                    ReleaseScope.UP_TO, 0L);
+                    ReleaseScope.UP_TO, 0L, 0L);
         }
     }
 
@@ -66,13 +67,13 @@ public class DispatchRuleAcrossASwitchTest {
     private static List<Object> fields(final CoreEngineEvent.MeDispatch d) {
         return List.of(d.dispatchSeq(), d.commandIdHigh(), d.commandIdLow(), d.kind(), d.userId(), d.omsOrderId(), d.oldOrderId(),
                 d.marketId(), d.orderType(), d.side(), d.price(), d.quantity(), d.budget(), d.timeInForce(), d.releaseScope(),
-                d.expectedOldRemaining());
+                d.expectedOldRemaining(), d.executeBeforeUs());
     }
 
     private static List<Object> fields(final CoreEngineEvent.MeDispatchReply d) {
         return List.of(d.dispatchSeq(), d.commandIdHigh(), d.commandIdLow(), d.kind(), d.userId(), d.omsOrderId(), d.oldOrderId(),
                 d.marketId(), d.orderType(), d.side(), d.price(), d.quantity(), d.budget(), d.timeInForce(), d.releaseScope(),
-                d.expectedOldRemaining());
+                d.expectedOldRemaining(), d.executeBeforeUs());
     }
 
     private static Map<Long, List<Object>> minted(final List<CoreEngineEvent> events) {

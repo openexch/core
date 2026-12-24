@@ -776,7 +776,8 @@ public class WireRoundTripTest {
         p.onMeDispatch(1L, 2L, 3L, com.openexchange.core.domain.DispatchKind.CREATE, 4L, 5L, 6L, 1, 0, 0, 7L, 8L, 9L, 0);
         f = egress.last();
         var md = new com.openexchange.core.infrastructure.generated.MeDispatchDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
-        assertEquals(89, headerOf(f).blockLength());
+        assertEquals(97, headerOf(f).blockLength());
+        assertEquals(0L, md.executeBeforeUs());
         assertEquals(com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO, md.releaseScope());
         assertEquals(0L, md.expectedOldRemaining());
         dirtyScratch(p, egress);
@@ -789,8 +790,8 @@ public class WireRoundTripTest {
 
     /**
      * The three appended enum values on the wire (OrderFault kinds 7 and 8, CoreRejectReason
-     * 43 on an OrderReject) and the publisher's MeDispatch fields 15 and 16 (releaseScope on RELEASE_ID, the AMEND
-     * reference), BROADCAST and ORIGIN alike.
+     * 43 on an OrderReject) and the publisher's MeDispatch fields 15 to 17 (releaseScope on RELEASE_ID, the AMEND
+     * reference, the time limit), BROADCAST and ORIGIN alike.
      */
     @Test
     public void s8EnumAppendsAndDispatchFieldsRoundTrip() {
@@ -812,22 +813,23 @@ public class WireRoundTripTest {
         UnsafeBuffer f = egress.last();
         final var rej = new com.openexchange.core.infrastructure.generated.OrderRejectDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
         assertEquals(com.openexchange.core.infrastructure.generated.CoreRejectReason.ME_RELEASED, rej.reason());
-        // 104 fields 15 and 16
+        // 104 fields 15 to 17
         p.onMeDispatch(1L, 2L, 7L, com.openexchange.core.domain.DispatchKind.RELEASE_ID, 0L, 0L, 0L, 0, 0, 0, 0L, 0L, 0L, 0,
-                com.openexchange.core.domain.ReleaseScope.ORDER, 0L);
+                com.openexchange.core.domain.ReleaseScope.ORDER, 0L, 0L);
         f = egress.last();
         var md = new com.openexchange.core.infrastructure.generated.MeDispatchDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
         assertEquals(com.openexchange.core.infrastructure.generated.ReleaseScope.ORDER, md.releaseScope());
         assertEquals(7L, md.commandIdLow());
         p.onMeDispatchReply(1L, 2L, 6L, com.openexchange.core.domain.DispatchKind.AMEND, 3L, 2L, 101L, 1, 0, 0, 100L, 50L, 0L, 0,
-                com.openexchange.core.domain.ReleaseScope.UP_TO, 75L);
+                com.openexchange.core.domain.ReleaseScope.UP_TO, 75L, 99L);
         f = egress.last();
         md = new com.openexchange.core.infrastructure.generated.MeDispatchDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
         assertEquals(75L, md.expectedOldRemaining());
+        assertEquals(99L, md.executeBeforeUs());
         assertEquals(com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO, md.releaseScope());
         // releaseScope is written 0 on every other kind, whatever the caller passes
         p.onMeDispatch(1L, 2L, 6L, com.openexchange.core.domain.DispatchKind.CANCEL, 3L, 2L, 101L, 1, 0, 0, 0L, 0L, 0L, 0,
-                com.openexchange.core.domain.ReleaseScope.ORDER, 0L);
+                com.openexchange.core.domain.ReleaseScope.ORDER, 0L, 0L);
         f = egress.last();
         md = new com.openexchange.core.infrastructure.generated.MeDispatchDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
         assertEquals(com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO, md.releaseScope());

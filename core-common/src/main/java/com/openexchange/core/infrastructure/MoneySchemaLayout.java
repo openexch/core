@@ -82,9 +82,9 @@ public final class MoneySchemaLayout {
     private static final int[] ROOT_102 = {6, 166, 7, 167, 11, 192}; // OrderEvent
     private static final int[] ROOT_103 = {6, 0}; // OrderEventBatch
     private static final int[] ENTRY_103_20 = {6, 166, 7, 167, 11, 192}; // OrderEventBatch.events
-    private static final int[] ROOT_104 = {6, 80, 7, 89}; // MeDispatch
+    private static final int[] ROOT_104 = {6, 80, 7, 89, 14, 97}; // MeDispatch
     private static final int[] ROOT_105 = {6, 0}; // MeDispatchBatch
-    private static final int[] ENTRY_105_20 = {6, 80, 7, 89}; // MeDispatchBatch.dispatches
+    private static final int[] ENTRY_105_20 = {6, 80, 7, 89, 14, 97}; // MeDispatchBatch.dispatches
     private static final int[] ROOT_106 = {6, 0, 11, 8}; // OrderSnapshotBatch
     private static final int[] ENTRY_106_20 = {6, 160, 11, 168}; // OrderSnapshotBatch.orders
     private static final int[] ROOT_107 = {6, 28}; // OrderSnapshotEnd

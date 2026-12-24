@@ -238,20 +238,21 @@ public sealed interface CoreEngineEvent
 
     record MeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId, long omsOrderId,
                       long oldOrderId, int marketId, int orderType, int side, long price, long quantity, long budget, int timeInForce,
-                      com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining)
+                      com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining, long executeBeforeUs)
             implements CoreEngineEvent {
-        /** The shape (fields UP_TO, 0). */
+        /** The shape (fields UP_TO, 0, 0). */
         public MeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId, long omsOrderId,
                           long oldOrderId, int marketId, int orderType, int side, long price, long quantity, long budget, int timeInForce) {
             this(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderType, side, price,
-                    quantity, budget, timeInForce, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L);
+                    quantity, budget, timeInForce, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L, 0L);
         }
 
         @Override
         public String render() {
             return String.format("MEDISPATCH seq=%d id=%d/%d kind=%s u=%d order=%d old=%d market=%d type=%d side=%d px=%d qty=%d budget=%d tif=%d",
                     dispatchSeq, commandIdHigh, commandIdLow, kind.name(), userId, omsOrderId, oldOrderId, marketId, orderType, side,
-                    price, quantity, budget, timeInForce) + s8Tail(kind, releaseScope, expectedOldRemaining);
+                    price, quantity, budget, timeInForce) + s8Tail(kind, releaseScope, expectedOldRemaining)
+                    + (executeBeforeUs == 0 ? "" : " before=" + executeBeforeUs);
         }
     }
 
@@ -339,21 +340,22 @@ public sealed interface CoreEngineEvent
 
     record MeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId, long omsOrderId,
                            long oldOrderId, int marketId, int orderType, int side, long price, long quantity, long budget, int timeInForce,
-                           com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining)
+                           com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining, long executeBeforeUs)
             implements CoreEngineEvent {
-        /** The shape (fields UP_TO, 0). */
+        /** The shape (fields UP_TO, 0, 0). */
         public MeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId, long omsOrderId,
                                long oldOrderId, int marketId, int orderType, int side, long price, long quantity, long budget,
                                int timeInForce) {
             this(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderType, side, price,
-                    quantity, budget, timeInForce, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L);
+                    quantity, budget, timeInForce, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L, 0L);
         }
 
         @Override
         public String render() {
             return String.format("DISPATCHREPLY seq=%d id=%d/%d kind=%s u=%d order=%d old=%d market=%d type=%d side=%d px=%d qty=%d budget=%d tif=%d",
                     dispatchSeq, commandIdHigh, commandIdLow, kind.name(), userId, omsOrderId, oldOrderId, marketId, orderType, side, price,
-                    quantity, budget, timeInForce) + s8Tail(kind, releaseScope, expectedOldRemaining);
+                    quantity, budget, timeInForce) + s8Tail(kind, releaseScope, expectedOldRemaining)
+                    + (executeBeforeUs == 0 ? "" : " before=" + executeBeforeUs);
         }
     }
 

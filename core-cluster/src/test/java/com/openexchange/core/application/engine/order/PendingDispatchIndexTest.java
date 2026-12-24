@@ -63,7 +63,7 @@ public class PendingDispatchIndexTest {
         public void onConfigApplied(ConfigKind a, int b, long c, long d) { }
         @Override
         public void onMeDispatchReply(long a, long b, long c, DispatchKind d, long e, long f, long g, int h, int i, int j, long k,
-                                      long l, long m, int n, ReleaseScope o, long p) {
+                                      long l, long m, int n, ReleaseScope o, long p, long q) {
             replies++;
         }
         @Override

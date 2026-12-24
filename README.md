@@ -492,6 +492,17 @@ The core closes the global gate with `NO_MATCHING` when no FORWARDER session or 
 - In a new installation the time runs from the genesis, and the first opening is still the operator's: start the forwarder and the bridge first, then open.
 - `core_order_entry_gate_reasons` shows it as bit 13 (8192).
 
+### Orders that trade now or not at all
+
+A MARKET, IOC or FOK order does not trade when it reaches the match engine more than 10 seconds after the core took it, for example because the forwarder or the match engine was away. The customer would get the price of another moment. The core writes the limit into the command (`executeBeforeUs`, microseconds of its own cluster time; 0 means no limit), and the match engine judges it with its cluster time. The 10 seconds are part of the behaviour, not a setting.
+
+- The order ends `REJECTED` with `ME_REJECTED` and `meReason` 19, nothing filled, and the whole hold is released. Words for the customer: "not executed in time, your money is back".
+- Resting orders (GTC, GTD, post-only, iceberg), amends and cancels have no limit. Neither has the order that a fired stop sends: it protects the customer and runs however late it is.
+- The two times come from two clusters. A match clock that is ahead shortens the 10 seconds, and from 10 seconds on every such order is refused; one that is behind lengthens them. No order is lost or booked twice.
+- `core_match_clock_ahead_min_seconds` and `core_match_clock_ahead_max_seconds` say how far the match clock is ahead, at least and at most, from the creates answered in the last full 10 seconds of log time. They have no sample when none was answered. The alerts are `MatchClockAhead` and `MatchClockBehind`, at one second.
+- `core_wrongly_late_orders_total` counts orders refused as too late before their 10 seconds had passed in the core, which only a clock can cause (alert `OrdersWronglyLate`). Repair the clocks of the hosts. Nothing switches the limit off.
+- These three are what one member saw since it started, and they decide nothing.
+
 ### Halting a market
 
 An operator stops trading in one market with an ADMIN key, and opens it again:

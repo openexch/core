@@ -43,7 +43,19 @@ public class OrderEngineMetricsTest {
         return out;
     }
 
+    /** The families with a TYPE line, also those without a sample now. */
+    static java.util.Set<String> typed(final CoreMetricsView view) {
+        final java.util.Set<String> out = new java.util.HashSet<>();
+        for (final String line : new CoreMetricsBody(new CoreNodeMetrics()).include(OrderEngineMetrics.of(view)).render().split("\n")) {
+            if (line.startsWith("# TYPE ")) {
+                out.add(line.split(" ")[2]);
+            }
+        }
+        return out;
+    }
+
     static final String[] SERIES = {
+        "core_wrongly_late_orders_total",
         "core_order_stale_outcomes_total", "core_order_redundant_outcomes_total", "core_order_stale_terminals_total",
         "core_order_implicit_acks_total", "core_order_conflicts_total", "core_order_cancel_refused_total",
         "core_order_replace_slow_total", "core_order_trade_gaps_total", "core_order_faults_total",

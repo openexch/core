@@ -57,6 +57,8 @@ public final class OrderEngine {
     public static final int TYPE_STOP_LIMIT = 4;
     public static final int TYPE_TRAILING_STOP = 5;
     public static final int TYPE_ICEBERG = 6;
+    /** The match engine's reject reason TOO_LATE: the command reached it after its executeBeforeUs. */
+    static final int ME_TOO_LATE = 19;
     public static final int TIF_GTC = 0;
     public static final int TIF_IOC = 1;
     public static final int TIF_FOK = 2;
@@ -273,6 +275,7 @@ public final class OrderEngine {
 
     /** Called once by {@link CoreEngine#bindClusterTime}: every duration this engine adds to log time, converted. */
     public void bindClusterTime(final ClusterTime bound) {
+        matchClock.bindClusterTime(bound);
         this.replaceWindow = bound.millis(REPLACE_DEADLINE_MS);
         this.oneSecond = bound.seconds(1);
         this.oneMinute = bound.minutes(1);
@@ -790,7 +793,7 @@ public final class OrderEngine {
         o.mintBehaviour = mintBehaviour();
         o.set(CoreOrder.F_DISPATCH_PENDING);
         index.add(dispatchSeq, o.orderId, PendingDispatchIndex.TAG_TRADING);
-        rules.apply(o.mintBehaviour).trading(sink, false, o);
+        rules.apply(o.mintBehaviour).trading(sink, false, o, time());
     }
 
     /** The wire timeInForce of a create: GTC 0, IOC 1, FOK 2 (GTD 0); every other kind carries 0. */
@@ -2042,17 +2045,25 @@ public final class OrderEngine {
                 meEpoch), timestamp);
     }
 
+    private final MatchClock matchClock = new MatchClock();
+
+    /** What this member saw of the match engine's clock; no replicated state. */
+    public MatchClock matchClock() {
+        return matchClock;
+    }
+
     public long legRegressionCount() { return legRegressionCount; }
     public long oldCancelledIgnoredCount() { return oldCancelledIgnoredCount; }
 
     /** MeJournalTerminal (63). Contract §3.2. */
     public void applyTerminal(final long egressSeq, final long legId, final long userId, final int marketId, final int statusCode,
                               final long meTimestamp, final long omsOrderId, final long meEpoch, final long timestamp) {
-        terminalBody(legId, statusCode, omsOrderId, timestamp);
+        terminalBody(legId, statusCode, omsOrderId, meTimestamp, timestamp);
         endApply();
     }
 
-    private void terminalBody(final long legId, final int statusCode, final long omsOrderId, final long timestamp) {
+    private void terminalBody(final long legId, final int statusCode, final long omsOrderId, final long meTimestamp,
+                              final long timestamp) {
         ledger.observeLogTime(timestamp);
         final long now = ledger.getLastLogTime();
         final CoreOrder o = orders.get(omsOrderId);
@@ -2090,6 +2101,7 @@ public final class OrderEngine {
             // G9: the ME journals a terminal for a create it refused or ended before its outcome reached us.
             // Learn the leg and apply the terminal; the later CREATE outcome is redundant. A refused leg never rested,
             // so no ACK_NEW is announced for it.
+            matchClock.answered(o, meTimestamp, now);
             o.unset(CoreOrder.F_ME_RELEASED); // review Q3
             deferUpTo(o, DispatchKind.CREATE.code()); // M4
             o.currentLegId = legId;
@@ -2147,6 +2159,9 @@ public final class OrderEngine {
                 }
                 break;
             case ST_REJECTED:
+                if (pendingMeReason == ME_TOO_LATE) {
+                    matchClock.tooLate(o, meTimestamp, now);
+                }
                 terminalize(o, ST_REJECTED, EventKind.REJECTED, CoreRejectReason.ME_REJECTED, 0L, 0L, 0L, now);
                 break;
             case ST_EXPIRED:
@@ -2458,7 +2473,7 @@ public final class OrderEngine {
             o.unset(CoreOrder.F_ME_RELEASED); // 3.1 rule 2: the ME judged this id above its coverage
         }
         switch (pending) {
-            case CoreOrder.PK_CREATE: outcomeCreate(o, v, legId, now); break;
+            case CoreOrder.PK_CREATE: matchClock.answered(o, v.meTimestamp, now); outcomeCreate(o, v, legId, now); break;
             case CoreOrder.PK_CANCEL: outcomeCancel(o, v, now); break;
             default: outcomeAmend(o, v, legId, now); break;
         }
@@ -2482,6 +2497,9 @@ public final class OrderEngine {
             case RESULT_UNKNOWN_LEG:
             case RESULT_NOT_OWNER:
             case RESULT_UNKNOWN_MARKET:
+                if (v.result == RESULT_REJECTED && v.reason == ME_TOO_LATE) {
+                    matchClock.tooLate(o, v.meTimestamp, now);
+                }
                 clearPending(o);
                 terminalize(o, ST_REJECTED, EventKind.REJECTED, meWhy(v.result), 0L, 0L, 0L, now); // M11
                 break;
@@ -3559,7 +3577,7 @@ public final class OrderEngine {
                         throw new IllegalStateException("pending-dispatch index names seq " + seq + " for order " + h
                                 + " but the record says " + (o == null ? "dead" : String.valueOf(o.pendingDispatchSeq)));
                     }
-                    rules.apply(o.mintBehaviour).trading(sink, true, o);
+                    rules.apply(o.mintBehaviour).trading(sink, true, o, time());
                     break;
                 }
                 case PendingDispatchIndex.TAG_RELEASE: {
