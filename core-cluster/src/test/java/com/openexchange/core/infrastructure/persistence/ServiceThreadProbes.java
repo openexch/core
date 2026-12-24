@@ -288,8 +288,21 @@ public final class ServiceThreadProbes implements ClusteredService {
         try {
             delegate.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, termBaseLogPosition,
                     leaderMemberId, logSessionId, timeUnit, appVersion);
+            term = new Term(leadershipTermId, leaderMemberId, System.nanoTime(), delegate.sweepTimerFires());
         } finally {
             depth--;
         }
+    }
+
+    /** The last term event a service applied: when, and how often its sweep timer had fired until then. */
+    public record Term(long id, int leaderMemberId, long appliedAtNs, long sweepFires) {
+    }
+
+    private volatile Term term;
+
+    /** The last term {@code service} applied, or null. */
+    public static Term lastTerm(final CoreClusteredService service) {
+        final ServiceThreadProbes probes = BY_SERVICE.get(service);
+        return probes == null ? null : probes.term;
     }
 }

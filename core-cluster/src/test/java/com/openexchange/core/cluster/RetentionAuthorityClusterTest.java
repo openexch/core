@@ -200,6 +200,16 @@ public class RetentionAuthorityClusterTest {
 
     @Test
     public void everyRetentionInputReachesTheBoundaryThroughTheCommittedLog() throws Exception {
+        retentionThroughTheCommittedLog(0);
+    }
+
+    /** A member that joins the first term late reports position 0 until then: the observation waits for it. */
+    @Test
+    public void aMemberThatJoinsLateIsWaitedFor() throws Exception {
+        retentionThroughTheCommittedLog(3_000);
+    }
+
+    private void retentionThroughTheCommittedLog(final long heldBackMs) throws Exception {
         System.setProperty("cluster.port.stride", Integer.toString(ClusterPorts.SHARED_HOST_STRIDE));
         ClusterPorts.resetStrideForTest();
         final File tmp = new File(System.getProperty("java.io.tmpdir"), "core-retention-authority-" + PORT_BASE);
@@ -209,7 +219,13 @@ public class RetentionAuthorityClusterTest {
         AeronCluster reader = null, observer = null;
         ClusterMemberPositions positions = null;
         try {
-            for (int i = 0; i < MEMBERS; i++) members.add(boot(i, hosts, tmp));
+            final HeldBackMember late = new HeldBackMember();
+            for (int i = 0; i < MEMBERS; i++) {
+                members.add(boot(i, hosts, tmp, i == 1 ? late : null));
+                if (i == 0 && heldBackMs > 0) {
+                    late.holdWhenElected(members.get(0).cfg.consensusModuleContext(), heldBackMs);
+                }
+            }
             final Member leader = awaitLeader(members);
             assertEquals(0, leader.id);
             // Clients attach to member 2's driver: member 1 is the one restarted below, and an Aeron client
@@ -228,9 +244,16 @@ public class RetentionAuthorityClusterTest {
             positions = ClusterMemberPositions.from(
                     leader.cfg.clusteredServiceContext().aeron(), leader.cfg.clusteredServiceContext());
             ClusterMemberPositions.Snapshot snap = null;
-            for (int i = 0; i < 20 && snap == null; i++) snap = positions.query(1_000);
+            // A follower that has not joined the term yet reports 0: go on with the first answer in which all three have one.
+            final long joined = System.currentTimeMillis() + 30_000;
+            do {
+                snap = positions.query(1_000);
+                observer.pollEgress(); reader.pollEgress();
+                if (snap == null || !everyMemberHasAPosition(snap)) Thread.sleep(20);
+            } while ((snap == null || !everyMemberHasAPosition(snap)) && System.currentTimeMillis() < joined);
             assertNotNull("consensus module answered the member query", snap);
             assertEquals(3, snap.members.size());
+            assertEquals("fixture: member 1 was held back", heldBackMs > 0, late.held());
             long minObserved = Long.MAX_VALUE;
             for (final ClusterMemberPositions.Member m : snap.members) {
                 minObserved = Math.min(minObserved, m.logPosition);
@@ -302,7 +325,7 @@ public class RetentionAuthorityClusterTest {
             assertTrue("follower 1 has a snapshot", hasSnapshot(members.get(1)));
             members.get(1).close();
             final List<long[]> beforeRestart = new ArrayList<>(members.get(1).service.decisions);
-            members.set(1, boot(1, hosts, tmp));
+            members.set(1, boot(1, hosts, tmp, null));
             decide(observer); d = awaitDecision(observer, observerSeen, 7);
             awaitDecisions(members.get(1), 1);
             final long[] restarted = members.get(1).service.decisions.get(members.get(1).service.decisions.size() - 1);
@@ -416,7 +439,11 @@ public class RetentionAuthorityClusterTest {
         return false;
     }
 
-    private static Member boot(final int id, final List<String> hosts, final File tmp) {
+    private static boolean everyMemberHasAPosition(final ClusterMemberPositions.Snapshot snap) {
+        return snap.members.size() == MEMBERS && snap.members.stream().allMatch(m -> m.logPosition > 0);
+    }
+
+    private static Member boot(final int id, final List<String> hosts, final File tmp, final HeldBackMember late) {
         final Member m = new Member(id);
         m.service = new RetentionProbeService(id);
         m.cfg = ClusterConfig.create(TestAuth.memberEnv(), id, hosts, hosts, PORT_BASE, new File(tmp, "node" + id), m.service);
@@ -433,6 +460,7 @@ public class RetentionAuthorityClusterTest {
                 .electionTimeoutNs(TimeUnit.SECONDS.toNanos(1))
                 .startupCanvassTimeoutNs(TimeUnit.SECONDS.toNanos(2))
                 .terminationTimeoutNs(TimeUnit.SECONDS.toNanos(2));
+        if (late != null) late.install(m.cfg.consensusModuleContext());
         m.driver = ClusteredMediaDriver.launch(
                 m.cfg.mediaDriverContext().dirDeleteOnStart(true).dirDeleteOnShutdown(true),
                 m.cfg.archiveContext(), m.cfg.consensusModuleContext());
