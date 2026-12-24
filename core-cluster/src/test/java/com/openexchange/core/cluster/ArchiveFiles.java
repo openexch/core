@@ -164,37 +164,39 @@ final class ArchiveFiles {
     }
 
     /**
+     * Whether a killed write could tear this segment ({@link #tearLastFrame}): a DATA frame near its end straddles a
+     * page boundary with a non-zero byte after it. One further back does not count: when a later frame of another size
+     * moved the frames onto multiples of 128, none after it straddles, and tearing the old one would remove log that the
+     * member has acknowledged, which its next boot refuses.
+     */
+    static boolean tearable(final LogSegment seg) throws IOException {
+        return newestTearable(seg, Files.readAllBytes(seg.file().toPath())) != null;
+    }
+
+    private static Frame newestTearable(final LogSegment seg, final byte[] bytes) {
+        for (int i = seg.frames().size() - 1; i >= 0; i--) {
+            final Frame f = seg.frames().get(i);
+            if (f.offset() < seg.endOfData() - 2 * PAGE) {
+                return null;
+            }
+            if (f.type() == DataHeaderFlyweight.HDR_TYPE_DATA && f.straddlesPage()
+                    && anyNonZero(bytes, (f.offset() / PAGE + 1) * PAGE, f.end())) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    /**
      * A killed write: the newest DATA frame that straddles a page boundary B, with a non-zero byte in
      * {@code [B, end)}, keeps its bytes up to B; {@code [B, end of data)} is zeroed, so it is the torn last frame and
      * nothing follows it. Returns the torn frame.
      */
-    /** A DATA frame of the segment straddles a page boundary with a non-zero byte after it ({@link #tearLastFrame}). */
-    static boolean tearable(final LogSegment seg) throws IOException {
-        final byte[] bytes = Files.readAllBytes(seg.file().toPath());
-        for (final Frame f : seg.frames()) {
-            if (f.type() == DataHeaderFlyweight.HDR_TYPE_DATA && f.straddlesPage()
-                    && anyNonZero(bytes, (f.offset() / PAGE + 1) * PAGE, f.end())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     static Frame tearLastFrame(final LogSegment seg) throws IOException {
-        final byte[] bytes = Files.readAllBytes(seg.file().toPath());
-        Frame torn = null;
-        for (int i = seg.frames().size() - 1; i >= 0 && torn == null; i--) {
-            final Frame f = seg.frames().get(i);
-            if (f.type() == DataHeaderFlyweight.HDR_TYPE_DATA && f.straddlesPage()) {
-                final int boundary = (f.offset() / PAGE + 1) * PAGE;
-                if (anyNonZero(bytes, boundary, f.end())) {
-                    torn = f;
-                }
-            }
-        }
+        final Frame torn = newestTearable(seg, Files.readAllBytes(seg.file().toPath()));
         if (torn == null) {
-            throw new AssertionError("no DATA frame of recording " + seg.recordingId() + " straddles a page with"
-                    + " data after the boundary");
+            throw new AssertionError("no DATA frame in the last two pages of recording " + seg.recordingId()
+                    + " straddles a page with data after the boundary");
         }
         final int boundary = (torn.offset() / PAGE + 1) * PAGE;
         zero(seg.file(), boundary, Math.max(boundary, seg.endOfData()));
