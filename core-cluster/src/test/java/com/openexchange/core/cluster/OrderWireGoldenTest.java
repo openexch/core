@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.cluster;
 
+import com.openexchange.core.application.engine.config.BehaviourTable;
+import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
+import com.openexchange.core.application.engine.feed.V3Rig;
+import com.openexchange.core.application.engine.order.MarketRisk;
 import com.openexchange.core.application.engine.order.RequestTable;
+import com.openexchange.core.determinism.CoreScenarioRunner;
+import com.openexchange.core.determinism.V3Genesis;
+import com.openexchange.core.domain.commands.CoreConfigCommand;
+import com.openexchange.core.domain.commands.CreateOrderCommand;
 import com.openexchange.core.infrastructure.generated.CancelOrderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
@@ -15,11 +23,15 @@ import java.util.Arrays;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * The order load generator's frames are the rigs' frames: CreateOrder, Deposit and the gate OPEN byte-equal to
  * {@link CoreRestoreRig.Encoders} for the same fields, RegisterSession byte-equal to {@link TestAuth}'s, CancelOrder
- * decoded field by field; and the generator's user-count rule uses the core's requestId table constants.
+ * decoded field by field; the generator's user-count rule uses the core's requestId table constants, and its prices are valid
+ * on the rigs' catalog.
  */
 public class OrderWireGoldenTest {
 
@@ -73,5 +85,40 @@ public class OrderWireGoldenTest {
     public void theUserCountRuleUsesTheCoreRequestTable() {
         assertEquals(RequestTable.DEFAULT_TTL_MS, CoreOrderLoadGenerator.REQUEST_TTL_MS);
         assertEquals(RequestTable.DEFAULT_PER_USER_CAP, CoreOrderLoadGenerator.REQUESTS_PER_USER_CAP);
+    }
+
+    /**
+     * Every price the generator sends is valid on the catalog the rigs adopt, and rests: no buy reaches a sell. Its tick
+     * is the finest the core accepts for that band.
+     */
+    @Test
+    public void everyPriceOfTheGeneratorRestsOnTheRigsCatalog() {
+        final CoreConfigCommand catalog = V3Genesis.config(1, BehaviourTable.CURRENT.oldest().behaviour());
+        assertNull(CoreConfigStateMachine.catalogError(catalog));
+        assertEquals(CoreOrderLoadGenerator.PRICE_TICK, catalog.markets[0].tickSize());
+        assertNotNull("a finer tick has too many levels", CoreConfigStateMachine.catalogError(CoreScenarioRunner.coreConfigFor(1,
+                BehaviourTable.CURRENT.oldest().behaviour(), CoreOrderLoadGenerator.PRICE_TICK / 2, CoreOrderLoadGenerator.PRICE_TICK,
+                catalog.markets[0].maxPrice(), 1, 1)));
+
+        final V3Rig r = V3Rig.open();
+        final long user = 7;
+        for (int market = 1; market < CoreOrderLoadGenerator.DEFAULT_BASE_PRICE.length; market++) {
+            r.deposit(user, 0, 1_000_000 * ShadowClusterRig.ONE);
+            r.deposit(user, CoreRestoreRig.baseAssetOf(market), 1_000 * ShadowClusterRig.ONE);
+            final long base = CoreOrderLoadGenerator.DEFAULT_BASE_PRICE[market];
+            final long collar = base / 10_000 * new MarketRisk(market).priceCollarBps;
+            for (int level = 0; level < CoreOrderLoadGenerator.PRICE_LEVELS; level++) {
+                for (final boolean buy : new boolean[] {true, false}) {
+                    final String at = "market " + market + (buy ? " buy " : " sell ") + level;
+                    final long price = CoreOrderLoadGenerator.priceOf(market, buy, level);
+                    assertTrue(at + ": positive", price > 0);
+                    assertTrue(at + ": rests", buy ? price < base : price > base);
+                    assertTrue(at + ": inside the default collar", Math.abs(price - base) <= collar);
+                    final CreateOrderCommand c = r.limit(user, buy ? 0 : 1, price, ShadowClusterRig.ONE / 10);
+                    c.marketId = market;
+                    assertEquals(at, price, r.order(r.create(c)).price); // fails with the reject when it is refused
+                }
+            }
+        }
     }
 }

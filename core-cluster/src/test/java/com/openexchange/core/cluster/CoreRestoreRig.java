@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.cluster;
 
+import com.openexchange.core.application.engine.config.BehaviourTable;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.Market;
@@ -74,7 +76,7 @@ final class CoreRestoreRig {
 
     /** A resting price that never crosses: BUY below the base, SELL above it. */
     static long priceOf(final int market, final boolean buy, final int k) {
-        final long step = Math.max(BASE_PX[market] / 1000, 500_000L); // a multiple of the genesis tick
+        final long step = Math.max(BASE_PX[market] / 1000, V3Genesis.TICK); // a multiple of the genesis tick
         return buy ? BASE_PX[market] - (1 + k) * step : BASE_PX[market] + (1 + k) * step;
     }
 
@@ -474,12 +476,12 @@ final class CoreRestoreRig {
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder e =
                     new com.openexchange.core.infrastructure.generated.CoreConfigEncoder()
                             .wrapAndApplyHeader(into, 0, new MessageHeaderEncoder()).correlationId(corr)
-                            .configVersion(version).behaviorVersion(5).genesisId(genesis).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
+                            .configVersion(version).behaviorVersion(BehaviourTable.CURRENT.oldest().behaviour()).genesisId(genesis).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder.MarketsEncoder m =
                     e.marketsCount(Market.ALL.length);
             for (final Market d : Market.ALL) {
                 m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
-                        .quoteAssetId(d.quoteAsset().id()).tickSize(500_000L).minPrice(500_000L).maxPrice(1_000_000_000_000_000L)
+                        .quoteAssetId(d.quoteAsset().id()).tickSize(V3Genesis.TICK).minPrice(V3Genesis.TICK).maxPrice(1_000_000_000_000_000L)
                         .lotSize(1);
             }
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder.AssetsEncoder a =

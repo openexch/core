@@ -1045,8 +1045,7 @@ final class ReplicaRig implements AutoCloseable {
      * A forged member snapshot, made in place in member {@code m}'s archive segment: one byte of the v4 payload (the
      * low byte of the last applied trade id, payload offset 8: same length, decodes, the genesis field untouched)
      * flipped and the envelope's CRC trailer re-sealed ({@code reseal} false: a TORN copy, the CRC no longer matches).
-     * The two rewritten ranges (the image's first bytes, its last bytes) are each found once, contiguous, in the
-     * recording's segment file (a data frame never splits them in this rig: its MTU is far above both ranges).
+     * Only the changed ranges are written, across as many frames as they lie in ({@link RecordedImage}).
      * Returns the forged image (what the backup will retrieve).
      */
     byte[] forgeMemberSnapshot(final Member m, final long position, final boolean reseal) {
@@ -1064,71 +1063,22 @@ final class ReplicaRig implements AutoCloseable {
         }
         final byte[] out = new byte[image.length];
         forged.getBytes(0, out);
-        final int head = target + 8;
-        final int tail = 24;
-        final File[] segments = m.archiveDir().listFiles((d, n) -> n.startsWith(recordingId + "-") && n.endsWith(".rec"));
-        if (segments == null || segments.length == 0) {
-            throw new AssertionError("forge: no segment file of recording " + recordingId + " in " + m.archiveDir());
-        }
-        java.util.Arrays.sort(segments);
-        final long[] headAt = {-1, -1};
-        final long[] tailAt = {-1, -1};
-        final byte[] headNeedle = Arrays.copyOf(image, head);
-        final byte[] tailNeedle = Arrays.copyOfRange(image, image.length - tail, image.length);
-        for (int si = 0; si < segments.length; si++) {
-            final byte[] all;
-            try {
-                all = java.nio.file.Files.readAllBytes(segments[si].toPath());
-            } catch (final IOException e) {
-                throw new UncheckedIOException(e);
+        final int trailer = com.openexchange.cluster.SnapshotEnvelope.TRAILER_LENGTH;
+        final int headFrames;
+        int tailFrames = 0;
+        try {
+            final RecordedImage recorded = new RecordedImage(m.archiveDir(), recordingId, image);
+            headFrames = recorded.write(out, target, 1);
+            if (reseal) {
+                tailFrames = recorded.write(out, image.length - trailer, trailer);
             }
-            final int h = indexOf(all, headNeedle);
-            if (h >= 0 && headAt[0] < 0) {
-                headAt[0] = si;
-                headAt[1] = h;
-            }
-            final int t = indexOf(all, tailNeedle);
-            if (t >= 0) {
-                tailAt[0] = si;
-                tailAt[1] = t;
-            }
-        }
-        if (headAt[0] < 0 || tailAt[0] < 0) {
-            throw new AssertionError("forge: member " + m.id + " recording " + recordingId + " at " + position
-                    + ": head found " + (headAt[0] >= 0) + ", tail found " + (tailAt[0] >= 0) + " (a frame split them)");
-        }
-        write(segments[(int)headAt[0]], headAt[1], out, 0, head);
-        if (reseal) {
-            write(segments[(int)tailAt[0]], tailAt[1], out, image.length - tail, tail);
-        }
-        System.out.println("[rig] forged member " + m.id + " snapshot rec=" + recordingId + " at " + position + ": byte "
-                + target + " flipped, " + (reseal ? "CRC trailer re-sealed" : "CRC NOT re-sealed (a torn copy)")
-                + " (head at " + segments[(int)headAt[0]].getName() + ":" + headAt[1] + ", tail at "
-                + segments[(int)tailAt[0]].getName() + ":" + tailAt[1] + ")");
-        return out;
-    }
-
-    private static void write(final File file, final long at, final byte[] bytes, final int from, final int length) {
-        try (RandomAccessFile f = new RandomAccessFile(file, "rw")) {
-            f.seek(at);
-            f.write(bytes, from, length);
-            f.getFD().sync();
         } catch (final IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    private static int indexOf(final byte[] hay, final byte[] needle) {
-        outer:
-        for (int i = 0; i + needle.length <= hay.length; i++) {
-            for (int j = 0; j < needle.length; j++) {
-                if (hay[i + j] != needle[j]) {
-                    continue outer;
-                }
-            }
-            return i;
-        }
-        return -1;
+        System.out.println("[rig] forged member " + m.id + " snapshot rec=" + recordingId + " at " + position + ": byte "
+                + target + " flipped, " + (reseal ? "CRC trailer re-sealed" : "CRC NOT re-sealed (a torn copy)")
+                + " (" + headFrames + " and " + tailFrames + " frame(s) written)");
+        return out;
     }
 
     /**

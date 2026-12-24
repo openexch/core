@@ -54,7 +54,7 @@ public final class JournalTailRig implements AutoCloseable {
         driver = ArchivingMediaDriver.launch(
                 new MediaDriver.Context().aeronDirectoryName(aeronDir).threadingMode(ThreadingMode.SHARED)
                         .dirDeleteOnStart(true).dirDeleteOnShutdown(true),
-                new Archive.Context().aeronDirectoryName(aeronDir).archiveDir(new File(dir, "archive"))
+                new Archive.Context().aeronDirectoryName(aeronDir).archiveDir(archiveDir())
                         .controlChannelEnabled(false).segmentFileLength(TERM)
                         .archiveClientContext(new AeronArchive.Context().controlResponseChannel("aeron:ipc"))
                         .replicationChannel("aeron:udp?endpoint=localhost:0").recordingEventsEnabled(false)
@@ -71,6 +71,10 @@ public final class JournalTailRig implements AutoCloseable {
 
     public Aeron aeron() {
         return aeron;
+    }
+
+    public File archiveDir() {
+        return new File(dir, "archive");
     }
 
     public AeronArchive archive() {
