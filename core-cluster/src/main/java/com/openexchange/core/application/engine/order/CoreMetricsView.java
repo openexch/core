@@ -33,6 +33,7 @@ public final class CoreMetricsView {
     public long tradeUnbound(final int row) { return o().tradeUnboundCount(row); }
     public long faults() { return o().orderFaultCount(); }
     public long wronglyLateOrders() { return o().matchClock().wronglyLate(); }
+    public long immediateWithoutLimit() { return o().immediateWithoutLimitCount(); }
     /** The bounds of the match engine's clock against this core's; null when nothing was answered in the last window. */
     public MatchClock.Bounds matchClockAhead() { return o().matchClock().lastWindow(); }
     public long legRegressions() { return o().legRegressionCount(); }

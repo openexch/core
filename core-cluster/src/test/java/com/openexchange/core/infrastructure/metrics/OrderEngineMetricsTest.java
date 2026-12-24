@@ -55,7 +55,7 @@ public class OrderEngineMetricsTest {
     }
 
     static final String[] SERIES = {
-        "core_wrongly_late_orders_total",
+        "core_wrongly_late_orders_total", "core_immediate_without_limit_total",
         "core_order_stale_outcomes_total", "core_order_redundant_outcomes_total", "core_order_stale_terminals_total",
         "core_order_implicit_acks_total", "core_order_conflicts_total", "core_order_cancel_refused_total",
         "core_order_replace_slow_total", "core_order_trade_gaps_total", "core_order_faults_total",

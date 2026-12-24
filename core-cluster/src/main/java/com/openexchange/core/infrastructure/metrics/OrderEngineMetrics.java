@@ -145,6 +145,9 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .counter("core_wrongly_late_orders_total",
                  "Orders the match engine refused as too late (reason 19) less than 10 s after this core took them: the clocks"
                          + " of the two clusters differ", v::wronglyLateOrders)
+         .counter("core_immediate_without_limit_total",
+                 "Creates sent for the first time that trade now or not at all and carry no time limit (fired stops), a"
+                         + " replay after a start included", v::immediateWithoutLimit)
          .text(this::matchClock)
          .counter("core_order_faults_total", "OrderFault events emitted by the order core", v::faults)
          .counter("core_order_leg_regressions_total", "Leg installs refused by the monotonicity belt", v::legRegressions)

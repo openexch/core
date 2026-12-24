@@ -38,12 +38,13 @@ public class DispatchRuleAcrossASwitchTest {
         private static final long MARK = 77L;
 
         @Override
-        public void trading(final CoreEventSink sink, final boolean repeat, final CoreOrder o,
+        public boolean trading(final CoreEventSink sink, final boolean repeat, final CoreOrder o,
                             final com.openexchange.cluster.time.ClusterTime time) {
             final DispatchKind kind = o.pendingKind == CoreOrder.PK_CANCEL ? DispatchKind.CANCEL
                     : o.pendingKind == CoreOrder.PK_AMEND ? DispatchKind.AMEND : DispatchKind.CREATE;
             DispatchRule.send(sink, repeat, o.pendingDispatchSeq, o.orderId, ((long) o.attempt << 2) | kind.code(), kind,
                     o.userId, o.orderId, 0L, o.marketId, 0, o.side, 0L, 0L, MARK, 0, ReleaseScope.UP_TO, 0L, 0L);
+            return false;
         }
 
         @Override

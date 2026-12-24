@@ -2262,7 +2262,7 @@ public final class CoreClusteredService implements ClusteredService {
 
     /**
      * Does this member apply entries for the first time? Not while it replays its own log after a start: that ends before
-     * the first election this process sees finished. For log lines only.
+     * the first election this process sees finished. For log lines and the watch on the match engine's clock only.
      */
     private boolean liveLog() {
         return isLeader || consensusReadiness != null && consensusReadiness.sawElectionBefore(Long.MAX_VALUE);

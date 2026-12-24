@@ -41,6 +41,7 @@ public class ImmediateOrderTimeLimitTest {
 
     private V3Rig quoted() {
         final V3Rig r = V3Rig.open();
+        r.engine.orders().matchClock().liveWhen(() -> true);
         r.deposit(1, USD, 100_000 * ONE);
         r.deposit(1, BTC, 1_000 * ONE);
         tick(r, PX - ONE, PX);
@@ -270,6 +271,79 @@ public class ImmediateOrderTimeLimitTest {
         }
     }
 
+    /** What the order reserved of the customer's position is free too, in the running state and not only after a rebuild. */
+    @Test
+    public void aLateOrderFreesThePositionItReserved() {
+        for (final boolean terminalFirst : new boolean[] {false, true}) {
+            for (final int side : new int[] {BUY, SELL}) {
+                final V3Rig r = quoted();
+                r.engine.orders().market(V3Rig.MKT).maxPositionPerMarket = ONE;
+                final CreateOrderCommand order = of(r, side, OrderEngine.TYPE_LIMIT, OrderEngine.TIF_IOC);
+                final long h = r.create(order);
+                assertTrue("fixture: it is taken", r.order(h) != null);
+                r.mark();
+                r.engine.orders().applyCreate(of(r, side, OrderEngine.TYPE_LIMIT, OrderEngine.TIF_IOC), r.now);
+                assertEquals("fixture: the cap is used up", CoreRejectReason.POSITION_LIMIT, r.all(CoreEngineEvent.OrderReject.class).get(0).reason());
+                r.now += 12 * SECOND;
+                refused(r, h, 11, r.now, terminalFirst);
+                assertNull("it is over", r.order(h));
+                r.mark();
+                final long next = r.create(of(r, side, OrderEngine.TYPE_LIMIT, OrderEngine.TIF_IOC));
+                assertTrue("side " + side + " terminal first " + terminalFirst + ": " + r.events(), r.order(next) != null);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- without a limit
+
+    private static long withoutLimit(final V3Rig r) {
+        return r.engine.orders().immediateWithoutLimitCount();
+    }
+
+    /** What a fired stop sends as MARKET, IOC or FOK, once per command; the match engine counts the same. */
+    @Test
+    public void onlyAFiredStopThatTradesAtOnceIsCountedAsWithoutLimit() {
+        final int[][] stops = {{OrderEngine.TYPE_STOP_LOSS, OrderEngine.TIF_GTC, 1},
+            {OrderEngine.TYPE_TRAILING_STOP, OrderEngine.TIF_GTC, 1}, {OrderEngine.TYPE_STOP_LIMIT, OrderEngine.TIF_IOC, 1},
+            {OrderEngine.TYPE_STOP_LIMIT, OrderEngine.TIF_FOK, 1}, {OrderEngine.TYPE_STOP_LIMIT, OrderEngine.TIF_GTC, 0}};
+        for (final int[] t : stops) {
+            final String what = "type " + t[0] + " tif " + t[1];
+            final V3Rig r = quoted();
+            final long h = r.create(of(r, SELL, t[0], OrderEngine.TIF_GTC));
+            r.order(h).timeInForce = (byte) t[1]; // a stop-limit is admitted with GTC and GTD only
+            assertEquals(what + ": it is armed, nothing is sent", 0L, withoutLimit(r));
+            r.mark();
+            tick(r, 90 * ONE, 91 * ONE);
+            assertEquals("fixture: it fired", DispatchKind.CREATE, only(r).kind());
+            assertEquals(what, t[2], withoutLimit(r));
+            repeated(r);
+            assertEquals(what + ": a repeat is no new command", t[2], withoutLimit(r));
+            assertEquals("no replicated state", 0L, withoutLimit(r.fork()));
+        }
+    }
+
+    @Test
+    public void nothingElseIsCountedAsWithoutLimit() {
+        final V3Rig r = quoted();
+        for (final int side : new int[] {BUY, SELL}) {
+            sent(r, of(r, side, OrderEngine.TYPE_MARKET, OrderEngine.TIF_GTC));
+        }
+        sent(r, ioc(r));
+        sent(r, of(r, SELL, OrderEngine.TYPE_LIMIT, OrderEngine.TIF_FOK));
+        sent(r, of(r, SELL, OrderEngine.TYPE_ICEBERG, OrderEngine.TIF_GTC));
+        final long h = sent(r, r.limit(1, SELL, 110 * ONE, 2 * ONE)).omsOrderId();
+        assertTrue(r.ack(h, 0, 11));
+        r.amend(1, h, 0, 3 * ONE);
+        assertTrue(r.outcome(h, r.order(h).attempt, V3Rig.KIND_AMEND, 0, 12, 0, true));
+        ReleaseTestSupport.cancel(r, 1, h);
+        final long m = sent(r, of(r, SELL, OrderEngine.TYPE_MARKET, OrderEngine.TIF_GTC)).omsOrderId();
+        assertTrue(r.ack(m, 0, 13));
+        r.mark();
+        ReleaseTestSupport.cancel(r, 1, m);
+        assertEquals("fixture: the cancel of a MARKET order", DispatchKind.CANCEL, only(r).kind());
+        assertEquals(0L, withoutLimit(r));
+    }
+
     // ---------------------------------------------------------------- the clocks
 
     /** One second to match, one back; {@code ahead} is what the match clock shows more than the core's. */
@@ -444,6 +518,7 @@ public class ImmediateOrderTimeLimitTest {
 
         final MatchClock clock = new MatchClock();
         clock.bindClusterTime(ms);
+        clock.liveWhen(() -> true);
         clock.logTime(o.createdAtUs);
         clock.answered(o, 1_700_000_001_000_000L, o.createdAtUs + 3_000);
         clock.tooLate(o, 1_700_000_015_000_000L, o.createdAtUs + 9_999);
@@ -451,6 +526,38 @@ public class ImmediateOrderTimeLimitTest {
         clock.logTime(o.createdAtUs + 10_000);
         assertEquals(new MatchClock.Bounds(-2 * SECOND, SECOND), clock.lastWindow());
         assertEquals(1L, clock.wronglyLate());
+    }
+
+    /** A member that replays its log takes no notice of what was answered then, and starts when it is live. */
+    @Test
+    public void aReplayTellsNothingOfTheClocks() {
+        final V3Rig r = quoted();
+        final boolean[] live = {false};
+        r.engine.orders().matchClock().liveWhen(() -> live[0]);
+        final java.io.PrintStream err = System.err;
+        final java.io.ByteArrayOutputStream lines = new java.io.ByteArrayOutputStream();
+        System.setErr(new java.io.PrintStream(lines, true));
+        try {
+            nextWindow(r);
+            refused(r, r.create(ioc(r)), 11, r.now + 15 * SECOND, false);
+            refused(r, r.create(ioc(r)), 12, r.now + 15 * SECOND, true);
+            assertEquals(lines.toString(), "", lines.toString());
+            nextWindow(r);
+            assertEquals("no sample of an old window", List.of("core_wrongly_late_orders_total 0"), clockSamples(r));
+
+            refused(r, r.create(ioc(r)), 13, r.now + 15 * SECOND, false);
+            live[0] = true; // in the middle of a window: only what comes from here on counts
+            answeredLimit(r, 14, 0);
+            nextWindow(r);
+            assertEquals(new MatchClock.Bounds(-SECOND, SECOND), r.engine.orders().matchClock().lastWindow());
+            assertEquals(0L, r.engine.orders().matchClock().wronglyLate());
+            refused(r, r.create(ioc(r)), 15, r.now + 15 * SECOND, false);
+        } finally {
+            System.setErr(err);
+        }
+        assertEquals(1L, r.engine.orders().matchClock().wronglyLate());
+        assertEquals(lines.toString(), 1, lines.toString().split("\n").length);
+        assertTrue(lines.toString(), lines.toString().contains("(1 orders since this member is live)"));
     }
 
     private static byte[] image(final V3Rig r) {
@@ -467,6 +574,7 @@ public class ImmediateOrderTimeLimitTest {
         nextWindow(r);
         final long h = r.create(ioc(r));
         final V3Rig other = r.fork();
+        other.engine.orders().matchClock().liveWhen(() -> true);
         r.engine.orders().matchClock().answered(r.order(h), r.now + 15 * SECOND, r.now);
         r.engine.orders().matchClock().tooLate(r.order(h), r.now + 15 * SECOND, r.now);
         for (final V3Rig x : new V3Rig[] {r, other}) {

@@ -129,9 +129,13 @@ public final class CoreLogApplier implements ShadowEngine {
         engine.setOrderJournalSink(sink);
     }
 
-    /** Does the owner apply entries for the first time? Only then are the session lines logged; unset, they never are. */
+    /**
+     * Does the owner apply entries for the first time? Only then are the session lines logged and the match
+     * engine's clock watched; unset, they never are.
+     */
     void setLiveLog(final java.util.function.BooleanSupplier live) {
         engine.sessionLog().liveWhen(live);
+        engine.orders().matchClock().liveWhen(live);
     }
 
     /** The node-local listener told after each accepted config command (decides nothing); null installs NONE. */

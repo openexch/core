@@ -793,7 +793,9 @@ public final class OrderEngine {
         o.mintBehaviour = mintBehaviour();
         o.set(CoreOrder.F_DISPATCH_PENDING);
         index.add(dispatchSeq, o.orderId, PendingDispatchIndex.TAG_TRADING);
-        rules.apply(o.mintBehaviour).trading(sink, false, o, time());
+        if (rules.apply(o.mintBehaviour).trading(sink, false, o, time())) {
+            immediateWithoutLimitCount++;
+        }
     }
 
     /** The wire timeInForce of a create: GTC 0, IOC 1, FOK 2 (GTD 0); every other kind carries 0. */
@@ -2043,6 +2045,13 @@ public final class OrderEngine {
         applyOutcomeV3(outcomeWithDefaults(defaultOutcome, egressSeq, 0L, commandIdHigh, commandIdLow, userId, omsOrderId,
                 oldOrderId, price, quantity, budget, marketId, commandKind, result, legId, reason, oldCancelled, meTimestamp,
                 meEpoch), timestamp);
+    }
+
+    private long immediateWithoutLimitCount;
+
+    /** Creates minted here that trade now or not at all and carry no time limit: fired stops. No replicated state. */
+    public long immediateWithoutLimitCount() {
+        return immediateWithoutLimitCount;
     }
 
     private final MatchClock matchClock = new MatchClock();

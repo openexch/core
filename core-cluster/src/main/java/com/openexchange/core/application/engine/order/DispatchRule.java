@@ -14,8 +14,12 @@ import com.openexchange.core.domain.ReleaseScope;
  */
 interface DispatchRule {
 
-    /** The command in flight of {@code o}, computed from the record alone; {@code time} is the unit its times are in. */
-    void trading(CoreEventSink sink, boolean repeat, CoreOrder o, ClusterTime time);
+    /**
+     * The command in flight of {@code o}, computed from the record alone; {@code time} is the unit its times are in.
+     *
+     * @return whether it is a create that trades now or not at all in the match engine and carries no time limit
+     */
+    boolean trading(CoreEventSink sink, boolean repeat, CoreOrder o, ClusterTime time);
 
     /** The release of {@code b}. */
     void release(CoreEventSink sink, boolean repeat, ReleaseBacklog.Entry b);
@@ -58,7 +62,7 @@ interface DispatchRule {
         }
 
         @Override
-        public void trading(final CoreEventSink sink, final boolean repeat, final CoreOrder o, final ClusterTime time) {
+        public boolean trading(final CoreEventSink sink, final boolean repeat, final CoreOrder o, final ClusterTime time) {
             final DispatchKind kind;
             long oldLeg = 0L;
             long price = 0L;
@@ -93,6 +97,8 @@ interface DispatchRule {
             send(sink, repeat, o.pendingDispatchSeq, o.orderId, ((long) o.attempt << 2) | kind.code(), kind, o.userId,
                     o.orderId, oldLeg, o.marketId, OrderEngine.meOrderType(o), o.side, price, quantity, budget,
                     timeInForce, ReleaseScope.UP_TO, expectedOldRemaining, executeBeforeUs);
+            return kind == DispatchKind.CREATE && executeBeforeUs == 0L
+                    && (OrderEngine.meOrderType(o) == OrderEngine.TYPE_MARKET || timeInForce != OrderEngine.TIF_GTC);
         }
 
         /**
