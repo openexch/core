@@ -85,7 +85,7 @@ public class NoNewClusterTimerCallSiteTest {
         assertEquals("the applier knows four timer kinds (sweep, drain, liveness, start check)", 4,
                 count(Pattern.compile("\\bstatic\\s+final\\s+int\\s+TIMER_[A-Z_]+\\s*="), applier));
         final String deadlines = stripped(ROOT.resolve(PKG + "application/engine/time/DeadlineIndex.java"));
-        assertEquals("DeadlineIndex has three kinds", 3, count(Pattern.compile("\\bstatic\\s+final\\s+int\\s+KIND_[A-Z_]+\\s*="),
+        assertEquals("DeadlineIndex has four kinds (GTD, replace, request TTL, held)", 4, count(Pattern.compile("\\bstatic\\s+final\\s+int\\s+KIND_[A-Z_]+\\s*="),
                 deadlines));
 
         final Pattern clock = Pattern.compile("\\bcurrentTimeMillis\\b|\\bnanoTime\\b|\\bjava\\.util\\.Timer\\b|\\bScheduledExecutor");
