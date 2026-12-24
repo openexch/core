@@ -261,7 +261,7 @@ public class StartCheckProcessTest {
     /** Both services stop in a quiet market, come back, and stay through a change of the leader. */
     @Test(timeout = 600_000)
     public void theExchangeClosesWhileNothingMatchesAndOpensByItself() throws Exception {
-        open();
+        open(false); // a deposit leaves a deadline for a quarter of an hour, which would keep the sweep running
         pollFor(7_000);
         assertEquals("both are there", 0, metric("core_order_entry_gate_reasons"));
         assertEquals("nothing else has a deadline", 0, metric("core_deadline_index_size"));
@@ -291,7 +291,33 @@ public class StartCheckProcessTest {
         assertTrue(order().startsWith("ACK "));
         final String text = Files.readString(log(second, starts));
         assertEquals("closed once: " + text, 2, text.split("NO MATCHING: ", -1).length);
+        // that member followed when it happened: every member says who left, and which one was missing
+        for (final String cls : new String[] {"FORWARDER", "BRIDGE"}) {
+            assertEquals(text, 1, lines(text, "SESSION CLOSE: ", "class=" + cls, "reason=CLIENT_ACTION"));
+            assertEquals(text, 2, lines(text, "SESSION REGISTERED: ", "class=" + cls));
+            assertEquals(text, 2, lines(text, "SESSION OPEN: ", "class=" + cls));
+        }
+        assertEquals(text, 1, lines(text, "NO MATCHING: no FORWARDER and no BRIDGE session is registered since "));
+        assertEquals(text, 1, lines(text, "NO MATCHING is over: a BRIDGE session registered"));
+
+        pollFor(DEAD_MS); // before that it may not start again
+        start(first);
+        final long at = metric(second, "core_log_position");
+        await("the restarted member has the log", () -> metric(first, "core_log_position") >= at);
+        pollFor(2_000);
+        final String again = Files.readString(log(first, starts));
+        assertEquals("a replay says nothing: " + again, 0, lines(again, "SESSION ") + lines(again, "NO MATCHING"));
+        CloseHelper.quietClose(clients.remove(SessionClass.FORWARDER).client);
+        await("closed again", () -> metric("core_order_entry_gate_reasons") == 1 << GateReason.NO_MATCHING.code());
+        pollFor(1_000);
+        final String live = Files.readString(log(first, starts));
+        assertEquals(live, 1, lines(live, "SESSION CLOSE: ", "class=FORWARDER", "reason=CLIENT_ACTION"));
+        assertEquals(live, 1, lines(live, "NO MATCHING: no FORWARDER session is registered since "));
         System.out.printf("[NO-MATCHING] both services stopped: closed after %d ms%n", closedMs);
+    }
+
+    private static long lines(final String text, final String... parts) {
+        return text.lines().filter(line -> java.util.Arrays.stream(parts).allMatch(line::contains)).count();
     }
 
     private void pollFor(final long ms) {
@@ -312,6 +338,10 @@ public class StartCheckProcessTest {
 
     /** Genesis, bind, journal, gate. */
     private void open() throws Exception {
+        open(true);
+    }
+
+    private void open(final boolean withMoney) throws Exception {
         startAll();
         connectAll();
         final Client admin = clients.get(SessionClass.ADMIN);
@@ -326,9 +356,12 @@ public class StartCheckProcessTest {
         admin.offer(enc.buf, MessageHeaderEncoder.ENCODED_LENGTH + journal.encodedLength());
         // the deposit comes from another session: without the wait it can be sequenced before the switch, never journaled
         await("the money journal is on", () -> metric("core_money_journal_enabled") == 1);
-        assertEquals("DEPOSITED", deposit());
+        if (withMoney) {
+            assertEquals("DEPOSITED", deposit());
+        }
         bridge.offer(enc.buf, enc.meFresh(ShadowClusterRig.GENESIS));
-        await("bound and journaled", () -> metric("core_consume_position") == 1 && metric("core_journal_seq") > 0);
+        await("bound and journaled", () -> metric("core_consume_position") == 1
+                && (!withMoney || metric("core_journal_seq") > 0));
         admin.offer(enc.buf, enc.gateOpen(0x73));
         await("open", () -> admin.acks.containsKey(73));
         assertEquals(AdminResult.ACCEPTED, admin.acks.get(73));

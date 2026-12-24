@@ -129,6 +129,11 @@ public final class CoreLogApplier implements ShadowEngine {
         engine.setOrderJournalSink(sink);
     }
 
+    /** Does the owner apply entries for the first time? Only then are the session lines logged; unset, they never are. */
+    void setLiveLog(final java.util.function.BooleanSupplier live) {
+        engine.sessionLog().liveWhen(live);
+    }
+
     /** The node-local listener told after each accepted config command (decides nothing); null installs NONE. */
     public void setConfigAppliedListener(final com.openexchange.core.domain.ConfigAppliedListener listener) {
         engine.setConfigAppliedListener(listener);
@@ -269,7 +274,7 @@ public final class CoreLogApplier implements ShadowEngine {
             com.openexchange.cluster.auth.PrincipalGate.requireClass(encodedPrincipal, "session open",
                     clusterSessionId, logPosition);
             engine.setLogPosition(logPosition);
-            engine.sessions().open(clusterSessionId, encodedPrincipal);
+            engine.sessionLog().opened(engine.sessions().open(clusterSessionId, encodedPrincipal));
         } catch (final RuntimeException | Error failure) {
             failed = true;
             throw failure;
@@ -290,6 +295,7 @@ public final class CoreLogApplier implements ShadowEngine {
             requireClusterTime("session close");
             if (engine.sessions().get(clusterSessionId) != null) {
                 engine.setLogPosition(logPosition);
+                engine.sessionLog().closed(engine.sessions().get(clusterSessionId), closeReason);
                 engine.onSessionClose(clusterSessionId, timestamp);
             }
         } catch (final RuntimeException | Error failure) {

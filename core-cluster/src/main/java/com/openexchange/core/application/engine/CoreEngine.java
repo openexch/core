@@ -1131,7 +1131,7 @@ public final class CoreEngine {
         final long version = coreConfig.apply(decision, c);
         if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT) {
             startCheck.genesis(clusterTime.toMicros(lastLogTime));
-            matchingChanged();
+            matchingChanged(null);
         }
         selectWriters(); // the ack of a switch is the first frame of the new behaviour
         final AdminResult result;
@@ -1466,15 +1466,17 @@ public final class CoreEngine {
     public void onSessionClose(final long sessionId, final long timestamp) {
         observeLogTime(timestamp);
         sessions.close(sessionId);
-        matchingChanged();
+        matchingChanged(null);
     }
 
     /**
      * After every entry that can add or remove a registered forwarder or bridge, and at the genesis. The time runs from
      * the entry that left the pair incomplete; when the other one goes too it keeps running. The entry that completes the
      * pair ends it and takes back its own gate reason, no other one.
+     *
+     * @param registered the class whose registration this entry applied, for the log line; null for every other entry
      */
-    private void matchingChanged() {
+    private void matchingChanged(final SessionClass registered) {
         if (!coreConfig.configured()) {
             return; // the time runs from the genesis
         }
@@ -1488,12 +1490,21 @@ public final class CoreEngine {
             return;
         }
         deadlines.remove(noMatchingDeadline(), 0L, DeadlineIndex.KIND_NO_MATCHING);
+        final long since = noMatchingSince;
         noMatchingSince = 0L;
         if (setGlobal(GateReason.NO_MATCHING, false)) {
-            LOG.warn("NO MATCHING is over: a forwarder and a bridge are registered; the global gate is %s, reasons 0x%x",
-                    gate.state(OrderEntryGate.GLOBAL), gate.reasons(OrderEntryGate.GLOBAL));
+            sessionLog.matchingBack(registered, clusterTime.toMicros(since), gate.state(OrderEntryGate.GLOBAL),
+                    gate.reasons(OrderEntryGate.GLOBAL));
             admissionChanged(OrderEntryGate.GLOBAL);
         }
+    }
+
+    private final com.openexchange.core.application.engine.session.SessionLog sessionLog =
+            new com.openexchange.core.application.engine.session.SessionLog();
+
+    /** What a live member says about its sessions; no state. */
+    public com.openexchange.core.application.engine.session.SessionLog sessionLog() {
+        return sessionLog;
     }
 
     private boolean bothRegistered() {
@@ -1506,9 +1517,8 @@ public final class CoreEngine {
 
     /** The sweep reached the deadline, which is only there while the pair is incomplete. */
     private void closeForNoMatching() {
-        LOG.warn("NO MATCHING: %d forwarders and %d bridges registered for %d s; the global gate is closed until both are",
-                sessions.registeredCount(SessionClass.FORWARDER), sessions.registeredCount(SessionClass.BRIDGE),
-                NO_MATCHING_AFTER_SECONDS);
+        sessionLog.matchingLost(sessions.registeredCount(SessionClass.FORWARDER), sessions.registeredCount(SessionClass.BRIDGE),
+                clusterTime.toMicros(noMatchingSince));
         setGlobal(GateReason.NO_MATCHING, true);
         admissionChanged(OrderEntryGate.GLOBAL);
     }
@@ -1647,7 +1657,8 @@ public final class CoreEngine {
         final SessionRegistry.Registration r = sessions.register(sessionId, assertedClass, channelMask, resumable,
                 readerKind, identity, sourceEpoch);
         sink.onAdminAck(correlationId, 80, r.result(), r.reason().code(), 0L);
-        matchingChanged();
+        sessionLog.registered(sessions.get(sessionId), sessionId, assertedClass, identity, r);
+        matchingChanged(assertedClass);
         if (r.result() != AdminResult.REJECTED) {
             emitAdmission(OrderEntryGate.GLOBAL, true);
             if ((channelMask & CONTROL_CHANNEL) != 0 || assertedClass == SessionClass.PROJECTOR) {
@@ -1949,7 +1960,7 @@ public final class CoreEngine {
             feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
             commit(journalSeq, egressSeq, digest);
             feed.countEpochRevoked(sessions.revokeForeignEpoch(meEpoch, revokedSession));
-            matchingChanged();
+            matchingChanged(null);
             configApplied(timestamp); // the ME binding is replicated config
             return true;
         }

@@ -75,6 +75,7 @@ public final class CoreClusteredService implements ClusteredService {
     {
         // The replicated registration decides; these are its leader-local transport effects.
         applier.setConfigAppliedListener(this::onConfigApplied);
+        applier.setLiveLog(this::liveLog);
         applier.setTransportHooks(new CoreSbeDemuxer.TransportHooks() {
             public void onSessionRegistered(final long sessionId, final int channelMask, final boolean resumable) {
                 if (!isLeader || cluster == null) {
@@ -2257,6 +2258,14 @@ public final class CoreClusteredService implements ClusteredService {
             drainEgress();
             armDrainTimerIfNeeded();
         }
+    }
+
+    /**
+     * Does this member apply entries for the first time? Not while it replays its own log after a start: that ends before
+     * the first election this process sees finished. For log lines only.
+     */
+    private boolean liveLog() {
+        return isLeader || consensusReadiness != null && consensusReadiness.sawElectionBefore(Long.MAX_VALUE);
     }
 
     /**

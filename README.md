@@ -491,6 +491,7 @@ The core closes the global gate with `NO_MATCHING` when no FORWARDER session or 
 - An operator cannot open past it: `ADMIN OPEN` of the global gate is refused with `NO_MATCHING` and clears nothing. The other reasons of the gate stay when the services are back.
 - In a new installation the time runs from the genesis, and the first opening is still the operator's: start the forwarder and the bridge first, then open.
 - `core_order_entry_gate_reasons` shows it as bit 13 (8192).
+- The log of every member says why: `NO MATCHING` names the missing service and since when, and `SESSION OPEN`, `SESSION REGISTERED`, `SESSION REGISTRATION REFUSED` and `SESSION CLOSE` name the session, its class, its registered identity and the reason of the close. A member that replays its log after a start does not print them again.
 
 ### Orders that trade now or not at all
 
