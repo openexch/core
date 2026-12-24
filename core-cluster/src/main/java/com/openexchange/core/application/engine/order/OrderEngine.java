@@ -362,7 +362,7 @@ public final class OrderEngine {
             return;
         }
         if (!ledger.gate().admits(c.marketId)) {
-            reject(sink, c, entryRefusal(), c.marketId, now, false);
+            reject(sink, c, entryRefusal(c.marketId), c.marketId, now, false);
             return;
         }
         // 0a. tick, lot and price band from the recorded CoreConfig; structural
@@ -1335,12 +1335,17 @@ public final class OrderEngine {
         return ledger.gate().admits(marketId) && ledger.coreConfig().market(marketId) != null && !markets[marketId].breakerTripped();
     }
 
-    /** Why a closed gate refuses a create or an amend: a start check and its findings by name, the rest as GATE_CLOSED. */
-    private CoreRejectReason entryRefusal() {
+    /**
+     * Why a closed gate refuses a create or an amend: a start check and its findings by name; NO_MATCHING, which says "send
+     * it again", only when nothing else closes the global gate or the market's own; the rest as GATE_CLOSED.
+     */
+    private CoreRejectReason entryRefusal(final int marketId) {
         final OrderEntryGate gate = ledger.gate();
         return gate.has(OrderEntryGate.GLOBAL, GateReason.CORE_BEHIND) ? CoreRejectReason.CORE_BEHIND
                 : gate.has(OrderEntryGate.GLOBAL, GateReason.MATCH_BEHIND) ? CoreRejectReason.MATCH_BEHIND
                 : gate.has(OrderEntryGate.GLOBAL, GateReason.START_CHECK) ? CoreRejectReason.START_CHECK
+                : gate.hasOnly(OrderEntryGate.GLOBAL, GateReason.NO_MATCHING) && gate.reasons(marketId) == 0
+                        ? CoreRejectReason.NO_MATCHING
                 : CoreRejectReason.GATE_CLOSED;
     }
 
@@ -3167,7 +3172,7 @@ public final class OrderEngine {
             return;
         }
         if (!ledger.gate().admits(o.marketId)) {
-            rejectAmend(sink, c, entryRefusal(), o.marketId, now, false);
+            rejectAmend(sink, c, entryRefusal(o.marketId), o.marketId, now, false);
             return;
         }
         final CoreRejectReason amendShape = behaviourShape(o.marketId, c.newPrice == 0 ? o.price : c.newPrice, 0L,

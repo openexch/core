@@ -282,7 +282,7 @@ public class FeedStateRestoreClusterTest {
         final File baseDir = new File(tmp, "node0");
         final List<String> hosts = List.of("localhost");
         Node node = null;
-        AeronCluster admin = null, bridge = null, tool = null, admin2 = null, bridge2 = null;
+        AeronCluster admin = null, bridge = null, tool = null, admin2 = null, bridge2 = null, forwarder = null;
         try {
             node = boot(hosts, baseDir, aeronDir);
             final Capture adminCap = new Capture();
@@ -353,6 +353,11 @@ public class FeedStateRestoreClusterTest {
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET));
             final Capture adminCap2 = new Capture();
             admin2 = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.ADMIN), adminCap2);
+            // a bridge alone matches nothing: the gate opens only with a forwarder beside it
+            final Capture fwdCap = new Capture();
+            forwarder = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.FORWARDER), fwdCap);
+            register(forwarder, SessionClass.FORWARDER);
+            fwdCap.await(forwarder, f -> f.startsWith("ADMINACK ref=80"), "the FORWARDER RegisterSession must be acked");
             offer(admin2, gateOpen(0xAD9L));
             final String open = adminCap2.await(admin2, f -> f.startsWith("ADMINACK ref=73"), "ADMIN OPEN must be acked");
             assertTrue("ADMIN OPEN passes once the epoch is bound and the latch is gone: " + open, open.contains("result=ACCEPTED"));
@@ -369,8 +374,8 @@ public class FeedStateRestoreClusterTest {
             assertTrue(moved, moved.contains("jseq=7") && moved.contains("halted=FALSE"));
             assertEquals("entries applied after the snapshot do not move its feed cursor", taken(5, secondSnapshot),
                     List.of(snapshotCursor(node)));
-            CloseHelper.quietCloseAll(admin2, bridge2, tool);
-            admin2 = null; bridge2 = null; tool = null;
+            CloseHelper.quietCloseAll(admin2, bridge2, tool, forwarder);
+            forwarder = null; admin2 = null; bridge2 = null; tool = null;
             node.close();
             node = boot(hosts, baseDir, aeronDir);
             final Capture bridgeCap3 = new Capture();
@@ -382,7 +387,7 @@ public class FeedStateRestoreClusterTest {
             assertEquals("the second restart restores the cursor of the second image, not the replayed one",
                     taken(5, secondSnapshot), List.of(snapshotCursor(node)));
         } finally {
-            CloseHelper.quietCloseAll(admin2, bridge2, tool, bridge, admin);
+            CloseHelper.quietCloseAll(forwarder, admin2, bridge2, tool, bridge, admin);
             if (node != null) {
                 node.close();
             }

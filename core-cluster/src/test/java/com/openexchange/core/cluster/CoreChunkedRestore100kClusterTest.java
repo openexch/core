@@ -277,6 +277,8 @@ public class CoreChunkedRestore100kClusterTest {
         final Session gw = session(l, aeronDir, SessionClass.GATEWAY, deadline);
         final Session bridge = session(l, aeronDir, SessionClass.BRIDGE, deadline);
         CoreRestoreRig.register(gw, SessionClass.GATEWAY, false, false, l.sessions);
+        CoreRestoreRig.register(session(l, aeronDir, SessionClass.FORWARDER, deadline), SessionClass.FORWARDER, false, false,
+                l.sessions);
         CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, l.sessions);
         final Encoders enc = new Encoders();
 

@@ -181,6 +181,16 @@ public final class GateReasonsDecoder
         return 0 != (value & (1 << 11));
     }
 
+    public boolean noMatching()
+    {
+        return 0 != (buffer.getInt(offset, BYTE_ORDER) & (1 << 13));
+    }
+
+    public static boolean noMatching(final int value)
+    {
+        return 0 != (value & (1 << 13));
+    }
+
     public String toString()
     {
         if (null == buffer)
@@ -301,6 +311,15 @@ public final class GateReasonsDecoder
                 builder.append(',');
             }
             builder.append("matchBehind");
+            atLeastOne = true;
+        }
+        if (noMatching())
+        {
+            if (atLeastOne)
+            {
+                builder.append(',');
+            }
+            builder.append("noMatching");
             atLeastOne = true;
         }
         builder.append('}');

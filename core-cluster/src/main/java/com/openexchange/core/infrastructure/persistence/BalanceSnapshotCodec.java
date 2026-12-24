@@ -54,8 +54,8 @@ import org.agrona.MutableDirectBuffer;
  *     [sectionId : short][sectionLength : int][payload : sectionLength bytes]
  * </pre>
  * Section 1 ACCOUNTS: {@code [numAccounts:int]} then per account {@code userId:long, numAssets:int,
- * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long) x numHolds}. Sections 0, 10 to 12 and
- * 16 are written once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has
+ * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long) x numHolds}. Sections 0, 10 to 12,
+ * 16 and 17 are written once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has
  * none of them); every other section is on every image.
  *
  * <p>The engine scalars are written first, so the consume position and the journal sequence are restored
@@ -129,6 +129,12 @@ public final class BalanceSnapshotCodec {
      * ({@code StartCheck#write}). Written iff a CoreConfig is recorded and mandatory then, refused without one.
      */
     public static final short SECTION_START_CHECK = 16;
+    /**
+     * Since when no forwarder or no bridge is registered, in cluster time; 0 while both are. Written iff a CoreConfig is
+     * recorded and mandatory then, refused without one. It has to agree with section 9 and with the global gate.
+     */
+    public static final short SECTION_NO_MATCHING = 17;
+    public static final int NO_MATCHING_BYTES = 8;
     public static final int LIMITS_BYTES = 8 + 8 + 4 + 4;
     public static final int ORDER_EVENT_RING_HEAD_BYTES = 4 + 8 + 4;
     /** Section 11 head and entry sizes. */
@@ -239,6 +245,8 @@ public final class BalanceSnapshotCodec {
         new Section(SECTION_START_CHECK, "START_CHECK", true,
                 BalanceSnapshotCodec::writeStartCheckSection, wholeBody((src, start, length, engine) ->
                         engine.startCheck().read(src, start, length))),
+        new Section(SECTION_NO_MATCHING, "NO_MATCHING", true,
+                BalanceSnapshotCodec::writeNoMatchingSection, wholeBody(BalanceSnapshotCodec::readNoMatchingSection)),
     };
 
     @FunctionalInterface
@@ -435,6 +443,22 @@ public final class BalanceSnapshotCodec {
         dst.putShort(start, SECTION_START_CHECK);
         dst.putInt(start + 2, engine.startCheck().imageLength());
         return engine.startCheck().write(dst, start + SECTION_HEADER);
+    }
+
+    /** Section 17: since when nothing matches. */
+    private static int writeNoMatchingSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
+        dst.putShort(start, SECTION_NO_MATCHING);
+        dst.putInt(start + 2, NO_MATCHING_BYTES);
+        dst.putLong(start + SECTION_HEADER, engine.noMatchingSince());
+        return start + SECTION_HEADER + NO_MATCHING_BYTES;
+    }
+
+    private static void readNoMatchingSection(DirectBuffer src, int start, int length, CoreEngine engine) {
+        if (length != NO_MATCHING_BYTES) {
+            throw new IllegalStateException("balance snapshot NO_MATCHING section is " + length + " bytes, not "
+                    + NO_MATCHING_BYTES);
+        }
+        engine.restoreNoMatchingSince(src.getLong(start));
     }
 
     /** Section 13: the limits record. */

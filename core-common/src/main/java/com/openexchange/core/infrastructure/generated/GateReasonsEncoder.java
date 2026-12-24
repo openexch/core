@@ -212,4 +212,17 @@ public final class GateReasonsEncoder
     {
         return value ? bits | (1 << 11) : bits & ~(1 << 11);
     }
+
+    public GateReasonsEncoder noMatching(final boolean value)
+    {
+        int bits = buffer.getInt(offset, BYTE_ORDER);
+        bits = value ? bits | (1 << 13) : bits & ~(1 << 13);
+        buffer.putInt(offset, bits, BYTE_ORDER);
+        return this;
+    }
+
+    public static int noMatching(final int bits, final boolean value)
+    {
+        return value ? bits | (1 << 13) : bits & ~(1 << 13);
+    }
 }

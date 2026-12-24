@@ -277,7 +277,8 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     /**
-     * SessionClose: drop the session's authority (an unknown id is a full no-op, the position stamp included).
+     * SessionClose: drop the session's authority; the last forwarder or bridge starts the time after which the global gate
+     * closes (an unknown id is a full no-op, the position stamp included).
      *
      * @param logPosition the entry's frame-end position; stamped only when the id is known
      */
@@ -289,7 +290,7 @@ public final class CoreLogApplier implements ShadowEngine {
             requireClusterTime("session close");
             if (engine.sessions().get(clusterSessionId) != null) {
                 engine.setLogPosition(logPosition);
-                engine.sessions().close(clusterSessionId);
+                engine.onSessionClose(clusterSessionId, timestamp);
             }
         } catch (final RuntimeException | Error failure) {
             failed = true;

@@ -116,7 +116,7 @@ public class CoreSnapshotSizingTest {
         final BalanceSnapshotCodec.Decoded decoded = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(out.byteArray(), 0, length),
                 0, length, restored);
         assertEquals("sections (1..6, 0 CORE_CONFIG, 9 SESSIONS, 10 FEED_STATE, 11 ME_LINK, 12 FEED_HALTS, 13 LIMITS, "
-                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK)", 15, decoded.sectionCount);
+                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK, 17 NO_MATCHING)", 16, decoded.sectionCount);
     }
 
     @Test
@@ -188,7 +188,7 @@ public class CoreSnapshotSizingTest {
         final long d1 = System.nanoTime();
         assertEquals("deserialize consumes exactly the payload", length, decoded.bytesConsumed);
         assertEquals("sections (1..6, 0 CORE_CONFIG, 9 SESSIONS, 10 FEED_STATE, 11 ME_LINK, 12 FEED_HALTS, 13 LIMITS, "
-                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK)", 15, decoded.sectionCount);
+                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK, 17 NO_MATCHING)", 16, decoded.sectionCount);
         assertEquals("restored accounts", users, decoded.accountCount);
         assertEquals("restored holds", holds, decoded.holdCount);
 
@@ -253,8 +253,9 @@ public class CoreSnapshotSizingTest {
     static long expectedImageBytes(final int users, final int orders, final int holds, final int requestRows,
                                    final int configMarkets, final int configAssets, final int ringEvents) {
         // 1 ACCOUNTS, 2 ORDERS, 3 USER_RISK, 4 MARKET_STATE, 5 GATES, 6 REQUEST_IDS, 0 CORE_CONFIG, 9 SESSIONS, 13 LIMITS,
-        // 14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK
-        final int sections = 12;
+        // 14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK, 17 NO_MATCHING
+        final int sections = 13;
+        final long noMatching = 8;                               // since when
         final long startCheck = 72;                              // the head: no skipped range, no open check
         final long term = 8 + 4;                                 // log position, app version of the newest term event
         final long limits = 8 + 8 + 4 + 4;                       // version, requestTtlMs, requestPerUserCap, ring capacity
@@ -267,9 +268,9 @@ public class CoreSnapshotSizingTest {
         final long requests = 8 + 4 + (long) requestRows * REQUEST_ROW_BYTES;
         // Section 0: configVersion, behaviorVersion, genesisId, maxWireVersion, then the tables
         final long config = 8 + 8 + 8 + 8 + 4 + (long) configMarkets * CONFIG_MARKET_BYTES + 4 + (long) configAssets * CONFIG_ASSET_BYTES;
-        final long sessions = 4; // in-process: no session authorities
+        final long sessions = 4 + 2 * 44; // the forwarder and the bridge of the rig
         return HEADER_BYTES + (long) sections * SECTION_HEADER_BYTES
-                + accounts + orderSection + userRisk + marketState + gates + requests + config + sessions + limits + eventRing + term + startCheck;
+                + accounts + orderSection + userRisk + marketState + gates + requests + config + sessions + limits + eventRing + term + startCheck + noMatching;
     }
 
     // ---------------------------------------------------------------- the build
@@ -280,6 +281,7 @@ public class CoreSnapshotSizingTest {
         e.setEventSink(sink);
         final Built b = new Built(e);
         final long now = START_MS;
+        com.openexchange.core.determinism.V3Genesis.services(e);
         // the genesis CoreConfig (behaviour 5), then the ME's FRESH record; an ME this large never trips the 3.5 capacity rule
         e.applyCoreConfig(CoreScenarioRunner.coreConfigFor(com.openexchange.core.determinism.V3Genesis.GENESIS_CONFIG_VERSION, 5,
                 500_000L, 500_000L, 1_000_000_000_000_000L, 1L, 2L), now);

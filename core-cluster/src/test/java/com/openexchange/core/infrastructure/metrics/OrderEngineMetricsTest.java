@@ -398,16 +398,18 @@ public class OrderEngineMetricsTest {
         final String body = new CoreMetricsBody(new CoreNodeMetrics()).include(OrderEngineMetrics.of(r.engine.metricsView()))
                 .render();
         assertEquals("one HELP line for the family", 1, body.split("# HELP core_sessions ", -1).length - 1);
-        assertTrue(body, body.contains("core_sessions{class=\"BRIDGE\"} 2\n"));
+        assertTrue(body, body.contains("core_sessions{class=\"BRIDGE\"} 3\n")); // two and the rig's own
+        assertTrue(body, body.contains("core_sessions{class=\"FORWARDER\"} 1\n"));
         for (final SessionClass cls : SessionClass.values()) { // every class a session can have has its line
-            if (cls != SessionClass.NULL_VAL && cls != SessionClass.UNSET && cls != SessionClass.BRIDGE) {
+            if (cls != SessionClass.NULL_VAL && cls != SessionClass.UNSET && cls != SessionClass.BRIDGE
+                    && cls != SessionClass.FORWARDER) {
                 assertTrue(cls + ": " + body, body.contains("core_sessions{class=\"" + cls + "\"} 0\n"));
             }
         }
         assertFalse("no unlabelled core_sessions sample", body.contains("\ncore_sessions "));
         r.engine.sessions().close(b);
         assertTrue(new CoreMetricsBody(new CoreNodeMetrics()).include(OrderEngineMetrics.of(r.engine.metricsView())).render()
-                .contains("core_sessions{class=\"BRIDGE\"} 1\n"));
+                .contains("core_sessions{class=\"BRIDGE\"} 2\n"));
     }
 
     @Test

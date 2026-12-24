@@ -210,7 +210,7 @@ public class OrderCommandClusterTest {
 
         ClusteredMediaDriver mediaDriver = null;
         ClusteredServiceContainer container = null;
-        AeronCluster admin = null, tool = null, gatewayA = null, gatewayB = null, forwarder = null;
+        AeronCluster admin = null, tool = null, gatewayA = null, gatewayB = null, forwarder = null, bridge = null;
         try {
             mediaDriver = ClusteredMediaDriver.launch(
                     cfg.mediaDriverContext().dirDeleteOnStart(true).dirDeleteOnShutdown(true).mtuLength(8192),
@@ -229,6 +229,15 @@ public class OrderCommandClusterTest {
             final Capture fwd = new Capture();
             forwarder = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.FORWARDER), fwd);
             register(forwarder, SessionClass.FORWARDER, false, true);
+            bridge = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.BRIDGE), new Capture());
+            final UnsafeBuffer reg = new UnsafeBuffer(new byte[128]);
+            // its own identity: the bridge that bound the epoch may not be closed yet
+            final int regLength = TestAuth.encodeRegisterSession(reg, 0x8E6L, SessionClass.BRIDGE, 9L, true, true, false, true,
+                    false, false, false, false);
+            while (bridge.offer(reg, 0, regLength) <= 0) {
+                bridge.pollEgress();
+                Thread.onSpinWait();
+            }
             final Capture toolCap = new Capture();
             tool = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.TOOL), toolCap);
             offer(tool, encodeDeposit(7, 1_000 * ONE));
@@ -256,7 +265,7 @@ public class OrderCommandClusterTest {
             assertEquals(1, service.engine().orders().orders().size());
             assertEquals(100 * ONE, service.engine().account(7).locked(Asset.USD.id()));
         } finally {
-            CloseHelper.quietCloseAll(forwarder, gatewayB, gatewayA, tool, admin, container, mediaDriver);
+            CloseHelper.quietCloseAll(bridge, forwarder, gatewayB, gatewayA, tool, admin, container, mediaDriver);
             IoUtil.delete(tmp, true);
         }
     }

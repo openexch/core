@@ -48,6 +48,7 @@ final class OrderRig {
     OrderRig(final com.openexchange.core.domain.commands.CoreConfigCommand genesis, final long meCapacity) {
         engine.setEventSink(sink);
         orders = engine.orders();
+        com.openexchange.core.determinism.V3Genesis.services(engine);
         engine.applyCoreConfig(genesis, now);
         if (!engine.onMeEngineConfig(1L, 1L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID,
                 com.openexchange.core.determinism.V3Genesis.ME_CONFIG_VERSION, com.openexchange.core.determinism.V3Genesis.ME_BEHAVIOR,

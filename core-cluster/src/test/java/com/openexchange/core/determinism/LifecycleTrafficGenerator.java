@@ -103,6 +103,7 @@ public final class LifecycleTrafficGenerator {
         emit("CLOCK " + CLOCK0);
         // the genesis: the CoreConfig ADOPT at behaviour 5 (GLOBAL still SUSPENDED), the ME's FRESH 68 binding the epoch at
         // journalSeq 1, then the gate opens
+        out.add("SERVICES"); // outside the counts that steer the mix
         emit("CORECONFIG ver=" + V3Genesis.GENESIS_CONFIG_VERSION + " behavior=5" + CONFIG_TAIL + " corr=1");
         emit("MECONFIG jseq=1 epoch=" + LifecycleFeed.EPOCH + " cfg=" + V3Genesis.ME_CONFIG_VERSION + " behavior="
                 + V3Genesis.ME_BEHAVIOR + " cap=" + V3Genesis.ME_CAPACITY + " maxWire=" + V3Genesis.ME_MAX_WIRE + " decision=FRESH");

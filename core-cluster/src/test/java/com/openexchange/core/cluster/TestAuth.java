@@ -117,11 +117,21 @@ public final class TestAuth {
                                             final boolean acks, final boolean balances, final boolean settlements,
                                             final boolean snapshots, final boolean orders, final boolean dispatch,
                                             final boolean control) {
+        return encodeRegisterSession(buf, correlationId, sessionClass, 0L, resumable, acks, balances, settlements, snapshots,
+                orders, dispatch, control);
+    }
+
+    /** As above with an identity: the core admits one live BRIDGE of each. */
+    public static int encodeRegisterSession(final MutableDirectBuffer buf, final long correlationId,
+                                            final SessionClass sessionClass, final long identity, final boolean resumable,
+                                            final boolean acks, final boolean balances, final boolean settlements,
+                                            final boolean snapshots, final boolean orders, final boolean dispatch,
+                                            final boolean control) {
         final RegisterSessionEncoder e = new RegisterSessionEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
                 .correlationId(correlationId).sessionClass(sessionClass).readerKind((short) 0)
                 .resumable(resumable ? com.openexchange.core.infrastructure.generated.BoolFlag.TRUE
                         : com.openexchange.core.infrastructure.generated.BoolFlag.FALSE)
-                .identity(0L).sourceEpoch(0L);
+                .identity(identity).sourceEpoch(0L);
         final EgressChannelsEncoder ch = e.channels().clear();
         ch.acks(acks).balances(balances).settlements(settlements).snapshots(snapshots).orders(orders).dispatch(dispatch)
                 .control(control);

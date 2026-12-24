@@ -74,7 +74,7 @@ public class ImageDiffTest {
         final int lastPayloadByte = a.length - SnapshotEnvelope.TRAILER_LENGTH - 1;
         b[lastPayloadByte] ^= 1;
         final String diff = fields(ShadowClusterRig.imageDiff(a, b));
-        assertTrue(diff, diff.startsWith("section " + BalanceSnapshotCodec.SECTION_START_CHECK + " ("));
+        assertTrue(diff, diff.startsWith("section " + BalanceSnapshotCodec.SECTION_NO_MATCHING + " ("));
         assertFalse(diff, diff.contains("lastLogTime"));
         assertFalse(diff, diff.contains("sections end at"));
     }

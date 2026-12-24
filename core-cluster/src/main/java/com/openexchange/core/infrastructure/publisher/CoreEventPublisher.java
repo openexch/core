@@ -372,7 +372,7 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .applyFault(bit(gateReasons, GateReason.APPLY_FAULT)).meLegLive(bit(gateReasons, GateReason.ME_LEG_LIVE))
                 .meBehavior(bit(gateReasons, GateReason.ME_BEHAVIOR))
                 .startCheck(bit(gateReasons, GateReason.START_CHECK)).coreBehind(bit(gateReasons, GateReason.CORE_BEHIND))
-                .matchBehind(bit(gateReasons, GateReason.MATCH_BEHIND));
+                .matchBehind(bit(gateReasons, GateReason.MATCH_BEHIND)).noMatching(bit(gateReasons, GateReason.NO_MATCHING));
         flush(admissionStateEncoder.encodedLength(), CH_CONTROL, toOrigin ? Routing.ORIGIN : Routing.BROADCAST);
     }
 

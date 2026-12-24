@@ -481,6 +481,17 @@ If the core is older, the exchange closes with `CORE_BEHIND`, for good: the feed
 
 At every leader change the next order id also jumps to the microseconds since the genesis, so an id given out in a lost part of the log is not given out again.
 
+### When nothing matches
+
+The core closes the global gate with `NO_MATCHING` when no FORWARDER session or no BRIDGE session has been registered for five seconds of log time, and opens it in the log entry that registers the missing one. Nobody has to act. The five seconds are part of the behaviour, not a setting.
+
+- One copy of each service is enough. A leader change, a restart of one of two copies, and a restart of the only copy within five seconds close nothing.
+- A service that stops cleanly closes its session at once, so the gate closes after five seconds. A service that is killed keeps its session until it times out, so the gate closes about 15 seconds after the kill. A service that hangs with a live session is not seen.
+- While it is closed, new orders and amends are refused with `NO_MATCHING` (try again) when that is the only reason, and with `GATE_CLOSED`, `START_CHECK` or `CORE_BEHIND` when one of those holds too. Stops do not fire. Cancels, deposits, withdrawals and queries go on.
+- An operator cannot open past it: `ADMIN OPEN` of the global gate is refused with `NO_MATCHING` and clears nothing. The other reasons of the gate stay when the services are back.
+- In a new installation the time runs from the genesis, and the first opening is still the operator's: start the forwarder and the bridge first, then open.
+- `core_order_entry_gate_reasons` shows it as bit 13 (8192).
+
 ### Halting a market
 
 An operator stops trading in one market with an ADMIN key, and opens it again:
@@ -714,6 +725,7 @@ java -jar core-loadgen/target/core-loadgen.jar \
   --core-hosts 10.0.0.1,10.0.0.2,10.0.0.3 --core-port-base 9300 --rate 1000 --duration 60 --out results
 ```
 
+- The cluster needs a registered forwarder and a registered bridge. Without them the core closes its gate five seconds after they left, or after the genesis, and refuses every create with `NO_MATCHING` (see When nothing matches); the generator has no way around it.
 - Identity: every CreateOrder, CancelOrder and Deposit carries a fresh 128-bit requestId (the core rejects a create without one); the clientOrderId is the requestId; the correlationId is the slot number.
 - Elections: on a NewLeader event, or when an answer is older than `--reoffer-after-ms` (default 2000, the heartbeat timeout plus one election), the unanswered commands are offered once more with the same ids. The core answers a command it already applied with its stored decision (`duplicate` set) and applies nothing; such answers are counted as `replayed`. A command still unanswered when the run drains is `unanswered` and the run exits 1.
 - The user-count rule: the core keeps 256 order requestId decisions per user for 15 minutes, and the ramp's creates count against it. The generator also reserves two decisions per user for the `--prefund` deposits, which the core no longer counts, so its minimum is slightly high with `--prefund`: the run needs `--users` >= ceil((2 x rate x 900 + open orders) / (256 - deposits)), deposits 2 with `--prefund` and 0 without (7032 at 1000 slots/s with no ramp and no prefunding, 7481 with the default 100000 open orders and `--prefund`); below it the generator refuses to start rather than measure `TOO_MANY_PENDING_REQUESTS`.

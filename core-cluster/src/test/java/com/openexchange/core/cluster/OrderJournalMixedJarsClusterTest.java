@@ -105,6 +105,7 @@ public class OrderJournalMixedJarsClusterTest {
             System.out.println("[mixed jars] member " + leader.id + " leads, start checks open: "
                     + leader.service.engine().openStartChecks());
             rig.passStartCheck(leader);
+            rig.services(rig.live().get(0));
             gateway = rig.connect(SessionClass.GATEWAY, rig.live().get(0));
             CoreRestoreRig.register(gateway.session, SessionClass.GATEWAY, false, false, rig.sessions());
         }

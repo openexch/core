@@ -64,7 +64,9 @@ public enum CoreRejectReason {
     /** v14: the core is behind its match engine or its money database. */
     CORE_BEHIND(47),
     /** v14: the match engine is older than the core. */
-    MATCH_BEHIND(48);
+    MATCH_BEHIND(48),
+    /** v14: no forwarder or no bridge is registered; nothing was recorded, the client may send again. 49 is reserved. */
+    NO_MATCHING(50);
 
     private final int code;
 

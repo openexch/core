@@ -9,7 +9,7 @@ import java.util.TreeSet;
  * is a pure function of the entries: two replicas, or a replica and its restored twin, pop identically.
  *
  * <p>DERIVED state: it is rebuilt on restore from the replicated records that own the deadlines
- * (GTD {@code expiresAtUs}, replace windows, requestId TTLs, orders held by a start check that is over) and is never serialized itself. The sweep
+ * (GTD {@code expiresAtUs}, replace windows, requestId TTLs, orders held by a start check that is over, the time since nothing matches) and is never serialized itself. The sweep
  * is one-shot per entry: a popped entry is removed before its handler runs, so firing the sweep twice
  * at the same time is idempotent by construction.</p>
  *
@@ -23,6 +23,8 @@ public final class DeadlineIndex {
     public static final int KIND_REQUEST_TTL = 3;
     /** The orders of market {@code id} whose end waited for a start check; due at once, so the next sweep ends them. */
     public static final int KIND_HELD = 4;
+    /** No forwarder or no bridge is registered; due when the global gate closes for it (id 0). */
+    public static final int KIND_NO_MATCHING = 5;
 
     /** Receives a popped or listed entry. */
     public interface Handler {

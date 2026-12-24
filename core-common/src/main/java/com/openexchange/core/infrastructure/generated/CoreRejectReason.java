@@ -150,6 +150,12 @@ public enum CoreRejectReason
      */
     MATCH_BEHIND((short)48),
 
+
+    /**
+     * v14: no forwarder or no bridge has been registered for 5 seconds, and nothing else closes the gate (gate reason NO_MATCHING). On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not clear it, it ends by itself
+     */
+    NO_MATCHING((short)50),
+
     /**
      * To be used to represent not present or null.
      */
@@ -229,6 +235,7 @@ public enum CoreRejectReason
             case 46: return START_CHECK;
             case 47: return CORE_BEHIND;
             case 48: return MATCH_BEHIND;
+            case 50: return NO_MATCHING;
             case 255: return NULL_VAL;
         }
 

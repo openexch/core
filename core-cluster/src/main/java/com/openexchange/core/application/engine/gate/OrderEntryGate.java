@@ -11,7 +11,8 @@ import com.openexchange.core.domain.Market;
  * market. While a gate is SUSPENDED, order admission (CreateOrder, AmendOrder) is refused GATE_CLOSED and
  * stops and iceberg refills wait for the reopening; cancels, deposits, withdrawals, settlements, queries and
  * timers keep flowing. The three reasons of the start check are answered by name instead of GATE_CLOSED, hold
- * withdrawals too, and are set and cleared by the engine only (an ADMIN OPEN is refused while one is set). Genesis state is SUSPENDED/GENESIS for the global gate: a fresh cluster admits no orders until
+ * withdrawals too, and are set and cleared by the engine only (an ADMIN OPEN is refused while one is set). NO_MATCHING
+ * is the engine's too and answered by name when it is alone, but it holds no withdrawals and halts the markets. Genesis state is SUSPENDED/GENESIS for the global gate: a fresh cluster admits no orders until
  * an ADMIN opens it, so the cutover checklist has a hard step instead of a hope. Rules may close a gate
  * (retention budget, bridge halt, ME capacity); only an ADMIN opens one. Snapshotted (layout v4 section 5).
  *
@@ -24,12 +25,13 @@ public final class OrderEntryGate {
     public static final int GLOBAL = 0;
     public static final int MARKETS = Market.MAX_ID; // before a catalog is recorded
     private static final int CAPACITY = CoreConfigStateMachine.MAX_MARKETS + 1;
-    /** The highest GateReason code (MATCH_BEHIND 11); a bit above it is refused on restore. */
-    public static final int MAX_REASON_BIT = 11;
+    /** The bit of every GateReason; any other one is refused on restore. */
+    private static final int KNOWN_BITS = knownBits();
     /** The reasons a start check sets; they end with the check and are no halt of a market. */
     private static final int CHECK_BITS = 1 << GateReason.START_CHECK.code() | 1 << GateReason.MATCH_BEHIND.code();
     /** The reasons only the global gate can have. */
-    private static final int GLOBAL_ONLY = CHECK_BITS | 1 << GateReason.CORE_BEHIND.code();
+    private static final int GLOBAL_ONLY = CHECK_BITS | 1 << GateReason.CORE_BEHIND.code()
+            | 1 << GateReason.NO_MATCHING.code();
 
     private final GateState[] state = new GateState[CAPACITY];
     private final GateReason[] reason = new GateReason[CAPACITY];
@@ -83,6 +85,11 @@ public final class OrderEntryGate {
         return (reasons[marketId] & (1 << r.code())) != 0;
     }
 
+    /** Whether {@code r} is the one reason that closes this gate. */
+    public boolean hasOnly(final int marketId, final GateReason r) {
+        return reasons[marketId] == 1 << r.code();
+    }
+
     /** {@code reasons |= bit}. @return true when the bit was new */
     public boolean addReason(final int marketId, final GateReason r) {
         final int bit = 1 << r.code();
@@ -134,8 +141,8 @@ public final class OrderEntryGate {
     /** 6.3 restore validation for one market, or null. */
     public String restoreBreach(final int marketId) {
         final int bits = reasons[marketId];
-        if ((bits & ~((1 << (MAX_REASON_BIT + 1)) - 1)) != 0) {
-            return "gate " + marketId + " reasons 0x" + Integer.toHexString(bits) + " has a bit above " + MAX_REASON_BIT;
+        if ((bits & ~KNOWN_BITS) != 0) {
+            return "gate " + marketId + " reasons 0x" + Integer.toHexString(bits) + " has a bit of no reason";
         }
         if (marketId != GLOBAL && (bits & GLOBAL_ONLY) != 0) {
             return "gate " + marketId + " reasons 0x" + Integer.toHexString(bits) + " has a bit of the global gate";
@@ -145,6 +152,14 @@ public final class OrderEntryGate {
         return s == state[marketId] && r == reason[marketId] ? null
                 : "gate " + marketId + " " + state[marketId] + "/" + reason[marketId] + " is not derived from reasons 0x"
                         + Integer.toHexString(bits);
+    }
+
+    private static int knownBits() {
+        int bits = 0;
+        for (final GateReason r : GateReason.values()) {
+            bits |= 1 << r.code();
+        }
+        return bits;
     }
 
     public GateState state(final int marketId) {

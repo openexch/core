@@ -48,6 +48,12 @@ public enum GateReason
      */
     MATCH_BEHIND((short)11),
 
+
+    /**
+     * v14: global gate only: no FORWARDER or no BRIDGE session has been registered for 5 seconds of log time. Ends by itself when both are registered. ADMIN OPEN is refused
+     */
+    NO_MATCHING((short)13),
+
     /**
      * To be used to represent not present or null.
      */
@@ -92,6 +98,7 @@ public enum GateReason
             case 9: return START_CHECK;
             case 10: return CORE_BEHIND;
             case 11: return MATCH_BEHIND;
+            case 13: return NO_MATCHING;
             case 255: return NULL_VAL;
         }
 

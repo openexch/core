@@ -47,6 +47,8 @@ import java.util.Map;
  *   MEOUTCOME order= kind= attempt= result= [leg= reason= old=] ; AMEND u= order= [px=] [qty=] [rid=] [cid=] [cidHi=] ; QUARANTINE order=
  *   ORDERSNAP u= [from=] ; PENDINGDISPATCH [from=] [max=]
  *   ORDEREVENTS [from=] [max=] [corr=] ; USERBALANCES u= [corr=] ; CONFIGREPORT [corr=]
+ *   SERVICES                               a registered forwarder and bridge, no events (V3GENESIS has them)
+ *   REGISTER sid= class= [epoch=]          open a session and register it ; CLOSE sid=   the session ends
  *   LIMITS ver= ttlMs= cap= ring= [corr=]   the limits record (ADMIN); V3GENESIS the genesis CoreConfig (behaviour 5)
  * (the ME feed; seq= stays the egressSeq): METRADE/METERMINAL/MEOUTCOME [jseq=] [epoch=],
  *   METERMINAL [meReason=], MEOUTCOME [oldCancelled=], MARKETTICK [epoch=], GATE [reason=] [corr=],
@@ -341,6 +343,21 @@ public final class CoreScenarioRunner {
                 break;
             }
             // ---- the v3 feed verbs (contract section 15) ----
+            case "SERVICES":
+                V3Genesis.services(engine);
+                break;
+            case "REGISTER": {
+                final com.openexchange.core.infrastructure.generated.SessionClass cls =
+                        com.openexchange.core.infrastructure.generated.SessionClass.valueOf(req(kv, "class"));
+                final long sid = reqLong(kv, "sid");
+                engine.sessions().open(sid, com.openexchange.cluster.auth.ClusterPrincipal.anyUser(
+                        com.openexchange.core.auth.CoreSessionClasses.toKit(cls), (int) sid).encode());
+                engine.applyRegisterSession(sid, optLong(kv, "corr", 0L), cls, 0, true, 0, sid, optLong(kv, "epoch", 0L), clock.now());
+                break;
+            }
+            case "CLOSE":
+                engine.onSessionClose(reqLong(kv, "sid"), clock.now());
+                break;
             case "V3GENESIS":
                 // The genesis CoreConfig (ADOPT at behaviour 5, genesisId 0x5EED) and, unless bind=0, 68 FRESH jseq 1
                 if (optLong(kv, "behavior", 5L) != 5L) {

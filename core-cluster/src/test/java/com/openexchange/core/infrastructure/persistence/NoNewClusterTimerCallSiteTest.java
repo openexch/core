@@ -20,12 +20,12 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The cluster timers are the four listed here (deadline sweep, egress drain, liveness tick, start check), each with its
- * timer kind; the deadline kinds are the four of {@code DeadlineIndex} (GTD, replace, request TTL, held orders); and the
+ * timer kind; the deadline kinds are the five of {@code DeadlineIndex} (GTD, replace, request TTL, held orders, no matching); and the
  * application reads no wall clock. The feed latch has no deadline and every staleness rule is decided by the cursor. A
  * new one is added on purpose, with its row here. A structural guard over the comment- and
  * literal-stripped main sources ({@link ApplierOwnershipGuardTest#strip}). It does not fail on the base by design; its
  * RED is a mutation probe: {@code -Dtimer.guard.root=<copy of src/main/java>} points the same scan at a mutated tree (a fifth
- * {@code scheduleTimer}, a fifth {@code KIND_}), which must fail.
+ * {@code scheduleTimer}, a sixth {@code KIND_}), which must fail.
  */
 public class NoNewClusterTimerCallSiteTest {
 
@@ -86,7 +86,7 @@ public class NoNewClusterTimerCallSiteTest {
         assertEquals("the applier knows four timer kinds (sweep, drain, liveness, start check)", 4,
                 count(Pattern.compile("\\bstatic\\s+final\\s+int\\s+TIMER_[A-Z_]+\\s*="), applier));
         final String deadlines = stripped(ROOT.resolve(PKG + "application/engine/time/DeadlineIndex.java"));
-        assertEquals("DeadlineIndex has four kinds (GTD, replace, request TTL, held)", 4, count(Pattern.compile("\\bstatic\\s+final\\s+int\\s+KIND_[A-Z_]+\\s*="),
+        assertEquals("DeadlineIndex has five kinds (GTD, replace, request TTL, held, no matching)", 5, count(Pattern.compile("\\bstatic\\s+final\\s+int\\s+KIND_[A-Z_]+\\s*="),
                 deadlines));
 
         final Pattern clock = Pattern.compile("\\bcurrentTimeMillis\\b|\\bnanoTime\\b|\\bjava\\.util\\.Timer\\b|\\bScheduledExecutor");

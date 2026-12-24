@@ -318,6 +318,10 @@ public class ReleaseBacklogRestoreClusterTest {
             register(bridge, SessionClass.BRIDGE);
             bridgeCap.await(bridge, f -> f.startsWith("ADMINACK ref=80"), "the BRIDGE RegisterSession must be acked");
             offer(bridge, engineConfig(1, 1, ConfigDecision.FRESH));
+            final Capture fwdCap0 = new Capture();
+            fwd = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.FORWARDER), fwdCap0);
+            register(fwd, SessionClass.FORWARDER);
+            fwdCap0.await(fwd, f -> f.startsWith("ADMINACK ref=80"), "the first FORWARDER RegisterSession must be acked");
             // the FRESH bind and the ADMIN OPEN come from different sessions: retry the OPEN until the bind is in the log
             boolean opened = false;
             for (long corr = 0xAD1L; !opened && corr < 0xAD1L + 50; corr++) {
@@ -355,8 +359,8 @@ public class ReleaseBacklogRestoreClusterTest {
                 }
                 Thread.sleep(200);
             }
-            CloseHelper.quietCloseAll(gateway, tool, bridge, admin);
-            gateway = null; tool = null; bridge = null; admin = null;
+            CloseHelper.quietCloseAll(fwd, gateway, tool, bridge, admin);
+            fwd = null; gateway = null; tool = null; bridge = null; admin = null;
             node.close();
             node = boot(hosts, baseDir, aeronDir);
 

@@ -268,6 +268,20 @@ final class CoreRestoreRig {
     }
 
     /**
+     * What stands for a running match engine: a registered forwarder and a registered bridge. Without both the core
+     * closes its global gate after five seconds of log time, so a rig that places orders keeps them polled. The bridge
+     * takes an identity of its own, because the one of a bridge that was not closed yet is still held.
+     */
+    static void registerServices(final Session forwarder, final Session bridge, final List<Session> all) {
+        register(forwarder, SessionClass.FORWARDER, false, false, all);
+        final UnsafeBuffer buf = new UnsafeBuffer(new byte[128]);
+        offer(bridge, buf, TestAuth.encodeRegisterSession(buf, 0x8E6L, SessionClass.BRIDGE,
+                1_000_000L + bridge.client.clusterSessionId(), true, true, false, true, false, false, false, false), all);
+        await(all, () -> bridge.in.registered.get() > 0, System.currentTimeMillis() + OP_TIMEOUT_MS,
+                "the BRIDGE RegisterSession must be acked");
+    }
+
+    /**
      * Binds the ME epoch {@code genesis} through the registered BRIDGE session {@code bridge}: the FRESH 68 at
      * journalSeq 1, then a QueryFeedPosition on the same session, answered after the 68 applied. Returns once the
      * report names the bound epoch, so an ADMIN OPEN offered after this call is in the log after the bind.

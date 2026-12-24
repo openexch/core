@@ -228,7 +228,7 @@ public class BalanceSnapshotCodecTest {
             final int total = len + 6 + body;
             final IllegalStateException e = assertThrows(IllegalStateException.class,
                     () -> BalanceSnapshotCodec.deserialize(buf, 0, total, new CoreEngine(com.openexchange.core.TestClusterTime.US)));
-            assertEquals("balance snapshot holds 11 sections, not 15 (or 10 before a CoreConfig)", e.getMessage());
+            assertEquals("balance snapshot holds 11 sections, not 16 (or 10 before a CoreConfig)", e.getMessage());
         }
     }
 

@@ -154,6 +154,8 @@
             <validValue name="START_CHECK" description="v14: the start check after a leader change runs. On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not end the check" sinceVersion="14">46</validValue>
             <validValue name="CORE_BEHIND" description="v14: the core is behind its match engine or its money database (gate reason CORE_BEHIND). Create, amend, ADMIN OPEN and FeedLatchClear are refused; a FeedHalt is not" sinceVersion="14">47</validValue>
             <validValue name="MATCH_BEHIND" description="v14: the match engine is older than the core (gate reason MATCH_BEHIND); also StartCheckPass for a part whose latest answer is older" sinceVersion="14">48</validValue>
+            <!-- 49 is reserved. -->
+            <validValue name="NO_MATCHING" description="v14: no forwarder or no bridge has been registered for 5 seconds, and nothing else closes the gate (gate reason NO_MATCHING). On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not clear it, it ends by itself" sinceVersion="14">50</validValue>
         </enum>
         <!-- Session classes (K6; critic C5 + D10). The authoritative class comes from the authenticator's principal;
              RegisterSession.sessionClass is an assertion checked against it. -->
@@ -194,6 +196,8 @@
             <validValue name="START_CHECK" description="v14: global gate only: a check after a leader change is open" sinceVersion="14">9</validValue>
             <validValue name="CORE_BEHIND" description="v14: global gate only: proven that the core lost a part of its log that its match engine or its money database still has. ADMIN OPEN is refused" sinceVersion="14">10</validValue>
             <validValue name="MATCH_BEHIND" description="v14: global gate only: the match engine reports a journal head below the cursor this core had when the check opened. Ends by itself when a higher head is reported" sinceVersion="14">11</validValue>
+            <!-- 12 is reserved. -->
+            <validValue name="NO_MATCHING" description="v14: global gate only: no FORWARDER or no BRIDGE session has been registered for 5 seconds of log time. Ends by itself when both are registered. ADMIN OPEN is refused" sinceVersion="14">13</validValue>
         </enum>
         <enum name="BreakerAction" encodingType="uint8">
             <validValue name="RESET">0</validValue>
@@ -287,6 +291,8 @@
             <choice name="startCheck"      sinceVersion="14">9</choice>
             <choice name="coreBehind"      sinceVersion="14">10</choice>
             <choice name="matchBehind"     sinceVersion="14">11</choice>
+            <!-- 12 is reserved. -->
+            <choice name="noMatching"      sinceVersion="14">13</choice>
         </set>
         <!-- All 32 bits RESERVED in v6; a nonzero value is rejected UNSUPPORTED_FLAGS. -->
         <set name="OrderFlags" encodingType="uint32">

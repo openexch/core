@@ -4,6 +4,7 @@ package com.openexchange.core.cluster;
 import com.openexchange.cluster.ClusterPorts;
 import com.openexchange.core.KitTestSettings;
 import com.openexchange.core.cluster.CoreRestoreRig.Encoders;
+import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.AdminResult;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
@@ -82,6 +83,7 @@ public class StartCheckProcessTest {
     private String state = "state";
     private int starts;
     private long corr = 100;
+    private long identity;
     private MediaDriver driver;
     /** Of this test alone: the killed driver of the test before counts as alive for a while. */
     private final String shm = "/dev/shm/aeron-start-check-" + System.nanoTime();
@@ -242,7 +244,6 @@ public class StartCheckProcessTest {
         assertNotEquals("a check of its own", behind.checks, again.checks);
         report(StartCheckPart.MATCH, again.checks, 2); // its journal is one entry further than the core
         assertEquals("the head is not reached yet", "REJECT START_CHECK", order());
-        connect(SessionClass.BRIDGE);
         final Client bridge = clients.get(SessionClass.BRIDGE);
         bridge.offer(enc.buf, enc.createApplied(id(lostOrder), USER, 1, 77, ShadowClusterRig.GENESIS, 2));
         awaitState("closed", s -> s.cause.equals("UNKNOWN_ORDER") && s.behindOrderId == id(lostOrder));
@@ -257,13 +258,62 @@ public class StartCheckProcessTest {
         assertEquals("REJECT CORE_BEHIND", order());
     }
 
+    /** Both services stop in a quiet market, come back, and stay through a change of the leader. */
+    @Test(timeout = 600_000)
+    public void theExchangeClosesWhileNothingMatchesAndOpensByItself() throws Exception {
+        open();
+        pollFor(7_000);
+        assertEquals("both are there", 0, metric("core_order_entry_gate_reasons"));
+        assertEquals("nothing else has a deadline", 0, metric("core_deadline_index_size"));
+
+        CloseHelper.quietClose(clients.remove(SessionClass.FORWARDER).client);
+        CloseHelper.quietClose(clients.remove(SessionClass.BRIDGE).client);
+        final long stopped = System.nanoTime();
+        await("the time runs", () -> metric("core_deadline_index_size") == 1);
+        await("closed", () -> metric("core_order_entry_gate_reasons") == 1 << GateReason.NO_MATCHING.code());
+        final long closedMs = (System.nanoTime() - stopped) / 1_000_000;
+        assertTrue("closed after " + closedMs + " ms", closedMs >= 4_900 && closedMs < 15_000);
+        assertEquals("REJECT NO_MATCHING", order());
+        assertEquals("deposits go on", "DEPOSITED", deposit());
+        assertEquals("withdrawals go on", "WITHDRAWN", withdraw());
+
+        connect(SessionClass.FORWARDER);
+        assertEquals("one of the two is not enough", "REJECT NO_MATCHING", order());
+        connect(SessionClass.BRIDGE);
+        final String accepted = order();
+        assertTrue(accepted, accepted.startsWith("ACK "));
+
+        final int first = leader();
+        kill(first);
+        final int second = awaitLeaderOtherThan(first);
+        pollFor(8_000);
+        assertEquals("the sessions outlive the leader", 0, metric("core_order_entry_gate_reasons"));
+        assertTrue(order().startsWith("ACK "));
+        final String text = Files.readString(log(second, starts));
+        assertEquals("closed once: " + text, 2, text.split("NO MATCHING: ", -1).length);
+        System.out.printf("[NO-MATCHING] both services stopped: closed after %d ms%n", closedMs);
+    }
+
+    private void pollFor(final long ms) {
+        final long until = System.nanoTime() + ms * 1_000_000;
+        await("the time to pass", () -> System.nanoTime() >= until);
+    }
+
     // ------------------------------------------------------------------------------------------------ the exchange
 
-    /** Genesis, bind, journal, gate; then two orders. Returns the two order ids. */
+    /** The exchange open, then two orders. Returns the two order ids. */
     private long[] trade() throws Exception {
+        open();
+        final long a = id(order());
+        final long b = id(order());
+        await("every member holds both", this::level);
+        return new long[] {a, b};
+    }
+
+    /** Genesis, bind, journal, gate. */
+    private void open() throws Exception {
         startAll();
         connectAll();
-        connect(SessionClass.BRIDGE);
         final Client admin = clients.get(SessionClass.ADMIN);
         final Client bridge = clients.get(SessionClass.BRIDGE);
         final UnsafeBuffer big = new UnsafeBuffer(new byte[4096]);
@@ -282,10 +332,6 @@ public class StartCheckProcessTest {
         admin.offer(enc.buf, enc.gateOpen(0x73));
         await("open", () -> admin.acks.containsKey(73));
         assertEquals(AdminResult.ACCEPTED, admin.acks.get(73));
-        final long a = id(order());
-        final long b = id(order());
-        await("every member holds both", this::level);
-        return new long[] {a, b};
     }
 
     private void closedToOrdersAndWithdrawals(final long knownOrder) {
@@ -528,14 +574,14 @@ public class StartCheckProcessTest {
     }
 
     /**
-     * Fresh sessions of every class but BRIDGE, registered with the leader of now. A story connects its BRIDGE itself:
-     * the core admits one per identity, and the one a killed leader served stays open until it times out.
+     * Fresh sessions of every class, registered with the leader of now. Every BRIDGE has an identity of its own: the core
+     * admits one per identity, and the one a killed leader served stays open until it times out.
      */
     private void connectAll() throws Exception {
         clients.values().forEach(c -> CloseHelper.quietClose(c.client));
         clients.clear();
         for (final SessionClass cls : new SessionClass[] {SessionClass.ADMIN, SessionClass.TOOL,
-                SessionClass.GATEWAY, SessionClass.FORWARDER, SessionClass.PROJECTOR}) {
+                SessionClass.GATEWAY, SessionClass.FORWARDER, SessionClass.BRIDGE, SessionClass.PROJECTOR}) {
             connect(cls);
         }
     }
@@ -565,7 +611,7 @@ public class StartCheckProcessTest {
         }
         clients.put(cls, c);
         final UnsafeBuffer reg = new UnsafeBuffer(new byte[128]);
-        c.offer(reg, TestAuth.encodeRegisterSession(reg, 1, cls, true, cls != SessionClass.PROJECTOR, false, false, false, false,
+        c.offer(reg, TestAuth.encodeRegisterSession(reg, 1, cls, ++identity, true, cls != SessionClass.PROJECTOR, false, false, false, false,
                 false, true));
         await(cls + " registered", () -> c.acks.containsKey(80));
         assertEquals(cls + " registers", AdminResult.ACCEPTED, c.acks.get(80));

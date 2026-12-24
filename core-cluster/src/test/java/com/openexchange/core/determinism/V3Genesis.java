@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.determinism;
 
+import com.openexchange.cluster.auth.ClusterPrincipal;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
+import com.openexchange.core.auth.CoreSessionClasses;
 import com.openexchange.core.domain.ConfigDecision;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
+import com.openexchange.core.infrastructure.generated.SessionClass;
 
 /**
- * The one way every feed-bound test boots. It records the genesis CoreConfig (ADOPT at behaviour 5, the only
+ * The one way every feed-bound test boots. A forwarder and a bridge are registered; then it records the genesis CoreConfig (ADOPT at behaviour 5, the only
  * behaviour the core runs, with one {@code genesisId}) while GLOBAL is SUSPENDED (genesis state), then the ME's FRESH
  * EngineConfig 68 at journalSeq 1 with that genesisId as the epoch, which binds the feed.
  *
@@ -32,7 +35,25 @@ public final class V3Genesis {
     /** The highest price of {@link #fineTick()}. */
     public static final long FINE_MAX = Integer.MAX_VALUE;
 
+    /** The forwarder and the bridge of {@link #services}. */
+    public static final long FORWARDER_SESSION = 9_000_001L;
+    public static final long BRIDGE_SESSION = 9_000_002L;
+
     private V3Genesis() {
+    }
+
+    /**
+     * A registered forwarder and a registered bridge, which a core needs to keep its global gate open. Before the genesis
+     * and straight in the session table, so a test's events begin with the genesis.
+     */
+    public static void services(final CoreEngine engine) {
+        service(engine, FORWARDER_SESSION, SessionClass.FORWARDER);
+        service(engine, BRIDGE_SESSION, SessionClass.BRIDGE);
+    }
+
+    private static void service(final CoreEngine engine, final long session, final SessionClass cls) {
+        engine.sessions().open(session, ClusterPrincipal.anyUser(CoreSessionClasses.toKit(cls), (int) session).encode());
+        engine.sessions().register(session, cls, 0, true, 0, session, 0L);
     }
 
     /** The compiled tables at {@code version} / {@code behavior}, carrying {@link #GENESIS_ID}. */
@@ -61,6 +82,7 @@ public final class V3Genesis {
 
     /** {@link #adopt(CoreEngine, long)} with {@code genesis}. */
     public static void adopt(final CoreEngine engine, final CoreConfigCommand genesis, final long now) {
+        services(engine);
         engine.applyCoreConfig(genesis, now);
         if (engine.coreConfig().behaviorVersion() != CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION) {
             throw new IllegalStateException("V3Genesis: the genesis CoreConfig was not recorded (behaviour "

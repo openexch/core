@@ -444,6 +444,7 @@ public class OrderJournalDriverLossProcessTest {
             CoreRestoreRig.await(all, () -> tool.in.lastDepositAckCorr >= 50, System.currentTimeMillis() + 60_000,
                     "deposit acks");
             CoreRestoreRig.offer(admin, enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024), all);
+            CoreRestoreRig.register(session(SessionClass.FORWARDER), SessionClass.FORWARDER, false, false, all);
             final Session bridge = session(SessionClass.BRIDGE); // the behaviour-5 bind: GLOBAL opens on a bound epoch
             CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, all);
             CoreRestoreRig.bindMe(bridge, ShadowClusterRig.GENESIS, all);
@@ -456,6 +457,7 @@ public class OrderJournalDriverLossProcessTest {
         void reconnectGateway() throws InterruptedException {
             CoreRestoreRig.passStartCheck(node.clientDir(), "0=localhost:" + ClusterConfig.calculatePort(0, node.portBase,
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET)); // a member that came from its own disk waits for it
+            CoreRestoreRig.registerServices(session(SessionClass.FORWARDER), session(SessionClass.BRIDGE), all);
             gateway = session(SessionClass.GATEWAY);
             CoreRestoreRig.register(gateway, SessionClass.GATEWAY, false, false, all);
         }

@@ -178,7 +178,7 @@ public final class CoreApplyRunner implements AutoCloseable {
     public void closeSession(final long sessionId) {
         advance(64);
         log.add(new FeedFiles.LogEntry(FeedFiles.LogEntry.SESSION_CLOSE, sessionId, engine.getLastLogTime(), new byte[0]));
-        engine.sessions().close(sessionId);
+        engine.onSessionClose(sessionId, engine.getLastLogTime());
     }
 
     public void sweep(final long timestamp) {

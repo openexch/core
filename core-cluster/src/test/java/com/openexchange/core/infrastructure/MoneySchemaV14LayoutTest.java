@@ -297,8 +297,17 @@ public class MoneySchemaV14LayoutTest {
             assertEquals(g.name(), g.code(), com.openexchange.core.infrastructure.generated.GateReason.valueOf(g.name()).value());
             assertEquals(g, GateReason.fromCode(g.code()));
         }
-        assertEquals(12, GateReason.values().length);
-        assertEquals(null, GateReason.fromCode(12));
+        assertEquals(13, GateReason.values().length);
+        assertEquals("12 is reserved", null, GateReason.fromCode(12));
+        assertEquals(13, GateReason.NO_MATCHING.code());
+        assertEquals(null, GateReason.fromCode(14));
+        assertEquals("the set has a bit per reason", 13, java.util.Arrays.stream(GateReasonsDecoder.class.getDeclaredMethods())
+                .filter(m -> m.getReturnType() == boolean.class && m.getParameterCount() == 0 && !m.getName().equals("isEmpty"))
+                .count());
+        assertEquals(50, CoreRejectReason.NO_MATCHING.code());
+        for (final CoreRejectReason c : CoreRejectReason.values()) {
+            assertTrue("49 is reserved", c.code() != 49);
+        }
 
         assertEquals(40, CoreRejectReason.FEED_HALTED.code());
         assertEquals(41, CoreRejectReason.ME_LANE_INACTIVE.code());

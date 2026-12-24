@@ -1773,6 +1773,7 @@ public final class CoreClusteredService implements ClusteredService {
         drainEgress();
         armDrainTimerIfNeeded();
         armLivenessTimerIfNeeded();
+        armSweepIfNeeded(); // the last forwarder or bridge leaves a deadline
     }
 
     @Override

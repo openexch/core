@@ -771,6 +771,13 @@ final class ShadowClusterRig implements AutoCloseable {
         CoreRestoreRig.passStartCheck(host.driverDir, ingressEndpoints());
     }
 
+    /** {@link CoreRestoreRig#registerServices} through {@code host}, for a story that places orders after a restart. */
+    void services(final Member host) throws InterruptedException {
+        final Client forwarder = connect(SessionClass.FORWARDER, host);
+        final Client bridge = connect(SessionClass.BRIDGE, host);
+        CoreRestoreRig.registerServices(forwarder.session, bridge.session, sessions());
+    }
+
     void forget(final Client c) {
         clients.remove(c);
         CloseHelper.quietClose(c.session.client);
@@ -956,9 +963,12 @@ final class ShadowClusterRig implements AutoCloseable {
     /**
      * The behaviour-5 bind after {@link #adopt}: a registered BRIDGE session through {@code host} sends the ME's FRESH
      * 68 for {@link #adoptGenesis} and waits for the feed report naming the bound epoch (GLOBAL opens only on a bound
-     * epoch). The session stays open and is returned: a BRIDGE identity is exclusive, so a later ME entry rides it.
+     * epoch). The session stays open and is returned: a BRIDGE identity is exclusive, so a later ME entry rides it. A
+     * registered FORWARDER goes with it: without one the global gate closes.
      */
     Client bindMe(final Member host) throws InterruptedException {
+        CoreRestoreRig.register(connect(SessionClass.FORWARDER, host).session, SessionClass.FORWARDER, false, false,
+                sessions());
         final Client bridge = connect(SessionClass.BRIDGE, host);
         CoreRestoreRig.register(bridge.session, SessionClass.BRIDGE, true, false, sessions());
         CoreRestoreRig.bindMe(bridge.session, adoptGenesis, sessions());

@@ -13,6 +13,7 @@
 # golden: -Dtest=DeterminismCorpusTest -Dupdate.golden=true; review both diffs.
 
 CLOCK 1700000000000
+SERVICES
 CORECONFIG ver=4 behavior=5 tick=0.01 min=0.01 max=1000000 lot=0.0001 corr=1
 MECONFIG jseq=1 epoch=24301 cfg=1 behavior=2 cap=4096 maxWire=12 decision=FRESH
 GATE market=0 open=1

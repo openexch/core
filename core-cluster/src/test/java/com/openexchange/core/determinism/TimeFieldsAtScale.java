@@ -61,6 +61,7 @@ final class TimeFieldsAtScale {
     /** The snapshot fields that carry a cluster instant (layout v9), by record. */
     static final Map<String, List<String>> SNAPSHOT_TIME_FIELDS = Map.of(
             "header", List.of("lastLogTime"),
+            "noMatching", List.of("since"),
             "order", List.of("expiresAtUs", "createdAtUs", "updatedAtUs", "replaceDeadlineUs"),
             "market", List.of("lastTickTs", "lastTradeTime", "referenceMaxAge", "referenceMaxSkew", "referencePriceTime",
                     "referenceValidUntil", "referenceCandidateTime"),
@@ -304,6 +305,7 @@ final class TimeFieldsAtScale {
                     mark(kind, label, body + FeedState.DIGEST_HEAD_BYTES, end - body - FeedState.DIGEST_HEAD_BYTES,
                             Kind.DIGEST, "feedState.digestWindow");
                 }
+                case BalanceSnapshotCodec.SECTION_NO_MATCHING -> time(kind, label, body, "noMatching.since");
                 default -> mark(kind, label, body, length, Kind.EQUAL, "section " + id);
             }
             pos = end;

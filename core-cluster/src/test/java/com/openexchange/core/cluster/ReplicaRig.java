@@ -191,6 +191,7 @@ final class ReplicaRig implements AutoCloseable {
     Client tool;
     Client gw;
     Client bridge;
+    Client forwarder;
     Member clientHost;
     private final Encoders enc = new Encoders();
     private long nextOrder = 1;
@@ -237,7 +238,7 @@ final class ReplicaRig implements AutoCloseable {
     }
 
     /**
-     * ADOPT, then GATEWAY, BRIDGE, TOOL and ADMIN sessions through {@code host} (a member that is not killed by the
+     * ADOPT, then GATEWAY, FORWARDER, BRIDGE, TOOL and ADMIN sessions through {@code host} (a member that is not killed by the
      * test), the order-entry gate open and funded users.
      */
     void story(final Member host, final int users) throws InterruptedException {
@@ -247,8 +248,10 @@ final class ReplicaRig implements AutoCloseable {
         tool = rig.connect(SessionClass.TOOL, host);
         gw = rig.connect(SessionClass.GATEWAY, host);
         bridge = rig.connect(SessionClass.BRIDGE, host);
+        forwarder = rig.connect(SessionClass.FORWARDER, host);
         final List<Session> all = rig.sessions();
         CoreRestoreRig.register(gw.session, SessionClass.GATEWAY, false, false, all);
+        CoreRestoreRig.register(forwarder.session, SessionClass.FORWARDER, false, false, all);
         CoreRestoreRig.register(bridge.session, SessionClass.BRIDGE, true, false, all);
         CoreRestoreRig.bindMe(bridge.session, rig.adoptGenesis, all);
         CoreRestoreRig.offer(admin.session, enc.buf, enc.gateOpen(0xAD1L), all);
@@ -394,10 +397,10 @@ final class ReplicaRig implements AutoCloseable {
 
     /**
      * Every client moved to sessions through {@code host} (the old ones closed): a member a test is about to kill
-     * must not carry the clients' media driver. GATEWAY and BRIDGE register again.
+     * must not carry the clients' media driver. GATEWAY, FORWARDER and BRIDGE register again.
      */
     void moveClientsTo(final Member host) throws InterruptedException {
-        for (final Client c : List.of(admin, tool, gw, bridge)) {
+        for (final Client c : List.of(admin, tool, gw, bridge, forwarder)) {
             rig.forget(c);
         }
         clientHost = host;
@@ -414,8 +417,10 @@ final class ReplicaRig implements AutoCloseable {
         tool = rig.connect(SessionClass.TOOL, host);
         gw = rig.connect(SessionClass.GATEWAY, host);
         bridge = rig.connect(SessionClass.BRIDGE, host);
+        forwarder = rig.connect(SessionClass.FORWARDER, host);
         final List<Session> all = rig.sessions();
         CoreRestoreRig.register(gw.session, SessionClass.GATEWAY, false, false, all);
+        CoreRestoreRig.register(forwarder.session, SessionClass.FORWARDER, false, false, all);
         CoreRestoreRig.register(bridge.session, SessionClass.BRIDGE, true, false, all);
     }
 

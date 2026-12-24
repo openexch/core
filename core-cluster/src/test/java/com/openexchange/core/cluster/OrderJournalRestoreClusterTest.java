@@ -92,6 +92,7 @@ public class OrderJournalRestoreClusterTest {
 
         void connect() throws InterruptedException {
             s.rig.passStartCheck(s.m); // a member that came from its own disk waits for it
+            s.rig.services(s.m);
             gateway = s.rig.connect(SessionClass.GATEWAY, s.m);
             CoreRestoreRig.register(gateway.session, SessionClass.GATEWAY, false, false, s.rig.sessions());
         }

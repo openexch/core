@@ -80,7 +80,7 @@ public class CorpusWidthOnlyTest {
      * the armed money journal, the worst price and the wait of a halted market), pinned by {@code DeterminismCorpusTest} alone.
      */
     static final Set<String> ADDED_IN_MICROSECONDS = Set.of("money_journal_times", "order_amend_window_slow",
-            "market_halt_and_reopen");
+            "market_halt_and_reopen", "services_gone_and_back");
 
     /** The goldens added since money schema 10 (AmendOrder newClientOrderId has no money schema 10 form). */
     static final Set<String> ADDED_SINCE_V10 =

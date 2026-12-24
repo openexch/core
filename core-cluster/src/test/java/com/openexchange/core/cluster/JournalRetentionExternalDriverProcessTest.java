@@ -123,13 +123,20 @@ public class JournalRetentionExternalDriverProcessTest {
     private Session gateway(final Node node) throws InterruptedException {
         CoreRestoreRig.passStartCheck(node.aeronDir.toString(), "0=localhost:" + ClusterConfig.calculatePort(0, node.portBase,
                 ClusterConfig.CLIENT_FACING_PORT_OFFSET)); // a member that came from its own disk waits for it
+        CoreRestoreRig.registerServices(session(node, SessionClass.FORWARDER), session(node, SessionClass.BRIDGE), sessions);
+        final Session s = session(node, SessionClass.GATEWAY);
+        CoreRestoreRig.register(s, SessionClass.GATEWAY, false, false, sessions);
+        return s;
+    }
+
+    private Session session(final Node node, final SessionClass cls) throws InterruptedException {
         final Listener in = new Listener();
         final long deadline = System.currentTimeMillis() + 60_000;
         RuntimeException last = null;
         while (System.currentTimeMillis() < deadline) {
             try {
                 final AeronCluster client = AeronCluster.connect(new AeronCluster.Context()
-                        .credentialsSupplier(TestAuth.credentials(SessionClass.GATEWAY))
+                        .credentialsSupplier(TestAuth.credentials(cls))
                         .errorHandler(t -> System.out.println("[cjr external] cluster client: " + t))
                         .egressListener(in)
                         .egressChannel("aeron:udp?endpoint=localhost:0")
@@ -140,14 +147,13 @@ public class JournalRetentionExternalDriverProcessTest {
                         .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
                 final Session s = new Session(client, in);
                 sessions.add(s);
-                CoreRestoreRig.register(s, SessionClass.GATEWAY, false, false, sessions);
                 return s;
             } catch (final RuntimeException e) {
                 last = e;
                 Thread.sleep(250);
             }
         }
-        throw new IllegalStateException("could not connect a GATEWAY session", last);
+        throw new IllegalStateException("could not connect a " + cls + " session", last);
     }
 
     /** {@code n} resting orders, ten per funded user. */

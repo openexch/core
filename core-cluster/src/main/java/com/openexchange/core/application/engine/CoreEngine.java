@@ -822,6 +822,10 @@ public final class CoreEngine {
     }
 
     private void onDeadline(long deadlineUs, long id, int kind) {
+        if (kind == DeadlineIndex.KIND_NO_MATCHING) {
+            closeForNoMatching();
+            return;
+        }
         orders.onDeadline(deadlineUs, id, kind, lastLogTime);
     }
 
@@ -970,6 +974,10 @@ public final class CoreEngine {
         if (s != null) {
             throw new IllegalStateException("restored start check fails its invariants: " + s);
         }
+        final String n = noMatchingBreach();
+        if (n != null) {
+            throw new IllegalStateException("restored NO_MATCHING state fails its invariants: " + n);
+        }
         if (feed.boundMeEpoch() != 0 && !matchBehaviours.knows(feed.meBehaviorVersion())) {
             throw new IllegalStateException("restored match behaviour " + feed.meBehaviorVersion()
                     + " is not known to this build");
@@ -1020,6 +1028,9 @@ public final class CoreEngine {
         }
         orders.countRestoreDiagnostics();
         orders.rebuildDerived();
+        if (noMatchingSince != 0 && !gate.has(OrderEntryGate.GLOBAL, GateReason.NO_MATCHING)) {
+            deadlines.add(noMatchingDeadline(), 0L, DeadlineIndex.KIND_NO_MATCHING);
+        }
     }
 
     // ---- session authority and the order-entry gate ----
@@ -1119,6 +1130,7 @@ public final class CoreEngine {
         final long version = coreConfig.apply(decision, c);
         if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT) {
             startCheck.genesis(clusterTime.toMicros(lastLogTime));
+            matchingChanged();
         }
         selectWriters(); // the ack of a switch is the first frame of the new behaviour
         final AdminResult result;
@@ -1429,6 +1441,94 @@ public final class CoreEngine {
                 : "feed latch " + feed.latchReason() + " with cause " + startCheck.behindCause();
     }
 
+    // ---- nothing matches: no forwarder or no bridge ----
+
+    /**
+     * So long without a registered forwarder or without a registered bridge, in log time, and the global gate closes with
+     * NO_MATCHING. Part of the behaviour, not a setting: two members with another value would differ.
+     */
+    public static final long NO_MATCHING_AFTER_SECONDS = 5;
+
+    /** The log time from which on no forwarder or no bridge was registered, in cluster time; 0 while both are. */
+    private long noMatchingSince;
+
+    public long noMatchingSince() {
+        return noMatchingSince;
+    }
+
+    /** Restore only. */
+    public void restoreNoMatchingSince(final long since) {
+        this.noMatchingSince = since;
+    }
+
+    /** SessionClose of a known session. */
+    public void onSessionClose(final long sessionId, final long timestamp) {
+        observeLogTime(timestamp);
+        sessions.close(sessionId);
+        matchingChanged();
+    }
+
+    /**
+     * After every entry that can add or remove a registered forwarder or bridge, and at the genesis. The time runs from
+     * the entry that left the pair incomplete; when the other one goes too it keeps running. The entry that completes the
+     * pair ends it and takes back its own gate reason, no other one.
+     */
+    private void matchingChanged() {
+        if (!coreConfig.configured()) {
+            return; // the time runs from the genesis
+        }
+        final boolean matching = bothRegistered();
+        if (matching == (noMatchingSince == 0)) {
+            return;
+        }
+        if (!matching) {
+            noMatchingSince = Math.max(1L, lastLogTime);
+            deadlines.add(noMatchingDeadline(), 0L, DeadlineIndex.KIND_NO_MATCHING);
+            return;
+        }
+        deadlines.remove(noMatchingDeadline(), 0L, DeadlineIndex.KIND_NO_MATCHING);
+        noMatchingSince = 0L;
+        if (setGlobal(GateReason.NO_MATCHING, false)) {
+            LOG.warn("NO MATCHING is over: a forwarder and a bridge are registered; the global gate is %s, reasons 0x%x",
+                    gate.state(OrderEntryGate.GLOBAL), gate.reasons(OrderEntryGate.GLOBAL));
+            admissionChanged(OrderEntryGate.GLOBAL);
+        }
+    }
+
+    private boolean bothRegistered() {
+        return sessions.registeredCount(SessionClass.FORWARDER) > 0 && sessions.registeredCount(SessionClass.BRIDGE) > 0;
+    }
+
+    private long noMatchingDeadline() {
+        return clusterTime.plus(noMatchingSince, clusterTime.seconds(NO_MATCHING_AFTER_SECONDS));
+    }
+
+    /** The sweep reached the deadline, which is only there while the pair is incomplete. */
+    private void closeForNoMatching() {
+        LOG.warn("NO MATCHING: %d forwarders and %d bridges registered for %d s; the global gate is closed until both are",
+                sessions.registeredCount(SessionClass.FORWARDER), sessions.registeredCount(SessionClass.BRIDGE),
+                NO_MATCHING_AFTER_SECONDS);
+        setGlobal(GateReason.NO_MATCHING, true);
+        admissionChanged(OrderEntryGate.GLOBAL);
+    }
+
+    /** Null when the restored time agrees with the sessions, the log time and the global gate of the image. */
+    private String noMatchingBreach() {
+        if (noMatchingSince < 0 || noMatchingSince > Math.max(1L, lastLogTime)) {
+            return "since " + noMatchingSince + " at log time " + lastLogTime;
+        }
+        if (!configured()) {
+            return noMatchingSince == 0 ? null : "since " + noMatchingSince + " before any CoreConfig";
+        }
+        if (bothRegistered() != (noMatchingSince == 0)) {
+            return "since " + noMatchingSince + " with " + sessions.registeredCount(SessionClass.FORWARDER) + " forwarders and "
+                    + sessions.registeredCount(SessionClass.BRIDGE) + " bridges registered";
+        }
+        return gate.has(OrderEntryGate.GLOBAL, GateReason.NO_MATCHING)
+                && (noMatchingSince == 0 || noMatchingDeadline() > lastLogTime)
+                ? "the global gate is closed for it, since " + noMatchingSince + " at log time " + lastLogTime : null;
+    }
+
     private boolean neverGiven(final long orderId) {
         return orders.orders().get(orderId) == null && startCheck.neverGiven(orderId, nextOrderId);
     }
@@ -1546,6 +1646,7 @@ public final class CoreEngine {
         final SessionRegistry.Registration r = sessions.register(sessionId, assertedClass, channelMask, resumable,
                 readerKind, identity, sourceEpoch);
         sink.onAdminAck(correlationId, 80, r.result(), r.reason().code(), 0L);
+        matchingChanged();
         if (r.result() != AdminResult.REJECTED) {
             emitAdmission(OrderEntryGate.GLOBAL, true);
             if ((channelMask & CONTROL_CHANNEL) != 0 || assertedClass == SessionClass.PROJECTOR) {
@@ -1847,6 +1948,7 @@ public final class CoreEngine {
             feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
             commit(journalSeq, egressSeq, digest);
             feed.countEpochRevoked(sessions.revokeForeignEpoch(meEpoch, revokedSession));
+            matchingChanged();
             configApplied(timestamp); // the ME binding is replicated config
             return true;
         }
@@ -2430,6 +2532,11 @@ public final class CoreEngine {
                 // is released only by an OPEN that names what it clears. Holder bits ride the snapshot and the OPEN's
                 // reason is a log entry, so the outcome is replicated and replay-safe.
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.HALT_HOLDER_PENDING.code(), 0L);
+                return;
+            }
+            if (marketId == OrderEntryGate.GLOBAL && gate.has(marketId, GateReason.NO_MATCHING)) {
+                // last: what an operator has to do first is answered first; this one ends by itself
+                sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.NO_MATCHING.code(), 0L);
                 return;
             }
             changed = gate.clearAll(marketId);

@@ -337,7 +337,7 @@ public class GenesisBehaviourTest {
     }
 
     /**
-     * The verifier's probe: a live image (genesis, a deposit) with its CoreConfig and feed sections (0, 10, 11, 12)
+     * The verifier's probe: a live image (genesis, a deposit) with its CoreConfig and other configured sections (0, 10, 11, 12, 16, 17)
      * stripped decodes as an image with no CoreConfig; it must be refused at restore (the applier fails), and an ADOPT
      * on top of the decoded ledger must be refused, so the money never rides into a new genesis.
      */
@@ -351,7 +351,8 @@ public class GenesisBehaviourTest {
         final int fullLength = BalanceSnapshotCodec.serialize(live, img, 0);
         final byte[] full = Arrays.copyOf(img.byteArray(), fullLength);
         final byte[] stripped = strip(full, BalanceSnapshotCodec.SECTION_CATALOG, BalanceSnapshotCodec.SECTION_FEED_STATE,
-                BalanceSnapshotCodec.SECTION_ME_LINK, BalanceSnapshotCodec.SECTION_FEED_HALTS, BalanceSnapshotCodec.SECTION_START_CHECK);
+                BalanceSnapshotCodec.SECTION_ME_LINK, BalanceSnapshotCodec.SECTION_FEED_HALTS, BalanceSnapshotCodec.SECTION_START_CHECK,
+                BalanceSnapshotCodec.SECTION_NO_MATCHING);
 
         // the codec alone decodes it (a well-formed image of an unconfigured core) ...
         final RecordingCoreSink sink = new RecordingCoreSink();
