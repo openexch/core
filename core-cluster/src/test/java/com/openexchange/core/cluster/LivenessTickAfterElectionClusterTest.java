@@ -4,7 +4,12 @@ package com.openexchange.core.cluster;
 import com.openexchange.core.cluster.ShadowClusterRig.Client;
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
 import com.openexchange.core.infrastructure.generated.SessionClass;
+import com.openexchange.core.infrastructure.persistence.ServiceThreadProbes;
+import io.aeron.cluster.service.Cluster;
 import org.junit.Test;
+
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -40,17 +45,58 @@ public class LivenessTickAfterElectionClusterTest {
             final String before = advance(rig, leader, "before the leader change");
             System.out.println("[E7a] first leader " + leader.id + ": " + before);
 
+            long term = ServiceThreadProbes.lastTerm(leader.service).id();
             rig.kill(leader);
-            final Member next = rig.awaitLeader(leader);
-            // the election completes (NEW_LEADERSHIP_TERM appended and committed); no session sends anything
-            rig.pumpMs(500);
-            final String after = advance(rig, next, "after the leader change with quiet sessions");
-            System.out.println("[E7a] new leader " + next.id + ": " + after);
-            assertFalse("the sessions stayed connected (quiet, not closed)", tool.session.client.isClosed());
-            assertTrue("the new leader's liveness tick fired", next.service.livenessTimerFires() > 0);
-            System.out.println("GREEN E7a liveness tick after election: " + after + "; liveness fires on the new leader "
-                    + next.service.livenessTimerFires());
+            final long killedAt = System.nanoTime();
+            final Set<String> withoutQuorum = new LinkedHashSet<>();
+            while (true) {
+                // from the term that a quorum committed: before it no timer can fire. No session sends anything
+                final SweepAfterElectionClusterTest.Applied a =
+                        SweepAfterElectionClusterTest.awaitOwnTerm(rig, term, killedAt, withoutQuorum);
+                term = a.term().id();
+                final long firedMs = awaitTick(rig, a);
+                if (firedMs < 0) {
+                    withoutQuorum.add("member " + a.leader().id + " after it applied term " + term);
+                    continue;
+                }
+                final String after = advance(rig, a.leader(), "after the leader change with quiet sessions");
+                assertFalse("the sessions stayed connected (quiet, not closed)", tool.session.client.isClosed());
+                System.out.println("GREEN E7a liveness tick after election: leader " + a.leader().id + " fired " + firedMs
+                        + " ms after it applied term " + term + ", then " + after + "; leaders without a quorum before: "
+                        + withoutQuorum);
+                return;
+            }
         }
+    }
+
+    /**
+     * The milliseconds from the applied term to the first tick of its leader, which never led before; -1 when it lost its
+     * quorum. The commit position alone does not show the tick: a new term brings other timer entries of its own.
+     */
+    private static long awaitTick(final ShadowClusterRig rig, final SweepAfterElectionClusterTest.Applied a) {
+        final Member m = a.leader();
+        final long[] at = {-1};
+        final long watchMs = TICK_BOUND_MS + 3 * rig.leaderHeartbeatTimeoutMs;
+        rig.await(() -> {
+            final long ms = (System.nanoTime() - a.term().appliedAtNs()) / 1_000_000;
+            if (m.service.livenessTimerFires() > 0) {
+                at[0] = ms;
+                return true;
+            }
+            return !leads(a) || ms > watchMs;
+        }, watchMs + 5_000, "tick poll");
+        if (at[0] < 0 && !leads(a)) {
+            return -1;
+        }
+        assertTrue("LATE TICK: leader " + m.id + " kept its quorum and its liveness tick "
+                + (at[0] < 0 ? "did not fire within " + watchMs : "fired only " + at[0]) + " ms after it applied term "
+                + a.term().id() + " (bound " + TICK_BOUND_MS + " ms)", at[0] >= 0 && at[0] <= TICK_BOUND_MS);
+        return at[0];
+    }
+
+    private static boolean leads(final SweepAfterElectionClusterTest.Applied a) {
+        return a.leader().role() == Cluster.Role.LEADER
+                && ServiceThreadProbes.lastTerm(a.leader().service).id() == a.term().id();
     }
 
     /** Polls the leader's commit position for {@link #TICK_BOUND_MS}; fails with the named text if it never moves. */

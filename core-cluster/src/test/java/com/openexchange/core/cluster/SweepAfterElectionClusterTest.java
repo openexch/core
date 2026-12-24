@@ -85,7 +85,7 @@ public class SweepAfterElectionClusterTest {
             final Set<String> withoutQuorum = new LinkedHashSet<>();
             long after = oldTerm;
             while (true) {
-                final Applied a = awaitOwnTerm(r, after, killedAt, withoutQuorum);
+                final Applied a = awaitOwnTerm(r.rig, after, killedAt, withoutQuorum);
                 final long firedMs = awaitSweep(r, a);
                 if (firedMs == LOST_QUORUM) {
                     withoutQuorum.add("member " + a.leader.id + " after it applied term " + a.term.id());
@@ -107,16 +107,16 @@ public class SweepAfterElectionClusterTest {
         }
     }
 
-    private record Applied(Member leader, ServiceThreadProbes.Term term) { }
+    record Applied(Member leader, ServiceThreadProbes.Term term) { }
 
     /** A leader that has applied the term it leads, which takes a quorum. */
-    private static Applied awaitOwnTerm(final ReplicaRig r, final long after, final long killedAt,
-                                        final Set<String> withoutQuorum) {
+    static Applied awaitOwnTerm(final ShadowClusterRig rig, final long after, final long killedAt,
+                                final Set<String> withoutQuorum) {
         final Applied[] found = new Applied[1];
         final Member[] last = new Member[1];
-        r.rig.await(() -> {
+        rig.await(() -> {
             Member leads = null;
-            for (final Member m : r.rig.live()) {
+            for (final Member m : rig.live()) {
                 if (m.role() == Cluster.Role.LEADER) {
                     leads = m;
                     final ServiceThreadProbes.Term t = ServiceThreadProbes.lastTerm(m.service);
