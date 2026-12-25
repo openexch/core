@@ -530,6 +530,31 @@ public final class ServiceProbe {
         return producer(service).receiverWindow();
     }
 
+    /**
+     * The window budget leg as the producer would decide it now, read on the service thread that samples the rate: null
+     * when it lets a shadow pass, else the guard's own numbers.
+     */
+    public static String producerWindowDefers(final CoreClusteredService service) {
+        return onServiceThread(service, () -> {
+            final com.openexchange.cluster.shadow.ProducerWindowGuard guard =
+                    (com.openexchange.cluster.shadow.ProducerWindowGuard)field(MemberShadowProducer.class,
+                            producer(service), "guard");
+            final long nowNs = System.nanoTime();
+            return guard != null && com.openexchange.cluster.shadow.ProducerWindowGuard.defer(
+                    guard.rateBytesPerSecond(nowNs), guard.lastSerializeNs(), guard.windowBytes(), guard.budgetPct())
+                    ? guard.describe(nowNs) : null;
+        }, 10_000);
+    }
+
+    /** {@code shadow_producer_skipped_total} of every reason. */
+    public static java.util.Map<String, Long> producerSkips(final CoreClusteredService service) {
+        final java.util.Map<String, Long> out = new java.util.LinkedHashMap<>();
+        for (final MemberShadowProducer.Skip s : MemberShadowProducer.Skip.values()) {
+            out.put(s.label, producer(service).skipped(s));
+        }
+        return out;
+    }
+
     /** The log term event's leader as this process saw it: {@code {term, id}}, {@code {-1, -1}} before any frame. */
     public static long[] logTermLeader(final CoreClusteredService service) {
         return producer(service).logTermLeader();
@@ -581,6 +606,30 @@ public final class ServiceProbe {
             throw new AssertionError("no fault seam " + name, e);
         }
         System.err.println("[SHADOW-PRODUCER] NC: seam " + name + "=" + value + " (test only)");
+    }
+
+    /** The member's shadow writer has a write in flight. */
+    public static boolean shadowWriteInFlight(final CoreClusteredService service) {
+        final MemberShadowProducer.Armed armed = armed(service);
+        return armed != null && !armed.thread().isIdle();
+    }
+
+    /** Aborts the shadow write in flight, as a role change to LEADER does. */
+    public static void abortShadowWrite(final CoreClusteredService service) {
+        armed(service).writer().requestAbort();
+    }
+
+    private static MemberShadowProducer.Armed armed(final CoreClusteredService service) {
+        return ((MemberShadowHousekeeping)field(service, "shadowHousekeeping")).armedProducer();
+    }
+
+    /** Asks the member's archive to end the shadow writer's control session, as the archive does to an unread one. */
+    public static void endWriterArchiveSession(final CoreClusteredService service) {
+        final io.aeron.archive.client.AeronArchive archive = (io.aeron.archive.client.AeronArchive)field(
+                MemberShadowHousekeeping.class, field(service, "shadowHousekeeping"), "writerArchive");
+        if (!archive.archiveProxy().closeSession(archive.controlSessionId())) {
+            throw new AssertionError("the archive took no close request");
+        }
     }
 
     /** A writer that holds every chunk offer for {@code holdMs} (a slow write the role tests abort). */
