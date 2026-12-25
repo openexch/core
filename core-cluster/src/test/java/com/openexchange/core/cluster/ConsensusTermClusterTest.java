@@ -31,7 +31,7 @@ public class ConsensusTermClusterTest {
 
     private static final int PORT_BASE = 24600;
     private static final int CONSENSUS_STREAM_ID = 108;
-    /** A term no other channel of the rig uses (ingress and log 1m, archive control 16m ipc), so a file length is ours. */
+    /** A term no other channel of the rig uses (ingress and log 1m, archive control 256k ipc), so a file length is ours. */
     private static final String TERM = "128k";
     private static final long TERM_BYTES = 128 * 1024;
     private static final long DRIVER_TERM_BYTES = 16L * 1024 * 1024;

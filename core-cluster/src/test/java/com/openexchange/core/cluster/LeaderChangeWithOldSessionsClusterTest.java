@@ -159,10 +159,13 @@ public class LeaderChangeWithOldSessionsClusterTest {
                 start[m.id] = rig.logStart(m);
             }
 
+            // With ended sessions one image is the whole claim: the housekeeping that keeps the writer's session runs on
+            // the log pruner's thread, and the pruner of cluster-kit 0.1.70 stops when its own session ended.
+            final int snapshots = sessionsEnd && !REPORT_ALL ? 1 : 3;
             boolean wrote = true;
-            for (int s = 0; s < 3 && wrote; s++) {
+            for (int s = 0; s < snapshots && wrote; s++) {
                 tool.deposits(1_500); // more than a segment of log
-                final long p = rig.snapshotAll();
+                final long p = ShadowProducerRoleTest.snapshotForShadow(rig, producer);
                 wrote = happens(rig, () -> ShadowProducerRoleTest.written(rig, producer, p) != null);
                 if (wrote) {
                     final ShadowEntry image = ShadowProducerRoleTest.written(rig, producer, p);

@@ -184,6 +184,66 @@ public class ShadowProducerRoleTest {
         }
     }
 
+    /** Skips that pass by themselves: a new snapshot may get its shadow. Every other reason fails the test at once. */
+    private static final java.util.Set<String> PASSING_SKIPS = java.util.Set.of("window_budget", "not_ready", "unarmed");
+    private static final int SNAPSHOTS_FOR_A_SHADOW = 5;
+
+    /**
+     * Every live member's log rate is below its window budget. The guard samples the rate once a second, so this must
+     * hold for longer than that: a burst that no sample has seen yet would still defer the next shadow.
+     */
+    static void awaitWindowBudget(final ShadowClusterRig rig) {
+        final long holdNs = 3 * com.openexchange.cluster.shadow.ProducerWindowGuard.SAMPLE_SPACING_NS / 2;
+        final long[] sinceNs = {0};
+        final String[] deferred = {""};
+        rig.await(() -> {
+            final long nowNs = System.nanoTime();
+            for (final Member m : rig.live()) {
+                final String over = ServiceProbe.producerWindowDefers(m.service);
+                if (over != null) {
+                    deferred[0] = "member " + m.id + ": " + over;
+                    sinceNs[0] = 0;
+                    return false;
+                }
+            }
+            sinceNs[0] = sinceNs[0] == 0 ? nowNs : sinceNs[0];
+            return nowNs - sinceNs[0] > holdNs;
+        }, 60_000, () -> "the log rate stays above the window budget: " + deferred[0]);
+    }
+
+    /**
+     * A snapshot whose shadow {@code producer} started to write; the caller still waits for the image. A skip is never
+     * a pass: a reason that passes by itself is logged and takes a new snapshot, a bounded number of times, and every
+     * other reason fails at once with its name.
+     *
+     * @param justBefore runs right before each snapshot, after the waits
+     * @return the snapshot's position
+     */
+    static long snapshotForShadow(final ShadowClusterRig rig, final Member producer, final Runnable justBefore) {
+        for (int n = 1;; n++) {
+            awaitArmed(rig);
+            awaitWindowBudget(rig);
+            justBefore.run();
+            final java.util.Map<String, Long> before = ServiceProbe.producerSkips(producer.service);
+            final long p = rig.snapshotAll();
+            final java.util.List<String> reasons = ServiceProbe.producerSkips(producer.service).entrySet().stream()
+                    .filter(e -> e.getValue() > before.get(e.getKey())).map(java.util.Map.Entry::getKey).toList();
+            if (reasons.isEmpty()) {
+                return p;
+            }
+            final String skipped = "member " + producer.id + " skipped the shadow at P_cm=" + p + ": " + reasons
+                    + " (snapshot " + n + " of at most " + SNAPSHOTS_FOR_A_SHADOW + ")";
+            if (!PASSING_SKIPS.containsAll(reasons) || n == SNAPSHOTS_FOR_A_SHADOW) {
+                throw new AssertionError(skipped);
+            }
+            System.out.println("[TEST] " + skipped + ", taking another");
+        }
+    }
+
+    static long snapshotForShadow(final ShadowClusterRig rig, final Member producer) {
+        return snapshotForShadow(rig, producer, () -> { });
+    }
+
     /**
      * At P_cm {@code p} under {@code leader}: the designated follower writes exactly one more ALIGNED, at exactly
      * {@code p}, {@code F<id>}, with the oracle's payload digest; no other node's writer moves.
