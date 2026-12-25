@@ -312,6 +312,12 @@ public final class CoreClusteredService implements ClusteredService {
     private Counter egressPendingBytes;
     private Counter egressBackPressured;
     private Counter egressPeakPendingBytes;
+    // The same three values for /metrics, -1 until the first update. The scrape never reads a counter: when Aeron closes
+    // the service's client by itself it skips onTerminate, so the endpoint still answers after the client has unmapped
+    // the counters file, and reading a counter then crashes the JVM.
+    private volatile long egressPendingBytesSeen = -1;
+    private volatile long egressBackPressuredSeen = -1;
+    private volatile long egressPeakPendingBytesSeen = -1;
     private long lastEgressReport;
 
     /**
@@ -990,13 +996,13 @@ public final class CoreClusteredService implements ClusteredService {
                         () -> resumableSessionsClosed)
                 // Core_sessions{class} is the registered-session family (OrderEngineMetrics); this was its old name
                 .gauge("core_egress_sessions", "Client sessions with an egress queue on this node", () -> egressQueues.length)
-                .gauge("core_egress_pending_bytes", "Bytes queued for egress across sessions (-1 until the leader counters exist)",
-                        () -> egressPendingBytes == null ? -1 : egressPendingBytes.get())
-                .gauge("core_egress_peak_pending_bytes", "Peak of core_egress_pending_bytes (-1 until the leader counters exist)",
-                        () -> egressPeakPendingBytes == null ? -1 : egressPeakPendingBytes.get())
+                .gauge("core_egress_pending_bytes", "Bytes queued for egress across sessions (-1 before the first update on this node)",
+                        () -> egressPendingBytesSeen)
+                .gauge("core_egress_peak_pending_bytes", "Peak of core_egress_pending_bytes (-1 before the first update on this node)",
+                        () -> egressPeakPendingBytesSeen)
                 .counter("core_egress_back_pressured_total",
-                        "Egress offers that hit back pressure (-1 until the leader counters exist)",
-                        () -> egressBackPressured == null ? -1 : egressBackPressured.get())
+                        "Egress offers that hit back pressure (-1 before the first update on this node)",
+                        () -> egressBackPressuredSeen)
                 .gauge("core_application_callback_failed",
                         "1 once a cluster callback threw on this node (apply latched, /ready 503, process stopped), else 0",
                         () -> applicationCallbackFailed ? 1 : 0)
@@ -1579,7 +1585,9 @@ public final class CoreClusteredService implements ClusteredService {
 
     /**
      * Replays this member's archive is serving to the configured reader replay stream: the sender-position counters
-     * (type 2) of that stream on this member's driver. -1 when no stream is configured.
+     * (type 2) of that stream on this member's driver. -1 when no stream is configured or the driver's counters file
+     * cannot be read. The scrape maps the file for itself: it may run after the service's Aeron client was closed and
+     * unmapped its own view (see {@code egressPendingBytesSeen}).
      */
     long archiveReplaysActive() {
         final com.openexchange.core.infrastructure.journal.OrderJournalSettings settings = orderJournalSettings;
@@ -1587,14 +1595,33 @@ public final class CoreClusteredService implements ClusteredService {
         if (settings == null || settings.replayProbeStream() == 0 || c == null) {
             return -1L;
         }
-        final int stream = settings.replayProbeStream();
+        final java.io.File cnc = new java.io.File(c.aeron().context().aeronDirectoryName(),
+                io.aeron.CncFileDescriptor.CNC_FILE);
+        java.nio.MappedByteBuffer mapping = null;
+        try {
+            mapping = org.agrona.IoUtil.mapExistingFile(cnc, java.nio.channels.FileChannel.MapMode.READ_ONLY,
+                    "driver counters");
+            return replaysOnStream(mapping, settings.replayProbeStream());
+        } catch (final RuntimeException unreadable) {
+            return -1L; // the driver's directory is gone, or this file is not a counters file of this version
+        } finally {
+            org.agrona.IoUtil.unmap(mapping);
+        }
+    }
+
+    private static long replaysOnStream(final java.nio.MappedByteBuffer mapping, final int stream) {
+        final org.agrona.DirectBuffer meta = io.aeron.CncFileDescriptor.createMetaDataBuffer(mapping);
+        io.aeron.CncFileDescriptor.checkVersion(meta.getInt(io.aeron.CncFileDescriptor.cncVersionOffset(0)));
         final long[] n = {0};
-        c.aeron().countersReader().forEach((counterId, typeId, keyBuffer, label) -> {
-            if (typeId == io.aeron.AeronCounters.DRIVER_SENDER_POSITION_TYPE_ID
-                    && keyBuffer.getInt(io.aeron.driver.status.StreamCounter.STREAM_ID_OFFSET) == stream) {
-                n[0]++;
-            }
-        });
+        new org.agrona.concurrent.status.CountersReader(
+                io.aeron.CncFileDescriptor.createCountersMetaDataBuffer(mapping, meta),
+                io.aeron.CncFileDescriptor.createCountersValuesBuffer(mapping, meta),
+                java.nio.charset.StandardCharsets.US_ASCII).forEach((counterId, typeId, keyBuffer, label) -> {
+                    if (typeId == io.aeron.AeronCounters.DRIVER_SENDER_POSITION_TYPE_ID
+                            && keyBuffer.getInt(io.aeron.driver.status.StreamCounter.STREAM_ID_OFFSET) == stream) {
+                        n[0]++;
+                    }
+                });
         return n[0];
     }
 
@@ -1670,9 +1697,6 @@ public final class CoreClusteredService implements ClusteredService {
 
     private void updateEgressCounters() {
         allocateEgressCounters();
-        if (egressPendingBytes == null) {
-            return;
-        }
         long pending = 0;
         long backPressured = 0;
         long peak = 0;
@@ -1681,6 +1705,12 @@ public final class CoreClusteredService implements ClusteredService {
             pending += queue.pendingBytes();
             backPressured += queue.backPressureCount();
             peak = Math.max(peak, queue.peakPendingBytes());
+        }
+        egressPendingBytesSeen = pending;
+        egressBackPressuredSeen = backPressured;
+        egressPeakPendingBytesSeen = peak;
+        if (egressPendingBytes == null) {
+            return;
         }
         egressPendingBytes.setRelease(pending);
         egressBackPressured.setRelease(backPressured);
