@@ -3,6 +3,7 @@ package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.cluster.SnapshotEnvelope;
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.config.TestBuilds;
 import com.openexchange.core.determinism.V3Genesis;
 import org.agrona.ExpandableArrayBuffer;
 import org.junit.Test;
@@ -11,7 +12,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 
-import static com.openexchange.core.infrastructure.persistence.SnapshotLayoutTestBuilds.NEXT_BEHAVIORS;
 import static com.openexchange.core.infrastructure.persistence.SnapshotLayoutTestBuilds.NEXT_BUILD;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
@@ -25,14 +25,14 @@ public class SnapshotLayoutServiceRestoreTest {
 
     private static final long NOW = 1_700_000_000_000L;
 
-    /** An engine on the next build at behaviour 5, the behaviour that adopts v10. */
-    private static CoreEngine atBehaviourFive() {
+    /** An engine on the next build at behaviour 6, the behaviour that adopts layout 13. */
+    private static CoreEngine atBehaviourSix() {
         final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         engine.setEventSink(NoopCoreEventSink.INSTANCE);
         V3Genesis.boot(engine, NOW);
-        engine.coreConfig().setSupportedBehaviorVersions(NEXT_BEHAVIORS);
-        engine.applyCoreConfig(V3Genesis.config(5L, 5L), NOW);
-        assertEquals(5L, engine.coreConfig().behaviorVersion());
+        TestBuilds.standIn(engine, TestBuilds.NEXT);
+        engine.applyCoreConfig(V3Genesis.config(5L, 6L), NOW);
+        assertEquals(6L, engine.coreConfig().behaviorVersion());
         return engine;
     }
 
@@ -45,15 +45,15 @@ public class SnapshotLayoutServiceRestoreTest {
         final CoreClusteredService service = ApplierParityRig.bound(new CoreClusteredService(SnapshotModeSettings.defaults()));
         service.failFast = () -> stops[0]++;
         service.applier().useLayouts(NEXT_BUILD);
-        service.engine().coreConfig().setSupportedBehaviorVersions(NEXT_BEHAVIORS);
+        TestBuilds.install(service.engine(), TestBuilds.NEXT);
         return service;
     }
 
     @Test
     public void anImageInTheWrongLayoutForItsBehaviourStopsTheNodeWithTheLayoutReason() {
-        // a well-formed v9 image that records behaviour 5: every section decodes, every byte is consumed
+        // a well-formed v12 image that records behaviour 6: every section decodes, every byte is consumed
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
-        final int length = sealed(SnapshotLayoutTestBuilds.V9, atBehaviourFive(), image);
+        final int length = sealed(SnapshotLayoutTestBuilds.V12, atBehaviourSix(), image);
         final int[] stops = new int[1];
         final CoreClusteredService service = nextBuildService(stops);
 
@@ -66,7 +66,7 @@ public class SnapshotLayoutServiceRestoreTest {
         } finally {
             System.setErr(err);
         }
-        final String reason = "balance snapshot layout v9 does not belong to behaviour 5, which writes v10";
+        final String reason = "balance snapshot layout v12 does not belong to behaviour 6, which writes v13";
         assertEquals(reason, refused.getMessage());
         final String log = captured.toString(StandardCharsets.UTF_8);
         assertTrue(log, log.contains("FATAL snapshot refused: " + reason));
@@ -77,13 +77,13 @@ public class SnapshotLayoutServiceRestoreTest {
     public void theSameStateInTheLayoutItsBehaviourWritesRestores() {
         // the control: the refusal above is the layout rule, not the image or the service set-up
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
-        final CoreEngine source = atBehaviourFive();
-        final int length = sealed(NEXT_BUILD.writtenBy(5L).codec(), source, image);
+        final CoreEngine source = atBehaviourSix();
+        final int length = sealed(NEXT_BUILD.writtenBy(6L).codec(), source, image);
         final int[] stops = new int[1];
         final CoreClusteredService service = nextBuildService(stops);
         service.restoreFromImage(image, length);
         assertEquals(0, stops[0]);
-        assertEquals(5L, service.engine().coreConfig().behaviorVersion());
+        assertEquals(6L, service.engine().coreConfig().behaviorVersion());
         assertEquals(source.accountCount(), service.engine().accountCount());
     }
 }

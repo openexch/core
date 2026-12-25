@@ -36,7 +36,7 @@ public class CoreLogApplierEntryContractTest {
     private static List<LogStep> fundLog() {
         final CoreFrameEncoders enc = new CoreFrameEncoders();
         final List<LogStep> log = new ArrayList<>(SessionedLog.from(List.of()));
-        log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0, enc.coreConfig(9, 1, 4, 1, 1, 1_000_000_000_000_000L, 0))); // genesis
+        log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0, enc.coreConfig(9, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1))); // genesis
         log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0, enc.deposit(1, 7, 0, 1_000 * CoreFrameStory.ONE, 0xD0L, 1)));
         log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0 + 1, enc.withdraw(2, 7, 0, 400 * CoreFrameStory.ONE, 0xD0L, 2)));
         return SessionedLog.renumber(log);
@@ -78,7 +78,7 @@ public class CoreLogApplierEntryContractTest {
                 () -> applier.onSessionClose(77, 64, 1, CloseReason.CLIENT_ACTION),
                 () -> applier.onSessionMessage(77, 64, 1, frame, 0, 64),
                 () -> applier.onTimerEvent(CoreLogApplier.SWEEP_TIMER_BASE, 64, 1),
-                () -> applier.onNewLeadershipTermEvent(1, 64, 1, java.util.concurrent.TimeUnit.MICROSECONDS),
+                () -> applier.onNewLeadershipTermEvent(1, 64, 1, java.util.concurrent.TimeUnit.MICROSECONDS, 0),
                 () -> applier.restore(frame, 64),
                 applier::genesis,
                 () -> applier.serialize(new ExpandableArrayBuffer())}) {
@@ -174,7 +174,10 @@ public class CoreLogApplierEntryContractTest {
         source.account(7).hold(1L, 0, 400); // a hold on the account: the image carries it like an order's
         final ExpandableArrayBuffer payload = new ExpandableArrayBuffer();
         final int payloadLength = BalanceSnapshotCodec.serialize(source, payload, SnapshotEnvelope.payloadOffset());
-        final int lockedOffset = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4 + 8 + 4 + 8;
+        final int catalog = SnapshotEnvelope.payloadOffset() + BalanceSnapshotCodec.UNIT_OFFSET + 1 + 4;
+        final int accounts = catalog + 6 + payload.getInt(catalog + 2);
+        assertEquals("fixture: the accounts follow the catalog", BalanceSnapshotCodec.SECTION_ACCOUNTS, payload.getShort(accounts));
+        final int lockedOffset = accounts + 6 + 4 + 8 + 4 + 8;
         payload.putLong(lockedOffset, payload.getLong(lockedOffset) + 1);
         final int length = new SnapshotEnvelope().seal(payload, payloadLength);
 
@@ -187,8 +190,6 @@ public class CoreLogApplierEntryContractTest {
 
     @Test
     public void timerKindsAreTheServicesIds() {
-        assertEquals(CoreLogApplier.TIMER_NONE, CoreLogApplier.timerKind(1));
-        assertEquals(CoreLogApplier.TIMER_NONE, CoreLogApplier.timerKind(CoreLogApplier.EGRESS_DRAIN_TIMER_BASE - 1));
         assertEquals(CoreLogApplier.TIMER_DRAIN, CoreLogApplier.timerKind(CoreClusteredService.EGRESS_DRAIN_TIMER_ID));
         assertEquals(CoreLogApplier.TIMER_DRAIN, CoreLogApplier.timerKind(CoreLogApplier.LIVENESS_TIMER_BASE - 1));
         assertEquals(CoreLogApplier.TIMER_LIVENESS, CoreLogApplier.timerKind(CoreClusteredService.LIVENESS_TIMER_ID));
@@ -200,6 +201,21 @@ public class CoreLogApplierEntryContractTest {
         assertEquals(CoreLogApplier.TIMER_DRAIN, applier.onTimerEvent(CoreLogApplier.EGRESS_DRAIN_TIMER_BASE, 64, 1));
         assertEquals(CoreLogApplier.TIMER_LIVENESS, applier.onTimerEvent(CoreLogApplier.LIVENESS_TIMER_BASE, 128, 2));
         assertEquals("only a session message stamps the position (rule 1.3)", 0, applier.engine().getLogPosition());
+    }
+
+    /** Every band has an end: an id outside all of them is a timer of a build this one is not, so the member stops. */
+    @Test
+    public void aTimerIdInNoKnownBandIsRefusedByNameAndLatches() {
+        assertEquals(CoreLogApplier.TIMER_SWEEP, CoreLogApplier.timerKind(CoreLogApplier.SWEEP_TIMER_END - 1));
+        assertEquals(CoreLogApplier.TIMER_START_CHECK, CoreLogApplier.timerKind(CoreLogApplier.START_CHECK_TIMER_BASE));
+        for (final long id : new long[] {Long.MIN_VALUE, -1L, 0L, 1L, CoreLogApplier.EGRESS_DRAIN_TIMER_BASE - 1,
+                CoreLogApplier.START_CHECK_TIMER_BASE + 1, CoreLogApplier.START_CHECK_TIMER_END - 1,
+                CoreLogApplier.START_CHECK_TIMER_END, Long.MAX_VALUE}) {
+            final CoreLogApplier applier = com.openexchange.core.TestClusterTime.bound(new CoreLogApplier(() -> { }));
+            final IllegalStateException refused = assertThrows(IllegalStateException.class, () -> applier.onTimerEvent(id, 64, 1));
+            assertEquals("[TIMER-ID] timer id " + id + " is in no band this build knows", refused.getMessage());
+            assertLatched(applier);
+        }
     }
 
     /**
@@ -232,20 +248,20 @@ public class CoreLogApplierEntryContractTest {
     public void theFirstTermEventBindsItsUnitAndAnotherUnitLaterIsRefusedByName() {
         final CoreLogApplier applier = new CoreLogApplier(() -> { });
         assertNull(applier.clusterTime());
-        applier.onNewLeadershipTermEvent(0, 64, 1, java.util.concurrent.TimeUnit.MICROSECONDS);
+        applier.onNewLeadershipTermEvent(0, 64, 1, java.util.concurrent.TimeUnit.MICROSECONDS, 0);
         assertEquals(java.util.concurrent.TimeUnit.MICROSECONDS, applier.clusterTime().unit());
         assertEquals("term 0 event", applier.clusterTimeSource());
-        applier.onNewLeadershipTermEvent(1, 128, 2, java.util.concurrent.TimeUnit.MICROSECONDS); // re-checked: the same
+        applier.onNewLeadershipTermEvent(1, 128, 2, java.util.concurrent.TimeUnit.MICROSECONDS, 0); // re-checked: the same
         assertEquals("[CLUSTER-TIME] log unit MILLISECONDS != bound MICROSECONDS (term 2 event)",
                 assertThrows(IllegalStateException.class, () -> applier.onNewLeadershipTermEvent(2, 192, 3,
-                        java.util.concurrent.TimeUnit.MILLISECONDS)).getMessage());
+                        java.util.concurrent.TimeUnit.MILLISECONDS, 0)).getMessage());
         assertEquals("the bound unit stays", java.util.concurrent.TimeUnit.MICROSECONDS, applier.clusterTime().unit());
         assertLatched(applier);
 
         final CoreLogApplier nanos = new CoreLogApplier(() -> { });
         assertEquals("[CLUSTER-TIME] cluster time unit NANOSECONDS is not supported: only MILLISECONDS or MICROSECONDS"
                 + " (term 0 event)", assertThrows(IllegalStateException.class,
-                () -> nanos.onNewLeadershipTermEvent(0, 64, 1, java.util.concurrent.TimeUnit.NANOSECONDS)).getMessage());
+                () -> nanos.onNewLeadershipTermEvent(0, 64, 1, java.util.concurrent.TimeUnit.NANOSECONDS, 0)).getMessage());
         assertNull(nanos.clusterTime());
         assertLatched(nanos);
     }

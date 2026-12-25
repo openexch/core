@@ -89,7 +89,7 @@ public class OrderSnapshotSectionsTest {
         assertEquals(1, ob.orders().openCount(2));
         assertEquals(7, ob.market(1).maxOpenOrders);
         assertEquals(3, ob.market(1).configVersion);
-        assertTrue(ob.market(2).breakerTripped);
+        assertTrue(ob.market(2).breakerTripped());
         assertEquals(101 * ONE, ob.market(1).bestAsk);
         assertEquals(42, ob.market(1).bookVersion);
         assertEquals(100 * ONE, ob.market(1).lastTradePrice);
@@ -117,7 +117,7 @@ public class OrderSnapshotSectionsTest {
     public void theSpliceRunnerHoldsWithOrderVerbs() {
         final List<String> lines = List.of(
                 "CLOCK 1700000000000",
-                "V3GENESIS", // behaviour 4, feed bound: before it every line below is refused and both streams are empty
+                "V3GENESIS", // behaviour 5, feed bound: before it every line below is refused and both streams are empty
                 "GATE market=0 open=1",
                 "RISKCFG market=1 ver=1 maxOpen=3 perSec=100 perMin=1000 collarBps=2000 slipBps=500",
                 "DEPOSIT u=1 asset=0 amt=10000.0",

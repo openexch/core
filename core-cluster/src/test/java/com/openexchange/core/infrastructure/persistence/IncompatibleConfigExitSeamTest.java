@@ -62,8 +62,8 @@ public class IncompatibleConfigExitSeamTest {
         final StringBuilder log = new StringBuilder();
         final int exit = run("incompatible", log);
         assertEquals(log.toString(), EngineLifecycle.EXIT_CONFIG, exit);
-        assertTrue(log.toString(), log.toString().contains("CORE-CONFIG CRITICAL (ADOPT): this node differs from the"
-                + " cluster's declared config: behaviorVersion 4 is not supported by this jar [5]"));
+        assertTrue(log.toString(), log.toString().contains("CORE-CONFIG CRITICAL: configVersion=1: "));
+        assertTrue(log.toString(), log.toString().contains("this build cannot follow the log (exiting)"));
     }
 
     @Test(timeout = 120_000)
@@ -71,14 +71,6 @@ public class IncompatibleConfigExitSeamTest {
         final StringBuilder log = new StringBuilder();
         assertEquals(log.toString(), EngineLifecycle.EXIT_FATAL, run("fault", log));
         assertTrue(log.toString(), log.toString().contains("FATAL command application failure"));
-    }
-
-    @Test(timeout = 120_000)
-    public void aMarketMismatchKeepsExit1() throws Exception {
-        // the cross-check part a restart could fix by another config (compiled tables) keeps the existing seam
-        final StringBuilder log = new StringBuilder();
-        assertEquals(log.toString(), EngineLifecycle.EXIT_FATAL, run("markets", log));
-        assertTrue(log.toString(), log.toString().contains("CORE-CONFIG CRITICAL (ADOPT)"));
     }
 
     private static void admin(final CoreClusteredService service) {
@@ -106,14 +98,9 @@ public class IncompatibleConfigExitSeamTest {
         admin(service);
         switch (mode) {
             case "incompatible" -> {
-                // the ADOPT records behaviour 4; this jar stands in for a later one that no longer runs it
-                service.engine().coreConfig().setSupportedBehaviorVersions(5);
-                dispatch(service, new WireVersionFrames().coreConfig(12, 0x70L, 1, 4, 12));
-            }
-            case "markets" -> {
-                // a config this jar runs (behaviour and ceiling) whose market table differs from the compiled one
-                final byte[] frame = new WireVersionFrames().coreConfig(12, 0x70L, 1, 4, 12);
-                dispatch(service, marketsChanged(frame));
+                // a leader one level above this build may have taken a behaviour this build does not know
+                service.engine().onLeadershipTerm(0L, 0L, 0L, com.openexchange.core.application.engine.config.TestBuilds.appVersion(1));
+                dispatch(service, new WireVersionFrames().coreConfig(14, 0x70L, 1, 6, 14));
             }
             case "fault" -> {
                 final java.lang.reflect.Method m = CoreApplyFailureFenceTest.class.getDeclaredMethod("main",
@@ -127,22 +114,5 @@ public class IncompatibleConfigExitSeamTest {
         // a seam that did not halt: exit 0 so the parent's assertion fails loudly
         System.out.println("[exit-seam] no halt");
         System.exit(0);
-    }
-
-    /** The config frame with its first market's symbol changed (the jar compares it with the compiled table). */
-    private static byte[] marketsChanged(final byte[] frame) {
-        final String symbol = com.openexchange.core.domain.Market.ALL[0].symbol();
-        final byte[] needle = symbol.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        for (int i = 0; i + needle.length <= frame.length; i++) {
-            boolean match = true;
-            for (int j = 0; j < needle.length && match; j++) {
-                match = frame[i + j] == needle[j];
-            }
-            if (match) {
-                frame[i] = (byte)(frame[i] == 'Z' ? 'Y' : 'Z');
-                return frame;
-            }
-        }
-        throw new IllegalStateException("symbol " + symbol + " not found in the config frame");
     }
 }

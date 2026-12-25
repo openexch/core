@@ -66,8 +66,7 @@ public final class CoreClusteredService implements ClusteredService {
     // Every replicated-state mutation goes through the applier (engine, demuxer, envelope).:
     // a CoreConfig cross-check failure stops this node, through the same seam as the apply fence; failFast
     // is read lazily, so a test's recorder swapped in later is the one that runs.
-    private final CoreLogApplier applier = new CoreLogApplier(() -> this.failFast.run(),
-            () -> this.failFastIncompatible.run());
+    private final CoreLogApplier applier = new CoreLogApplier(() -> this.failFastIncompatible.run());
     // Read-only aliases of the applier's instances (declared after it: field order matters).
     private final CoreEngine engine = applier.engine();
     private final CoreSbeDemuxer demuxer = applier.demuxer();
@@ -75,6 +74,7 @@ public final class CoreClusteredService implements ClusteredService {
     {
         // The replicated registration decides; these are its leader-local transport effects.
         applier.setConfigAppliedListener(this::onConfigApplied);
+        applier.setLiveLog(this::liveLog);
         applier.setTransportHooks(new CoreSbeDemuxer.TransportHooks() {
             public void onSessionRegistered(final long sessionId, final int channelMask, final boolean resumable) {
                 if (!isLeader || cluster == null) {
@@ -132,7 +132,15 @@ public final class CoreClusteredService implements ClusteredService {
     /** Set by a SKIP restore; cleared by the first callback whose frame end is past P_s. */
     private com.openexchange.cluster.log.SkipWindow skipWindow;
     /** The event sink the service runs with (the tail swaps a counting sink in and back, review F3). */
-    private CoreEventPublisher livePublisher;
+    private java.util.function.IntFunction<com.openexchange.core.domain.CoreEventSink> livePublisher;
+    /** Test seam: the writer version a stand-in later build has for a version this build has no codec of. */
+    private java.util.function.IntUnaryOperator egressVersions = version -> version;
+
+    void useEgressVersions(final java.util.function.IntUnaryOperator other) {
+        this.egressVersions = other;
+    }
+    /** Test seam: a leader that is killed after its term began and before its own entry is in the log says nothing. */
+    static java.util.function.BooleanSupplier diesBeforeOwnPass = () -> false;
     /** Test seams (review F8); production: none. */
     ShadowRestore.Faults shadowFaults = ShadowRestore.Faults.NONE;
     /** Runtime-net control only: a watermark other than the floor (must trip watermarkIs). */
@@ -316,6 +324,11 @@ public final class CoreClusteredService implements ClusteredService {
         applier.setMoneyJournalSink(journalSink);
     }
 
+    /** {@link #setMoneyJournalSink} by journal schema version: the recorded behaviour's version picks the writer. */
+    public void setMoneyJournal(final com.openexchange.core.infrastructure.journal.MoneyJournal journal) {
+        applier.setMoneyJournalSinks(journal::writer);
+    }
+
     /** Test seam only (a negative control): the snapshot waits up to this many ms for the order journal. */
     static volatile long ncSnapshotWaitsOnOrderJournalMs;
 
@@ -331,7 +344,7 @@ public final class CoreClusteredService implements ClusteredService {
                                 final com.openexchange.core.infrastructure.journal.OrderJournalSettings settings) {
         this.orderJournal = journal;
         this.orderJournalSettings = settings;
-        applier.setOrderJournalSink(journal);
+        applier.setOrderJournalSinks(journal::writer);
     }
 
     /** The restore-side order-journal rule over this member's archive; holes land in the member's journal. */
@@ -844,8 +857,10 @@ public final class CoreClusteredService implements ClusteredService {
         this.idleStrategy = cluster.idleStrategy();
         this.isLeader = cluster.role() == Cluster.Role.LEADER;
         nodeMetrics.setRole(cluster.role().code());
-        livePublisher = new CoreEventPublisher(this::enqueueEgress, () -> originIsQuery);
-        applier.setEventSink(livePublisher);
+        final java.util.function.IntFunction<com.openexchange.core.domain.CoreEventSink> writers =
+                CoreEventPublisher.writers(this::enqueueEgress, () -> originIsQuery);
+        livePublisher = version -> writers.apply(egressVersions.applyAsInt(version));
+        applier.setEventSinks(livePublisher);
         recordedConfig = null;
         startConfigStatusWriter(cluster);
         if (snapshotImage != null) {
@@ -1761,6 +1776,7 @@ public final class CoreClusteredService implements ClusteredService {
         drainEgress();
         armDrainTimerIfNeeded();
         armLivenessTimerIfNeeded();
+        armSweepIfNeeded(); // the last forwarder or bridge leaves a deadline
     }
 
     @Override
@@ -1966,6 +1982,16 @@ public final class CoreClusteredService implements ClusteredService {
             sweepArmed = false;
             if (!drop) {
                 sweepTimerFires++;
+                applier.onTimerEvent(correlationId, rf3(logPosition), timestamp);
+            }
+            drainEgress();
+            armDrainTimerIfNeeded();
+            armSweepIfNeeded();
+            return;
+        }
+        if (kind == CoreLogApplier.TIMER_START_CHECK) {
+            // Replicated like the sweep: the check of the leader's own term closes at this entry on every member.
+            if (!drop) {
                 applier.onTimerEvent(correlationId, rf3(logPosition), timestamp);
             }
             drainEgress();
@@ -2192,7 +2218,7 @@ public final class CoreClusteredService implements ClusteredService {
             // The log's unit: bound at the first term event without a snapshot, re-checked at every later one (a
             // mismatch with the configured or the bound unit halts here, before the term's entries).
             bindClusterTime(timeUnit, "term " + leadershipTermId + " event");
-            applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit);
+            applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit, appVersion);
             // The log never goes idle while there is a leader. The new leader arms its
             // liveness tick at its own term's first log entry instead of waiting for the next ingress message, so a
             // quiet cluster's cluster time keeps ticking every LIVENESS_TICK_MS after an election (the replica's
@@ -2201,10 +2227,38 @@ public final class CoreClusteredService implements ClusteredService {
             // term's. A follower (and any node replaying) is not leader: a no-op. Same id, same site. The drain
             // backstop is not armed here: onRoleChange emptied every queue, so nothing is pending.
             armLivenessTimerIfNeeded();
+            passOwnStartCheck();
             // Money path, same shape: the deadline sweep is re-armed here too, so GTD and
             // deadline expiry never wait for the next ingress after a failover. A no-op while the index is empty, on
             // a follower, or when already armed. Same id (termTimerId(SWEEP_TIMER_BASE)), same site: no new timer.
             armSweepIfNeeded();
+            // The start check of this term was announced (sessions of the leader before may still be attached).
+            drainEgress();
+            armDrainTimerIfNeeded();
+        }
+    }
+
+    /**
+     * Does this member apply entries for the first time? Not while it replays its own log after a start: that ends before
+     * the first election this process sees finished. For log lines and the watch on the match engine's clock only.
+     */
+    private boolean liveLog() {
+        return isLeader || consensusReadiness != null && consensusReadiness.sawElectionBefore(Long.MAX_VALUE);
+    }
+
+    /**
+     * The leader of a new term whose process already saw an election end in an earlier one has lost nothing: it says so
+     * with a timer entry named after its term, due at once, and the check of its own term closes there on every member.
+     * A leader that came from its own disk says nothing, and the check waits for its answers.
+     */
+    private void passOwnStartCheck() {
+        if (!isLeader || cluster == null || consensusReadiness == null || engine.openStartChecks() == 0
+                || !consensusReadiness.sawElectionBefore(leadershipTermId) || diesBeforeOwnPass.getAsBoolean()) {
+            return;
+        }
+        idleStrategy.reset();
+        while (!cluster.scheduleTimer(termTimerId(CoreLogApplier.START_CHECK_TIMER_BASE), cluster.time())) {
+            idleStrategy.idle();
         }
     }
 
@@ -2393,7 +2447,7 @@ public final class CoreClusteredService implements ClusteredService {
                 restoreFromStub(image, peek.payloadOffset(), peek.payloadLength());
                 return;
             }
-            peek.requireFullImage();
+            peek.requireFullImage(applier.layouts());
             // Empty image, envelope, decode, framing and invariants are all checked by the applier.
             try {
                 applier.restore(image, imageLength);
@@ -2486,7 +2540,7 @@ public final class CoreClusteredService implements ClusteredService {
                         cluster.context().clusterId(), cluster.logPosition()),
                 applier, snapshotModeSettings, snapshotModeCounters, shadowCounters, shadowVerdicts, shadowFaults,
                 term -> this.leadershipTermId = term, livePublisher != null ? livePublisher
-                        : NoopCoreEventSink.INSTANCE,
+                        : version -> NoopCoreEventSink.INSTANCE,
                 text -> {
                     failApplicationCallback();
                     System.err.println(text);

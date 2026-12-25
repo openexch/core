@@ -61,8 +61,10 @@ final class TimeFieldsAtScale {
     /** The snapshot fields that carry a cluster instant (layout v9), by record. */
     static final Map<String, List<String>> SNAPSHOT_TIME_FIELDS = Map.of(
             "header", List.of("lastLogTime"),
+            "noMatching", List.of("since"),
             "order", List.of("expiresAtUs", "createdAtUs", "updatedAtUs", "replaceDeadlineUs"),
-            "market", List.of("lastTickTs"),
+            "market", List.of("lastTickTs", "lastTradeTime", "referenceMaxAge", "referenceMaxSkew", "referencePriceTime",
+                    "referenceValidUntil", "referenceCandidateTime"),
             "request", List.of("expiresAtUs"),
             "orderEventRing", List.of("createdAtUs", "updatedAtUs"));
 
@@ -256,10 +258,10 @@ final class TimeFieldsAtScale {
         }
     }
 
-    /** Marks the fixed-list fields of a v9 payload; any structure it does not know is refused. */
+    /** Marks the fixed-list fields of a v12 payload; any structure it does not know is refused. */
     private static void layout(final String name, final UnsafeBuffer p, final int from, final int to, final Kind[] kind,
                                final String[] label) {
-        if (p.getLong(from) != BalanceSnapshotCodec.LAYOUT_V9_TAG) {
+        if (p.getLong(from) != BalanceSnapshotCodec.LAYOUT_V12_TAG) {
             throw new AssertionError(name + " snapshot layout tag " + p.getLong(from));
         }
         final String[] header = {"layoutTag", "lastAppliedTradeId", "consumePosition", "journalSeq", "lastLogTime",
@@ -283,7 +285,9 @@ final class TimeFieldsAtScale {
                         Map.of("expiresAtUs", 15 * 8, "createdAtUs", 22 * 8, "updatedAtUs", 23 * 8,
                                 "replaceDeadlineUs", 32 * 8), kind, label);
                 case BalanceSnapshotCodec.SECTION_MARKET_STATE -> records(name, p, body, end, 4, MarketRisk.SNAPSHOT_BYTES,
-                        "market", Map.of("lastTickTs", 11 * 8), kind, label);
+                        "market", Map.of("lastTickTs", 11 * 8, "lastTradeTime", 126, "referenceMaxAge", 134 + 8,
+                                "referenceMaxSkew", 134 + 2 * 8, "referencePriceTime", 134 + 4 * 8,
+                                "referenceValidUntil", 134 + 5 * 8, "referenceCandidateTime", 134 + 8 * 8), kind, label);
                 case BalanceSnapshotCodec.SECTION_REQUEST_IDS -> {
                     records(name, p, body, end, 8 + 4, RequestTable.ENTRY_BYTES, "request",
                             Map.of("expiresAtUs", 5 * 8), kind, label);
@@ -301,6 +305,7 @@ final class TimeFieldsAtScale {
                     mark(kind, label, body + FeedState.DIGEST_HEAD_BYTES, end - body - FeedState.DIGEST_HEAD_BYTES,
                             Kind.DIGEST, "feedState.digestWindow");
                 }
+                case BalanceSnapshotCodec.SECTION_NO_MATCHING -> time(kind, label, body, "noMatching.since");
                 default -> mark(kind, label, body, length, Kind.EQUAL, "section " + id);
             }
             pos = end;

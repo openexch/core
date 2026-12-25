@@ -18,7 +18,7 @@ import static org.junit.Assert.assertTrue;
  */
 public class SnapshotEnvelopeAdoptionTest {
 
-    /** The behaviour-4 genesis, a deposit and a hold placed on the account (the image carries it like an order's). */
+    /** The behaviour-5 genesis, a deposit and a hold placed on the account (the image carries it like an order's). */
     private static void fund(final CoreEngine engine) {
         com.openexchange.core.determinism.V3Genesis.adopt(engine, 9);
         final DepositCommand d = new DepositCommand();
@@ -75,7 +75,7 @@ public class SnapshotEnvelopeAdoptionTest {
         fund(source);
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
         final int length = CoreClusteredService.encodeSnapshot(source, image, new SnapshotEnvelope());
-        final int victim = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4 + 8 + 4; // account 7, available asset 0
+        final int victim = SnapshotSections.firstAvailable(image, SnapshotEnvelope.payloadOffset());
         image.putLong(victim, image.getLong(victim) ^ 1L);
         final int[] stops = new int[1];
         final CoreClusteredService reader = serviceWithRecorder(stops);
@@ -93,7 +93,7 @@ public class SnapshotEnvelopeAdoptionTest {
         fund(source);
         final ExpandableArrayBuffer payload = new ExpandableArrayBuffer();
         final int payloadLength = BalanceSnapshotCodec.serialize(source, payload, SnapshotEnvelope.payloadOffset());
-        final int lockedOffset = SnapshotEnvelope.payloadOffset() + 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4 + 8 + 4 + 8;
+        final int lockedOffset = SnapshotSections.firstAvailable(payload, SnapshotEnvelope.payloadOffset()) + 8;
         payload.putLong(lockedOffset, payload.getLong(lockedOffset) + 1); // locked != sum of holds
         final int length = new SnapshotEnvelope().seal(payload, payloadLength); // CRC is valid over the lie
         final int[] stops = new int[1];
@@ -127,7 +127,7 @@ public class SnapshotEnvelopeAdoptionTest {
         public void onSettleRejected(long t, int m, long p, com.openexchange.core.domain.SettleRejectReason r, long d) { }
         public void onOrderReject(long c, long rh, long rl, long u, long o, int m, int ref, com.openexchange.core.domain.CoreRejectReason r, int me, long d, long t) { }
         public void onAdminAck(long c, int ref, com.openexchange.core.domain.AdminResult r, int reason, long cfg) { }
-        public void onAdmissionState(int m, com.openexchange.core.domain.GateState gs, com.openexchange.core.domain.GateReason gr, boolean b, long at, long lp, boolean o) { }
+        public void onAdmissionState(int m, com.openexchange.core.domain.GateState gs, com.openexchange.core.domain.GateReason gr, com.openexchange.core.domain.HaltedBy b, long at, long lp, boolean o, int reasons) { }
         public void onOrderAck(long c, long rh, long rl, long o, long u, int m, com.openexchange.core.domain.OrderStatus st, boolean dup, int ha, long hm, long at, long seq) { }
         public void onOrderEvent(long seq, long lp, com.openexchange.core.domain.CoreOrderView o, com.openexchange.core.domain.EventKind k, com.openexchange.core.domain.CoreRejectReason r, long lpx, long lq, long t, long hr, long up) { }
         public void onMeDispatch(long ds, long ih, long il, com.openexchange.core.domain.DispatchKind k, long u, long o, long old, int m, int ot, int sd, long px, long q, long b, int tif) { }

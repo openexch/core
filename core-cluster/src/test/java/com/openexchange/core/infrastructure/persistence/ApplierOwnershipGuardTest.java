@@ -9,6 +9,9 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.WildcardType;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -54,6 +57,7 @@ public class ApplierOwnershipGuardTest {
             "sessions().get",
             "gate().state", "deadlines().size", "deadlines().isEmpty",
             "forEachAccountByUserId", "orders().orders", "metricsView", // The read-only metrics view
+            "openStartChecks", // whether the leader has a check of its own term to close
             "configReport", "configAppliedListenerFailures"); // config-status.json (reads)
     /** Engine members that are sub-component accessors: the access is judged one call deeper. */
     static final Set<String> ENGINE_COMPONENTS = Set.of("sessions", "gate", "deadlines", "orders");
@@ -290,7 +294,31 @@ public class ApplierOwnershipGuardTest {
             "java.util.concurrent.TimeUnit",
             "com.openexchange.cluster.time.ClusterTime"); // the bound unit: an immutable value, no transport
 
-    private static void checkType(final List<String> out, final String where, final Class<?> type) {
+    /**
+     * {@link java.util.function.IntFunction} (a sink per schema version) carries nothing itself: what it hands over is
+     * judged instead, so a function to a transport type, or one that does not say what it returns, is a violation.
+     */
+    private static void checkType(final List<String> out, final String where, final Type type) {
+        if (type instanceof ParameterizedType p && p.getRawType() == java.util.function.IntFunction.class) {
+            checkType(out, where, p.getActualTypeArguments()[0]);
+        } else if (type instanceof WildcardType w && w.getLowerBounds().length == 0) {
+            for (final Type bound : w.getUpperBounds()) {
+                if (bound == Object.class) {
+                    out.add(where + " uses an unbounded type");
+                } else {
+                    checkType(out, where, bound);
+                }
+            }
+        } else if (type instanceof ParameterizedType p) {
+            checkClass(out, where, (Class<?>) p.getRawType());
+        } else if (type instanceof Class<?> c) {
+            checkClass(out, where, c);
+        } else {
+            out.add(where + " uses " + type.getTypeName());
+        }
+    }
+
+    private static void checkClass(final List<String> out, final String where, final Class<?> type) {
         Class<?> t = type;
         while (t.isArray()) {
             t = t.getComponentType();
@@ -313,7 +341,7 @@ public class ApplierOwnershipGuardTest {
         for (final Method m : CoreLogApplier.class.getDeclaredMethods()) {
             if (Modifier.isPublic(m.getModifiers())) {
                 members.add(m);
-                checkType(out, m.getName() + " return", m.getReturnType());
+                checkType(out, m.getName() + " return", m.getGenericReturnType());
             }
         }
         for (final Constructor<?> c : CoreLogApplier.class.getDeclaredConstructors()) {
@@ -322,16 +350,46 @@ public class ApplierOwnershipGuardTest {
             }
         }
         for (final Executable e : members) {
-            for (final Class<?> p : e.getParameterTypes()) {
+            for (final Type p : e.getGenericParameterTypes()) {
                 checkType(out, e.getName() + " parameter", p);
             }
         }
         for (final Field f : CoreLogApplier.class.getDeclaredFields()) {
             if (Modifier.isPublic(f.getModifiers())) {
-                checkType(out, f.getName() + " field", f.getType());
+                checkType(out, f.getName() + " field", f.getGenericType());
             }
         }
         assertEquals("G7: the replica-facing surface is transport-free", List.of(), out);
         assertTrue("the surface was inspected", members.size() > 15);
+    }
+
+    /** What the surface check must see behind an {@link java.util.function.IntFunction}, and what it must let pass. */
+    @SuppressWarnings("rawtypes")
+    interface FunctionSamples {
+        void sink(java.util.function.IntFunction<? extends com.openexchange.core.domain.CoreEventSink> f);
+
+        void session(java.util.function.IntFunction<? extends io.aeron.cluster.service.ClientSession> f);
+
+        void publication(java.util.function.IntFunction<io.aeron.Publication> f);
+
+        void anything(java.util.function.IntFunction<?> f);
+
+        void raw(java.util.function.IntFunction f);
+    }
+
+    @Test
+    public void aFunctionIsJudgedByWhatItHandsOver() {
+        final java.util.Map<String, List<String>> seen = new java.util.TreeMap<>();
+        for (final Method m : FunctionSamples.class.getDeclaredMethods()) {
+            final List<String> out = new ArrayList<>();
+            checkType(out, m.getName(), m.getGenericParameterTypes()[0]);
+            seen.put(m.getName(), out);
+        }
+        assertEquals(java.util.Map.of(
+                "sink", List.of(),
+                "session", List.of("session uses io.aeron.cluster.service.ClientSession"),
+                "publication", List.of("publication uses io.aeron.Publication"),
+                "anything", List.of("anything uses an unbounded type"),
+                "raw", List.of("raw uses java.util.function.IntFunction")), seen);
     }
 }

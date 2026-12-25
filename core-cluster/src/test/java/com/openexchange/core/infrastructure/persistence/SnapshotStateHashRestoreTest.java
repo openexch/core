@@ -34,7 +34,7 @@ public class SnapshotStateHashRestoreTest {
     }
 
     /**
-     * A service whose engine booted the behaviour-4 genesis and applied {@code extra + 2} deposits, and its snapshot
+     * A service whose engine booted the behaviour-5 genesis and applied {@code extra + 2} deposits, and its snapshot
      * image. Every deposit carries the same log time, so two images differ only by what was applied.
      */
     private static Image imageOf(final int extra) {

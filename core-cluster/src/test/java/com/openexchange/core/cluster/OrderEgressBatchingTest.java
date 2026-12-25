@@ -69,7 +69,9 @@ public class OrderEgressBatchingTest {
     private int meDispatch(final long seq) {
         final MeDispatchEncoder e = new MeDispatchEncoder().wrapAndApplyHeader(buf, 0, header)
                 .dispatchSeq(seq).commandIdHigh(seq).commandIdLow(0).kind(DispatchKind.CREATE).userId(7).omsOrderId(seq)
-                .oldOrderId(0).marketId(1).orderType((short) 0).side((short) 0).price(100).quantity(5).budget(0).timeInForce((short) 0);
+                .oldOrderId(0).marketId(1).orderType((short) 0).side((short) 0).price(100).quantity(5).budget(0).timeInForce((short) 0)
+                .releaseScope(com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO).expectedOldRemaining(0)
+                .executeBeforeUs(1_000 + seq);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 
@@ -126,6 +128,10 @@ public class OrderEgressBatchingTest {
         h.wrap(f0, 0);
         assertEquals(MeDispatchBatchDecoder.TEMPLATE_ID, h.templateId());
         assertEquals(64, new MeDispatchBatchDecoder().wrapAndApplyHeader(f0, 0, h).dispatches().count());
+        long seq = 0;
+        for (final MeDispatchBatchDecoder.DispatchesDecoder d : new MeDispatchBatchDecoder().wrapAndApplyHeader(f0, 0, h).dispatches()) {
+            assertEquals("the last field is in the batch", 1_000 + ++seq, d.executeBeforeUs());
+        }
         final UnsafeBuffer f1 = new UnsafeBuffer(s.delivered.get(1));
         h.wrap(f1, 0);
         assertEquals(6, new MeDispatchBatchDecoder().wrapAndApplyHeader(f1, 0, h).dispatches().count());

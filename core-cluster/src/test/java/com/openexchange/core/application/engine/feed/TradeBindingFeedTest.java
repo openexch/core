@@ -54,8 +54,8 @@ public class TradeBindingFeedTest {
         final V3Rig r = book();
         final long buyerUsd = r.total(1, USD), sellerBtc = r.total(2, BTC);
         r.mark();
-        // the seller names leg 999 of its own order: B6 taker
-        assertFalse(r.tradeAt(4, EPOCH, r.egress + 1, 1, 2, 999L, 2, 1, 101L, 1, 100 * ONE, ONE, false));
+        // the seller names leg 201 of its own order, older than its leg 202: B6 taker (a newer one proves an older core)
+        assertFalse(r.tradeAt(4, EPOCH, r.egress + 1, 1, 2, 201L, 2, 1, 101L, 1, 100 * ONE, ONE, false));
         assertUnbound(r, 61);
         r.assertLatch("unbound", FeedHaltReason.SETTLE_REFUSED, 4, 4, 4, 1L);
         r.assertGloballyHalted("unbound");

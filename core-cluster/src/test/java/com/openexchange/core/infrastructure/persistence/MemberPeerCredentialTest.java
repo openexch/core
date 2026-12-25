@@ -209,6 +209,42 @@ public class MemberPeerCredentialTest {
         }
     }
 
+    /** A market follows a price sender by its identity: no other key, of any class and in any order, may have it. */
+    @Test
+    public void aPriceKeySharesItsIdentityWithNoOtherKey() {
+        final String secret = "a7".repeat(32);
+        final String[][] rows = {
+                // the key lines, and the refusal; null: accepted
+                {"20:PRICE:%s::users=*;21:PRICE:%s::users=*", null},
+                {"20:PRICE:%s:70:users=*;21:PRICE:%s:71:users=*", null},
+                {"20:TOOL:%s:70:users=*;21:TOOL:%s:70:users=*;22:PRICE:%s::users=*", null}, // not a price key's identity
+                {"20:PRICE:%s:70:users=*;21:PRICE:%s:70:users=*", "keyId 20 (PRICE) and keyId 21 (PRICE) share identity 70"},
+                {"20:PRICE:%s::users=*;21:PRICE:%s:20:users=*", "keyId 20 (PRICE) and keyId 21 (PRICE) share identity 20"},
+                {"20:PRICE:%s:21:users=*; 21:PRICE:%s::users=*", "keyId 20 (PRICE) and keyId 21 (PRICE) share identity 21"},
+                {"20:PRICE:%s:3:users=*", "keyId 3 (BRIDGE) and keyId 20 (PRICE) share identity 3"},
+                {"20:PRICE:%s:70:users=*;21:TOOL:%s:70:users=*", "keyId 20 (PRICE) and keyId 21 (TOOL) share identity 70"},
+                {"20:PROJECTOR:%s:71:users=*;21:PRICE:%s:70:users=*", null},
+                {"20:PROJECTOR:%s:70:users=*;21:PRICE:%s:70:users=*", "keyId 20 (PROJECTOR) and keyId 21 (PRICE) share identity 70"},
+                {"20:PRICE:%s:70:users=*;21:PROJECTOR:%s:70:users=*", "keyId 20 (PRICE) and keyId 21 (PROJECTOR) share identity 70"},
+                {"20:TOOL:%s:70:users=*;21:TOOL:%s:70:users=*;22:PRICE:%s:70:users=*",
+                        "keyId 20 (TOOL) and keyId 22 (PRICE) share identity 70"},
+        };
+        for (final String[] row : rows) {
+            final Map<String, String> env = new java.util.HashMap<>(TestAuth.MEMBER_ENV);
+            env.put("CORE_AUTH_KEYS", TestAuth.KEYS + ";" + row[0].replace("%s", secret));
+            try {
+                config(env::get, new CoreClusteredService());
+                assertEquals("accepted: " + row[0], null, row[1]);
+            } catch (final IllegalArgumentException refused) {
+                // the node's settings phase turns this into exit 78 (SettingRefused)
+                assertNotNull(row[0] + ": " + refused.getMessage(), row[1]);
+                assertEquals("CORE_AUTH_KEYS " + row[1] + ": a PRICE key needs an identity no other key has, or two"
+                        + " senders count as one", refused.getMessage());
+                assertEquals(null, refused.getCause());
+            }
+        }
+    }
+
     /** The table comes from the environment the caller passes: the member's own key authenticates against it. */
     @Test
     public void theKeyTableComesFromTheEnvironment() {

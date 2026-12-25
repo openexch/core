@@ -89,9 +89,18 @@ public interface CoreEventSink {
     /** ORIGIN reply to an admin command or RegisterSession (wire AdminAck). */
     void onAdminAck(long correlationId, int refTemplateId, AdminResult result, int reason, long configVersion);
 
-    /** Gate state for one market (0 = global); BROADCAST on control, or ORIGIN when answering RegisterSession. */
-    void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                          long atUs, long logPosition, boolean toOrigin);
+    /**
+     * Gate state for one market (0 = global) with every gate reason and who tripped its breaker ({@link HaltedBy#NONE}:
+     * not tripped); BROADCAST on control, or ORIGIN when answering RegisterSession.
+     */
+    void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, HaltedBy haltedBy,
+                          long atUs, long logPosition, boolean toOrigin, int gateReasons);
+
+    /**
+     * The open start checks and the CORE_BEHIND record (wire StartCheckState): BROADCAST on every change, ORIGIN to a
+     * session that registers. {@code atUs} is epoch microseconds.
+     */
+    default void onStartCheckState(StartCheckView state, long atUs, long logPosition, boolean toOrigin) { }
 
     // ---- order admission, dispatch, money requestId outcomes, config ----
 
@@ -114,6 +123,13 @@ public interface CoreEventSink {
 
     /** BROADCAST control: a config record was applied (wire ConfigApplied). */
     void onConfigApplied(ConfigKind kind, int marketId, long configVersion, long logPosition);
+
+    /**
+     * ORIGIN reply to ReferencePrices (wire ReferencePriceAck): how many entries were taken and refused, and the first
+     * refused market with its reason (0 and NONE when none was).
+     */
+    default void onReferencePriceAck(long correlationId, int accepted, int refused, int firstRefusedMarketId,
+                                     ReferencePriceRefusal firstReason) { }
 
     // ---- (defaults are no-ops so that test fakes outside the order scope need not change) ----
 
@@ -142,12 +158,6 @@ public interface CoreEventSink {
     default void onFeedPositionReport(long correlationId, long consumePosition, long lastAppliedTradeId, boolean journalEnabled,
                                       long meEpoch, long lastAppliedJournalSeq, boolean feedHalted, FeedHaltReason haltReason) {
         onFeedPositionReport(correlationId, consumePosition, lastAppliedTradeId, journalEnabled);
-    }
-
-    /** {@link #onAdmissionState} with the D4 bitmask (6.2); equal to derived value under v1/v2. */
-    default void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                  long atUs, long logPosition, boolean toOrigin, int gateReasons) {
-        onAdmissionState(marketId, gateState, gateReason, circuitBreaker, atUs, logPosition, toOrigin);
     }
 
     /** {@link #onOrderEvent} with the ME reason code (D9b); 255 = not ME-sourced, always 255 under v1/v2. */
@@ -199,25 +209,26 @@ public interface CoreEventSink {
     default void onGateAutoReopen(long journalSeq, boolean opened, int gateReasons, int laneHalts) { }
 
     // ---- (contract section 4). Defaults delegate to the forms, so every existing sink compiles unchanged; the
-    //      engine calls these, the publisher overrides them and writes MeDispatch fields 15 and 16. ----
+    //      engine calls these, the publisher overrides them and writes MeDispatch fields 15 to 17. ----
 
     /**
      * {@link #onMeDispatch} with the v7 fields: {@code releaseScope} (read only on RELEASE_ID, UP_TO otherwise) and
-     * {@code expectedOldRemaining} (the old leg's remainingQty at an AMEND mint under behaviour v3, else 0).
+     * {@code expectedOldRemaining} (the old leg's remainingQty at an AMEND mint under behaviour v3, else 0), and v14's
+     * {@code executeBeforeUs} (the match engine does not execute the command after it; 0 = no limit).
      */
     default void onMeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                               long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                               long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                              long expectedOldRemaining) {
+                              long expectedOldRemaining, long executeBeforeUs) {
         onMeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
                 sideCode, price, quantity, budget, timeInForceCode);
     }
 
-    /** {@link #onMeDispatchReply} with the v7 fields, equal to the minted frame field for field. */
+    /** {@link #onMeDispatchReply} with the same fields, equal to the minted frame field for field. */
     default void onMeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                                    long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                    long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                                   long expectedOldRemaining) {
+                                   long expectedOldRemaining, long executeBeforeUs) {
         onMeDispatchReply(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
                 sideCode, price, quantity, budget, timeInForceCode);
     }

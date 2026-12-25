@@ -23,7 +23,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * A retried CreateOrder always gets the decision the core stored for its requestId. Under behaviour 4 the requestId
+ * A retried CreateOrder always gets the decision the core stored for its requestId. Under behaviour 5 the requestId
  * lookup runs before the market, shape, time-in-force, flags, expiry, gate and tick/lot/band checks, so a create that
  * was accepted and is retried after the gate closed, or after its GTD deadline passed, is answered with the stored
  * acceptance (an ack marked duplicate, the same orderId) and a stored reject replays as that reject. Nothing is created
@@ -35,10 +35,10 @@ public class CreateRetryStoredDecisionTest {
     private static final int MARKET = 1;
     private static final long PRICE = 100 * ONE;
 
-    /** The genesis (behaviour 4), the feed bound, GLOBAL opened by ADMIN, user 1 funded. */
+    /** The genesis (behaviour 5), the feed bound, GLOBAL opened by ADMIN, user 1 funded. */
     static OrderRig rig() {
         final OrderRig r = new OrderRig();
-        assertEquals("precondition: the recorded behaviour", 4L, r.engine.coreConfig().behaviorVersion());
+        assertEquals("precondition: the recorded behaviour", 5L, r.engine.coreConfig().behaviorVersion());
         r.engine.applyOrderEntryGate(1L, OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN, r.now);
         assertEquals("precondition: GLOBAL is open", GateState.OPEN, r.engine.gate().state(OrderEntryGate.GLOBAL));
         r.deposit(1, USD, 100_000 * ONE);

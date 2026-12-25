@@ -95,7 +95,17 @@ public class OrderJournalMixedJarsClusterTest {
             this.rig = rig;
         }
 
+        /**
+         * Connects as soon as no start check is open. A member restarted within the election timeout can win the election
+         * it comes back in; it came from its own disk, so its check waits for a match engine and a money projector,
+         * which this rig has not: an operator passes it.
+         */
         void connect() throws InterruptedException {
+            final ShadowClusterRig.Member leader = rig.awaitLeader(null);
+            System.out.println("[mixed jars] member " + leader.id + " leads, start checks open: "
+                    + leader.service.engine().openStartChecks());
+            rig.passStartCheck(leader);
+            rig.services(rig.live().get(0));
             gateway = rig.connect(SessionClass.GATEWAY, rig.live().get(0));
             CoreRestoreRig.register(gateway.session, SessionClass.GATEWAY, false, false, rig.sessions());
         }
@@ -107,7 +117,7 @@ public class OrderJournalMixedJarsClusterTest {
                 gateway.offer(enc.buf, enc.limit(0x6000L + request, 1 + (request % 5), request, 1, true, ONE / 10, ONE,
                         TimeInForce.GTC, 0L));
             }
-            rig.await(() -> gateway.in.acks >= before + n, 60_000, () -> "acks " + gateway.in.acks);
+            rig.await(() -> gateway.in.acks >= before + n, 60_000, () -> "acks " + gateway.in.acks + ", first reject " + gateway.in.firstReject);
             final long head = rig.awaitLeader(null).service.engine().getEventSeq();
             rig.await(() -> rig.live().stream().allMatch(m -> m.service.engine().getEventSeq() == head), 60_000,
                     () -> "every member applies eventSeq " + head);

@@ -2,6 +2,7 @@
 package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.determinism.CoreEngineEvent;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.OrderStatus;
 import org.junit.Test;
@@ -191,8 +192,12 @@ public class TradeBindingTest {
 
     @Test
     public void b10_aTradeWhoseNotionalFloorsToZeroIsRefused() {
-        final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 5 * ONE, 1L, 5 * ONE); // a SELL at 1e-8
-        assertRefused("B10: 1e-8 x 1e-8 is no money", f, 100, () -> hit(f, 1L, 1L));
+        final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 5 * ONE, V3Genesis.TICK, 5 * ONE); // a SELL at 0.005
+        assertRefused("B10: 0.005 x 1e-8 is no money", f, 100, () -> hit(f, V3Genesis.TICK, 1L));
+        assertRefused("B10: 0.005 x 199e-8 is still no money", f, 100, () -> hit(f, V3Genesis.TICK, 199L));
+        f.r.markNow();
+        hit(f, V3Genesis.TICK, 200L); // the first quantity that is worth one raw unit
+        assertEquals("one raw unit settles: " + f.r.events(), 1, f.r.count(CoreEngineEvent.Settled.class));
     }
 
     // ---------------------------------------------------------------- T2: the three accepted legs keep their events

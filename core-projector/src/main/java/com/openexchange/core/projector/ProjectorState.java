@@ -54,6 +54,14 @@ public final class ProjectorState {
     /** Postgres flush failures (a flush that threw); each keeps the batch pending for retry. */
     public volatile long pgFlushFailures;
 
+    /** The projector's own session with the core is open and registered ({@link CoreSession}). */
+    public volatile boolean coreConnected;
+    /** Start checks the core announced as open. */
+    public volatile int startChecksOpen;
+    public volatile long startCheckReports;
+    /** Answers not given: the database could not be read, or cannot tell. */
+    public volatile long startCheckReadFailures;
+
     public String render() {
         return "projector{halted=" + halted + (halted ? " reason=" + haltReason : "") + " pgConnected=" + connectedToPg
                 + " source=" + journalSource
@@ -65,6 +73,7 @@ public final class ProjectorState {
                 + " gaps=" + gapsDetected + (gapPending ? " gapPendingAbove=" + gapPendingHighWater : "")
                 + " epochs=" + epochs + " errors=" + errors
                 + " stalls=" + sourceStalls + " backlog=" + sourceBacklogBytes
-                + " pgFlushFailures=" + pgFlushFailures + "}";
+                + " pgFlushFailures=" + pgFlushFailures
+                + " coreConnected=" + coreConnected + " startChecksOpen=" + startChecksOpen + "}";
     }
 }

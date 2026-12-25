@@ -152,7 +152,7 @@ final class TriggerRig {
     }
 
     /**
-     * The order ended in the core since the mark: no trading ME command, only its ORDER release (behaviour 4 mints one
+     * The order ended in the core since the mark: no trading ME command, only its ORDER release (behaviour 5 mints one
      * for every terminal) with {@code floor} = attempt << 2 | 3.
      */
     void assertOnlyOrderRelease(final String what, final long orderId, final long floor) {

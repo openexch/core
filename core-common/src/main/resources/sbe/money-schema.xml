@@ -2,9 +2,9 @@
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
                    package="com.openexchange.core.infrastructure.generated"
                    id="2"
-                   version="12"
-                   semanticVersion="0.12"
-                   description="OMS + ledger core schema (money-schema v12): balances, holds, settlement, order lifecycle, ME feed, admin, session, gateway queries, the genesis id on the query replies, the replicated wire ceiling, fill economics on the order event, a new clientOrderId on amend; v12 removes the manual hold and release commands and the legacy settle templates. All amounts are 8dp fixed-point int64. Every instant is epoch microseconds of cluster time (a name ending in Us); a duration is named in its unit (requestTtlMs). One schema, one demuxer, one version range gate under the recorded ceiling."
+                   version="14"
+                   semanticVersion="0.14"
+                   description="OMS + ledger core schema (money-schema v14): balances, holds, settlement, order lifecycle, ME feed, admin, session, gateway queries, the genesis id on the query replies, the replicated wire ceiling, fill economics on the order event, a new clientOrderId on amend; v12 removes the manual hold and release commands and the legacy settle templates; v14 adds the outside price per market (81, 82, 119), who halted a market, and the check a core makes after a leader change before it takes orders (83, 84, 120). There is no v13. All amounts are 8dp fixed-point int64. Every instant is epoch microseconds of cluster time (a name ending in Us); a duration is named in its unit (requestTtlMs). One schema, one demuxer, one version range gate under the recorded ceiling."
 >
     <types>
         <composite name="messageHeader" description="Message identifiers and length of message root">
@@ -28,6 +28,8 @@
             <validValue name="BALANCE_OVERFLOW">4</validValue>
             <!-- v6 (RC1 S4): same requestId presented with a different payload (critic D5) -->
             <validValue name="REQUEST_ID_MISMATCH">5</validValue>
+            <validValue name="START_CHECK" description="v14: a withdrawal while the start check runs; nothing was recorded for the requestId, send it again" sinceVersion="14">6</validValue>
+            <validValue name="CORE_BEHIND" description="v14: a withdrawal while the core is closed with CORE_BEHIND; nothing was recorded for the requestId. A repeat of an accepted withdrawal is still answered as its duplicate" sinceVersion="14">7</validValue>
         </enum>
         <!-- Boolean-as-uint8 for taker side on a settlement (1 = taker is the buyer). -->
         <enum name="BoolFlag" encodingType="uint8">
@@ -147,6 +149,13 @@
             <validValue name="ME_LANE_INACTIVE" description="v7: ADMIN OPEN refused while meBehaviorVersion &lt; 2 under core behaviour v3 (RC2 S7/S8)" sinceVersion="7">41</validValue>
             <validValue name="ME_INVALID" description="v7: terminal REJECTED after an INVALID 8 outcome on a pending command, or the REPLACED abort of an AMEND (RC2 S8)" sinceVersion="7">42</validValue>
             <validValue name="ME_RELEASED" description="v7 (RC2 S8, appended D-S8-1): terminal REJECTED or the REPLACED abort after RELEASED 7 on a pending command" sinceVersion="7">43</validValue>
+            <validValue name="DUPLICATE_IDENTITY" description="named in v14, sent before: AdminAck only. A BRIDGE RegisterSession whose identity a different live session holds" sinceVersion="14">44</validValue>
+            <validValue name="HALT_HOLDER_PENDING" description="named in v14, sent before: AdminAck only. An OPEN of GLOBAL that does not name BRIDGE_HALT while a halt holder awaits the operator" sinceVersion="14">45</validValue>
+            <validValue name="START_CHECK" description="v14: the start check after a leader change runs. On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not end the check" sinceVersion="14">46</validValue>
+            <validValue name="CORE_BEHIND" description="v14: the core is behind its match engine or its money database (gate reason CORE_BEHIND). Create, amend, ADMIN OPEN and FeedLatchClear are refused; a FeedHalt is not" sinceVersion="14">47</validValue>
+            <validValue name="MATCH_BEHIND" description="v14: the match engine is older than the core (gate reason MATCH_BEHIND); also StartCheckPass for a part whose latest answer is older" sinceVersion="14">48</validValue>
+            <!-- 49 is reserved. -->
+            <validValue name="NO_MATCHING" description="v14: no forwarder or no bridge has been registered for 5 seconds, and nothing else closes the gate (gate reason NO_MATCHING). On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not clear it, it ends by itself" sinceVersion="14">50</validValue>
         </enum>
         <!-- Session classes (K6; critic C5 + D10). The authoritative class comes from the authenticator's principal;
              RegisterSession.sessionClass is an assertion checked against it. -->
@@ -159,6 +168,8 @@
             <validValue name="TOOL">5</validValue>
             <validValue name="TREASURY">6</validValue>
             <validValue name="REPLICA" description="v7: RCS replica process; no ingress template carries the REPLICA class bit except RegisterSession (key provisioning is RCS S5)" sinceVersion="7">7</validValue>
+            <validValue name="PRICE" description="v14: a receiver of outside prices. It may send RegisterSession and ReferencePrices (81), nothing else, and no other class may send 81" sinceVersion="14">8</validValue>
+            <validValue name="PROJECTOR" description="v14: the money projector. It may send RegisterSession and StartCheckReport (83) for the part MONEY, nothing else" sinceVersion="14">9</validValue>
         </enum>
         <!-- 0..2 equal the ME commandKind. RELEASE_ID is forwarder-only (R03 ReleaseCommandId relay). -->
         <enum name="DispatchKind" encodingType="uint8">
@@ -182,6 +193,11 @@
             <validValue name="APPLY_FAULT">6</validValue>
             <validValue name="ME_LEG_LIVE" description="v7: set by RC2 S8; bitmask semantics land in S7" sinceVersion="7">7</validValue>
             <validValue name="ME_BEHAVIOR" description="v7: set by RC2 S8; bitmask semantics land in S7" sinceVersion="7">8</validValue>
+            <validValue name="START_CHECK" description="v14: global gate only: a check after a leader change is open" sinceVersion="14">9</validValue>
+            <validValue name="CORE_BEHIND" description="v14: global gate only: proven that the core lost a part of its log that its match engine or its money database still has. ADMIN OPEN is refused" sinceVersion="14">10</validValue>
+            <validValue name="MATCH_BEHIND" description="v14: global gate only: the match engine reports a journal head below the cursor this core had when the check opened. Ends by itself when a higher head is reported" sinceVersion="14">11</validValue>
+            <!-- 12 is reserved. -->
+            <validValue name="NO_MATCHING" description="v14: global gate only: no FORWARDER or no BRIDGE session has been registered for 5 seconds of log time. Ends by itself when both are registered. ADMIN OPEN is refused" sinceVersion="14">13</validValue>
         </enum>
         <enum name="BreakerAction" encodingType="uint8">
             <validValue name="RESET">0</validValue>
@@ -200,6 +216,7 @@
             <validValue name="BREAKER">2</validValue>
             <validValue name="GATE">3</validValue>
             <validValue name="LIMITS" description="v8: the core limits record (CoreLimitsSet 77); marketId 0" sinceVersion="8">4</validValue>
+            <validValue name="REFERENCE" description="v14: the reference price settings of a market (ReferencePriceConfigSet 82)" sinceVersion="14">5</validValue>
         </enum>
         <enum name="OrderFaultKind" encodingType="uint8">
             <validValue name="OVERFILL">0</validValue>
@@ -242,6 +259,7 @@
             <validValue name="SOURCE_SCHEMA" sinceVersion="7">3</validValue>
             <validValue name="SOURCE_UNBOUND" sinceVersion="7">4</validValue>
             <validValue name="SETTLE_REFUSED" sinceVersion="7">5</validValue>
+            <validValue name="CORE_BEHIND" description="v14: set with gate reason CORE_BEHIND, whatever its cause. The feed stopped before the entry that proved it, or, when the money database proved it, before the next entry; not cleared by FeedLatchClear and not sent by a bridge" sinceVersion="14">6</validValue>
         </enum>
         <!-- v7: numerically equal to ME schema 4. -->
         <enum name="ReleaseScope" encodingType="uint8">
@@ -270,11 +288,58 @@
             <choice name="applyFault"      sinceVersion="7">6</choice>
             <choice name="meLegLive"       sinceVersion="7">7</choice>
             <choice name="meBehavior"      sinceVersion="7">8</choice>
+            <choice name="startCheck"      sinceVersion="14">9</choice>
+            <choice name="coreBehind"      sinceVersion="14">10</choice>
+            <choice name="matchBehind"     sinceVersion="14">11</choice>
+            <!-- 12 is reserved. -->
+            <choice name="noMatching"      sinceVersion="14">13</choice>
         </set>
         <!-- All 32 bits RESERVED in v6; a nonzero value is rejected UNSUPPORTED_FLAGS. -->
         <set name="OrderFlags" encodingType="uint32">
             <choice name="reserved0" description="reserved; must be 0 in v6">0</choice>
         </set>
+        <!-- v14: the outside price. NONE = the price service says there is no price; a receiver that lost the
+             service leaves the market out instead. 0 is no state: a frame with it is malformed. -->
+        <enum name="ReferencePriceState" encodingType="uint8" sinceVersion="14">
+            <validValue name="LIVE" sinceVersion="14">1</validValue>
+            <validValue name="NONE" sinceVersion="14">2</validValue>
+        </enum>
+        <enum name="ReferencePriceRefusal" encodingType="uint8" sinceVersion="14">
+            <validValue name="NONE" sinceVersion="14">0</validValue>
+            <validValue name="UNKNOWN_MARKET" sinceVersion="14">1</validValue>
+            <validValue name="OFF" sinceVersion="14">2</validValue>
+            <validValue name="WRONG_SOURCE" sinceVersion="14">3</validValue>
+            <validValue name="OUT_OF_BAND" sinceVersion="14">4</validValue>
+            <validValue name="AHEAD_OF_TIME" sinceVersion="14">5</validValue>
+            <validValue name="TOO_OLD" sinceVersion="14">6</validValue>
+            <validValue name="NOT_FOLLOWED" sinceVersion="14">7</validValue>
+            <validValue name="NOT_NEWER" sinceVersion="14">8</validValue>
+            <validValue name="STEP_PENDING" sinceVersion="14">9</validValue>
+        </enum>
+        <enum name="ReferenceMode" encodingType="uint8" sinceVersion="14">
+            <validValue name="OFF" sinceVersion="14">0</validValue>
+            <validValue name="RECORD" description="the price is checked, stored and shown; it decides nothing" sinceVersion="14">1</validValue>
+        </enum>
+        <enum name="HaltedBy" encodingType="uint8" sinceVersion="14">
+            <validValue name="NONE" sinceVersion="14">0</validValue>
+            <validValue name="OPERATOR" sinceVersion="14">1</validValue>
+            <validValue name="AUTOMATIC" description="reserved: no build sends it yet" sinceVersion="14">2</validValue>
+        </enum>
+        <!-- v14: who answers a start check. The set's bit = the enum's value. -->
+        <enum name="StartCheckPart" encodingType="uint8" sinceVersion="14">
+            <validValue name="MATCH" sinceVersion="14">0</validValue>
+            <validValue name="MONEY" sinceVersion="14">1</validValue>
+        </enum>
+        <set name="StartCheckParts" encodingType="uint8" sinceVersion="14">
+            <choice name="match" sinceVersion="14">0</choice>
+            <choice name="money" sinceVersion="14">1</choice>
+        </set>
+        <enum name="CoreBehindCause" encodingType="uint8" sinceVersion="14">
+            <validValue name="NONE" sinceVersion="14">0</validValue>
+            <validValue name="UNKNOWN_ORDER" description="an outcome, terminal or trade for an order id this core does not know, in a skipped range or at or above its next id" sinceVersion="14">1</validValue>
+            <validValue name="NEWER_ATTEMPT" description="an outcome for a known order with a higher attempt than this core has sent, or a trade on a leg of a known order that no command of this core can have made" sinceVersion="14">2</validValue>
+            <validValue name="MONEY_AHEAD" description="the money database holds entries from before the check that this core does not have" sinceVersion="14">3</validValue>
+        </enum>
         <type name="Symbol" primitiveType="char" length="16" characterEncoding="ASCII" description="market symbol, as the ME's Symbol"/>
         <type name="AssetCode" primitiveType="char" length="8" characterEncoding="ASCII"/>
     </types>
@@ -572,7 +637,7 @@
         <field name="marketBuySlippageBps" id="13" type="uint32" description="Width of a market order's worst price around the quote, for buys and sells alike, in basis points: a buy trades at most at ask x (1 + width), a sell at least at bid x (1 - width). Also the margin of the hold of a buy without a budget."/>
     </sbe:message>
 
-    <sbe:message name="CircuitBreaker" id="72" sinceVersion="6" description="Manual breaker per market: Create/Amend in a tripped market are rejected CIRCUIT_BREAKER, cancels pass. Stops and iceberg refills are not rejected, they wait: refills until the market reopens, stops until its first trade after that. reason: 0 MANUAL, 1 AUTO (reserved).">
+    <sbe:message name="CircuitBreaker" id="72" sinceVersion="6" description="Manual breaker per market: Create/Amend in a tripped market are rejected CIRCUIT_BREAKER, cancels pass. Stops and iceberg refills are not rejected, they wait: refills until the market reopens, stops until its first trade after that. reason: 0 MANUAL is the only accepted value (v14); anything else is REJECTED reason INVALID.">
         <field name="correlationId" id="1" type="int64"/>
         <field name="marketId"      id="2" type="int32"/>
         <field name="action"        id="3" type="BreakerAction"/>
@@ -619,6 +684,53 @@
         <field name="resumable"     id="5" type="BoolFlag"/>
         <field name="identity"      id="6" type="int64"/>
         <field name="sourceEpoch"   id="7" type="int64"/>
+    </sbe:message>
+
+    <sbe:message name="ReferencePrices" id="81" sinceVersion="14" description="PRICE: outside prices, one entry per market, 1 to 64 entries, marketId strictly ascending. An unknown state, NONE with a price, LIVE without one, sources 0 on LIVE, or a repeated or descending market makes the frame malformed: refused whole, counted. Otherwise each entry is judged alone. Reply ORIGIN ReferencePriceAck. A market whose price service is lost is left out and goes stale; a frame without entries is never sent.">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="senderSeq"     id="2" type="int64" description="the receiver's own counter, for its log; the core does not judge by it"/>
+        <group name="prices" id="20" dimensionType="groupSizeEncoding">
+            <field name="marketId"    id="1" type="int32"/>
+            <field name="sourceId"    id="2" type="int32" description="the price service's fixed number of the pair; BTC-USD and BTC-USDT are two"/>
+            <field name="state"       id="3" type="ReferencePriceState"/>
+            <field name="sources"     id="4" type="uint8" description="how many exchanges are in the median"/>
+            <field name="price"       id="5" type="int64" description="8dp; 0 when state is NONE"/>
+            <field name="priceTimeUs" id="6" type="int64" description="epoch microseconds of the price service's clock when it computed this price or this NONE; strictly rising per market"/>
+            <field name="ageUs"       id="7" type="uint32" description="microseconds: the age of the oldest input at priceTimeUs plus the receiver's wait until the send, by its monotonic clock"/>
+        </group>
+    </sbe:message>
+
+    <sbe:message name="ReferencePriceConfigSet" id="82" sinceVersion="14" description="ADMIN: the reference price settings of one market, monotonic configVersion as RiskConfigSet. After a genesis every market is OFF. mode OFF switches it off at once and needs no price service. In mode RECORD: sourceId above 0, maxAgeUs 1000000 to 300000000, stepBps 1 to 10000, stepConfirm 1 to 100, maxSkewUs 0 to 60000000. collarBps, required, haltBps and haltTrades have no rule in this build and must be 0. Anything else is REJECTED reason INVALID. A change of sourceId or mode clears the stored price. Reply ORIGIN AdminAck{refTemplateId 82} and BROADCAST ConfigApplied{REFERENCE, marketId}.">
+        <field name="correlationId" id="1"  type="int64"/>
+        <field name="configVersion" id="2"  type="uint32"/>
+        <field name="marketId"      id="3"  type="int32"/>
+        <field name="mode"          id="4"  type="ReferenceMode"/>
+        <field name="sourceId"      id="5"  type="int32"/>
+        <field name="maxAgeUs"      id="6"  type="int64"/>
+        <field name="stepBps"       id="7"  type="int32"/>
+        <field name="stepConfirm"   id="8"  type="int32"/>
+        <field name="maxSkewUs"     id="9"  type="int64"/>
+        <field name="collarBps"     id="10" type="int32"/>
+        <field name="required"      id="11" type="BoolFlag"/>
+        <field name="haltBps"       id="12" type="int32"/>
+        <field name="haltTrades"    id="13" type="int32"/>
+    </sbe:message>
+
+    <sbe:message name="StartCheckReport" id="83" sinceVersion="14" description="FORWARDER (part MATCH only) and PROJECTOR (part MONEY only): the answer to the open checks of StartCheckState, sent again every second until the check ends. checks: 1 to 8 entries in the order of StartCheckState, the newest last. MATCH sends the newest check only; MONEY sends every open check. The core drops, and counts, a report whose last entry does not name the newest open check by term and time, or whose other entries are not the open ones. No reply.">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="part"          id="2" type="StartCheckPart"/>
+        <group name="checks" id="20" dimensionType="groupSizeEncoding">
+            <field name="term"        id="1" type="int64"/>
+            <field name="checkTimeUs" id="2" type="int64" description="as in StartCheckState; term and time together name a check, since a lost log tail can make a term number come twice"/>
+            <field name="value"       id="3" type="int64" description="MATCH: the journal head the match engine answered for this check (order schema JournalHead). MONEY: the highest journalSeq in the money database whose record time is before checkTimeUs, 0 when there is none"/>
+        </group>
+    </sbe:message>
+
+    <sbe:message name="StartCheckPass" id="84" sinceVersion="14" description="ADMIN: passes one part of the newest open check that does not answer. It names the check as StartCheckState does; a check that is no longer the newest is REJECTED reason INVALID. A part whose latest answer is older cannot be passed: MATCH_BEHIND or CORE_BEHIND. Reply ORIGIN AdminAck{refTemplateId 84}.">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="term"          id="2" type="int64"/>
+        <field name="checkTimeUs"   id="3" type="int64"/>
+        <field name="part"          id="4" type="StartCheckPart"/>
     </sbe:message>
 
     <!-- 90-99 reserved for the R03 reader protocol (ReaderRegister, ReaderCheckpoint, ReaderUnregister, StrandReader,
@@ -868,6 +980,7 @@
         <!-- v7 (RC2 S1): 0, 0 in S1. releaseScope is read only when kind == RELEASE_ID (written 0 otherwise); expectedOldRemaining is the old leg's remainingQty at mint on AMEND (S8). -->
         <field name="releaseScope"         id="15" type="ReleaseScope" sinceVersion="7"/>
         <field name="expectedOldRemaining" id="16" type="int64"        sinceVersion="7"/>
+        <field name="executeBeforeUs"      id="17" type="int64"        sinceVersion="14" description="v14: epoch microseconds of the core's cluster time. The match engine does not execute the command when its own cluster time is above it, and answers REJECTED with reason 19 (TOO_LATE). 0 = no limit: every command but the CREATE of a MARKET, IOC or FOK order, and the CREATE that a fired stop sends"/>
     </sbe:message>
 
     <sbe:message name="MeDispatchBatch" id="105" sinceVersion="6" description="A run of MeDispatch entries (cap 64).">
@@ -888,6 +1001,7 @@
             <field name="timeInForce"   id="14" type="uint8"/>
             <field name="releaseScope"         id="15" type="ReleaseScope" sinceVersion="7"/>
             <field name="expectedOldRemaining" id="16" type="int64"        sinceVersion="7"/>
+            <field name="executeBeforeUs"      id="17" type="int64"        sinceVersion="14" description="v14: epoch microseconds of the core's cluster time. The match engine does not execute the command when its own cluster time is above it, and answers REJECTED with reason 19 (TOO_LATE). 0 = no limit: every command but the CREATE of a MARKET, IOC or FOK order, and the CREATE that a fired stop sends"/>
         </group>
     </sbe:message>
 
@@ -945,6 +1059,7 @@
         <field name="logPosition"    id="6" type="int64"/>
         <!-- v7 (RC2 S1): OPEN -> 0, SUSPENDED -> 1 << gateReason; gateReason keeps the single value (S7: the lowest set bit). -->
         <field name="gateReasons"    id="7" type="GateReasons" sinceVersion="7"/>
+        <field name="haltedBy"       id="8" type="HaltedBy" sinceVersion="14" description="who halted this market: NONE exactly when circuitBreaker is FALSE"/>
     </sbe:message>
 
     <sbe:message name="AdminAck" id="110" sinceVersion="6" description="ORIGIN reply to every admin command and to RegisterSession (refTemplateId names it).">
@@ -1081,11 +1196,36 @@
             <field name="gateState"         id="14" type="GateState"/>
             <field name="gateReasons"       id="15" type="GateReasons"/>
             <field name="circuitBreaker"    id="16" type="BoolFlag"/>
+            <field name="haltedBy"          id="17" type="HaltedBy" sinceVersion="14" description="who halted this market: NONE exactly when circuitBreaker is FALSE. A session that registers gets no AdmissionState per market, so it reads this one"/>
         </group>
         <group name="assets" id="21" dimensionType="groupSizeEncoding">
             <field name="assetId" id="1" type="int32"/>
             <field name="code"    id="2" type="AssetCode"/>
             <field name="scale"   id="3" type="uint8"/>
+        </group>
+    </sbe:message>
+
+    <sbe:message name="ReferencePriceAck" id="119" sinceVersion="14" description="ORIGIN reply to ReferencePrices, to the sender only. accepted + refused = the entries of the frame. firstRefusedMarketId and firstReason name the first refused entry, 0 and NONE when none was.">
+        <field name="correlationId"        id="1" type="int64"/>
+        <field name="accepted"             id="2" type="int32"/>
+        <field name="refused"              id="3" type="int32"/>
+        <field name="firstRefusedMarketId" id="4" type="int32"/>
+        <field name="firstReason"          id="5" type="ReferencePriceRefusal"/>
+    </sbe:message>
+
+    <sbe:message name="StartCheckState" id="120" sinceVersion="14" description="BROADCAST control on every change of a start check or of CORE_BEHIND; ORIGIN on RegisterSession of a session with the control channel, and of every PROJECTOR session. No entry in checks = no check is open. openParts: the parts that have not passed for the newest check; olderParts: those of them whose latest answer is older than this core, which StartCheckPass cannot pass.">
+        <field name="atUs"           id="1" type="int64" description="epoch microseconds of the core cluster time"/>
+        <field name="logPosition"    id="2" type="int64"/>
+        <field name="openParts"      id="3" type="StartCheckParts"/>
+        <field name="olderParts"     id="4" type="StartCheckParts"/>
+        <field name="checksDropped"  id="5" type="BoolFlag" description="TRUE = more than 8 checks came up at once; the reports cannot cover them all and only the operator can pass"/>
+        <field name="behindCause"    id="6" type="CoreBehindCause" description="NONE = the core is not in CORE_BEHIND, and the next three are 0"/>
+        <field name="behindSeq"      id="7" type="int64" description="the journalSeq of the match entry that proved it; with MONEY_AHEAD the journalSeq of the money database"/>
+        <field name="behindOrderId"  id="8" type="int64" description="0 with MONEY_AHEAD"/>
+        <field name="behindSinceUs"  id="9" type="int64" description="epoch microseconds of the core cluster time"/>
+        <group name="checks" id="20" dimensionType="groupSizeEncoding">
+            <field name="term"        id="1" type="int64"/>
+            <field name="checkTimeUs" id="2" type="int64" description="the log time of the term's first entry, epoch microseconds of the core cluster time"/>
         </group>
     </sbe:message>
 </sbe:messageSchema>

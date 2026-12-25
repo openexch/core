@@ -30,6 +30,30 @@ public enum GateReason
      */
     ME_BEHAVIOR((short)8),
 
+
+    /**
+     * v14: global gate only: a check after a leader change is open
+     */
+    START_CHECK((short)9),
+
+
+    /**
+     * v14: global gate only: proven that the core lost a part of its log that its match engine or its money database still has. ADMIN OPEN is refused
+     */
+    CORE_BEHIND((short)10),
+
+
+    /**
+     * v14: global gate only: the match engine reports a journal head below the cursor this core had when the check opened. Ends by itself when a higher head is reported
+     */
+    MATCH_BEHIND((short)11),
+
+
+    /**
+     * v14: global gate only: no FORWARDER or no BRIDGE session has been registered for 5 seconds of log time. Ends by itself when both are registered. ADMIN OPEN is refused
+     */
+    NO_MATCHING((short)13),
+
     /**
      * To be used to represent not present or null.
      */
@@ -71,6 +95,10 @@ public enum GateReason
             case 6: return APPLY_FAULT;
             case 7: return ME_LEG_LIVE;
             case 8: return ME_BEHAVIOR;
+            case 9: return START_CHECK;
+            case 10: return CORE_BEHIND;
+            case 11: return MATCH_BEHIND;
+            case 13: return NO_MATCHING;
             case 255: return NULL_VAL;
         }
 

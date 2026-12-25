@@ -1,0 +1,51 @@
+# The way to the matching engine and back: a forwarder and a bridge, sessions 9000001 and 9000002 of the genesis. Five
+# seconds of log time without one of them close the global gate (NO_MATCHING), at the deadline and not a millisecond
+# before; the entry that completes the pair opens it. While it is closed a create and an amend are refused by name; a
+# cancel, a deposit and a withdrawal go on and an ADMIN OPEN is refused. Under an operator's halt too the answer is
+# GATE_CLOSED, and the pair takes back its own reason only. A bridge that is back within the five seconds closes nothing.
+# When the other one goes too the time keeps running from the first. The armed stop waits for a trade after the reopening.
+CLOCK 1700000000000
+V3GENESIS
+GATE market=0 open=1
+DEPOSIT u=1 asset=0 amt=1000.0
+DEPOSIT u=2 asset=1 amt=10.0
+MARKETTICK market=1 bid=100.0 ask=101.0 ver=1 epoch=24301
+CREATE u=1 market=1 side=0 type=0 px=99.0 qty=1.0 rid=1                # order 1
+CREATE u=2 market=1 side=1 type=3 qty=1.0 stop=95.0 rid=2              # order 2
+MEOUTCOME order=1 kind=0 attempt=0 result=0 leg=101 seq=2 jseq=2 epoch=24301
+TICK 1000
+CLOSE sid=9000001                                                      # the only forwarder
+TICK 4999
+CREATE u=1 market=1 side=0 type=0 px=98.0 qty=1.0 rid=3                # order 3: not yet
+TICK 1                                                                 # closed
+CREATE u=1 market=1 side=0 type=0 px=97.0 qty=1.0 rid=4                # NO_MATCHING
+AMEND u=1 order=1 px=99.5 rid=5                                        # NO_MATCHING
+CANCEL u=1 order=1 rid=6
+DEPOSIT u=1 asset=0 amt=5.0
+WITHDRAW u=1 asset=0 amt=5.0
+GATE market=0 open=1                                                   # refused
+GATE market=1 open=0
+CREATE u=1 market=1 side=0 type=0 px=97.0 qty=1.0 rid=7                # GATE_CLOSED: the market's own halt
+GATE market=1 open=1
+GATE market=0 open=0
+CREATE u=1 market=1 side=0 type=0 px=97.0 qty=1.0 rid=8                # GATE_CLOSED
+REGISTER sid=11 class=FORWARDER                                        # the operator's halt stays
+GATE market=0 open=1
+CLOSE sid=9000002                                                      # the only bridge
+TICK 4999
+REGISTER sid=12 class=BRIDGE                                           # back in time
+TICK 60000
+CREATE u=1 market=1 side=0 type=0 px=97.0 qty=1.0 rid=9                # order 4
+REGISTER sid=13 class=BRIDGE
+CLOSE sid=12                                                           # one of two copies
+TICK 60000
+CLOSE sid=13
+TICK 3000
+CLOSE sid=11
+TICK 1999
+TICK 1                                                                 # five seconds after the bridge
+REGISTER sid=14 class=FORWARDER                                        # half a pair
+CREATE u=1 market=1 side=0 type=0 px=96.0 qty=1.0 rid=10               # NO_MATCHING
+REGISTER sid=15 class=BRIDGE                                           # open
+MARKETTICK market=1 bid=90.0 ask=91.0 ver=2 epoch=24301                # through the stop, no trade yet
+CREATE u=1 market=1 side=0 type=0 px=96.0 qty=1.0 rid=11               # order 5

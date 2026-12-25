@@ -29,6 +29,8 @@ public class ProjectorSettingRefusalProcessTest {
         e.put("PROJECTOR_POSTGRES_URL", "jdbc:postgresql://127.0.0.1:1/core");
         e.put("PROJECTOR_POSTGRES_USER", "core");
         e.put("CORE_AUTH_CREDENTIAL", "2147483647:GATEWAY:" + "ab".repeat(32));
+        e.put("PROJECTOR_CORE_INGRESS_ENDPOINTS", "0=localhost:1");
+        e.put("PROJECTOR_CORE_SESSION_CREDENTIAL", "9001:PROJECTOR:" + "cd".repeat(32));
         e.put("PROJECTOR_METRICS_PORT", "0");
         e.put("PROJECTOR_LOCAL_HOST", "localhost");
         return e;
@@ -54,6 +56,12 @@ public class ProjectorSettingRefusalProcessTest {
     @Test(timeout = 120_000)
     public void anUnsetJournalArchiveListExits78BeforeAnythingStarts() throws Exception {
         assertRefused(run(with("PROJECTOR_CORE_JOURNAL_ARCHIVES", null)), "PROJECTOR_CORE_JOURNAL_ARCHIVES is required");
+    }
+
+    @Test(timeout = 120_000)
+    public void aMissingCoreSessionKeyOrEndpointExits78BeforeAnythingStarts() throws Exception {
+        assertRefused(run(with("PROJECTOR_CORE_SESSION_CREDENTIAL", null)), "PROJECTOR_CORE_SESSION_CREDENTIAL is not set");
+        assertRefused(run(with("PROJECTOR_CORE_INGRESS_ENDPOINTS", null)), "PROJECTOR_CORE_INGRESS_ENDPOINTS is required");
     }
 
     @Test(timeout = 120_000)

@@ -293,7 +293,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 
-    /** The behaviour-4 genesis: the ADMIN CoreConfig ADOPT of {@link #GENESIS}. */
+    /** The behaviour-5 genesis: the ADMIN CoreConfig ADOPT of {@link #GENESIS}. */
     private int encodeAdopt() {
         return CoreRestoreRig.Encoders.coreConfig(ingress, 0x70L, 1, GENESIS);
     }
@@ -464,7 +464,7 @@ public class SweepSurvivesLeaderChangeClusterTest {
             forwarder = connect(clientDriver, allEndpoints, TestAuth.credentials(SessionClass.FORWARDER), fwd);
             register(forwarder, SessionClass.FORWARDER, false, false, true);
             fwd.await(forwarder, registerAck(), System.currentTimeMillis() + TIMEOUT_MS, "the FORWARDER RegisterSession must be acked");
-            // the behaviour-4 genesis first: nothing moves money before it
+            // the behaviour-5 genesis first: nothing moves money before it
             final Capture adminCap = new Capture();
             admin = connect(clientDriver, allEndpoints, TestAuth.credentials(SessionClass.ADMIN), adminCap);
             offer(admin, encodeAdopt());

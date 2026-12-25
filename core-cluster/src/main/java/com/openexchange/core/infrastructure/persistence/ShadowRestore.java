@@ -301,7 +301,7 @@ final class ShadowRestore {
     private final ShadowVerdicts verdicts;
     private final Faults faults;
     private final LongConsumer termSink;
-    private final CoreEventSink liveSink;
+    private final java.util.function.IntFunction<? extends CoreEventSink> liveSink;
     private final Consumer<String> watchdogHalt;
     private final StartupPull pull;
     private final NanoClock clock = SystemNanoClock.INSTANCE;
@@ -373,12 +373,12 @@ final class ShadowRestore {
 
     /**
      * @param termSink     sets the SERVICE's leadership term id (G28; the applier knows nothing of terms)
-     * @param liveSink     the event sink the service runs with; restored after the tail
+     * @param liveSink     the event writers the service runs with, by version; restored after the tail
      * @param watchdogHalt logs and stops the node from the watchdog thread when an apply blocks past the tail deadline
      */
     ShadowRestore(final Inputs in, final CoreLogApplier applier, final SnapshotModeSettings settings,
                   final SnapshotModeCounters counters, final ShadowCounters shadowCounters, final ShadowVerdicts verdicts,
-                  final Faults faults, final LongConsumer termSink, final CoreEventSink liveSink,
+                  final Faults faults, final LongConsumer termSink, final java.util.function.IntFunction<? extends CoreEventSink> liveSink,
                   final Consumer<String> watchdogHalt, final StartupPull pull) {
         this.in = Objects.requireNonNull(in, "in");
         this.pull = Objects.requireNonNull(pull, "pull");
@@ -402,10 +402,10 @@ final class ShadowRestore {
 
     /** What the opened envelope holds: a stub, or the payload whose layout tag the codec reads. */
     record Peek(int payloadOffset, int payloadLength, boolean stub, long tag) {
-        /** Anything that is neither a stub nor a layout this build reads is refused with the codec's wording. */
-        void requireFullImage() {
+        /** Anything that is neither a stub nor one of {@code layouts} is refused with the codec's wording. */
+        void requireFullImage(final com.openexchange.cluster.SnapshotLayouts<BalanceSnapshotCodec.Layout> layouts) {
             try {
-                BalanceSnapshotCodec.LAYOUTS.readerFor(tag);
+                layouts.readerFor(tag);
             } catch (final IllegalStateException refused) {
                 throw new IllegalStateException(refused.getMessage() + " (a shadow stub carries tag " + ShadowStub.STUB_TAG
                         + ")", refused);
@@ -930,7 +930,7 @@ final class ShadowRestore {
         final TailEgressSink sink = new TailEgressSink();
         final long[] frames = {0};
         final ClusterLogListener adapter = tailListener(term, frames);
-        applier.setEventSink(new CoreEventPublisher(sink, () -> false));
+        applier.setEventSinks(CoreEventPublisher.writers(sink, () -> false));
         final long startNs = clock.nanoTime();
         final long timeoutNs = TimeUnit.MILLISECONDS.toNanos(settings.tailReplayTimeoutMs());
         final long deadlineNs = startNs + timeoutNs;
@@ -942,7 +942,7 @@ final class ShadowRestore {
                     ShadowAlias.REPLAY_STREAM_ID);
         } catch (final RuntimeException refused) {
             watchdog.interrupt();
-            applier.setEventSink(liveSink);
+            applier.setEventSinks(liveSink);
             throw new Halt("FATAL shadow restore: tail replay of recording " + recordingId + " [" + from + "," + to
                     + "] refused by the archive: " + refused, refused);
         }
@@ -991,7 +991,7 @@ final class ShadowRestore {
                 // the replay already ended (an unknown session is OK to the archive)
             }
             CloseHelper.quietClose(subscription);
-            applier.setEventSink(liveSink);
+            applier.setEventSinks(liveSink);
             counters.add(SnapshotModeCounters.C.TAIL_FRAMES_TOTAL, frames[0]);
             counters.add(SnapshotModeCounters.C.TAIL_EVENTS_DISCARDED_TOTAL, sink.discarded());
             counters.set(SnapshotModeCounters.C.TAIL_MS, TimeUnit.NANOSECONDS.toMillis(clock.nanoTime() - startNs));
@@ -1071,7 +1071,7 @@ final class ShadowRestore {
                 // never as a failed apply of the tail
                 termUnitCheck.check(timeUnit, "shadow tail term " + leadershipTermId + " event");
                 if (!applier.failed()) {
-                    applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit);
+                    applier.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit, appVersion);
                 }
                 tailAt = logPosition;
             }

@@ -9,6 +9,7 @@ import com.openexchange.cluster.log.ReplayStoppedException;
 import com.openexchange.cluster.log.ShadowTriggerListener;
 import com.openexchange.cluster.replica.ReplicaEngine;
 import com.openexchange.cluster.testkit.RecordedLog;
+import com.openexchange.core.infrastructure.persistence.CoreLogApplier;
 import com.openexchange.core.infrastructure.persistence.CoreMemberCompat;
 import io.aeron.cluster.VersionValidator;
 import org.agrona.SemanticVersion;
@@ -38,10 +39,11 @@ public class ReplicaIncompatibleVersionTest {
 
     private static final MemberCompat OWN = CoreMemberCompat.MEMBER_COMPAT;
 
-    /** A member log at this build's version: one term event, then a timer the replica applies. */
+    /** A member log at this build's version: one term event, then the sweep timer of that term, which the replica applies. */
     static RecordedLog memberLog() {
         return RecordedLog.builder().term(0, 1_000, 0, 0, 1, java.util.concurrent.TimeUnit.MICROSECONDS,
-                CoreMemberCompat.MEMBER_COMPAT.appVersion()).timer(7, 1_001).build();
+                CoreMemberCompat.MEMBER_COMPAT.appVersion())
+                .timer(CoreLogApplier.timerId(CoreLogApplier.SWEEP_TIMER_BASE, 0), 1_001).build();
     }
 
     @Test(timeout = 120_000)

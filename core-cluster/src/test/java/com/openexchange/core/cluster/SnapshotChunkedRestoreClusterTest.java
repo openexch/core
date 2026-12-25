@@ -155,7 +155,7 @@ public class SnapshotChunkedRestoreClusterTest {
         Replies replies = new Replies();
         try {
             node = boot(hosts, baseDir, aeronDir);
-            // the behaviour-4 genesis: nothing moves money before it
+            // the behaviour-5 genesis: nothing moves money before it
             CoreRestoreRig.adoptOnce(aeronDir, ClusterConfig.ingressEndpoints(hosts, PORT_BASE,
                     ClusterConfig.CLIENT_FACING_PORT_OFFSET), ShadowClusterRig.GENESIS);
             client = connect(hosts, aeronDir, replies);
@@ -308,8 +308,10 @@ public class SnapshotChunkedRestoreClusterTest {
         final CoreRestoreRig.Session bridge = session(hosts, aeronDir, SessionClass.BRIDGE);
         final CoreRestoreRig.Session admin = session(hosts, aeronDir, SessionClass.ADMIN);
         final CoreRestoreRig.Session gateway = session(hosts, aeronDir, SessionClass.GATEWAY);
-        final List<CoreRestoreRig.Session> all = List.of(bridge, admin, gateway);
+        final CoreRestoreRig.Session forwarder = session(hosts, aeronDir, SessionClass.FORWARDER);
+        final List<CoreRestoreRig.Session> all = List.of(bridge, forwarder, admin, gateway);
         try {
+            CoreRestoreRig.register(forwarder, SessionClass.FORWARDER, false, false, all);
             CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, all);
             CoreRestoreRig.bindMe(bridge, ShadowClusterRig.GENESIS, all);
             final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();

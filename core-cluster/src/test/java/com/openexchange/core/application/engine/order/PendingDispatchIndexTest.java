@@ -54,7 +54,7 @@ public class PendingDispatchIndexTest {
         public void onSettleRejected(long a, int b, long c, SettleRejectReason d, long e) { }
         public void onOrderReject(long a, long b, long c, long d, long e, int f, int g, CoreRejectReason h, int i, long j, long k) { }
         public void onAdminAck(long a, int b, AdminResult c, int d, long e) { }
-        public void onAdmissionState(int a, GateState b, GateReason c, boolean d, long e, long f, boolean g) { }
+        public void onAdmissionState(int a, GateState b, GateReason c, com.openexchange.core.domain.HaltedBy d, long e, long f, boolean g, int reasons) { }
         public void onOrderAck(long a, long b, long c, long d, long e, int f, OrderStatus g, boolean h, int i, long j, long k, long l) { }
         public void onOrderEvent(long a, long b, CoreOrderView c, EventKind d, CoreRejectReason e, long f, long g, long h, long i, long j) { }
         public void onMeDispatch(long a, long b, long c, DispatchKind d, long e, long f, long g, int h, int i, int j, long k, long l,
@@ -63,7 +63,7 @@ public class PendingDispatchIndexTest {
         public void onConfigApplied(ConfigKind a, int b, long c, long d) { }
         @Override
         public void onMeDispatchReply(long a, long b, long c, DispatchKind d, long e, long f, long g, int h, int i, int j, long k,
-                                      long l, long m, int n, ReleaseScope o, long p) {
+                                      long l, long m, int n, ReleaseScope o, long p, long q) {
             replies++;
         }
         @Override
@@ -94,7 +94,7 @@ public class PendingDispatchIndexTest {
             final long h = i + 1;
             if (i < live - pending) {
                 r.orders.applyOutcome(i + 1, h, 0, u, h, 0, 0, 0, 0, 1, 0, 0, 10_000 + h, 0, r.now, 0, r.now);
-                // behaviour 4: the resolved create minted its UP_TO release; the ME answers it, so only the creates stay pending
+                // behaviour 5: the resolved create minted its UP_TO release; the ME answers it, so only the creates stay pending
                 final MeReleaseView v = new MeReleaseView();
                 v.ledgerSize = r.orders.meLedgerSize();
                 v.ledgerCapacity = r.engine.feed().meLedgerCapacity();

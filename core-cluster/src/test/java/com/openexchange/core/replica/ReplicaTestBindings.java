@@ -118,8 +118,9 @@ public final class ReplicaTestBindings {
 
         @Override
         public void onNewLeadershipTermEvent(final long leadershipTermId, final long logPosition,
-                                             final long timestamp, final java.util.concurrent.TimeUnit timeUnit) {
-            delegate.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit);
+                                             final long timestamp, final java.util.concurrent.TimeUnit timeUnit,
+                                             final int appVersion) {
+            delegate.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit, appVersion);
         }
     }
 
@@ -176,8 +177,9 @@ public final class ReplicaTestBindings {
 
         @Override
         public void onNewLeadershipTermEvent(final long leadershipTermId, final long logPosition,
-                                             final long timestamp, final java.util.concurrent.TimeUnit timeUnit) {
-            delegate.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit);
+                                             final long timestamp, final java.util.concurrent.TimeUnit timeUnit,
+                                             final int appVersion) {
+            delegate.onNewLeadershipTermEvent(leadershipTermId, logPosition, timestamp, timeUnit, appVersion);
         }
     }
 

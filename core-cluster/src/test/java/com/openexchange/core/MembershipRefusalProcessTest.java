@@ -271,6 +271,16 @@ public class MembershipRefusalProcessTest {
                 + " required readers must include oe-projector (the order projector)");
     }
 
+    /** Two keys that would count as one price sender: exit 78 with both key ids and no secret. */
+    @Test
+    public void twoPriceKeysWithOneIdentityExit78() throws Exception {
+        final String secret = "a7".repeat(32);
+        final Run r = run(with("CORE_AUTH_KEYS", com.openexchange.core.cluster.TestAuth.KEYS + ";20:PRICE:" + secret
+                + ":70:users=*;21:PRICE:" + secret + ":70:users=*"));
+        assertRefused(r, "CORE_AUTH_KEYS keyId 20 (PRICE) and keyId 21 (PRICE) share identity 70");
+        assertTrue("never a secret", !(r.out + r.err).contains(secret.substring(0, 16)));
+    }
+
     @Test
     public void aBadElectionTimingExits78() throws Exception {
         assertRefused(run(with("CORE_ELECTION_TIMEOUT_MS", "soon")),

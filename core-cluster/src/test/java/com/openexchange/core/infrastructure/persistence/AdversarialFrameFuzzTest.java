@@ -54,7 +54,7 @@ public class AdversarialFrameFuzzTest {
     private static final String[] COLUMNS = {"dispatched", "schemaRej", "decodeRej", "unknownTpl", "unhandledTpl", "accepted",
         "keptOut", "faults", "findings"};
 
-    /** Seeds 1..4 on the behaviour-4 story (the 66/67/68/76 serve path and the cursor). */
+    /** Seeds 1..4 on the behaviour-5 story (the 66/67/68/76 serve path and the cursor). */
     @Parameters(name = "seed {0}")
     public static Collection<Object[]> seeds() {
         final List<Object[]> out = new ArrayList<>();
@@ -127,7 +127,7 @@ public class AdversarialFrameFuzzTest {
     }
 
     /**
-     * The MUST_DROP judgement on a behaviour-4 replica, in a sandbox restored from F's image. A decode poison reaches the engine (5.4) and a 62 batch is judged entry by entry (3.5), so the rule is the reviewer's:
+     * The MUST_DROP judgement on a behaviour-5 replica, in a sandbox restored from F's image. A decode poison reaches the engine (5.4) and a 62 batch is judged entry by entry (3.5), so the rule is the reviewer's:
      * no exception; a single-frame template must move a drop counter (a 62 may not, when an earlier entry stopped the batch);
      * the only events allowed are the refusal and latch events (SettleRejected, AdmissionState, OrderFault FEED_HALT,
      * FEEDLATCH, and the gate's OrderReject INVALID answer to a refused frame); with the latch slot and GLOBAL's bitmask put back, the image must equal the pre-image, or, when the

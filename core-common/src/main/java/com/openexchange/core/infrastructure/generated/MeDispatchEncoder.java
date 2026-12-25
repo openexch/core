@@ -10,11 +10,11 @@ import org.agrona.MutableDirectBuffer;
 @SuppressWarnings("all")
 public final class MeDispatchEncoder
 {
-    public static final int BLOCK_LENGTH = 89;
+    public static final int BLOCK_LENGTH = 97;
     public static final int TEMPLATE_ID = 104;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 12;
-    public static final String SEMANTIC_VERSION = "0.12";
+    public static final int SCHEMA_VERSION = 14;
+    public static final String SEMANTIC_VERSION = "0.14";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final MeDispatchEncoder parentMessage = this;
@@ -893,6 +893,58 @@ public final class MeDispatchEncoder
     public MeDispatchEncoder expectedOldRemaining(final long value)
     {
         buffer.putLong(offset + 81, value, BYTE_ORDER);
+        return this;
+    }
+
+
+    public static int executeBeforeUsId()
+    {
+        return 17;
+    }
+
+    public static int executeBeforeUsSinceVersion()
+    {
+        return 14;
+    }
+
+    public static int executeBeforeUsEncodingOffset()
+    {
+        return 89;
+    }
+
+    public static int executeBeforeUsEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String executeBeforeUsMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long executeBeforeUsNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long executeBeforeUsMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long executeBeforeUsMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public MeDispatchEncoder executeBeforeUs(final long value)
+    {
+        buffer.putLong(offset + 89, value, BYTE_ORDER);
         return this;
     }
 

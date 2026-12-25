@@ -412,7 +412,7 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         if (after.currentLegId != leg || (after.has(CoreOrder.F_DISPATCH_PENDING) && after.pendingKind == CoreOrder.PK_CREATE)) {
             throw fail("CREATE APPLIED learns leg " + leg + " and clears the pending create, got leg " + after.currentLegId);
         }
-        // behaviour 4: the ME ends a MARKET leg (a STOP_LOSS or TRAILING child) inside its create, so its ACK mints no cancel
+        // behaviour 5: the ME ends a MARKET leg (a STOP_LOSS or TRAILING child) inside its create, so its ACK mints no cancel
         final boolean meEnds = OrderEngine.meOrderType(after) == OrderEngine.TYPE_MARKET;
         if (cancelPending && meEnds && trading() != 0) {
             throw fail("no cancel for a MARKET child at the ACK, got " + r.events());
@@ -580,7 +580,7 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         }
         if (armed) {
             gone(id, EventKind.CANCELLED);
-            // behaviour 4: no trading command; the core-side terminal mints the order's ORDER release (attempt 0)
+            // behaviour 5: no trading command; the core-side terminal mints the order's ORDER release (attempt 0)
             final List<CoreEngineEvent.MeDispatch> d = all(CoreEngineEvent.MeDispatch.class);
             if (d.size() != 1 || d.get(0).kind() != com.openexchange.core.domain.DispatchKind.RELEASE_ID || d.get(0).commandIdHigh() != id
                     || d.get(0).commandIdLow() != 3L || d.get(0).releaseScope() != com.openexchange.core.domain.ReleaseScope.ORDER) {
@@ -791,7 +791,7 @@ final class SyntheticFuzzDriver extends SyntheticFuzzHarness {
         final int pending = live(o -> o.has(CoreOrder.F_DISPATCH_PENDING)).size();
         r.orders.applyRequestPendingDispatch(corr++, 0L, 1024);
         final List<CoreEngineEvent.MeDispatchReply> replies = all(CoreEngineEvent.MeDispatchReply.class);
-        // behaviour 4: the release mints still in flight are re-served too, each naming an order with a backlog entry
+        // behaviour 5: the release mints still in flight are re-served too, each naming an order with a backlog entry
         final long releases = replies.stream().filter(x -> x.kind() == com.openexchange.core.domain.DispatchKind.RELEASE_ID).count();
         for (final CoreEngineEvent.MeDispatchReply x : replies) {
             if (x.kind() == com.openexchange.core.domain.DispatchKind.RELEASE_ID && r.orders.backlog().get(x.commandIdHigh()) == null) {

@@ -11,6 +11,7 @@ import com.openexchange.core.domain.OrderStatus;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
+import com.openexchange.core.domain.HaltedBy;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
 
@@ -29,6 +30,7 @@ public sealed interface CoreEngineEvent
                 CoreEngineEvent.SettleRejected, CoreEngineEvent.OrderReject, CoreEngineEvent.AdminAck,
                 CoreEngineEvent.AdmissionState, CoreEngineEvent.OrderAck, CoreEngineEvent.OrderEvent,
                 CoreEngineEvent.MeDispatch, CoreEngineEvent.DepositReject, CoreEngineEvent.ConfigApplied,
+                CoreEngineEvent.ReferencePriceAck,
         CoreEngineEvent.OrderFault, CoreEngineEvent.OrderSnapshotEntry, CoreEngineEvent.OrderSnapshotEnd,
         CoreEngineEvent.PendingDispatchEnd, CoreEngineEvent.MeDispatchReply,
         CoreEngineEvent.FeedLatch, CoreEngineEvent.FeedLatchCleared, CoreEngineEvent.ReleaseEffect,
@@ -158,11 +160,15 @@ public sealed interface CoreEngineEvent
     }
 
     /** {@code reasons=} renders only when the bitmask is not single-reason derivation. */
-    record AdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
+    record AdmissionState(int marketId, GateState gateState, GateReason gateReason, HaltedBy haltedBy,
                           boolean toOrigin, int gateReasons) implements CoreEngineEvent {
-        public AdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
+        public AdmissionState(int marketId, GateState gateState, GateReason gateReason, HaltedBy haltedBy,
                               boolean toOrigin) {
-            this(marketId, gateState, gateReason, circuitBreaker, toOrigin, derivedReasons(gateState, gateReason));
+            this(marketId, gateState, gateReason, haltedBy, toOrigin, derivedReasons(gateState, gateReason));
+        }
+
+        public boolean circuitBreaker() {
+            return haltedBy != HaltedBy.NONE;
         }
 
         static int derivedReasons(final GateState gateState, final GateReason gateReason) {
@@ -172,7 +178,7 @@ public sealed interface CoreEngineEvent
         @Override
         public String render() {
             final String base = String.format("ADMISSION market=%d gate=%s reason=%s breaker=%s %s",
-                    marketId, gateState.name(), gateReason.name(), circuitBreaker ? "on" : "off",
+                    marketId, gateState.name(), gateReason.name(), circuitBreaker() ? "on" : "off",
                     toOrigin ? "origin" : "broadcast");
             return gateReasons == derivedReasons(gateState, gateReason) ? base
                     : base + String.format(" reasons=0x%x", gateReasons);
@@ -232,20 +238,21 @@ public sealed interface CoreEngineEvent
 
     record MeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId, long omsOrderId,
                       long oldOrderId, int marketId, int orderType, int side, long price, long quantity, long budget, int timeInForce,
-                      com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining)
+                      com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining, long executeBeforeUs)
             implements CoreEngineEvent {
-        /** The shape (fields UP_TO, 0). */
+        /** The shape (fields UP_TO, 0, 0). */
         public MeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId, long omsOrderId,
                           long oldOrderId, int marketId, int orderType, int side, long price, long quantity, long budget, int timeInForce) {
             this(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderType, side, price,
-                    quantity, budget, timeInForce, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L);
+                    quantity, budget, timeInForce, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L, 0L);
         }
 
         @Override
         public String render() {
             return String.format("MEDISPATCH seq=%d id=%d/%d kind=%s u=%d order=%d old=%d market=%d type=%d side=%d px=%d qty=%d budget=%d tif=%d",
                     dispatchSeq, commandIdHigh, commandIdLow, kind.name(), userId, omsOrderId, oldOrderId, marketId, orderType, side,
-                    price, quantity, budget, timeInForce) + s8Tail(kind, releaseScope, expectedOldRemaining);
+                    price, quantity, budget, timeInForce) + s8Tail(kind, releaseScope, expectedOldRemaining)
+                    + (executeBeforeUs == 0 ? "" : " before=" + executeBeforeUs);
         }
     }
 
@@ -275,6 +282,15 @@ public sealed interface CoreEngineEvent
         @Override
         public String render() {
             return String.format("DEPOSITREJECT corr=%d u=%d asset=%d amt=%d reason=%s", correlationId, userId, assetId, amount, reason.name());
+        }
+    }
+
+    record ReferencePriceAck(long correlationId, int accepted, int refused, int firstRefusedMarketId,
+                             com.openexchange.core.domain.ReferencePriceRefusal firstReason) implements CoreEngineEvent {
+        @Override
+        public String render() {
+            return String.format("REFERENCEPRICEACK corr=%d accepted=%d refused=%d first=%d reason=%s", correlationId, accepted,
+                    refused, firstRefusedMarketId, firstReason);
         }
     }
 
@@ -324,21 +340,22 @@ public sealed interface CoreEngineEvent
 
     record MeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId, long omsOrderId,
                            long oldOrderId, int marketId, int orderType, int side, long price, long quantity, long budget, int timeInForce,
-                           com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining)
+                           com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining, long executeBeforeUs)
             implements CoreEngineEvent {
-        /** The shape (fields UP_TO, 0). */
+        /** The shape (fields UP_TO, 0, 0). */
         public MeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId, long omsOrderId,
                                long oldOrderId, int marketId, int orderType, int side, long price, long quantity, long budget,
                                int timeInForce) {
             this(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderType, side, price,
-                    quantity, budget, timeInForce, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L);
+                    quantity, budget, timeInForce, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L, 0L);
         }
 
         @Override
         public String render() {
             return String.format("DISPATCHREPLY seq=%d id=%d/%d kind=%s u=%d order=%d old=%d market=%d type=%d side=%d px=%d qty=%d budget=%d tif=%d",
                     dispatchSeq, commandIdHigh, commandIdLow, kind.name(), userId, omsOrderId, oldOrderId, marketId, orderType, side, price,
-                    quantity, budget, timeInForce) + s8Tail(kind, releaseScope, expectedOldRemaining);
+                    quantity, budget, timeInForce) + s8Tail(kind, releaseScope, expectedOldRemaining)
+                    + (executeBeforeUs == 0 ? "" : " before=" + executeBeforeUs);
         }
     }
 

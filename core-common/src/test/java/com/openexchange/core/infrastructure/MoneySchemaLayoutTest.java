@@ -236,11 +236,11 @@ public class MoneySchemaLayoutTest {
     /** Negative control: one table entry off by one fails naming the template, against both sources. */
     @Test
     public void negativeControlAnEntryOffByOneIsNamed() throws Exception {
-        final Lookup off = (b, v) -> TABLE.length(b, v) + (b.templateId() == 52 && b.group() == null && v == 12 ? 1 : 0);
+        final Lookup off = (b, v) -> TABLE.length(b, v) + (b.templateId() == 52 && b.group() == null && v == 14 ? 1 : 0);
         final List<String> xml = xmlViolations(off);
-        assertEquals(List.of("AmendOrder (52) root at v12: table 73, schema 72"), xml);
+        assertEquals(List.of("AmendOrder (52) root at v14: table 73, schema 72"), xml);
         final List<String> codec = codecViolations(off);
-        assertEquals(List.of("AmendOrder (52) root at v12: table 73, compiled 72",
-                "AmendOrder (52) root at v12: table 73, generated 72"), codec);
+        assertEquals(List.of("AmendOrder (52) root at v14: table 73, compiled 72",
+                "AmendOrder (52) root at v14: table 73, generated 72"), codec);
     }
 }

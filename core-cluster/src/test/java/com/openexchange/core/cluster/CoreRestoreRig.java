@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.cluster;
 
+import com.openexchange.core.application.engine.config.BehaviourTable;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.Market;
@@ -74,7 +76,7 @@ final class CoreRestoreRig {
 
     /** A resting price that never crosses: BUY below the base, SELL above it. */
     static long priceOf(final int market, final boolean buy, final int k) {
-        final long step = BASE_PX[market] / 1000;
+        final long step = Math.max(BASE_PX[market] / 1000, V3Genesis.TICK); // a multiple of the genesis tick
         return buy ? BASE_PX[market] - (1 + k) * step : BASE_PX[market] + (1 + k) * step;
     }
 
@@ -266,6 +268,20 @@ final class CoreRestoreRig {
     }
 
     /**
+     * What stands for a running match engine: a registered forwarder and a registered bridge. Without both the core
+     * closes its global gate after five seconds of log time, so a rig that places orders keeps them polled. The bridge
+     * takes an identity of its own, because the one of a bridge that was not closed yet is still held.
+     */
+    static void registerServices(final Session forwarder, final Session bridge, final List<Session> all) {
+        register(forwarder, SessionClass.FORWARDER, false, false, all);
+        final UnsafeBuffer buf = new UnsafeBuffer(new byte[128]);
+        offer(bridge, buf, TestAuth.encodeRegisterSession(buf, 0x8E6L, SessionClass.BRIDGE,
+                1_000_000L + bridge.client.clusterSessionId(), true, true, false, true, false, false, false, false), all);
+        await(all, () -> bridge.in.registered.get() > 0, System.currentTimeMillis() + OP_TIMEOUT_MS,
+                "the BRIDGE RegisterSession must be acked");
+    }
+
+    /**
      * Binds the ME epoch {@code genesis} through the registered BRIDGE session {@code bridge}: the FRESH 68 at
      * journalSeq 1, then a QueryFeedPosition on the same session, answered after the 68 applied. Returns once the
      * report names the bound epoch, so an ADMIN OPEN offered after this call is in the log after the bind.
@@ -287,7 +303,7 @@ final class CoreRestoreRig {
     private static final AtomicInteger BIND_QUERIES = new AtomicInteger();
 
     /**
-     * The behaviour-4 genesis for a test that drives its own raw clients: a short-lived ADMIN session through the
+     * The behaviour-5 genesis for a test that drives its own raw clients: a short-lived ADMIN session through the
      * driver {@code aeronDir} and {@code ingressEndpoints} offers the CoreConfig ADOPT of {@code genesis}, waits for
      * ADOPTED and closes (nothing moves money before the genesis).
      */
@@ -321,6 +337,38 @@ final class CoreRestoreRig {
             final List<Session> all = List.of(bridge);
             register(bridge, SessionClass.BRIDGE, true, false, all);
             bindMe(bridge, genesis, all);
+        } finally {
+            CloseHelper.quietClose(client);
+        }
+    }
+
+    /**
+     * What an operator does after a cold start without a match engine and a money projector: passes both parts of the
+     * start check through a short-lived ADMIN session. Returns once no check is open; at once when none was.
+     */
+    static void passStartCheck(final String aeronDir, final String ingressEndpoints) throws InterruptedException {
+        final Listener in = new Listener();
+        final AeronCluster client = rawConnect(aeronDir, ingressEndpoints, SessionClass.ADMIN, in);
+        try {
+            final Session admin = new Session(client, in);
+            final List<Session> all = List.of(admin);
+            final UnsafeBuffer buf = new UnsafeBuffer(new byte[128]);
+            offer(admin, buf, TestAuth.encodeRegisterSession(buf, 0x8E6L, SessionClass.ADMIN, true, true, false, false, false,
+                    false, false, true), all);
+            await(all, () -> in.newestStartCheck != null, System.currentTimeMillis() + OP_TIMEOUT_MS,
+                    "the registration must be told the start check");
+            final long[] check = in.newestStartCheck;
+            if (check.length != 0) {
+                for (final var part : List.of(com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH,
+                        com.openexchange.core.infrastructure.generated.StartCheckPart.MONEY)) {
+                    offer(admin, buf, MessageHeaderEncoder.ENCODED_LENGTH
+                            + new com.openexchange.core.infrastructure.generated.StartCheckPassEncoder()
+                                    .wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder()).correlationId(0x84L)
+                                    .term(check[0]).checkTimeUs(check[1]).part(part).encodedLength(), all);
+                }
+            }
+            await(all, () -> in.newestStartCheck.length == 0, System.currentTimeMillis() + OP_TIMEOUT_MS,
+                    "the operator's passes must end the start check");
         } finally {
             CloseHelper.quietClose(client);
         }
@@ -434,7 +482,7 @@ final class CoreRestoreRig {
 
         /**
          * An ADMIN CoreConfig (every market and asset, the rig's ticks and bands) at config {@code version} and
-         * behaviour 4 (the only behaviour the jar runs), into {@code into} (a CoreConfig does not fit {@link #buf}).
+         * behaviour 5 (the only behaviour the jar runs), into {@code into} (a CoreConfig does not fit {@link #buf}).
          * Version 1 is the ADOPT of {@code genesis}; a later version is an ACCEPT of the adopted genesis at the same
          * behaviour.
          */
@@ -442,13 +490,13 @@ final class CoreRestoreRig {
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder e =
                     new com.openexchange.core.infrastructure.generated.CoreConfigEncoder()
                             .wrapAndApplyHeader(into, 0, new MessageHeaderEncoder()).correlationId(corr)
-                            .configVersion(version).behaviorVersion(4).genesisId(genesis).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
+                            .configVersion(version).behaviorVersion(BehaviourTable.CURRENT.oldest().behaviour()).genesisId(genesis).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder.MarketsEncoder m =
                     e.marketsCount(Market.ALL.length);
             for (final Market d : Market.ALL) {
                 m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
-                        .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L)
-                        .lotSize(0);
+                        .quoteAssetId(d.quoteAsset().id()).tickSize(V3Genesis.TICK).minPrice(V3Genesis.TICK).maxPrice(1_000_000_000_000_000L)
+                        .lotSize(1);
             }
             final com.openexchange.core.infrastructure.generated.CoreConfigEncoder.AssetsEncoder a =
                     e.assetsCount(Asset.values().length);
@@ -460,7 +508,7 @@ final class CoreRestoreRig {
 
         /**
          * The ME's FRESH MeEngineConfig (68) at journalSeq 1 binding {@code genesis} (the genesisId the CoreConfig
-         * adopted) with the widest ledger capacity, so no rig's open orders trip the capacity rule. Behaviour 4 binds
+         * adopted) with the widest ledger capacity, so no rig's open orders trip the capacity rule. Behaviour 5 binds
          * the epoch with it, and GLOBAL opens only on a bound epoch.
          */
         int meFresh(final long genesis) {
@@ -513,6 +561,8 @@ final class CoreRestoreRig {
         String firstReject;
         /** Every OrderReject as {@code "ref=<template> reason=<reason> corr=<correlationId>"}, in arrival order. */
         final List<String> rejectTexts = new CopyOnWriteArrayList<>();
+        /** {term, checkTimeUs} of the newest open start check, empty when none is open, null before the core told it. */
+        volatile long[] newestStartCheck;
         long lastDepositAckCorr = -1;
         /** The highest deposit ack correlation id (a replayed ack of an older deposit does not lower it). */
         long maxDepositAckCorr = -1;
@@ -618,6 +668,15 @@ final class CoreRestoreRig {
                             + r.lastAppliedJournalSeq() + " halted=" + r.feedHalted() + " reason=" + r.haltReason());
                     break;
                 }
+                case com.openexchange.core.infrastructure.generated.StartCheckStateDecoder.TEMPLATE_ID: {
+                    long[] newest = {};
+                    for (final var c : new com.openexchange.core.infrastructure.generated.StartCheckStateDecoder()
+                            .wrapAndApplyHeader(buffer, offset, header).checks()) {
+                        newest = new long[] {c.term(), c.checkTimeUs()};
+                    }
+                    newestStartCheck = newest;
+                    break;
+                }
                 case OrderSnapshotEndDecoder.TEMPLATE_ID:
                     snapshotEnd.wrapAndApplyHeader(buffer, offset, header);
                     snapshotEnds.add(new long[] {snapshotEnd.correlationId(), snapshotEnd.entryCount(), snapshotEnd.nextOrderId(),
@@ -628,16 +687,7 @@ final class CoreRestoreRig {
             }
         }
 
-        /**
-         * AdminAck.reason is a uint8: the money-schema enum, plus the AdminAck-only codes (DUPLICATE_IDENTITY 44,
-         * HALT_HOLDER_PENDING 45) the enum does not name.
-         */
         private static String adminAckReason(final short code) {
-            for (final com.openexchange.core.domain.CoreRejectReason r : com.openexchange.core.domain.CoreRejectReason.values()) {
-                if (r.adminAckOnly() && r.code() == code) {
-                    return r.name();
-                }
-            }
             return String.valueOf(com.openexchange.core.infrastructure.generated.CoreRejectReason.get(code));
         }
 

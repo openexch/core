@@ -38,6 +38,7 @@ public class CoreSettingNamesTest {
             "CORE_CONFIG_FAILED", "a replica stop reason constant",
             "CORE_DETECTED_IDENTITY", "the feed lane identity of a gap the core detected",
             "CORE_GAP_SUPPRESSED", "a FeedSeams constant",
+            "CORE_BEHIND", "a reject, gate and halt reason",
             "CORE_JAR", "the launcher's jar path, unset before the JVM starts");
 
     private static Set<String> retired() {

@@ -3,6 +3,7 @@ package com.openexchange.core.determinism;
 
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
+import com.openexchange.core.infrastructure.persistence.SnapshotSections;
 import org.agrona.ExpandableArrayBuffer;
 import org.junit.Test;
 
@@ -20,7 +21,7 @@ public class RestoreInvariantTest {
 
     private static ExpandableArrayBuffer image(final int[] lengthOut) {
         final CoreScenarioRunner r = CoreScenarioRunner.newRunner();
-        // past the genesis (behaviour 4); the holds are two core orders' own. Section 1 (ACCOUNTS) is still the first
+        // past the genesis (behaviour 5); the holds are two core orders' own. Section 1 (ACCOUNTS) is still the first
         // section of the image.
         r.execAll(List.of(
                 "V3GENESIS",
@@ -49,10 +50,7 @@ public class RestoreInvariantTest {
     public void lockedThatDoesNotMatchTheHoldsIsRefused() {
         final int[] len = new int[1];
         final ExpandableArrayBuffer buf = image(len);
-        // Account 100 lies right after [tag][7 scalars][flags][sectionCount][id][len][numAccounts]:
-        // userId(8), numAssets(4), then (available, locked) for asset 0.
-        final int accountOffset = 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4;
-        final int lockedOffset = accountOffset + 8 + 4 + 8;
+        final int lockedOffset = SnapshotSections.firstAvailable(buf, 0) + 8;
         buf.putLong(lockedOffset, buf.getLong(lockedOffset) + 1);
         final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         BalanceSnapshotCodec.deserialize(buf, 0, len[0], restored);
@@ -64,8 +62,7 @@ public class RestoreInvariantTest {
     public void aNegativeBalanceIsRefused() {
         final int[] len = new int[1];
         final ExpandableArrayBuffer buf = image(len);
-        final int accountOffset = 8 + 7 * 8 + 1 + 1 + 4 + 2 + 4 + 4;
-        final int availableOffset = accountOffset + 8 + 4;
+        final int availableOffset = SnapshotSections.firstAvailable(buf, 0);
         buf.putLong(availableOffset, -5L);
         final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         BalanceSnapshotCodec.deserialize(buf, 0, len[0], restored);

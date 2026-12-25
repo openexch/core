@@ -202,7 +202,7 @@ public class SnapshotChunkingTransportTest {
         public void onSettleRejected(long t, int m, long p, com.openexchange.core.domain.SettleRejectReason r, long d) { }
         public void onOrderReject(long c, long rh, long rl, long u, long o, int m, int ref, com.openexchange.core.domain.CoreRejectReason r, int me, long d, long t) { }
         public void onAdminAck(long c, int ref, com.openexchange.core.domain.AdminResult r, int reason, long cfg) { }
-        public void onAdmissionState(int m, com.openexchange.core.domain.GateState gs, com.openexchange.core.domain.GateReason gr, boolean b, long at, long lp, boolean o) { }
+        public void onAdmissionState(int m, com.openexchange.core.domain.GateState gs, com.openexchange.core.domain.GateReason gr, com.openexchange.core.domain.HaltedBy b, long at, long lp, boolean o, int reasons) { }
         public void onOrderAck(long c, long rh, long rl, long o, long u, int m, com.openexchange.core.domain.OrderStatus st, boolean dup, int ha, long hm, long at, long seq) { }
         public void onOrderEvent(long seq, long lp, com.openexchange.core.domain.CoreOrderView o, com.openexchange.core.domain.EventKind k, com.openexchange.core.domain.CoreRejectReason r, long lpx, long lq, long t, long hr, long up) { }
         public void onMeDispatch(long ds, long ih, long il, com.openexchange.core.domain.DispatchKind k, long u, long o, long old, int m, int ot, int sd, long px, long q, long b, int tif) { }

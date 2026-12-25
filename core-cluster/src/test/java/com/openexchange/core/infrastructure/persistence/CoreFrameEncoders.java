@@ -79,6 +79,19 @@ final class CoreFrameEncoders {
         return b;
     }
 
+    /** An answer to the start check: {@code value} for each open check, given as {term, time} and oldest first. */
+    byte[] startCheckReport(final com.openexchange.core.infrastructure.generated.StartCheckPart part, final long value,
+                            final long[]... checks) {
+        zero();
+        final var e = new com.openexchange.core.infrastructure.generated.StartCheckReportEncoder().wrapAndApplyHeader(buf, 0, header)
+                .correlationId(0).part(part);
+        final var g = e.checksCount(checks.length);
+        for (final long[] c : checks) {
+            g.next().term(c[0]).checkTimeUs(c[1]).value(value);
+        }
+        return out(e.encodedLength());
+    }
+
     byte[] deposit(long corr, long user, int asset, long amount, long rh, long rl) {
         zero();
         return out(new DepositEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr).userId(user).assetId(asset)

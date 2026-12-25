@@ -18,7 +18,9 @@ public enum FeedHaltReason {
     /** Exit class 3: a new genesis only (a well-formed journalSeq 1 that is not a valid FRESH). */
     SOURCE_UNBOUND(4),
     /** Exit class 2: the reach-clear, or 76 naming the refused journalSeq (which consumes exactly one tradeId). */
-    SETTLE_REFUSED(5);
+    SETTLE_REFUSED(5),
+    /** No exit: set with the gate reason CORE_BEHIND, whatever proved it. Never sent by a bridge, never cleared by 76. */
+    CORE_BEHIND(6);
 
     private final int code;
 

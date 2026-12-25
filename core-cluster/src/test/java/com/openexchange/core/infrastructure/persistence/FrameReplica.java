@@ -76,6 +76,10 @@ final class FrameReplica {
             case OPEN_SESSION:
                 engine.sessions().open(s.sessionId(), s.bytes());
                 break;
+            case TERM: // the session field carries the term
+                engine.onLeadershipTerm(s.sessionId(), s.logPosition(), s.timestamp(),
+                        com.openexchange.core.application.engine.config.TestBuilds.appVersion(0));
+                break;
             default:
                 throw new IllegalStateException("step kind " + s.kind());
         }

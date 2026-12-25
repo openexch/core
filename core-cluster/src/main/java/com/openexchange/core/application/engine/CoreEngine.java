@@ -10,9 +10,11 @@ import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.application.engine.order.OrderEngine;
 import com.openexchange.core.application.engine.session.SessionAuthority;
 import com.openexchange.core.application.engine.session.SessionRegistry;
+import com.openexchange.core.application.engine.startcheck.StartCheck;
 import com.openexchange.core.application.engine.time.DeadlineIndex;
 import com.openexchange.core.domain.AdminResult;
 import com.openexchange.core.domain.ConfigDecision;
+import com.openexchange.core.domain.CoreBehindCause;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.FeedHaltReason;
 import com.openexchange.core.domain.OrderFaultKind;
@@ -82,6 +84,7 @@ public final class CoreEngine {
     private final Long2ObjectHashMap<Account> accounts = new Long2ObjectHashMap<>();
     private final SettlementService settlement = new SettlementService();
     private CoreEventSink sink;
+    private java.util.function.IntFunction<? extends CoreEventSink> eventSinks;
 
     private long lastAppliedTradeId = 0L;
     private long consumePosition = 0L;
@@ -120,6 +123,9 @@ public final class CoreEngine {
     private final OrderEntryGate gate = new OrderEntryGate(coreConfig);
     /** Order lifecycle, risk and the requestId table (sections 2, 3, 4, 6). */
     private final OrderEngine orders = new OrderEngine(this);
+    /** The outside price of each market: received, checked, stored and shown; it decides nothing. */
+    private final com.openexchange.core.application.engine.order.ReferencePrices referencePrices =
+            new com.openexchange.core.application.engine.order.ReferencePrices(this);
     /** The replicated limits record: request TTL, per-user request cap, order-event ring capacity. Snapshotted. */
     private final com.openexchange.core.application.engine.config.CoreLimits limits =
             new com.openexchange.core.application.engine.config.CoreLimits();
@@ -140,7 +146,16 @@ public final class CoreEngine {
     private MoneyJournalSink journal = MoneyJournalSink.NO_OP;
     /** The order journal port: node-local transport, every event on every member (never decides state). */
     private com.openexchange.core.domain.OrderJournalSink orderJournal = com.openexchange.core.domain.OrderJournalSink.NO_OP;
+    /** The journal writers by schema version; {@link #selectWriters} picks. */
+    private java.util.function.IntFunction<? extends com.openexchange.core.domain.OrderJournalSink> orderJournals =
+            version -> com.openexchange.core.domain.OrderJournalSink.NO_OP;
+    private java.util.function.IntFunction<? extends MoneyJournalSink> moneyJournals = version -> MoneyJournalSink.NO_OP;
     private boolean journalEnabled = false;
+    /**
+     * A record carries the monotone log time, so the record times never fall along the sequence: the start check asks the
+     * money database for the highest sequence from before a point in time, and a leader whose clock is behind must not
+     * make a later record look older.
+     */
     private long journalSeq = 0L;
     // Opening-balance epoch rows (userId, assetId, available+locked total), captured from PRE-event
     // state on the first journaled apply while journalSeq == 0 and emitted only if that apply
@@ -187,13 +202,44 @@ public final class CoreEngine {
         clusterTime = time;
     }
 
+    public com.openexchange.core.application.engine.order.ReferencePrices referencePrices() {
+        return referencePrices;
+    }
+
     /** The bound cluster time; null before the bind. */
     public ClusterTime clusterTime() {
         return clusterTime;
     }
 
+    /** One sink for every version (tests, tools and the silent sink of a replayer). */
     public void setEventSink(CoreEventSink sink) {
-        this.sink = sink;
+        setEventSinks(version -> sink);
+    }
+
+    /** The egress writers by money schema version: the one of the recorded behaviour writes every frame. */
+    public void setEventSinks(final java.util.function.IntFunction<? extends CoreEventSink> byVersion) {
+        this.eventSinks = byVersion;
+        selectWriters();
+    }
+
+    /**
+     * Take the writers of the recorded behaviour's versions (before a config: the oldest one's). Runs when a writer set is
+     * wired and whenever the recorded behaviour changes, a restore included, before anything of that behaviour is
+     * written; so a frame or a record never carries the version of the build that happened to write it.
+     */
+    private void selectWriters() {
+        final com.openexchange.core.application.engine.config.BehaviourTable.Row v = coreConfig.versions();
+        sink = eventSinks == null ? null : eventSinks.apply(v.moneyEgress());
+        orderJournal = orderJournals.apply(v.orderJournal());
+        journal = moneyJournals.apply(v.moneyJournal());
+    }
+
+    /** Restore: install the image's config and take its behaviour's writers. */
+    public void restoreCoreConfig(final com.openexchange.core.domain.commands.CoreConfigCommand config) {
+        coreConfig.restore(config);
+        if (coreConfig.crossCheck() == null) { // else the caller's cross-check stops this node
+            selectWriters();
+        }
     }
 
     /** Node-local: told after each accepted config command (never replicated state; NONE by default). */
@@ -237,7 +283,14 @@ public final class CoreEngine {
      */
     /** Wire the order journal (before launch on every member; there is no arming command, the journal is always on). */
     public void setOrderJournalSink(final com.openexchange.core.domain.OrderJournalSink sink) {
-        this.orderJournal = sink == null ? com.openexchange.core.domain.OrderJournalSink.NO_OP : sink;
+        setOrderJournalSinks(version -> sink == null ? com.openexchange.core.domain.OrderJournalSink.NO_OP : sink);
+    }
+
+    /** The order journal writers by schema version. */
+    public void setOrderJournalSinks(
+            final java.util.function.IntFunction<? extends com.openexchange.core.domain.OrderJournalSink> byVersion) {
+        this.orderJournals = byVersion;
+        selectWriters();
     }
 
     public com.openexchange.core.domain.OrderJournalSink orderJournal() {
@@ -250,7 +303,13 @@ public final class CoreEngine {
     }
 
     public void setMoneyJournalSink(MoneyJournalSink journalSink) {
-        this.journal = journalSink == null ? MoneyJournalSink.NO_OP : journalSink;
+        setMoneyJournalSinks(version -> journalSink == null ? MoneyJournalSink.NO_OP : journalSink);
+    }
+
+    /** The money journal writers by schema version. */
+    public void setMoneyJournalSinks(final java.util.function.IntFunction<? extends MoneyJournalSink> byVersion) {
+        this.moneyJournals = byVersion;
+        selectWriters();
     }
 
     /** Whether the cluster's money journal is armed (replicated; snapshotted). */
@@ -334,7 +393,7 @@ public final class CoreEngine {
             if (journalEnabled) {
                 emitOpeningEpochIfPending();
                 journal.onDeposit(++journalSeq, c.getUserId(), c.getAssetId(), c.getAmount(),
-                        a.available(c.getAssetId()) + a.locked(c.getAssetId()), timestamp, logPosition,
+                        a.available(c.getAssetId()) + a.locked(c.getAssetId()), lastLogTime, logPosition,
                         c.getRequestIdHigh(), c.getRequestIdLow());
             }
             if (c.hasRequestId()) {
@@ -366,6 +425,13 @@ public final class CoreEngine {
                 return;
             }
         }
+        // After the stored decision (a repeat of an accepted withdrawal keeps its answer) and before anything is read or
+        // remembered: money that may already have moved in a lost part of the log must not leave
+        if (startCheck.behind() || startCheck.openChecks() != 0) {
+            sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(),
+                    startCheck.behind() ? RejectReason.CORE_BEHIND : RejectReason.START_CHECK);
+            return;
+        }
         Account a = accounts.get(c.getUserId());
         if (a == null) {
             // An unknown user holds nothing: the same reject the account itself would give, without
@@ -383,7 +449,7 @@ public final class CoreEngine {
             if (journalEnabled) {
                 emitOpeningEpochIfPending();
                 journal.onWithdraw(++journalSeq, c.getUserId(), c.getAssetId(), c.getAmount(),
-                        a.available(c.getAssetId()) + a.locked(c.getAssetId()), timestamp, logPosition,
+                        a.available(c.getAssetId()) + a.locked(c.getAssetId()), lastLogTime, logPosition,
                         c.getRequestIdHigh(), c.getRequestIdLow());
             }
             if (c.hasRequestId()) {
@@ -506,7 +572,7 @@ public final class CoreEngine {
                     buyerUser, sellerUser, c.isTakerIsBuy(),
                     buyer.available(base) + buyer.locked(base), buyer.available(quote) + buyer.locked(quote),
                     seller.available(base) + seller.locked(base), seller.available(quote) + seller.locked(quote),
-                    timestamp, logPosition);
+                    lastLogTime, logPosition);
         }
     }
 
@@ -733,6 +799,7 @@ public final class CoreEngine {
     public void observeLogTime(long timestamp) {
         if (timestamp > lastLogTime) {
             lastLogTime = timestamp;
+            orders.matchClock().logTime(timestamp);
         }
     }
 
@@ -756,6 +823,10 @@ public final class CoreEngine {
     }
 
     private void onDeadline(long deadlineUs, long id, int kind) {
+        if (kind == DeadlineIndex.KIND_NO_MATCHING) {
+            closeForNoMatching();
+            return;
+        }
         orders.onDeadline(deadlineUs, id, kind, lastLogTime);
     }
 
@@ -900,6 +971,18 @@ public final class CoreEngine {
                 throw new IllegalStateException("restored gates fail their invariants: " + g);
             }
         }
+        final String s = startCheckBreach();
+        if (s != null) {
+            throw new IllegalStateException("restored start check fails its invariants: " + s);
+        }
+        final String n = noMatchingBreach();
+        if (n != null) {
+            throw new IllegalStateException("restored NO_MATCHING state fails its invariants: " + n);
+        }
+        if (feed.boundMeEpoch() != 0 && !matchBehaviours.knows(feed.meBehaviorVersion())) {
+            throw new IllegalStateException("restored match behaviour " + feed.meBehaviorVersion()
+                    + " is not known to this build");
+        }
         final String f = feed.invariantBreach(lastAppliedTradeId);
         if (f != null) {
             throw new IllegalStateException("restored feed state fails its invariants: " + f);
@@ -946,6 +1029,9 @@ public final class CoreEngine {
         }
         orders.countRestoreDiagnostics();
         orders.rebuildDerived();
+        if (noMatchingSince != 0 && !gate.has(OrderEntryGate.GLOBAL, GateReason.NO_MATCHING)) {
+            deadlines.add(noMatchingDeadline(), 0L, DeadlineIndex.KIND_NO_MATCHING);
+        }
     }
 
     // ---- session authority and the order-entry gate ----
@@ -964,13 +1050,11 @@ public final class CoreEngine {
 
     // ---- CoreConfig and the behaviour version ----
 
-    /** Node-local fail-fast hook for the CoreConfig cross-check; the service installs its halt. */
-    private Runnable configFailFast = () -> { };
     /**
-     * Node-local stop for the part of the cross-check a restart cannot fix (S4 R-A6: exit 78 on a member); null runs
-     * {@link #configFailFast}.
+     * The node-local stop when this build cannot follow the recorded config, or cannot judge a CoreConfig: no restart
+     * fixes either, so a member exits with 78.
      */
-    private Runnable configIncompatibleFailFast;
+    private Runnable configFailFast = () -> { };
 
     public com.openexchange.core.application.engine.config.CoreConfigStateMachine coreConfig() {
         return coreConfig;
@@ -1006,24 +1090,29 @@ public final class CoreEngine {
         this.configFailFast = failFast;
     }
 
-    /** The stop for a recorded behaviour or wire ceiling this jar cannot run (S4 R-A6); null: {@link #setConfigFailFast}'s. */
-    public void setConfigIncompatibleFailFast(Runnable failFast) {
-        this.configIncompatibleFailFast = failFast;
-    }
-
-    /** CoreConfig (70), ADMIN class: contract section 3, then the node-local cross-check (section 4). */
+    /**
+     * CoreConfig (70), ADMIN class. The one decision a build may be unable to take (a step it does not know, under a
+     * newer leader) stops the node first: no state changes, nothing is written and nothing is answered.
+     */
     public void applyCoreConfig(com.openexchange.core.domain.commands.CoreConfigCommand c, long timestamp) {
-        observeLogTime(timestamp);
         var decision = coreConfig.decide(c);
-        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT) {
+        // a genesis on a used ledger is refused by every build, so that rule comes before the stop
+        final String dirty = decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT
+                || (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INCOMPATIBLE
+                && !coreConfig.configured()) ? virginBreach() : null;
+        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INCOMPATIBLE && dirty == null) {
+            LOG.error("CORE-CONFIG CRITICAL: configVersion=%d: %s; this build cannot follow the log (exiting)",
+                    c.configVersion, coreConfig.termReason(c));
+            configFailFast.run();
+            return; // a stop that returns (tests): nothing changed
+        }
+        observeLogTime(timestamp);
+        if (dirty != null) {
             // A genesis installs its behaviour on an empty ledger only: anything a money or order command leaves behind
             // here came from somewhere other than this log (a doctored or foreign image), so it is never adopted
-            final String dirty = virginBreach();
-            if (dirty != null) {
-                adoptOnNonVirginRefusedCount++;
-                LOG.warn("CoreConfig REJECTED INVALID: configVersion=%d: ADOPT on a non-virgin ledger: %s", c.configVersion, dirty);
-                decision = com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID;
-            }
+            adoptOnNonVirginRefusedCount++;
+            LOG.warn("CoreConfig REJECTED INVALID: configVersion=%d: ADOPT on a non-virgin ledger: %s", c.configVersion, dirty);
+            decision = com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID;
         } else if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.INVALID) {
             String why = com.openexchange.core.application.engine.config.CoreConfigStateMachine.invalidReason(c);
             if (why == null) {
@@ -1032,11 +1121,19 @@ public final class CoreEngine {
             if (why == null) {
                 why = coreConfig.ceilingLoweredReason(c);
             }
+            if (why == null) {
+                why = coreConfig.termReason(c);
+            }
             if (why != null) {
                 LOG.warn("CoreConfig REJECTED INVALID: configVersion=%d: %s", c.configVersion, why);
             }
         }
         final long version = coreConfig.apply(decision, c);
+        if (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ADOPT) {
+            startCheck.genesis(clusterTime.toMicros(lastLogTime));
+            matchingChanged(null);
+        }
+        selectWriters(); // the ack of a switch is the first frame of the new behaviour
         final AdminResult result;
         switch (decision) {
             case ADOPT: result = AdminResult.ADOPTED; break;
@@ -1051,7 +1148,6 @@ public final class CoreEngine {
                 || decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ACCEPT
                 || decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.SWITCH) {
             sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.CORE, 0, version, logPosition);
-            crossCheckConfigOrFail(decision.name());
             configApplied(timestamp);
             orders.workingChanged(OrderEntryGate.GLOBAL); // a market this config adds under open gates works from here
         }
@@ -1170,24 +1266,303 @@ public final class CoreEngine {
         @Override public int marketBuySlippageBps(final int index) { return orders.market(market(index).marketId()).marketBuySlippageBps; }
         @Override public int marketGateStateCode(final int index) { return gate.state(market(index).marketId()).code(); }
         @Override public int marketGateReasons(final int index) { return gate.reasons(market(index).marketId()); }
-        @Override public boolean circuitBreaker(final int index) { return orders.market(market(index).marketId()).breakerTripped; }
+        @Override public com.openexchange.core.domain.HaltedBy haltedBy(final int index) { return orders.market(market(index).marketId()).haltedBy; }
         @Override public int assetCount() { return coreConfig.recorded() == null ? 0 : coreConfig.recorded().assets.length; }
         @Override public int assetId(final int index) { return coreConfig.recorded().assets[index].assetId(); }
         @Override public String assetCode(final int index) { return coreConfig.recorded().assets[index].code(); }
         @Override public int assetScale(final int index) { return coreConfig.recorded().assets[index].scale(); }
     }
 
-    /** Section 4: a node whose compiled truth differs from the declared config must not serve (never a reject). */
+    /** A restored config this build cannot run: the node must not serve. */
     public void crossCheckConfigOrFail(String context) {
-        final String mismatch = coreConfig.crossCheck();
-        if (mismatch != null) {
-            LOG.error("CORE-CONFIG CRITICAL (%s): this node differs from the cluster's declared config: %s; exiting (fail-fast)",
-                    context, mismatch);
-            // a behaviour or ceiling this jar cannot run is not fixed by a restart (exit 78); the rest keeps its seam
-            final Runnable stop = coreConfig.crossCheckIncompatible() != null && configIncompatibleFailFast != null
-                    ? configIncompatibleFailFast : configFailFast;
-            stop.run();
+        String mismatch = coreConfig.crossCheck();
+        if (mismatch == null && feed.boundMeEpoch() != 0 && !matchBehaviours.knows(feed.meBehaviorVersion())) {
+            mismatch = "match behaviour " + feed.meBehaviorVersion() + " is not known to this build";
         }
+        if (mismatch != null) {
+            LOG.error("CORE-CONFIG CRITICAL (%s): this node cannot run the cluster's recorded config: %s; exiting (fail-fast)",
+                    context, mismatch);
+            configFailFast.run();
+        }
+    }
+
+    /**
+     * A leadership term event of the log: which build leads the term and, after the genesis, the jump of the order ids
+     * and a start check. A reader restored from an image can be handed an event the image already holds; that one
+     * changes nothing.
+     *
+     * @return true when the event was new
+     */
+    public boolean onLeadershipTerm(final long term, final long eventLogPosition, final long timestamp, final int appVersion) {
+        if (!coreConfig.leadershipTerm(eventLogPosition, appVersion)) {
+            return false;
+        }
+        if (coreConfig.configured()) {
+            logPosition = eventLogPosition;
+            observeLogTime(timestamp);
+            final long nowUs = clusterTime.toMicros(lastLogTime);
+            nextOrderId = startCheck.skipIds(nextOrderId, nowUs);
+            startCheck.open(term, nowUs, journalSeq, feed.lastAppliedJournalSeq(), journalEnabled);
+            startCheckChanged(true);
+        }
+        return true;
+    }
+
+    // ---- the start check: is this core older than its match engine or its money database? ----
+
+    private final StartCheck startCheck = new StartCheck();
+    private final long[] reportTerms = new long[StartCheck.MAX_CHECKS];
+    private final long[] reportTimes = new long[StartCheck.MAX_CHECKS];
+    private final long[] reportValues = new long[StartCheck.MAX_CHECKS];
+
+    public StartCheck startCheck() {
+        return startCheck;
+    }
+
+    /** The number of open start checks. */
+    public int openStartChecks() {
+        return startCheck.openChecks();
+    }
+
+    /**
+     * The timer entry a leader logs at its own term event when its process already ran in an earlier term: it lost
+     * nothing, so the check of that term closes, unless another one came up meanwhile.
+     */
+    public void onOwnStartCheckPassed(final long term, final long timestamp) {
+        observeLogTime(timestamp);
+        startCheckChanged(startCheck.closeOwn(term));
+    }
+
+    /** Scratch for the entries of one report, oldest first; {@link #applyStartCheckReport} reads the first {@code count}. */
+    public void startCheckEntry(final int index, final long term, final long checkTimeUs, final long value) {
+        reportTerms[index] = term;
+        reportTimes[index] = checkTimeUs;
+        reportValues[index] = value;
+    }
+
+    /** StartCheckReport (83): the match engine's or the money database's answer. No reply; what is dropped is counted. */
+    public void applyStartCheckReport(final boolean match, final int count, final long timestamp) {
+        observeLogTime(timestamp);
+        final int before = startCheck.visible();
+        final StartCheck.Report r = match ? startCheck.reportMatch(reportTerms, reportTimes, reportValues, count)
+                : startCheck.reportMoney(reportTerms, reportTimes, reportValues, count);
+        if (r == StartCheck.Report.MONEY_AHEAD && coreBehind(CoreBehindCause.MONEY_AHEAD, startCheck.moneyAhead(), 0L)) {
+            return; // announced with the proof
+        }
+        startCheckChanged(startCheck.visible() != before);
+    }
+
+    /** StartCheckPass (84), ADMIN: pass a part of the newest check that does not answer. */
+    public void applyStartCheckPass(final long correlationId, final long term, final long checkTimeUs, final boolean match,
+                                    final long timestamp) {
+        observeLogTime(timestamp);
+        final CoreRejectReason refused = !startCheck.isNewest(term, checkTimeUs) ? CoreRejectReason.INVALID
+                : match && startCheck.matchOlder() ? CoreRejectReason.MATCH_BEHIND
+                : startCheck.behind() ? CoreRejectReason.CORE_BEHIND : null; // no part leads out of that state
+        if (refused != null) {
+            startCheck.countPassRefused();
+            sink.onAdminAck(correlationId, 84, AdminResult.REJECTED, refused.code(), 0L);
+            return;
+        }
+        final int part = match ? com.openexchange.core.domain.StartCheckView.PART_MATCH
+                : com.openexchange.core.domain.StartCheckView.PART_MONEY;
+        if ((startCheck.openParts() & part) == 0) {
+            sink.onAdminAck(correlationId, 84, AdminResult.DUPLICATE, 0, 0L); // it has passed already
+            return;
+        }
+        startCheck.pass(part);
+        LOG.warn("START CHECK of term %d: the operator passed the part %s", term, match ? "match" : "money");
+        sink.onAdminAck(correlationId, 84, AdminResult.ACCEPTED, 0, 0L);
+        startCheckChanged(true);
+    }
+
+    /**
+     * After anything that can move a start check: close it when every part passed, set the three gate reasons from the
+     * state, announce the change. The order entry gate and the held withdrawals follow in the same entry.
+     */
+    private void startCheckChanged(final boolean changed) {
+        startCheck.cursorAt(feed.lastAppliedJournalSeq());
+        if (!startCheck.closeIfPassed() && !changed) {
+            return;
+        }
+        final boolean gates = setGlobal(GateReason.START_CHECK, startCheck.openChecks() != 0)
+                | setGlobal(GateReason.MATCH_BEHIND, startCheck.matchOlder())
+                | setGlobal(GateReason.CORE_BEHIND, startCheck.behind());
+        emitStartCheck(false); // before the gate: what follows a reopening is about orders again
+        if (gates) {
+            admissionChanged(OrderEntryGate.GLOBAL);
+        }
+    }
+
+    private boolean setGlobal(final GateReason reason, final boolean on) {
+        return on ? gate.addReason(OrderEntryGate.GLOBAL, reason) : gate.clearReason(OrderEntryGate.GLOBAL, reason);
+    }
+
+    private void emitStartCheck(final boolean toOrigin) {
+        sink.onStartCheckState(startCheck, clusterTime.toMicros(lastLogTime), logPosition, toOrigin);
+    }
+
+    /**
+     * The proof that this core lost a part of its log: the record, the gate, the held withdrawals and the stopped feed,
+     * all in this entry. The first proof is kept; nothing leaves this state.
+     *
+     * @return whether it was the first proof
+     */
+    private boolean coreBehind(final CoreBehindCause cause, final long seq, final long orderId) {
+        if (!startCheck.proveBehind(cause, seq, orderId, clusterTime.toMicros(lastLogTime))) {
+            return false;
+        }
+        LOG.error("CORE BEHIND: %s, sequence %d, order %d: this core lost a part of its log that its match engine or its"
+                + " money database still has; the exchange is closed and the feed is stopped", cause, seq, orderId);
+        final long next = Math.max(1L, feed.lastAppliedJournalSeq() + 1);
+        writeLatch(FeedHaltReason.CORE_BEHIND, next, cause == CoreBehindCause.MONEY_AHEAD ? next : seq, 0L, 0L, 0L, 0L, 0L);
+        startCheckChanged(true);
+        return true;
+    }
+
+    /** Null when the restored start check agrees with the scalars, the gate and the feed latch of the image. */
+    private String startCheckBreach() {
+        if (!configured()) {
+            return startCheck.genesisTimeUs() == 0 && startCheck.rangeCount() == 0 && startCheck.openChecks() == 0
+                    && !startCheck.behind() ? null : "it holds state before any CoreConfig";
+        }
+        final String own = startCheck.restoreBreach(nextOrderId, clusterTime.toMicros(lastLogTime), journalSeq,
+                feed.lastAppliedJournalSeq());
+        if (own != null) {
+            return own;
+        }
+        if (gate.has(OrderEntryGate.GLOBAL, GateReason.START_CHECK) != (startCheck.openChecks() != 0)
+                || gate.has(OrderEntryGate.GLOBAL, GateReason.MATCH_BEHIND) != startCheck.matchOlder()
+                || gate.has(OrderEntryGate.GLOBAL, GateReason.CORE_BEHIND) != startCheck.behind()) {
+            return "the global gate reasons 0x" + Integer.toHexString(gate.reasons(OrderEntryGate.GLOBAL)) + " with "
+                    + startCheck.openChecks() + " open checks, older parts " + startCheck.olderParts() + ", cause "
+                    + startCheck.behindCause();
+        }
+        return (feed.latchReason() == FeedHaltReason.CORE_BEHIND) == startCheck.behind() ? null
+                : "feed latch " + feed.latchReason() + " with cause " + startCheck.behindCause();
+    }
+
+    // ---- nothing matches: no forwarder or no bridge ----
+
+    /**
+     * So long without a registered forwarder or without a registered bridge, in log time, and the global gate closes with
+     * NO_MATCHING. Part of the behaviour, not a setting: two members with another value would differ.
+     */
+    public static final long NO_MATCHING_AFTER_SECONDS = 5;
+
+    /** The log time from which on no forwarder or no bridge was registered, in cluster time; 0 while both are. */
+    private long noMatchingSince;
+
+    public long noMatchingSince() {
+        return noMatchingSince;
+    }
+
+    /** Restore only. */
+    public void restoreNoMatchingSince(final long since) {
+        this.noMatchingSince = since;
+    }
+
+    /** SessionClose of a known session. */
+    public void onSessionClose(final long sessionId, final long timestamp) {
+        observeLogTime(timestamp);
+        sessions.close(sessionId);
+        matchingChanged(null);
+    }
+
+    /**
+     * After every entry that can add or remove a registered forwarder or bridge, and at the genesis. The time runs from
+     * the entry that left the pair incomplete; when the other one goes too it keeps running. The entry that completes the
+     * pair ends it and takes back its own gate reason, no other one.
+     *
+     * @param registered the class whose registration this entry applied, for the log line; null for every other entry
+     */
+    private void matchingChanged(final SessionClass registered) {
+        if (!coreConfig.configured()) {
+            return; // the time runs from the genesis
+        }
+        final boolean matching = bothRegistered();
+        if (matching == (noMatchingSince == 0)) {
+            return;
+        }
+        if (!matching) {
+            noMatchingSince = Math.max(1L, lastLogTime);
+            deadlines.add(noMatchingDeadline(), 0L, DeadlineIndex.KIND_NO_MATCHING);
+            return;
+        }
+        deadlines.remove(noMatchingDeadline(), 0L, DeadlineIndex.KIND_NO_MATCHING);
+        final long since = noMatchingSince;
+        noMatchingSince = 0L;
+        if (setGlobal(GateReason.NO_MATCHING, false)) {
+            sessionLog.matchingBack(registered, clusterTime.toMicros(since), gate.state(OrderEntryGate.GLOBAL),
+                    gate.reasons(OrderEntryGate.GLOBAL));
+            admissionChanged(OrderEntryGate.GLOBAL);
+        }
+    }
+
+    private final com.openexchange.core.application.engine.session.SessionLog sessionLog =
+            new com.openexchange.core.application.engine.session.SessionLog();
+
+    /** What a live member says about its sessions; no state. */
+    public com.openexchange.core.application.engine.session.SessionLog sessionLog() {
+        return sessionLog;
+    }
+
+    private boolean bothRegistered() {
+        return sessions.registeredCount(SessionClass.FORWARDER) > 0 && sessions.registeredCount(SessionClass.BRIDGE) > 0;
+    }
+
+    private long noMatchingDeadline() {
+        return clusterTime.plus(noMatchingSince, clusterTime.seconds(NO_MATCHING_AFTER_SECONDS));
+    }
+
+    /** The sweep reached the deadline, which is only there while the pair is incomplete. */
+    private void closeForNoMatching() {
+        sessionLog.matchingLost(sessions.registeredCount(SessionClass.FORWARDER), sessions.registeredCount(SessionClass.BRIDGE),
+                clusterTime.toMicros(noMatchingSince));
+        setGlobal(GateReason.NO_MATCHING, true);
+        admissionChanged(OrderEntryGate.GLOBAL);
+    }
+
+    /** Null when the restored time agrees with the sessions, the log time and the global gate of the image. */
+    private String noMatchingBreach() {
+        if (noMatchingSince < 0 || noMatchingSince > Math.max(1L, lastLogTime)) {
+            return "since " + noMatchingSince + " at log time " + lastLogTime;
+        }
+        if (!configured()) {
+            return noMatchingSince == 0 ? null : "since " + noMatchingSince + " before any CoreConfig";
+        }
+        if (bothRegistered() != (noMatchingSince == 0)) {
+            return "since " + noMatchingSince + " with " + sessions.registeredCount(SessionClass.FORWARDER) + " forwarders and "
+                    + sessions.registeredCount(SessionClass.BRIDGE) + " bridges registered";
+        }
+        return gate.has(OrderEntryGate.GLOBAL, GateReason.NO_MATCHING)
+                && (noMatchingSince == 0 || noMatchingDeadline() > lastLogTime)
+                ? "the global gate is closed for it, since " + noMatchingSince + " at log time " + lastLogTime : null;
+    }
+
+    private boolean neverGiven(final long orderId) {
+        return orders.orders().get(orderId) == null && startCheck.neverGiven(orderId, nextOrderId);
+    }
+
+    /** Judged before every other rule of an entry whose turn it is: does it name an order of a lost part? */
+    private boolean provesUnknownOrder(final long journalSeq, final long orderId) {
+        if (!neverGiven(orderId)) {
+            return false;
+        }
+        coreBehind(CoreBehindCause.UNKNOWN_ORDER, journalSeq, orderId);
+        return true;
+    }
+
+    /**
+     * The match engine journals the trades of a command before its outcome. So the first word about a lost stop child or a
+     * lost amend is a trade on a leg that no command of this core can have made.
+     */
+    private boolean provesUnknownLeg(final long journalSeq, final long orderId, final long legId) {
+        if (!orders.legOfNoCommand(orderId, legId)) {
+            return false;
+        }
+        coreBehind(CoreBehindCause.NEWER_ATTEMPT, journalSeq, orderId);
+        return true;
     }
 
     // ---- hold and gate effects owned by the order lifecycle (single release owner) ----
@@ -1282,11 +1657,19 @@ public final class CoreEngine {
         final SessionRegistry.Registration r = sessions.register(sessionId, assertedClass, channelMask, resumable,
                 readerKind, identity, sourceEpoch);
         sink.onAdminAck(correlationId, 80, r.result(), r.reason().code(), 0L);
+        sessionLog.registered(sessions.get(sessionId), sessionId, assertedClass, identity, r);
+        matchingChanged(assertedClass);
         if (r.result() != AdminResult.REJECTED) {
             emitAdmission(OrderEntryGate.GLOBAL, true);
+            if ((channelMask & CONTROL_CHANNEL) != 0 || assertedClass == SessionClass.PROJECTOR) {
+                emitStartCheck(true);
+            }
         }
         return r;
     }
+
+    /** EgressChannels.control. */
+    private static final int CONTROL_CHANNEL = 1 << 6;
 
     // ---- the ME feed ----
 
@@ -1302,6 +1685,13 @@ public final class CoreEngine {
     private static final long MAX_LEDGER_CAPACITY = (1L << 31) - 1;
     private static final int MIN_WIRE = 12;
     private static final int MAX_WIRE = 65534;
+    private com.openexchange.core.application.engine.config.MatchBehaviours matchBehaviours =
+            com.openexchange.core.application.engine.config.MatchBehaviours.CURRENT;
+
+    /** Test seam: a build that knows other match behaviours. */
+    public void useMatchBehaviours(final com.openexchange.core.application.engine.config.MatchBehaviours behaviours) {
+        this.matchBehaviours = behaviours;
+    }
 
     /** The replicated feed view (all zero before the bind). */
     public FeedState feed() {
@@ -1316,7 +1706,7 @@ public final class CoreEngine {
     }
 
     /**
-     * A CoreConfig is recorded (behaviour 4, the only one this build runs). Before it no behaviour runs: the demuxer
+     * A CoreConfig is recorded. Before it no behaviour runs: the demuxer
      * refuses every money and order command, and the engine's own entry points refuse them too (nothing moves).
      */
     public boolean configured() {
@@ -1378,6 +1768,11 @@ public final class CoreEngine {
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
+        if (provesUnknownOrder(journalSeq, takerOmsOrderId) || provesUnknownOrder(journalSeq, makerOmsOrderId)
+                || provesUnknownLeg(journalSeq, takerOmsOrderId, takerLegId)
+                || provesUnknownLeg(journalSeq, makerOmsOrderId, makerLegId)) {
+            return false;
+        }
         // 3.4: the second invariant (dense tradeId) and the apply; a refusal latches SETTLE_REFUSED, skip s,
         // latchTradeId = L + 1 (never the frame's tradeId, review 2 BLOCKER-A)
         final long nextTradeId = lastAppliedTradeId + 1;
@@ -1414,6 +1809,9 @@ public final class CoreEngine {
         final int verdict = admit(63, journalSeq, meEpoch, egressSeq, 0L, marketId, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
+        }
+        if (provesUnknownOrder(journalSeq, omsOrderId)) {
+            return false;
         }
         orders.applyTerminal(egressSeq, legId, userId, marketId, statusCode, meTimestamp, omsOrderId, meEpoch, timestamp,
                 meRejectReason);
@@ -1472,6 +1870,13 @@ public final class CoreEngine {
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
+        if (provesUnknownOrder(v.journalSeq, v.commandIdHigh)) {
+            return false;
+        }
+        if (orders.aheadOfUs(v)) {
+            coreBehind(CoreBehindCause.NEWER_ATTEMPT, v.journalSeq, v.commandIdHigh);
+            return false;
+        }
         orders.applyOutcomeV3(v, timestamp);
         commit(v.journalSeq, v.egressSeq, digest);
         return true;
@@ -1510,7 +1915,7 @@ public final class CoreEngine {
     /**
      * MeEngineConfig 68 (D2 row 1 and 4.2): the FRESH record at journalSeq 1 binds the epoch (trust on first use),
      * is applied and committed, then every FORWARDER/BRIDGE registration with a foreign sourceEpoch is revoked (10.2);
-     * later records must be valid BUMPs.
+     * later records must be valid BUMPs or SWITCHes.
      */
     public boolean onMeEngineConfig(long egressSeq, long journalSeq, long meEpoch, long configVersion, long behaviorVersion,
                                     long ledgerCapacity, int maxWireVersion, ConfigDecision decision, long timestamp,
@@ -1518,19 +1923,44 @@ public final class CoreEngine {
         if (refuseUnconfigured()) {
             return false;
         }
-        observeLogTime(timestamp);
         final boolean values = configVersion >= 1 && behaviorVersion >= 2 && ledgerCapacity >= 1
                 && ledgerCapacity <= MAX_LEDGER_CAPACITY && maxWireVersion >= MIN_WIRE && maxWireVersion <= MAX_WIRE;
         final long digest = configDigest(egressSeq, journalSeq, meEpoch, configVersion, behaviorVersion, ledgerCapacity,
                 maxWireVersion, decision);
         // D2 row 1 with the 3.8 belt: the epoch must be the recorded genesisId (meEpoch := genesisId), so a core
         // re-genesised without its ME never binds the old ME's retained FRESH (4.4, review 2 NOTE-I)
-        if (feed.boundMeEpoch() == 0 && journalSeq == 1 && meEpoch > 0 && decision == ConfigDecision.FRESH && values
-                && meEpoch == coreConfig.recorded().genesisId) {
+        final boolean fresh = feed.boundMeEpoch() == 0 && journalSeq == 1 && meEpoch > 0
+                && decision == ConfigDecision.FRESH && values && meEpoch == coreConfig.recorded().genesisId
+                && !startCheck.behind();
+        // 4.2 (bound, s >= 2): a BUMP of the record the ME journaled before keeps its behaviour, a SWITCH moves it exactly
+        // one step up; every other rule is the same. The record comes before the first outcome of the new behaviour, so
+        // from here on an outcome must carry the new one.
+        final boolean switched = decision == ConfigDecision.SWITCH && behaviorVersion == feed.meBehaviorVersion() + 1;
+        final boolean step = values && (switched || (decision == ConfigDecision.BUMP
+                && behaviorVersion == feed.meBehaviorVersion())) && configVersion > feed.meConfigVersion()
+                && ledgerCapacity == feed.meLedgerCapacity() && maxWireVersion >= feed.meMaxWireVersion();
+        // A behaviour that begins here, the first one or the next, is judged by the build that leads the term, so that no
+        // two members judge one entry differently: a build that cannot know the answer stops before anything changes
+        final var known = matchBehaviours.judge(behaviorVersion, coreConfig.termLevel());
+        if (known == com.openexchange.core.application.engine.config.MatchBehaviours.Verdict.STOP
+                && (fresh || (step && switched && isNext(journalSeq, meEpoch, egressSeq)))) {
+            LOG.error("CORE-CONFIG CRITICAL: match behaviour %d at journalSeq %d is not known to this build and the term's"
+                    + " leader is a newer one; this build cannot follow the log (exiting)", behaviorVersion, journalSeq);
+            configFailFast.run();
+            return false; // a stop that returns (tests): nothing changed
+        }
+        final boolean agreed = known == com.openexchange.core.application.engine.config.MatchBehaviours.Verdict.ACCEPT;
+        observeLogTime(timestamp);
+        if (fresh && !agreed) {
+            latch(FeedHaltReason.SOURCE_SCHEMA, 1L, 1L, 0L, 0L, 0L, 0L, 0L);
+            return false;
+        }
+        if (fresh) {
             feed.bind(meEpoch);
             feed.recordMeConfig(configVersion, behaviorVersion, ledgerCapacity, maxWireVersion);
             commit(journalSeq, egressSeq, digest);
             feed.countEpochRevoked(sessions.revokeForeignEpoch(meEpoch, revokedSession));
+            matchingChanged(null);
             configApplied(timestamp); // the ME binding is replicated config
             return true;
         }
@@ -1538,10 +1968,7 @@ public final class CoreEngine {
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
         }
-        // 4.2 (bound, s >= 2): only a BUMP of the record the ME journaled before, mirroring rows 9, 11, 13, 14
-        if (!values || decision != ConfigDecision.BUMP || configVersion <= feed.meConfigVersion()
-                || behaviorVersion != feed.meBehaviorVersion() || ledgerCapacity != feed.meLedgerCapacity()
-                || maxWireVersion < feed.meMaxWireVersion()) {
+        if (!step || (switched && !agreed)) {
             latch(FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, 0L, 0L, 0L, 0L);
             return false;
         }
@@ -1561,11 +1988,11 @@ public final class CoreEngine {
         }
         // no observeLogTime: a frame that failed its value ranges is decode poison, it leaves no trace but the latch (5.4)
         final long bound = feed.boundMeEpoch();
-        if (bound == 0 && journalSeq == 1) {
+        if (bound == 0 && journalSeq == 1 && !startCheck.behind()) {
             latch(FeedHaltReason.SOURCE_SCHEMA, 1L, 1L, 0L, 0L, 0L, 0L, rawTradeId);
             return true;
         }
-        if (bound != 0 && meEpoch == bound && journalSeq == feed.lastAppliedJournalSeq() + 1) {
+        if (bound != 0 && meEpoch == bound && journalSeq == feed.lastAppliedJournalSeq() + 1 && !startCheck.behind()) {
             final long tradeId = templateId == 61 || templateId == 62 ? lastAppliedTradeId + 1 : 0L;
             latch(FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, tradeId, 0L, 0L, rawTradeId);
             return true;
@@ -1650,7 +2077,12 @@ public final class CoreEngine {
             return;
         }
         observeLogTime(timestamp);
-        if (reason == FeedHaltReason.EPOCH_MISMATCH || reason == FeedHaltReason.SOURCE_UNBOUND || reason == FeedHaltReason.NONE) {
+        if (startCheck.behind()) {
+            sink.onAdminAck(correlationId, 76, AdminResult.REJECTED, CoreRejectReason.CORE_BEHIND.code(), 0L);
+            return; // whatever it names: a skip here would drop somebody's trade
+        }
+        if (reason == FeedHaltReason.EPOCH_MISMATCH || reason == FeedHaltReason.SOURCE_UNBOUND || reason == FeedHaltReason.NONE
+                || reason == FeedHaltReason.CORE_BEHIND) {
             sink.onAdminAck(correlationId, 76, AdminResult.REJECTED, CoreRejectReason.INVALID.code(), 0L); // genesis only
             return;
         }
@@ -1701,6 +2133,7 @@ public final class CoreEngine {
             // added it, only clearAll removes it, and OPEN is refused while the slot is set), so this never opens the gate;
             // it only keeps "no record at its reach" true.
             reopen(feed.reopenAction(clearReachedRecords(journalSeq)), journalSeq);
+            startCheckCursor(journalSeq);
         }
     }
 
@@ -1720,6 +2153,10 @@ public final class CoreEngine {
         final long c = feed.lastAppliedJournalSeq();
         if (s < 1 || m <= 0) {
             latch(FeedHaltReason.SOURCE_SCHEMA, Math.max(1L, c + 1), s, 0L, 0L, 0L, 0L, tradeId); // D1 row 1, decode-grade
+            return V_REFUSED;
+        }
+        if (startCheck.behind() && s > c) {
+            feed.countCoreBehind(); // the feed stopped before the entry that proved it, and nothing starts it again
             return V_REFUSED;
         }
         if (bound == 0) {
@@ -1793,6 +2230,21 @@ public final class CoreEngine {
             consumePosition = g;
         }
         reachClear();
+        startCheckCursor(s);
+    }
+
+    /** The feed cursor moved to {@code s}, by an applied entry or by a skip: it may have reached the match engine's head. */
+    private void startCheckCursor(final long s) {
+        if (startCheck.openChecks() != 0) {
+            final int before = startCheck.visible();
+            startCheck.cursorAt(s);
+            startCheckChanged(startCheck.visible() != before);
+        }
+    }
+
+    /** The entry whose turn it is: the bound epoch, exactly the next sequence, no egress below the one consumed. */
+    private boolean isNext(final long s, final long m, final long g) {
+        return m == feed.boundMeEpoch() && s == feed.lastAppliedJournalSeq() + 1 && g >= consumePosition && !startCheck.behind();
     }
 
     /**
@@ -1857,7 +2309,7 @@ public final class CoreEngine {
         sink.onGateAutoReopen(c, opened, left, feed.laneHaltCount());
     }
 
-    /** Exit class of a latch reason (5.1): 1 auto, 2 admin, 3 genesis. */
+    /** Exit class of a latch reason (5.1): 1 auto, 2 admin, 3 genesis, 4 none. */
     private static int exitClass(final FeedHaltReason r) {
         switch (r) {
             case GAP: return 1;
@@ -1865,6 +2317,7 @@ public final class CoreEngine {
             case SETTLE_REFUSED: return 2;
             case EPOCH_MISMATCH:
             case SOURCE_UNBOUND: return 3;
+            case CORE_BEHIND: return 4; // nothing replaces it
             default: return 0;
         }
     }
@@ -1954,8 +2407,9 @@ public final class CoreEngine {
 
     /** The AdmissionState of one gate with its reason set and the market's breaker (GLOBAL has none). */
     private void emitAdmission(final int marketId, final boolean toOrigin) {
-        final boolean breaker = marketId != OrderEntryGate.GLOBAL && orders.market(marketId).breakerTripped;
-        sink.onAdmissionState(marketId, gate.state(marketId), gate.reason(marketId), breaker, lastLogTime, logPosition, toOrigin,
+        final com.openexchange.core.domain.HaltedBy haltedBy = marketId == OrderEntryGate.GLOBAL
+                ? com.openexchange.core.domain.HaltedBy.NONE : orders.market(marketId).haltedBy;
+        sink.onAdmissionState(marketId, gate.state(marketId), gate.reason(marketId), haltedBy, lastLogTime, logPosition, toOrigin,
                 gate.reasons(marketId));
     }
 
@@ -2045,8 +2499,7 @@ public final class CoreEngine {
      * A subsequent operational suspension does not set GENESIS again.
      */
     public boolean catalogGenesisHeld() {
-        return coreConfig.behaviorVersion() >= com.openexchange.core.application.engine.config.CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION
-                && (gate.reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.GENESIS.code())) != 0;
+        return coreConfig.configured() && (gate.reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.GENESIS.code())) != 0;
     }
 
     /** OrderEntryGate (ADMIN, replicated): set one gate; DUPLICATE when unchanged; broadcast the new state. */
@@ -2068,6 +2521,14 @@ public final class CoreEngine {
             }
             changed = gate.addReason(marketId, reason);
         } else {
+            // CORE_BEHIND opens nothing at all; a start check ends by its parts, so only the global gate waits for it
+            final CoreRejectReason held = startCheck.behind() ? CoreRejectReason.CORE_BEHIND
+                    : marketId != OrderEntryGate.GLOBAL || startCheck.openChecks() == 0 ? null
+                    : startCheck.matchOlder() ? CoreRejectReason.MATCH_BEHIND : CoreRejectReason.START_CHECK;
+            if (held != null) {
+                sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, held.code(), 0L);
+                return;
+            }
             final int bits = gate.reasons(marketId);
             if ((bits & (1 << GateReason.BRIDGE_HALT.code())) != 0 && feed.latched()) {
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.FEED_HALTED.code(), 0L);
@@ -2083,6 +2544,11 @@ public final class CoreEngine {
                 // is released only by an OPEN that names what it clears. Holder bits ride the snapshot and the OPEN's
                 // reason is a log entry, so the outcome is replicated and replay-safe.
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.HALT_HOLDER_PENDING.code(), 0L);
+                return;
+            }
+            if (marketId == OrderEntryGate.GLOBAL && gate.has(marketId, GateReason.NO_MATCHING)) {
+                // last: what an operator has to do first is answered first; this one ends by itself
+                sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.NO_MATCHING.code(), 0L);
                 return;
             }
             changed = gate.clearAll(marketId);

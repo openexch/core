@@ -15,6 +15,7 @@ import com.openexchange.core.domain.commands.AmendOrderCommand;
 import com.openexchange.core.domain.commands.CancelOrderCommand;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
 import com.openexchange.core.domain.commands.DepositCommand;
+import com.openexchange.core.domain.commands.ReferencePriceConfigSetCommand;
 import com.openexchange.core.domain.commands.RiskConfigSetCommand;
 import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
@@ -46,8 +47,14 @@ import com.openexchange.core.infrastructure.generated.RequestPendingDispatchDeco
 import com.openexchange.core.infrastructure.generated.RequestRiskConfigDecoder;
 import com.openexchange.core.infrastructure.generated.RiskConfigSetDecoder;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalDecoder;
+import com.openexchange.core.infrastructure.generated.ReferencePriceConfigSetDecoder;
+import com.openexchange.core.infrastructure.generated.ReferencePricesDecoder;
+import com.openexchange.core.infrastructure.generated.StartCheckPart;
+import com.openexchange.core.infrastructure.generated.StartCheckPassDecoder;
+import com.openexchange.core.infrastructure.generated.StartCheckReportDecoder;
 import com.openexchange.core.infrastructure.generated.SubscribeDecoder;
 import com.openexchange.core.infrastructure.generated.CoreLimitsSetDecoder;
+import com.openexchange.core.infrastructure.generated.ReferencePriceState;
 import com.openexchange.core.infrastructure.generated.RequestCoreConfigDecoder;
 import com.openexchange.core.infrastructure.generated.RequestOrderEventsDecoder;
 import com.openexchange.core.infrastructure.generated.RequestUserBalancesDecoder;
@@ -98,17 +105,19 @@ public final class CoreSbeDemuxer {
      * The wire identity every ingress frame must carry. The version gate is a RANGE,
      * {@code [MIN_SUPPORTED_SCHEMA_VERSION, EXPECTED_SCHEMA_VERSION]}, under the recorded wire ceiling: a frame above
      * the recorded {@code CoreConfig.maxWireVersion} is dropped by every member from the header alone, before this
-     * jar's range is consulted ({@link WireCeiling#gate}), so members on different jars treat it alike.
+     * jar's range is consulted ({@link WireCeiling#gate}), so members on different jars treat it alike. Before a
+     * CoreConfig is recorded the ceiling is {@link #MIN_SUPPORTED_SCHEMA_VERSION} in every build ({@link #ceiling}).
      */
     static final int EXPECTED_SCHEMA_ID = MessageHeaderDecoder.SCHEMA_ID;
     static final int EXPECTED_SCHEMA_VERSION = MessageHeaderDecoder.SCHEMA_VERSION;
     /**
-     * The floor of the jar range: money schema 12, the only schema a genesis records (member compatibility g3.0). It is a
+     * The floor of the jar range: money schema 14, the only schema a genesis records (member compatibility g9.0). It is a
      * jar constant, so two jars with different floors would apply and drop the same frame: it changes only together with
-     * a member compatibility generation change, which means a clean genesis. A literal on purpose, never derived from
+     * a member compatibility generation change, which means a clean genesis. It is also the ceiling while nothing is
+     * recorded. A literal on purpose, never derived from
      * the generated version.
      */
-    static final int MIN_SUPPORTED_SCHEMA_VERSION = 12;
+    static final int MIN_SUPPORTED_SCHEMA_VERSION = 14;
 
     private static final int HEADER = MessageHeaderDecoder.ENCODED_LENGTH;
     private static final int GROUP_HEADER = 4;
@@ -117,6 +126,8 @@ public final class CoreSbeDemuxer {
     private static final int MARKETS_GROUP = 10;
     private static final int ASSETS_GROUP = 11;
     private static final int RELEASES_GROUP = 20;
+    private static final int PRICES_GROUP = 20;
+    private static final int CHECKS_GROUP = 20;
 
     private final CoreEngine engine;
     private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
@@ -194,14 +205,24 @@ public final class CoreSbeDemuxer {
     }
 
     /**
+     * The wire ceiling frames are judged by: the recorded one, and the generation's lowest version while nothing is
+     * recorded. Judged by the jar's range then, one build would drop the genesis (or a session's registration) that the
+     * next one applies.
+     */
+    static long ceiling(final long recordedMaxWireVersion) {
+        return recordedMaxWireVersion == 0L ? MIN_SUPPORTED_SCHEMA_VERSION : recordedMaxWireVersion;
+    }
+
+    /**
      * The header verdict of every ingress frame, from the header and the replicated ceiling alone: another schema id is
-     * out of range; then {@link WireCeiling#gate} (above the recorded ceiling, then this jar's range). The demuxer and
+     * out of range; then {@link WireCeiling#gate} (above the {@link #ceiling}, then this jar's range). The demuxer and
      * the applier's Subscribe peek both call this, so the two cannot classify one frame differently.
      */
     static WireCeiling.Verdict headerVerdict(final int schemaId, final int version, final long recordedMaxWireVersion,
                                              final int maxSupportedVersion) {
         return schemaId != EXPECTED_SCHEMA_ID ? WireCeiling.Verdict.DROP_OUT_OF_RANGE
-                : WireCeiling.gate(version, recordedMaxWireVersion, MIN_SUPPORTED_SCHEMA_VERSION, maxSupportedVersion);
+                : WireCeiling.gate(version, ceiling(recordedMaxWireVersion), MIN_SUPPORTED_SCHEMA_VERSION,
+                        maxSupportedVersion);
     }
 
     /**
@@ -279,6 +300,11 @@ public final class CoreSbeDemuxer {
             case RequestUserBalancesDecoder.TEMPLATE_ID:    return true;
             case RequestCoreConfigDecoder.TEMPLATE_ID:      return true;
             case CoreLimitsSetDecoder.TEMPLATE_ID:          return true;
+            case ReferencePricesDecoder.TEMPLATE_ID:        return true;
+            case ReferencePriceConfigSetDecoder.TEMPLATE_ID: return true;
+            // v14: defined, bounds-checked and class-checked here, not served yet ({@link #unhandled}).
+            case StartCheckReportDecoder.TEMPLATE_ID:       return true;
+            case StartCheckPassDecoder.TEMPLATE_ID:         return true;
             default: return false;
         }
     }
@@ -308,7 +334,10 @@ public final class CoreSbeDemuxer {
     private static final int BIT_ADMIN = 1 << SessionClass.ADMIN.value();
     private static final int BIT_TOOL = 1 << SessionClass.TOOL.value();
     private static final int BIT_TREASURY = 1 << SessionClass.TREASURY.value();
-    // REPLICA (7, money-schema v7) has no bit in any template's mask, ANY_CLASS included: every ingress but
+    private static final int BIT_PRICE = 1 << SessionClass.PRICE.value();
+    private static final int BIT_PROJECTOR = 1 << SessionClass.PROJECTOR.value();
+    // PRICE (8) and PROJECTOR (9) send RegisterSession and one template of their own, nothing else, so ANY_CLASS holds
+    // neither. REPLICA (7, money-schema v7) has no bit in any template's mask, ANY_CLASS included: every ingress but
     // RegisterSession (judged by the registry, never by this table) from a REPLICA session is UNAUTHORIZED_CLASS.
     private static final int ANY_CLASS = BIT_GATEWAY | BIT_FORWARDER | BIT_BRIDGE | BIT_ADMIN | BIT_TOOL | BIT_TREASURY;
     private static final int[] CLASS_MASK = new int[256];
@@ -345,7 +374,7 @@ public final class CoreSbeDemuxer {
         CLASS_MASK[OrderEntryGateDecoder.TEMPLATE_ID] = BIT_ADMIN;
         CLASS_MASK[QuarantineOrderDecoder.TEMPLATE_ID] = BIT_ADMIN;
         CLASS_MASK[RequestRiskConfigDecoder.TEMPLATE_ID] = BIT_ADMIN;
-        CLASS_MASK[RegisterSessionDecoder.TEMPLATE_ID] = ANY_CLASS;
+        CLASS_MASK[RegisterSessionDecoder.TEMPLATE_ID] = ANY_CLASS | BIT_PRICE | BIT_PROJECTOR;
         // v7: feed templates 66-68 are BRIDGE (registration required), the latch exit 76 is ADMIN.
         CLASS_MASK[FeedHaltDecoder.TEMPLATE_ID] = BIT_BRIDGE;
         CLASS_MASK[MeCommandReleaseDecoder.TEMPLATE_ID] = BIT_BRIDGE;
@@ -357,6 +386,11 @@ public final class CoreSbeDemuxer {
         CLASS_MASK[RequestUserBalancesDecoder.TEMPLATE_ID] = BIT_GATEWAY | BIT_ADMIN;
         CLASS_MASK[RequestCoreConfigDecoder.TEMPLATE_ID] = BIT_GATEWAY | BIT_ADMIN;
         CLASS_MASK[CoreLimitsSetDecoder.TEMPLATE_ID] = BIT_ADMIN;
+        // v14: a start check report is judged by its part as well (partAllowed).
+        CLASS_MASK[ReferencePricesDecoder.TEMPLATE_ID] = BIT_PRICE;
+        CLASS_MASK[ReferencePriceConfigSetDecoder.TEMPLATE_ID] = BIT_ADMIN;
+        CLASS_MASK[StartCheckReportDecoder.TEMPLATE_ID] = BIT_FORWARDER | BIT_PROJECTOR;
+        CLASS_MASK[StartCheckPassDecoder.TEMPLATE_ID] = BIT_ADMIN;
         PRE_REGISTRATION[QueryFeedPositionDecoder.TEMPLATE_ID] = true;
         PRE_REGISTRATION[SubscribeDecoder.TEMPLATE_ID] = true;
         PRE_REGISTRATION[RegisterSessionDecoder.TEMPLATE_ID] = true;
@@ -371,22 +405,28 @@ public final class CoreSbeDemuxer {
         ALL_USERS[RequestPendingDispatchDecoder.TEMPLATE_ID] = true;
         // v7: 66 FeedHalt and 76 FeedLatchClear start with a correlationId; 67 and 68 do not (correlationIdOf = 0).
         for (final int t : new int[] {1, 2, 7, 8, 9, 32, 50, 51, 52, 53, 54, 55, 56, 65, 66, 70, 71, 72, 73, 74, 75, 76, 77,
-                80}) {
+                80, 81, 82, 83, 84}) {
             HAS_CORRELATION[t] = true;
         }
     }
 
     /** Classes that must RegisterSession before anything but a query: the production consumers. */
     private static boolean requiresRegistration(final SessionClass c) {
-        return c == SessionClass.GATEWAY || c == SessionClass.FORWARDER || c == SessionClass.BRIDGE;
+        return c == SessionClass.GATEWAY || c == SessionClass.FORWARDER || c == SessionClass.BRIDGE
+                || c == SessionClass.PRICE || c == SessionClass.PROJECTOR;
     }
 
+    private final StartCheckReportDecoder startCheckReportDecoder = new StartCheckReportDecoder();
+    private final StartCheckPassDecoder startCheckPassDecoder = new StartCheckPassDecoder();
     private final RegisterSessionDecoder registerSessionDecoder = new RegisterSessionDecoder();
     private final CreateOrderDecoder createOrderDecoder = new CreateOrderDecoder();
     private final CancelOrderDecoder cancelOrderDecoder = new CancelOrderDecoder();
     private final MarketTickDecoder marketTickDecoder = new MarketTickDecoder();
     private final RiskConfigSetDecoder riskConfigSetDecoder = new RiskConfigSetDecoder();
     private final CircuitBreakerDecoder circuitBreakerDecoder = new CircuitBreakerDecoder();
+    private final ReferencePricesDecoder referencePricesDecoder = new ReferencePricesDecoder();
+    private final ReferencePriceConfigSetDecoder referencePriceConfigSetDecoder = new ReferencePriceConfigSetDecoder();
+    private final ReferencePriceConfigSetCommand referencePriceConfigSetCommand = new ReferencePriceConfigSetCommand();
     private final RequestRiskConfigDecoder requestRiskConfigDecoder = new RequestRiskConfigDecoder();
     // order lifecycle
     private final AmendOrderDecoder amendOrderDecoder = new AmendOrderDecoder();
@@ -474,8 +514,9 @@ public final class CoreSbeDemuxer {
             final long n = ++aboveCeilingDropCount;
             if (shouldLogReject(n)) {
                 System.err.println("INGRESS REFUSED (above ceiling): templateId=" + headerDecoder.templateId()
-                        + " version=" + version + " is above the recorded maxWireVersion="
-                        + engine.coreConfig().recordedMaxWireVersion() + " session=" + authority.sessionId()
+                        + " version=" + version + (engine.coreConfig().configured() ? " is above the recorded maxWireVersion="
+                        : " is above the wire version before a CoreConfig, ")
+                        + ceiling(engine.coreConfig().recordedMaxWireVersion()) + " session=" + authority.sessionId()
                         + "; aboveCeilingDrops=" + n);
             }
             replyRefused(authority, headerDecoder.templateId(), version);
@@ -536,6 +577,11 @@ public final class CoreSbeDemuxer {
                         CoreRejectReason.UNAUTHORIZED_CLASS, authority.sessionClass().value());
                 return;
             }
+            if (templateId == StartCheckReportDecoder.TEMPLATE_ID && !partAllowed(authority.sessionClass())) {
+                engine.rejectUnauthorised(templateId, correlationIdOf(templateId), 0L,
+                        CoreRejectReason.UNAUTHORIZED_CLASS, authority.sessionClass().value());
+                return;
+            }
             if (USER_SCOPED[templateId]) {
                 final long userId = userIdOf(templateId);
                 if (!authority.allowsUser(userId)) {
@@ -576,6 +622,8 @@ public final class CoreSbeDemuxer {
                 case MarketTickDecoder.TEMPLATE_ID:             handleMarketTick(timestamp); break;
                 case RiskConfigSetDecoder.TEMPLATE_ID:          handleRiskConfigSet(timestamp); break;
                 case CircuitBreakerDecoder.TEMPLATE_ID:         handleCircuitBreaker(timestamp); break;
+                case ReferencePricesDecoder.TEMPLATE_ID:        handleReferencePrices(authority, timestamp); break;
+                case ReferencePriceConfigSetDecoder.TEMPLATE_ID: handleReferencePriceConfigSet(timestamp); break;
                 case RequestRiskConfigDecoder.TEMPLATE_ID:      handleRequestRiskConfig(); break;
                 case AmendOrderDecoder.TEMPLATE_ID:             handleAmendOrder(timestamp); break;
                 case RequestOrderSnapshotDecoder.TEMPLATE_ID:   handleRequestOrderSnapshot(authority); break;
@@ -601,6 +649,8 @@ public final class CoreSbeDemuxer {
                 case RequestUserBalancesDecoder.TEMPLATE_ID: handleRequestUserBalances(); break;
                 case RequestCoreConfigDecoder.TEMPLATE_ID:   handleRequestCoreConfig(); break;
                 case CoreLimitsSetDecoder.TEMPLATE_ID:       handleCoreLimitsSet(timestamp); break;
+                case StartCheckReportDecoder.TEMPLATE_ID:    handleStartCheckReport(timestamp); break;
+                case StartCheckPassDecoder.TEMPLATE_ID:      handleStartCheckPass(timestamp); break;
                 case SubscribeDecoder.TEMPLATE_ID:
                     // Transport-level; consumed at the service boundary before dispatch. Reaching
                     // here means the service peek declined it (bad length/version): drop, count.
@@ -608,8 +658,8 @@ public final class CoreSbeDemuxer {
                     break;
                 default:
                     // Templates defined by this schema and not served by this build. Counted so a producer speaking
-                    // ahead of this build is visible, never silent. Every known template has a case above today.
-                    unhandled(templateId);
+                    // ahead of this build is visible, never silent.
+                    unhandled(authority, templateId);
                     break;
             }
             if (isFeedTemplate(templateId)) {
@@ -790,8 +840,75 @@ public final class CoreSbeDemuxer {
             return;
         }
         applying = true;
+        if (circuitBreakerDecoder.reason() != 0) {
+            engine.orders().refuseCircuitBreakerReason(circuitBreakerDecoder.correlationId(), timestamp);
+            return;
+        }
         engine.orders().applyCircuitBreaker(circuitBreakerDecoder.correlationId(), circuitBreakerDecoder.marketId(),
                 action == 1, timestamp);
+    }
+
+    // ---- the outside price ----
+
+    /** ReferencePrices (81, PRICE): one malformed entry refuses the whole frame; else each entry is judged alone. */
+    private void handleReferencePrices(final SessionAuthority authority, final long timestamp) {
+        final ReferencePricesDecoder d = referencePricesDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        final long correlationId = d.correlationId();
+        final int malformed = malformedPrice(d.prices());
+        if (malformed >= 0) {
+            rejectDecode("ReferencePrices without entries, or entry " + malformed + " out of order or with a state, price or"
+                    + " sources that do not fit");
+            return;
+        }
+        final long sender = authority.principal().identity();
+        applying = true;
+        engine.referencePrices().begin(timestamp);
+        d.sbeRewind();
+        for (final ReferencePricesDecoder.PricesDecoder p : d.prices()) {
+            engine.referencePrices().entry(sender, p.marketId(), p.sourceId(), p.stateRaw(), p.sources(), p.price(),
+                    p.priceTimeUs(), p.ageUs());
+        }
+        engine.referencePrices().end(correlationId);
+    }
+
+    /** The index of the first entry that makes the frame malformed (0 for a frame without entries), or -1. */
+    private static int malformedPrice(final ReferencePricesDecoder.PricesDecoder prices) {
+        if (prices.count() == 0) {
+            return 0;
+        }
+        int index = 0;
+        int before = 0;
+        for (final ReferencePricesDecoder.PricesDecoder p : prices) {
+            final boolean fits = p.stateRaw() == ReferencePriceState.LIVE.value() ? p.price() != 0 && p.sources() != 0
+                    : p.stateRaw() == ReferencePriceState.NONE.value() && p.price() == 0;
+            if (!fits || (index > 0 && p.marketId() <= before)) {
+                return index;
+            }
+            before = p.marketId();
+            index++;
+        }
+        return -1;
+    }
+
+    /** ReferencePriceConfigSet (82, ADMIN): every value is judged by the engine; nothing here is decode poison. */
+    private void handleReferencePriceConfigSet(final long timestamp) {
+        final ReferencePriceConfigSetDecoder d = referencePriceConfigSetDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        final ReferencePriceConfigSetCommand c = referencePriceConfigSetCommand;
+        c.correlationId = d.correlationId();
+        c.configVersion = d.configVersion();
+        c.marketId = d.marketId();
+        c.mode = d.modeRaw();
+        c.sourceId = d.sourceId();
+        c.maxAgeUs = d.maxAgeUs();
+        c.stepBps = d.stepBps();
+        c.stepConfirm = d.stepConfirm();
+        c.maxSkewUs = d.maxSkewUs();
+        c.collarBps = d.collarBps();
+        c.required = d.requiredRaw();
+        c.haltBps = d.haltBps();
+        c.haltTrades = d.haltTrades();
+        applying = true;
+        engine.referencePrices().applyConfigSet(c, timestamp);
     }
 
     // ---- amend, quarantine, feed events, queries ----
@@ -1192,7 +1309,7 @@ public final class CoreSbeDemuxer {
         registerSessionDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
         final int classRaw = registerSessionDecoder.sessionClassRaw();
         final int resumableRaw = registerSessionDecoder.resumableRaw();
-        if (classRaw < 0 || classRaw > 7 || !validBool(resumableRaw)) { // v7: 7 = REPLICA
+        if (classRaw < 0 || classRaw > SessionClass.PROJECTOR.value() || !validBool(resumableRaw)) {
             rejectDecode("RegisterSession class " + classRaw + " resumable " + resumableRaw);
             return;
         }
@@ -1323,17 +1440,46 @@ public final class CoreSbeDemuxer {
                 hooks::onSessionRejected);
     }
 
-    /** FeedLatchClear (76, ADMIN): {@code haltReason 1..5}. */
+    /** FeedLatchClear (76, ADMIN): {@code haltReason 1..6}; the engine refuses 6 by name, no command leaves that halt. */
     private void handleFeedLatchClear(final long timestamp) {
         feedLatchClearDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
         final int reason = feedLatchClearDecoder.haltReasonRaw();
-        if (reason < 1 || reason > 5) {
+        if (reason < 1 || reason > 6) {
             rejectDecode("FeedLatchClear haltReason " + reason);
             return;
         }
         applying = true;
         engine.applyFeedLatchClear(feedLatchClearDecoder.correlationId(), com.openexchange.core.domain.FeedHaltReason.fromCode(reason),
                 feedLatchClearDecoder.journalSeq(), timestamp);
+    }
+
+    /** StartCheckReport (83): at most {@link #CHECKS_GROUP_CAP} entries (the frame gate); the engine judges their number. */
+    private void handleStartCheckReport(final long timestamp) {
+        startCheckReportDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        final int part = startCheckReportDecoder.partRaw();
+        if (part > StartCheckPart.MONEY.value()) {
+            rejectDecode("StartCheckReport part " + part);
+            return;
+        }
+        applying = true;
+        int n = 0;
+        for (final StartCheckReportDecoder.ChecksDecoder check : startCheckReportDecoder.checks()) {
+            engine.startCheckEntry(n++, check.term(), check.checkTimeUs(), check.value());
+        }
+        engine.applyStartCheckReport(part == StartCheckPart.MATCH.value(), n, timestamp);
+    }
+
+    /** StartCheckPass (84, ADMIN). */
+    private void handleStartCheckPass(final long timestamp) {
+        startCheckPassDecoder.wrapAndApplyHeader(frame, 0, headerDecoder);
+        final int part = startCheckPassDecoder.partRaw();
+        if (part > StartCheckPart.MONEY.value()) {
+            rejectDecode("StartCheckPass part " + part);
+            return;
+        }
+        applying = true;
+        engine.applyStartCheckPass(startCheckPassDecoder.correlationId(), startCheckPassDecoder.term(),
+                startCheckPassDecoder.checkTimeUs(), part == StartCheckPart.MATCH.value(), timestamp);
     }
 
     /**
@@ -1401,12 +1547,15 @@ public final class CoreSbeDemuxer {
     static final int TRADE_BATCH_GROUP_CAP = 64;
     /** Frozen v7 cap of MeCommandRelease (67) entries per frame (keeps the journal frame unfragmented). */
     static final int RELEASE_GROUP_CAP = 48;
+    /** Schema-declared caps of ReferencePrices (81) and StartCheckReport (83) entries per frame. */
+    static final int PRICES_GROUP_CAP = 64;
+    static final int CHECKS_GROUP_CAP = 8;
 
     /**
      * Where a frame of {@code templateId} whose root ends at {@code rootEnd} ends: {@code rootEnd} for a template
      * without groups; after its groups for a grouped one (MeJournalTradeBatch's trades with at most
      * {@link #TRADE_BATCH_GROUP_CAP} entries, CoreConfig's markets then assets, MeCommandRelease's releases with at
-     * most {@link #RELEASE_GROUP_CAP} entries), each entry of exactly its length at the header's version. -1 when a
+     * most {@link #RELEASE_GROUP_CAP} entries, ReferencePrices' prices and StartCheckReport's checks at their caps), each entry of exactly its length at the header's version. -1 when a
      * group header is missing, an entry length differs, the count exceeds its cap, or the entries run past the frame.
      * No ingress template carries variable-length data.
      */
@@ -1424,6 +1573,12 @@ public final class CoreSbeDemuxer {
             case MeCommandReleaseDecoder.TEMPLATE_ID:
                 return groupEnd(rootEnd, entryLengths.entryLength(templateId, RELEASES_GROUP, version), length,
                         RELEASE_GROUP_CAP);
+            case ReferencePricesDecoder.TEMPLATE_ID:
+                return groupEnd(rootEnd, entryLengths.entryLength(templateId, PRICES_GROUP, version), length,
+                        PRICES_GROUP_CAP);
+            case StartCheckReportDecoder.TEMPLATE_ID:
+                return groupEnd(rootEnd, entryLengths.entryLength(templateId, CHECKS_GROUP, version), length,
+                        CHECKS_GROUP_CAP);
             default:
                 return rootEnd;
         }
@@ -1518,12 +1673,20 @@ public final class CoreSbeDemuxer {
         }
     }
 
-    private void unhandled(final int templateId) {
+    /** A FORWARDER answers for the part MATCH, a PROJECTOR for MONEY; any other part value is nobody's. */
+    private boolean partAllowed(final SessionClass sessionClass) {
+        final int part = startCheckReportDecoder.wrapAndApplyHeader(frame, 0, headerDecoder).partRaw();
+        return part == (sessionClass == SessionClass.FORWARDER ? StartCheckPart.MATCH : StartCheckPart.MONEY).value();
+    }
+
+    /** Nothing is applied; the sender's class decides whether it is answered ({@link #replyRefused}). */
+    private void unhandled(final SessionAuthority authority, final int templateId) {
         final long n = ++unhandledTemplateCount;
         if (shouldLogReject(n)) {
             System.err.println("INGRESS DROP (unhandled template): templateId=" + templateId + " is in money-schema v"
                     + EXPECTED_SCHEMA_VERSION + " but not served by this build; unhandledTemplates=" + n);
         }
+        replyRefused(authority, templateId, 0L);
     }
 
     // ---- scrapeable counters ----

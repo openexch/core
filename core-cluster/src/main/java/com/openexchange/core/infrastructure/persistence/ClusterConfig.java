@@ -154,6 +154,8 @@ public final class ClusterConfig {
             // no cause; the kit's fixed text names the property and the variable, never a value
             throw new IllegalArgumentException(setProperty.getMessage());
         }
+        com.openexchange.core.auth.CoreAuth.requirePriceKeysOfTheirOwn(authKeys,
+                env.apply(com.openexchange.core.auth.CoreAuth.POLICY.keysEnv()));
         final com.openexchange.cluster.auth.ClusterCredentials peerCredentials =
                 com.openexchange.core.auth.CoreAuth.requireMemberCredential(
                         java.util.Objects.requireNonNull(env, "env"), authKeys);

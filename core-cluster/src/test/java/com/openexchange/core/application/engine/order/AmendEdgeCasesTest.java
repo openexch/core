@@ -249,7 +249,7 @@ public class AmendEdgeCasesTest {
         r.markNow();
         r.orders.applyCircuitBreaker(0x77, 1, true, r.now);
         assertEquals(AdminResult.ACCEPTED, r.first(CoreEngineEvent.AdminAck.class).result());
-        assertTrue("precondition: market 1 tripped", r.orders.market(1).breakerTripped);
+        assertTrue("precondition: market 1 tripped", r.orders.market(1).breakerTripped());
         final int secBefore = r.orders.user(1).secCount;
         r.markNow();
         final AmendOrderCommand c = s.amend(1, 1, PRICE, 2 * ONE);

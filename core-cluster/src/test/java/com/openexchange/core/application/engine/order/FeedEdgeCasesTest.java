@@ -210,22 +210,24 @@ public class FeedEdgeCasesTest {
     @Test
     public void positionOverflowIsRefusedBeforeHoldAndCorruptPositionStillFaultsOnFill() {
         final long q = 1L << 62;
-        final long notional = FixedPoint.multiply(1L, q);
+        final long px = com.openexchange.core.determinism.V3Genesis.TICK;
+        final long cash = 500_000_000L * ONE;
+        final long notional = FixedPoint.multiply(px, q);
         final OrderRig r = OrderRig.open();
-        r.deposit(1, USD, 1_000 * ONE);
+        r.deposit(1, USD, cash);
         r.deposit(2, BTC, q);
-        r.create(r.limit(1, 1, BUY, 1L, q));
+        r.create(r.limit(1, 1, BUY, px, q));
         r.markNow();
-        r.create(r.limit(1, 1, BUY, 1L, q));
+        r.create(r.limit(1, 1, BUY, px, q));
         assertEquals(CoreRejectReason.INVALID, r.reject().reason());
         assertEquals(notional, r.engine.account(1).locked(USD));
-        r.create(r.limit(2, 1, SELL, 1L, q));
+        r.create(r.limit(2, 1, SELL, px, q));
         ack(r, 1, 101L);
         ack(r, 2, 202L);
         // Valid admissions can no longer reach this guard. Inject an invalid position after admission.
         r.orders.user(1).position[1] = q;
         r.markNow();
-        trade(r, 1, 1, 2, 202L, 2, 1, 101L, 1, 1L, q, false);
+        trade(r, 1, 1, 2, 202L, 2, 1, 101L, 1, px, q, false);
         assertEquals("a wrapping fill is loud: one ORDERFAULT POSITION_OVERFLOW (3.1)", 1, r.count(CoreEngineEvent.OrderFault.class));
         final CoreEngineEvent.OrderFault fault = r.first(CoreEngineEvent.OrderFault.class);
         assertEquals(OrderFaultKind.POSITION_OVERFLOW, fault.kind());
@@ -238,7 +240,7 @@ public class FeedEdgeCasesTest {
         assertEquals(4, r.count(CoreEngineEvent.Balance.class));
         assertEquals(1, r.engine.getLastAppliedTradeId());
         assertEquals(0, r.engine.account(1).locked(USD));
-        assertEquals(1_000 * ONE - notional, r.engine.account(1).available(USD));
+        assertEquals(cash - notional, r.engine.account(1).available(USD));
         assertEquals(q, r.engine.account(1).available(BTC));
         assertEquals(notional, r.engine.account(2).available(USD));
         assertEquals(0, r.engine.account(2).locked(BTC));
@@ -251,7 +253,7 @@ public class FeedEdgeCasesTest {
         assertNull(r.orders.orders().get(1));
         // Guard: at the clamped position a further BUY projects a wrap and is INVALID at admission
         r.markNow();
-        r.create(r.limit(1, 1, BUY, 1L, ONE));
+        r.create(r.limit(1, 1, BUY, px, ONE));
         assertEquals(CoreRejectReason.INVALID, r.reject().reason());
     }
 
@@ -299,7 +301,7 @@ public class FeedEdgeCasesTest {
     /** 3.8 #8: an IOC's first trade before the create outcome: ACK_NEW, FILL, then one CANCEL (remaining > 0); fully filled mints nothing. */
     @Test
     public void iocFirstTradeBeforeTheCreateOutcomeAcksAndFillsAndMintsNoCancel() {
-        // behaviour 4: the ME ends an IOC inside its create, so the implicit ack of a first trade mints no cancel whether
+        // behaviour 5: the ME ends an IOC inside its create, so the implicit ack of a first trade mints no cancel whether
         // or not a residual remains; the residual waits for the ME's own terminal
         final OrderRig r = OrderRig.open();
         r.deposit(1, USD, 1_000 * ONE);

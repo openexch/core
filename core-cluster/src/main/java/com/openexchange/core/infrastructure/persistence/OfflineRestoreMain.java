@@ -24,7 +24,7 @@ public final class OfflineRestoreMain {
 
     static String verify(final Path directory) throws Exception {
         final Runnable refuse = () -> { throw new IllegalStateException("incompatible core config"); };
-        final var reader = new CoreLogApplier(refuse, refuse);
+        final var reader = new CoreLogApplier(refuse);
         final var replay = OfflineReplay.verify(directory, reader,
                 unit -> reader.bindClusterTime(unit, "offline replay"), reader::stampLogPosition);
         final var demux = reader.demuxer();

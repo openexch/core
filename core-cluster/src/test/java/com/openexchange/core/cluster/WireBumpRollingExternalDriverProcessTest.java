@@ -23,20 +23,22 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
  * The wire bump story with member processes (the production {@code Main}) on external {@code aeronmd} drivers. Two
- * members are rolled to the next jar (money-schema 13, the seam installed in the child through JDWP before its restore),
- * one is left on the earlier jar. A v13 probe before the raise is an above-ceiling drop on all three
+ * members are rolled to the next jar (money-schema 15, the seam installed in the child through JDWP before its restore),
+ * one is left on the earlier jar. A v15 probe before the raise is an above-ceiling drop on all three
  * ({@code core_ingress_above_ceiling_drops_total} 1 on each). At the raise the member left behind stops itself: it
- * exits non-zero with the node-local text in its log. It is then restarted on the next jar, rejoins, and every member
+ * exits 78 before anything of the raise is applied. It is then restarted on the next jar, rejoins, and every member
  * reports the same {@code core_snapshot_state_hash} at one snapshot position.
  */
 public class WireBumpRollingExternalDriverProcessTest {
 
-    private static final String R6 = "recorded maxWireVersion=13 is above this jar's money-schema version 12";
+    private static final String R6 = "this build cannot follow the log (exiting)";
+    /** The next build's member version: its leader is what lets the raise be taken. */
+    private static final String NEXT_LEVEL = com.openexchange.core.infrastructure.persistence.CoreMemberCompat.MEMBER_COMPAT
+            .generation() + ".1";
     private static final long ONE = ShadowClusterRig.ONE;
 
     private final ShadowRestoreExternalDriverProcessTest outer = new ShadowRestoreExternalDriverProcessTest();
@@ -62,11 +64,13 @@ public class WireBumpRollingExternalDriverProcessTest {
     /** Starts {@code n}'s engine on the next jar: the seam goes in at the service's onStart, before restore. */
     private static void startOnNextJar(final Node n) throws Exception {
         final int jdwp = freePort();
-        n.startEngine(ENV, List.of("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:" + jdwp));
-        try (ChildFaultInstaller ignored = new ChildFaultInstaller(jdwp, "wireJar", 13)) {
+        n.startEngine(ENV, List.of("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:" + jdwp,
+                "-Dtest.member.compat=" + NEXT_LEVEL),
+                "com.openexchange.core.infrastructure.persistence.MemberCompatSeamMain");
+        try (ChildFaultInstaller ignored = new ChildFaultInstaller(jdwp, "wireJar", 15)) {
             n.awaitReady(180_000);
         }
-        n.awaitLine("stands in for a money-schema 13 jar", 10_000);
+        n.awaitLine("stands in for a money-schema 15 jar", 10_000);
     }
 
     private static String metrics(final Node n) throws IOException {
@@ -130,10 +134,10 @@ public class WireBumpRollingExternalDriverProcessTest {
         Clients c = clients(nodes);
         c.adopt();
         c.deposits(50);
-        awaitMetric(nodes, "core_max_wire_version", 12);
+        awaitMetric(nodes, "core_max_wire_version", 14);
         awaitMetric(nodes, "core_supported_min_wire_version",
                 com.openexchange.core.infrastructure.persistence.CoreMemberCompat.wireFloor());
-        awaitMetric(nodes, "core_supported_max_wire_version", 12);
+        awaitMetric(nodes, "core_supported_max_wire_version", 14);
 
         // members 0 and 1 roll to the next jar; member 2 is left on the earlier one
         final Node left = nodes.get(2);
@@ -145,30 +149,41 @@ public class WireBumpRollingExternalDriverProcessTest {
             c.deposits(20);
         }
         for (final Node n : nodes.subList(0, 2)) {
-            assertEquals(13, metric(n, "core_supported_max_wire_version"));
+            assertEquals(15, metric(n, "core_supported_max_wire_version"));
         }
-        assertEquals(12, metric(left, "core_supported_max_wire_version"));
+        assertEquals(14, metric(left, "core_supported_max_wire_version"));
 
-        // a v13 probe before the raise: dropped from the header on all three, no ack
+        // a v15 probe before the raise: dropped from the header on all three, no ack
         final WireVersionFrames f = new WireVersionFrames();
-        offer(c, f.deposit(13, 0x7_0001L, 9, Asset.USD.id(), ONE));
+        offer(c, f.deposit(15, 0x7_0001L, 9, Asset.USD.id(), ONE));
         awaitMetric(nodes, "core_ingress_above_ceiling_drops_total", 1);
         c.deposits(10);
         assertTrue("no ack for the dropped probe", c.admin.in.maxDepositAckCorr < 0x7_0001L);
 
-        // the raise, encoded at v12. "Raised" means applied: the recorded value on the members, not the ack (when the
-        // member left behind leads, it applies the raise and stops before its egress is sent)
+        // the raise is taken only in a term the next build leads: the member left behind steps down if it leads
+        final long leaderDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
+        while (left.role() == io.aeron.cluster.service.Cluster.Role.LEADER) {
+            assertTrue("a member on the next jar leads", System.nanoTime() < leaderDeadline);
+            c.close();
+            left.killEngine();
+            Thread.sleep(12_000); // its mark files and driver resources time out first
+            left.startEngine(ENV, List.of());
+            left.awaitReady(180_000);
+            c = clients(nodes);
+            c.deposits(10);
+        }
+        // the raise, encoded at v14. "Raised" means applied: the recorded value on the members, not the ack
         final String roles = nodes.stream().map(n -> n.nodeId + "=" + n.role()).toList().toString();
-        offer(c, f.coreConfig(12, 0x72L, 2, 4, 13));
+        offer(c, f.coreConfig(14, 0x72L, 2, 5, 15));
         final Clients raised = c;
         // the member left behind stops itself with the node-local text; it never rejects
         assertTrue("the member on the earlier jar exits", left.engine.waitFor(60, TimeUnit.SECONDS));
         final int exit = left.engine.exitValue();
-        assertNotEquals("a non-zero exit", 0, exit);
+        assertEquals("the exit a restart cannot fix", com.openexchange.cluster.EngineLifecycle.EXIT_CONFIG, exit);
         assertTrue("the node-local text in its log: " + ShadowRestoreExternalDriverProcessTest.tail(left.log()),
                 left.log().contains(R6));
         final List<Node> upgraded = nodes.subList(0, 2);
-        awaitMetric(upgraded, "core_max_wire_version", 13);
+        awaitMetric(upgraded, "core_max_wire_version", 15);
         assertEquals("the raise is never rejected", 0, raised.admin.in.count(
                 s -> s.startsWith("ADMINACK ref=70 result=REJECTED")));
         System.out.println("[wire-bump] roles at the raise " + roles + "; ack seen: "
@@ -177,16 +192,16 @@ public class WireBumpRollingExternalDriverProcessTest {
         c = clients(upgraded);
         final Clients after = c;
 
-        // after the raise a v13 deposit is applied on the two members (quorum)
-        offer(c, f.deposit(13, 0x7_0002L, 9, Asset.USD.id(), ONE));
+        // after the raise a v15 deposit is applied on the two members (quorum)
+        offer(c, f.deposit(15, 0x7_0002L, 9, Asset.USD.id(), ONE));
         CoreRestoreRig.await(c.all, () -> after.admin.in.maxDepositAckCorr >= 0x7_0002L,
-                System.currentTimeMillis() + 60_000, "the v13 deposit after the raise is acked");
+                System.currentTimeMillis() + 60_000, "the v15 deposit after the raise is acked");
         c.deposits(10);
 
         // recovery: the stopped member restarts on the next jar, rejoins and replays the raise without stopping
         Thread.sleep(12_000); // its mark files and driver resources time out first, as after a kill
         startOnNextJar(left);
-        awaitMetric(nodes, "core_max_wire_version", 13);
+        awaitMetric(nodes, "core_max_wire_version", 15);
         assertTrue("no stop on the rejoined member", !left.log().contains(R6));
         c.close();
         c = clients(nodes); // the rejoined member may lead: the client knows all three endpoints again

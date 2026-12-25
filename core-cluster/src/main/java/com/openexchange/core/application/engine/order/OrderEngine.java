@@ -13,6 +13,7 @@ import com.openexchange.core.domain.CoreOrderView;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.DispatchKind;
 import com.openexchange.core.domain.EventKind;
+import com.openexchange.core.domain.HaltedBy;
 import com.openexchange.core.domain.FixedPoint;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.OrderFaultKind;
@@ -33,6 +34,7 @@ import org.agrona.collections.Long2ObjectHashMap;
 
 import java.util.Arrays;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 /**
  * Order lifecycle admission and risk (lifecycle spec B1-B7, risk spec B1-B7). One apply, one
@@ -55,11 +57,13 @@ public final class OrderEngine {
     public static final int TYPE_STOP_LIMIT = 4;
     public static final int TYPE_TRAILING_STOP = 5;
     public static final int TYPE_ICEBERG = 6;
+    /** The match engine's reject reason TOO_LATE: the command reached it after its executeBeforeUs. */
+    static final int ME_TOO_LATE = 19;
     public static final int TIF_GTC = 0;
     public static final int TIF_IOC = 1;
     public static final int TIF_FOK = 2;
     public static final int TIF_GTD = 3;
-    public static final int MARKETS = Market.MAX_ID; // behaviour 4
+    public static final int MARKETS = Market.MAX_ID; // before a catalog is recorded
     private static final long ONE_FP = 100_000_000L;
     private static final int T_CREATE = 50;
     private static final int T_CANCEL = 51;
@@ -132,7 +136,10 @@ public final class OrderEngine {
      * A quarantined one is not here: it never gets a next slice.
      */
     private final java.util.TreeSet<Long> waitingIcebergs = new java.util.TreeSet<>();
-    /** Derived: {@link #working} of each market at the last {@link #workingChanged}; only a transition is read from it. */
+    /** Derived: the market may have an order whose end waits ({@link #isHeld}), so its next tick or sweep looks for them. */
+    private final boolean[] held = new boolean[CoreConfigStateMachine.MAX_MARKETS + 1];
+    private final org.agrona.collections.LongArrayList heldScratch = new org.agrona.collections.LongArrayList();
+    /** Derived: {@link #notHalted} of each market at the last {@link #workingChanged}; only a transition is read from it. */
     private final boolean[] working = new boolean[CoreConfigStateMachine.MAX_MARKETS + 1];
     /**
      * Node-local copies for the metrics page, by marketId, written by the service thread where the value changes
@@ -268,6 +275,7 @@ public final class OrderEngine {
 
     /** Called once by {@link CoreEngine#bindClusterTime}: every duration this engine adds to log time, converted. */
     public void bindClusterTime(final ClusterTime bound) {
+        matchClock.bindClusterTime(bound);
         this.replaceWindow = bound.millis(REPLACE_DEADLINE_MS);
         this.oneSecond = bound.seconds(1);
         this.oneMinute = bound.minutes(1);
@@ -357,7 +365,7 @@ public final class OrderEngine {
             return;
         }
         if (!ledger.gate().admits(c.marketId)) {
-            reject(sink, c, CoreRejectReason.GATE_CLOSED, c.marketId, now, false);
+            reject(sink, c, entryRefusal(c.marketId), c.marketId, now, false);
             return;
         }
         // 0a. tick, lot and price band from the recorded CoreConfig; structural
@@ -400,7 +408,7 @@ public final class OrderEngine {
         u.minCount++;
 
         // 2. breaker
-        if (m.breakerTripped) {
+        if (m.breakerTripped()) {
             reject(sink, c, CoreRejectReason.CIRCUIT_BREAKER, c.marketId, now, true);
             return;
         }
@@ -575,6 +583,7 @@ public final class OrderEngine {
         }
         if (!armed) {
             o.pendingKind = (byte) CoreOrder.PK_CREATE;
+            o.lastKind = (byte) CoreOrder.PK_CREATE;
             o.set(CoreOrder.F_DISPATCH_PENDING);
         }
         if (c.timeInForce == TIF_IOC) {
@@ -599,7 +608,7 @@ public final class OrderEngine {
 
         sink.onBalanceUpdate(c.userId, holdAsset, account.available(holdAsset), account.locked(holdAsset));
         if (!armed) {
-            dispatch(sink, o, DispatchKind.CREATE, 0L, createPrice(o), createQuantity(o), budget);
+            dispatch(sink, o);
         }
         sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, orderId, c.userId, c.marketId,
                 armed ? OrderStatus.PENDING_TRIGGER : OrderStatus.PENDING_NEW, false, holdAsset, holdAmount, now, eventSeq,
@@ -757,41 +766,56 @@ public final class OrderEngine {
         return Math.max(up, Math.max(minPrice, tick));
     }
 
-    /** Mint the next durable ME command for {@code o}: idHigh = orderId, idLow = attempt << 2 | kind. */
-    private void dispatch(final CoreEventSink sink, final CoreOrder o, final DispatchKind kind, final long oldLegId,
-                          final long price, final long quantity, final long budget) {
+    /** The dispatch rule of each behaviour; a test stands in the rule of a later one. */
+    private IntFunction<DispatchRule> rules = DispatchRule::of;
+
+    /** Test seam: a build that carries another set of dispatch rules. */
+    void useDispatchRules(final IntFunction<DispatchRule> other) {
+        this.rules = other;
+    }
+
+    /** The behaviour a command minted now belongs to. */
+    private int mintBehaviour() {
+        return (int) ledger.recordedBehaviorVersion();
+    }
+
+    /**
+     * Mint the ME command the record of {@code o} describes (its pending kind, legs, prices and quantities are set):
+     * idHigh = orderId, idLow = attempt << 2 | kind.
+     */
+    private void dispatch(final CoreEventSink sink, final CoreOrder o) {
         if (o.pendingDispatchSeq != 0) {
             index.remove(o.pendingDispatchSeq); // defensive: one pending command per order (never reached by the live paths)
         }
         final long dispatchSeq = ledger.getDispatchSeq() + 1;
         ledger.setDispatchSeq(dispatchSeq);
         o.pendingDispatchSeq = dispatchSeq;
+        o.mintBehaviour = mintBehaviour();
         o.set(CoreOrder.F_DISPATCH_PENDING);
         index.add(dispatchSeq, o.orderId, PendingDispatchIndex.TAG_TRADING);
-        final long idLow = ((long) o.attempt << 2) | kind.code();
-        sink.onMeDispatch(dispatchSeq, o.orderId, idLow, kind, o.userId, o.orderId, oldLegId, o.marketId,
-                meOrderType(o), o.side, price, quantity, budget, wireTif(o, kind), ReleaseScope.UP_TO,
-                kind == DispatchKind.AMEND ? o.pendingExpectedOldRemaining : 0L);
+        if (rules.apply(o.mintBehaviour).trading(sink, false, o, time())) {
+            immediateWithoutLimitCount++;
+        }
     }
 
-    /**
-     * The wire timeInForce, mint and reply alike: a CREATE carries GTC 0, IOC 1, FOK 2 (GTD 0) and every other
-     * kind 0.
-     */
-    private static int wireTif(final CoreOrder o, final DispatchKind kind) {
-        if (kind != DispatchKind.CREATE) {
-            return 0;
-        }
+    /** The wire timeInForce of a create: GTC 0, IOC 1, FOK 2 (GTD 0); every other kind carries 0. */
+    static int createTimeInForce(final CoreOrder o) {
         return o.timeInForce == TIF_IOC ? TIF_IOC : o.timeInForce == TIF_FOK ? TIF_FOK : TIF_GTC;
+    }
+
+    /** The next command of the order: its attempt number and its kind, which stay after the match engine answered. */
+    private static void nextCommand(final CoreOrder o, final int kind) {
+        o.attempt++;
+        o.pendingKind = (byte) kind;
+        o.lastKind = (byte) kind;
     }
 
     /** Mint the single cancel for a resting leg (attempt+1, kind CANCEL) and say so on the orders channel. */
     private void mintCancel(final CoreOrder o, final long now) {
-        o.attempt++;
-        o.pendingKind = (byte) CoreOrder.PK_CANCEL;
+        nextCommand(o, CoreOrder.PK_CANCEL);
         o.unset(CoreOrder.F_EXIT_WAITING); // a waiting quarantine exit has its cancel now
         o.updatedAtUs = now;
-        dispatch(ledger.eventSink(), o, DispatchKind.CANCEL, o.currentLegId, 0L, 0L, 0L);
+        dispatch(ledger.eventSink(), o);
         emitEvent(o, EventKind.DISPATCHED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
 
@@ -805,6 +829,7 @@ public final class OrderEngine {
         }
         o.unset(CoreOrder.F_DISPATCH_PENDING);
         o.pendingDispatchSeq = 0L;
+        o.mintBehaviour = 0;
         o.pendingKind = (byte) CoreOrder.PK_NONE;
     }
 
@@ -1198,10 +1223,11 @@ public final class OrderEngine {
                     o.filledQty, o.remainingQty, o.cumQuoteQty);
             return;
         }
-        final boolean ends = cannotTrade(o);
+        final boolean held = cannotTrade(o) && endsWait();
+        final boolean ends = cannotTrade(o) && !held;
         o.set(CoreOrder.F_CANCEL_PENDING);
         o.updatedAtUs = now;
-        final boolean mint = !ends && !o.has(CoreOrder.F_DISPATCH_PENDING) && o.currentLegId != 0;
+        final boolean mint = !ends && !held && !o.has(CoreOrder.F_DISPATCH_PENDING) && o.currentLegId != 0;
         if (hasRequest) {
             remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_CANCEL, orderId, 0);
         }
@@ -1212,6 +1238,8 @@ public final class OrderEngine {
         if (ends) {
             // C8: an armed order or an iceberg waiting for its next slice has nothing at the ME; it ends here
             terminalize(o, ST_CANCELLED, EventKind.CANCELLED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
+        } else if (held) {
+            hold(o);
         } else if (mint) {
             // a leg is resting at the ME: mint the cancel now (C8b); while the create is unresolved the flag
             // alone is recorded and the cancel is minted when the ACK lands (3.3)
@@ -1286,34 +1314,66 @@ public final class OrderEngine {
             return;
         }
         final MarketRisk m = markets[marketId];
-        if (m.breakerTripped == trip) {
+        // an operator's halt takes over an automatic one
+        if (m.haltedBy == (trip ? HaltedBy.OPERATOR : HaltedBy.NONE)) {
             sink.onAdminAck(correlationId, T_BREAKER, AdminResult.DUPLICATE, 0, 0L);
             return;
         }
-        m.breakerTripped = trip;
+        m.haltedBy = trip ? HaltedBy.OPERATOR : HaltedBy.NONE;
         sink.onAdminAck(correlationId, T_BREAKER, AdminResult.ACCEPTED, 0, 0L);
         ledger.admissionChanged(marketId);
+    }
+
+    /** A CircuitBreaker whose reason is not MANUAL: only this core halts a market automatically, nobody sends it. */
+    public void refuseCircuitBreakerReason(final long correlationId, final long timestamp) {
+        if (ledger.refuseUnconfigured()) {
+            return;
+        }
+        ledger.observeLogTime(timestamp);
+        ledger.eventSink().onAdminAck(correlationId, T_BREAKER, AdminResult.REJECTED, CoreRejectReason.INVALID.code(), 0L);
     }
 
     // ---------------------------------------------------------------- a market that works, halts and reopens
 
     /** Orders of {@code marketId} may reach the ME: the gates admit it and its breaker is not tripped. */
     public boolean working(final int marketId) {
-        return ledger.gate().admits(marketId) && ledger.coreConfig().market(marketId) != null && !markets[marketId].breakerTripped;
+        return ledger.gate().admits(marketId) && ledger.coreConfig().market(marketId) != null && !markets[marketId].breakerTripped();
+    }
+
+    /**
+     * Why a closed gate refuses a create or an amend: a start check and its findings by name; NO_MATCHING, which says "send
+     * it again", only when nothing else closes the global gate or the market's own; the rest as GATE_CLOSED.
+     */
+    private CoreRejectReason entryRefusal(final int marketId) {
+        final OrderEntryGate gate = ledger.gate();
+        return gate.has(OrderEntryGate.GLOBAL, GateReason.CORE_BEHIND) ? CoreRejectReason.CORE_BEHIND
+                : gate.has(OrderEntryGate.GLOBAL, GateReason.MATCH_BEHIND) ? CoreRejectReason.MATCH_BEHIND
+                : gate.has(OrderEntryGate.GLOBAL, GateReason.START_CHECK) ? CoreRejectReason.START_CHECK
+                : gate.hasOnly(OrderEntryGate.GLOBAL, GateReason.NO_MATCHING) && gate.reasons(marketId) == 0
+                        ? CoreRejectReason.NO_MATCHING
+                : CoreRejectReason.GATE_CLOSED;
+    }
+
+    /**
+     * {@link #working} as if no start check ran: the market is not halted. A start check stops everything a halt stops,
+     * but it ends without a reopening: nothing moved the price while it ran, so a stop is judged at the first tick after.
+     */
+    private boolean notHalted(final int marketId) {
+        return ledger.gate().admitsAfterCheck(marketId) && ledger.coreConfig().market(marketId) != null
+                && !markets[marketId].breakerTripped();
     }
 
     /**
      * A gate or a breaker changed ({@link CoreEngine#admissionChanged}): compare every market it can move ({@code marketId}
-     * 0 moves all) with what it was. A market that worked before and works again has reopened: its stops wait for the first
-     * trade, and its icebergs that ran out of their slice meanwhile get the next one here, in ascending orderId over all
-     * reopened markets.
+     * 0 moves all) with what it was. A market that was halted and is not any more has reopened: its stops wait for the first
+     * trade. The icebergs that ran out of their slice while their market did not work (a halt, or a start check) get the
+     * next one here, in ascending orderId over all markets that work now.
      */
     public void workingChanged(final int marketId) {
         final int from = marketId == OrderEntryGate.GLOBAL ? 1 : marketId;
         final int to = marketId == OrderEntryGate.GLOBAL ? ledger.coreConfig().marketSlots() - 1 : marketId;
-        boolean reopened = false;
         for (int id = from; id <= to; id++) {
-            final boolean works = working(id);
+            final boolean works = notHalted(id);
             if (works && !working[id]) {
                 final MarketRisk m = markets[id];
                 if (m.stopsWaitTradeId == MarketRisk.NEVER_WORKED) {
@@ -1321,20 +1381,20 @@ public final class OrderEngine {
                 } else {
                     m.stopsWait = true;
                     m.stopsWaitTradeId = m.lastTradeId;
-                    reopened = true;
                     reopenedCount++;
                 }
             }
             working[id] = works;
             publishMarketState(id);
+            sweepHeld(id);
         }
-        if (!reopened || waitingIcebergs.isEmpty()) {
+        if (waitingIcebergs.isEmpty()) {
             return;
         }
         boolean refilled = false;
         for (final Long id : waitingIcebergs.toArray(new Long[0])) {
             final CoreOrder o = orders.get(id);
-            if (working(o.marketId)) {
+            if (working(o.marketId) && !o.has(CoreOrder.F_CANCEL_PENDING)) {
                 waitingIcebergs.remove(id);
                 refill(o, ledger.getLastLogTime());
                 refilled = true;
@@ -1347,7 +1407,7 @@ public final class OrderEngine {
     }
 
     private void publishMarketState(final int id) {
-        breakerGauge[id] = markets[id].breakerTripped ? 1 : 0;
+        breakerGauge[id] = markets[id].breakerTripped() ? 1 : 0;
         gateReasonsGauge[id] = ledger.gate().reasons(id);
         stopsWaitGauge[id] = markets[id].stopsWait ? 1 : 0;
     }
@@ -1398,6 +1458,10 @@ public final class OrderEngine {
         if (lastTradeId > m.lastTradeId && lastTradePrice > 0) {
             m.lastTradeId = lastTradeId;
             m.lastTradePrice = lastTradePrice;
+            m.lastTradeTime = ledger.getLastLogTime();
+        }
+        if (held[marketId] && !endsWait()) {
+            endHeld(marketId, ledger.getLastLogTime());
         }
         if (!working(marketId)) {
             return; // stops wait: the quote is kept, nothing is judged against it
@@ -1458,8 +1522,7 @@ public final class OrderEngine {
     private void fire(final CoreOrder o, final long now) {
         triggers.remove(o);
         o.status = (byte) ST_PENDING_NEW;
-        o.attempt++;
-        o.pendingKind = (byte) CoreOrder.PK_CREATE;
+        nextCommand(o, CoreOrder.PK_CREATE);
         o.updatedAtUs = now;
         final boolean marketChild = meOrderType(o) == TYPE_MARKET;
         if (marketChild) {
@@ -1467,7 +1530,7 @@ public final class OrderEngine {
         }
         o.budget = marketChild && o.side == SIDE_BUY ? holdRemaining(o) : 0L; // K11 #1: the BUY child spends the hold
         triggeredCount++;
-        dispatch(ledger.eventSink(), o, DispatchKind.CREATE, 0L, createPrice(o), createQuantity(o), o.budget);
+        dispatch(ledger.eventSink(), o);
         emitEvent(o, EventKind.TRIGGERED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
 
@@ -1483,7 +1546,7 @@ public final class OrderEngine {
 
     // ---------------------------------------------------------------- the sweep
 
-    /** A deadline popped by the single sweep (one-shot): GTD expiry of an order, or a requestId TTL. */
+    /** A deadline popped by the single sweep (one-shot): GTD expiry, a slow replace, a requestId TTL, or held orders. */
     public void onDeadline(final long deadlineUs, final long id, final int kind, final long now) {
         deadlineBody(deadlineUs, id, kind, now);
         endApply();
@@ -1497,6 +1560,13 @@ public final class OrderEngine {
                     return;
                 }
                 if (cannotTrade(o) && !o.has(CoreOrder.F_QUARANTINED)) {
+                    if (endsWait()) {
+                        o.set(CoreOrder.F_EXPIRY_REQUESTED);
+                        o.set(CoreOrder.F_CANCEL_PENDING);
+                        o.updatedAtUs = now;
+                        hold(o);
+                        break;
+                    }
                     o.set(CoreOrder.F_EXPIRY_REQUESTED);
                     terminalize(o, ST_EXPIRED, EventKind.EXPIRED, CoreRejectReason.NONE, 0L, 0L, 0L, now); // R12
                     break;
@@ -1523,6 +1593,11 @@ public final class OrderEngine {
             }
             case DeadlineIndex.KIND_REQUEST_TTL:
                 requests.expire(id);
+                break;
+            case DeadlineIndex.KIND_HELD:
+                if (held[(int) id] && !endsWait()) { // else a tick was first, or another check opened, whose end says it again
+                    endHeld((int) id, now);
+                }
                 break;
             default:
                 break;
@@ -1589,6 +1664,7 @@ public final class OrderEngine {
         if (tradeId > markets[marketId].lastTradeId) {
             markets[marketId].lastTradeId = tradeId; // The collar reference follows settled trades
             markets[marketId].lastTradePrice = price;
+            markets[marketId].lastTradeTime = ledger.getLastLogTime();
         }
         // 3. the two core orders, on the leg case the binding found (distinct orders: the taker's apply leaves the maker's
         // record as the binding saw it)
@@ -1802,16 +1878,18 @@ public final class OrderEngine {
     /**
      * The current slice has nothing left. A cancel in flight ends the parent now (no live slice remains to cancel);
      * a quarantined parent waits, and so does one whose market is not working; otherwise the next slice is released in
-     * this same apply.
+     * this same apply. While {@link #endsWait} the cancel does not end it either: a lost part may have sent the next slice.
      */
     private void onSliceExhausted(final CoreOrder o, final long now) {
         if (o.hiddenQty <= 0 || o.isTerminal()) {
             return;
         }
         if (o.has(CoreOrder.F_CANCEL_PENDING)) {
-            final boolean expired = o.has(CoreOrder.F_EXPIRY_REQUESTED);
-            terminalize(o, expired ? ST_EXPIRED : ST_CANCELLED, expired ? EventKind.EXPIRED : EventKind.CANCELLED,
-                    CoreRejectReason.NONE, 0L, 0L, 0L, now);
+            if (endsWait()) {
+                hold(o);
+            } else {
+                endCancelled(o, now);
+            }
             return;
         }
         if (o.has(CoreOrder.F_QUARANTINED) || o.has(CoreOrder.F_DISPATCH_PENDING)) {
@@ -1827,16 +1905,88 @@ public final class OrderEngine {
         refill(o, now);
     }
 
+    /** End an order whose cancel or expiry was accepted and that has nothing at the ME. */
+    private void endCancelled(final CoreOrder o, final long now) {
+        final boolean expired = o.has(CoreOrder.F_EXPIRY_REQUESTED);
+        terminalize(o, expired ? ST_EXPIRED : ST_CANCELLED, expired ? EventKind.EXPIRED : EventKind.CANCELLED,
+                CoreRejectReason.NONE, 0L, 0L, 0L, now);
+    }
+
+    /**
+     * While a start check is open, or this core is proven older, an order that waits in the core does not end: the lost part
+     * may have sent its child or its next slice, and only the record can prove that when the match engine's entry arrives.
+     */
+    private boolean endsWait() {
+        final OrderEntryGate gate = ledger.gate();
+        return gate.has(OrderEntryGate.GLOBAL, GateReason.START_CHECK) || gate.has(OrderEntryGate.GLOBAL, GateReason.CORE_BEHIND);
+    }
+
+    /**
+     * Its cancel or expiry was accepted, it has nothing to trade at the ME, and it did not end because of
+     * {@link #endsWait}: an armed order, or an iceberg with its slice used up. {@link #endHeld} ends it.
+     */
+    private static boolean isHeld(final CoreOrder o) {
+        return o.has(CoreOrder.F_CANCEL_PENDING) && !holdsCancelBack(o) && (o.status == ST_PENDING_TRIGGER
+                || (o.orderType == TYPE_ICEBERG && o.sliceRemainingQty == 0 && o.hiddenQty > 0));
+    }
+
+    /**
+     * After an opening the held orders of a market are due at the next sweep: a quiet or halted market sends no tick. The
+     * deadline is a constant, so a member restored before the sweep has the same one.
+     */
+    private void sweepHeld(final int marketId) {
+        if (held[marketId] && !endsWait()) {
+            ledger.deadlines().add(0L, marketId, DeadlineIndex.KIND_HELD);
+        }
+    }
+
+    /** Keep {@code o} until the first tick or sweep after the opening: the trigger book or the waiting icebergs name it. */
+    private void hold(final CoreOrder o) {
+        if (o.has(CoreOrder.F_QUARANTINED)) {
+            o.set(CoreOrder.F_EXIT_WAITING); // the accepted exit, which now waits for the opening
+            if (o.status == ST_PENDING_TRIGGER) {
+                triggers.add(o); // the quarantine took it out
+            }
+        }
+        if (o.status != ST_PENDING_TRIGGER) {
+            waitingIcebergs.add(o.orderId);
+        }
+        held[o.marketId] = true;
+    }
+
+    /** The first tick of a market or the first sweep after the opening: the orders whose end waited end now, ascending. */
+    private void endHeld(final int marketId, final long now) {
+        held[marketId] = false;
+        ledger.deadlines().remove(0L, marketId, DeadlineIndex.KIND_HELD);
+        final org.agrona.collections.LongArrayList waiting = heldScratch;
+        waiting.clear();
+        triggers.collectAll(marketId, waiting);
+        for (final Long id : waitingIcebergs) {
+            waiting.addLong(id);
+        }
+        int n = 0;
+        final long[] ids = new long[waiting.size()];
+        for (int i = 0; i < ids.length; i++) {
+            final CoreOrder o = orders.get(waiting.getLong(i));
+            if (o.marketId == marketId && isHeld(o)) {
+                ids[n++] = o.orderId;
+            }
+        }
+        Arrays.sort(ids, 0, n);
+        for (int i = 0; i < n; i++) {
+            endCancelled(orders.get(ids[i]), now);
+        }
+    }
+
     /** Work the next slice of an iceberg with nothing at the ME. */
     private void refill(final CoreOrder o, final long now) {
         final long next = Math.min(o.displayQty, o.hiddenQty);
         o.hiddenQty -= next;
         o.sliceRemainingQty = next;
-        o.attempt++;
-        o.pendingKind = (byte) CoreOrder.PK_CREATE;
+        nextCommand(o, CoreOrder.PK_CREATE);
         o.updatedAtUs = now;
         sliceCount++;
-        dispatch(ledger.eventSink(), o, DispatchKind.CREATE, 0L, o.price, next, 0L);
+        dispatch(ledger.eventSink(), o);
         emitEvent(o, EventKind.SLICE_SUBMITTED, CoreRejectReason.NONE, 0L, 0L, 0L, now);
     }
 
@@ -1897,17 +2047,32 @@ public final class OrderEngine {
                 meEpoch), timestamp);
     }
 
+    private long immediateWithoutLimitCount;
+
+    /** Creates minted here that trade now or not at all and carry no time limit: fired stops. No replicated state. */
+    public long immediateWithoutLimitCount() {
+        return immediateWithoutLimitCount;
+    }
+
+    private final MatchClock matchClock = new MatchClock();
+
+    /** What this member saw of the match engine's clock; no replicated state. */
+    public MatchClock matchClock() {
+        return matchClock;
+    }
+
     public long legRegressionCount() { return legRegressionCount; }
     public long oldCancelledIgnoredCount() { return oldCancelledIgnoredCount; }
 
     /** MeJournalTerminal (63). Contract §3.2. */
     public void applyTerminal(final long egressSeq, final long legId, final long userId, final int marketId, final int statusCode,
                               final long meTimestamp, final long omsOrderId, final long meEpoch, final long timestamp) {
-        terminalBody(legId, statusCode, omsOrderId, timestamp);
+        terminalBody(legId, statusCode, omsOrderId, meTimestamp, timestamp);
         endApply();
     }
 
-    private void terminalBody(final long legId, final int statusCode, final long omsOrderId, final long timestamp) {
+    private void terminalBody(final long legId, final int statusCode, final long omsOrderId, final long meTimestamp,
+                              final long timestamp) {
         ledger.observeLogTime(timestamp);
         final long now = ledger.getLastLogTime();
         final CoreOrder o = orders.get(omsOrderId);
@@ -1945,6 +2110,7 @@ public final class OrderEngine {
             // G9: the ME journals a terminal for a create it refused or ended before its outcome reached us.
             // Learn the leg and apply the terminal; the later CREATE outcome is redundant. A refused leg never rested,
             // so no ACK_NEW is announced for it.
+            matchClock.answered(o, meTimestamp, now);
             o.unset(CoreOrder.F_ME_RELEASED); // review Q3
             deferUpTo(o, DispatchKind.CREATE.code()); // M4
             o.currentLegId = legId;
@@ -2002,6 +2168,9 @@ public final class OrderEngine {
                 }
                 break;
             case ST_REJECTED:
+                if (pendingMeReason == ME_TOO_LATE) {
+                    matchClock.tooLate(o, meTimestamp, now);
+                }
                 terminalize(o, ST_REJECTED, EventKind.REJECTED, CoreRejectReason.ME_REJECTED, 0L, 0L, 0L, now);
                 break;
             case ST_EXPIRED:
@@ -2093,6 +2262,7 @@ public final class OrderEngine {
         index.add(seq, h, PendingDispatchIndex.TAG_RELEASE);
         b.floor = floor;
         b.dispatchSeq = seq;
+        b.mintBehaviour = mintBehaviour();
         b.scope = scope;
         if (dying != null) {
             b.userId = dying.userId;
@@ -2108,7 +2278,7 @@ public final class OrderEngine {
         } else {
             releaseMintedUpToCount++;
         }
-        ledger.eventSink().onMeDispatch(seq, h, floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, 0, 0, 0, 0L, 0L, 0L, 0, scopeOf(scope), 0L);
+        rules.apply(b.mintBehaviour).release(ledger.eventSink(), false, b);
         return seq;
     }
 
@@ -2119,9 +2289,9 @@ public final class OrderEngine {
         ledger.setDispatchSeq(seq);
         index.add(seq, b.orderId, PendingDispatchIndex.TAG_ORPHAN);
         b.dispatchSeq = seq;
+        b.mintBehaviour = mintBehaviour();
         orphanCancelCount++;
-        ledger.eventSink().onMeDispatch(seq, b.orderId, ((long) b.attempt << 2) | DispatchKind.CANCEL.code(), DispatchKind.CANCEL,
-                b.userId, b.orderId, b.legId, b.marketId, b.meOrderType, b.side, 0L, 0L, 0L, 0, ReleaseScope.UP_TO, 0L);
+        rules.apply(b.mintBehaviour).orphanCancel(ledger.eventSink(), false, b);
         return seq;
     }
 
@@ -2233,6 +2403,7 @@ public final class OrderEngine {
             quarantinedLive++;
         }
         o.set(CoreOrder.F_QUARANTINED);
+        waitingIcebergs.remove(o.orderId);
         o.unset(CoreOrder.F_EXIT_WAITING); // the command an exit waited for is gone: the next exit is judged afresh
         o.rejectReason = (byte) CoreRejectReason.ME_CONFLICT.code();
         o.updatedAtUs = now;
@@ -2256,6 +2427,34 @@ public final class OrderEngine {
             skipOrderRelease = false;
         }
         endApply();
+    }
+
+    /**
+     * The outcome answers a command of a known order that this core has not sent: its attempt is above the last one, or it is
+     * the last one with another kind (a command of this core took the number of one it lost).
+     */
+    public boolean aheadOfUs(final MeOutcomeView v) {
+        final CoreOrder o = orders.get(v.commandIdHigh);
+        if (o == null) {
+            return false;
+        }
+        final long attempt = v.commandIdLow >> 2;
+        return attempt > o.attempt || (attempt == o.attempt
+                && (o.lastKind == CoreOrder.PK_NONE || (v.commandIdLow & 3) != kindCodeOf(o.lastKind)));
+    }
+
+    /**
+     * A trade names a leg of a known order that no command of this core can have made: newer than every leg the order has
+     * had, with no CREATE or AMEND in flight. A pending CREATE or AMEND ends only with its leg learned, with an answer that
+     * says there is none, or with a broken link; so the match engine executed a command this core does not know. An order
+     * whose link is broken (quarantined, or a command of it came back RELEASED) may have a leg the core was never told:
+     * it proves nothing.
+     */
+    public boolean legOfNoCommand(final long orderId, final long legId) {
+        final CoreOrder o = orders.get(orderId);
+        return o != null && !beltRefuses(o, legId)
+                && !(o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind != CoreOrder.PK_CANCEL)
+                && !o.has(CoreOrder.F_QUARANTINED) && !o.has(CoreOrder.F_ME_RELEASED);
     }
 
     private void outcomeV3(final MeOutcomeView v, final long now) {
@@ -2283,7 +2482,7 @@ public final class OrderEngine {
             o.unset(CoreOrder.F_ME_RELEASED); // 3.1 rule 2: the ME judged this id above its coverage
         }
         switch (pending) {
-            case CoreOrder.PK_CREATE: outcomeCreate(o, v, legId, now); break;
+            case CoreOrder.PK_CREATE: matchClock.answered(o, v.meTimestamp, now); outcomeCreate(o, v, legId, now); break;
             case CoreOrder.PK_CANCEL: outcomeCancel(o, v, now); break;
             default: outcomeAmend(o, v, legId, now); break;
         }
@@ -2307,6 +2506,9 @@ public final class OrderEngine {
             case RESULT_UNKNOWN_LEG:
             case RESULT_NOT_OWNER:
             case RESULT_UNKNOWN_MARKET:
+                if (v.result == RESULT_REJECTED && v.reason == ME_TOO_LATE) {
+                    matchClock.tooLate(o, v.meTimestamp, now);
+                }
                 clearPending(o);
                 terminalize(o, ST_REJECTED, EventKind.REJECTED, meWhy(v.result), 0L, 0L, 0L, now); // M11
                 break;
@@ -2631,7 +2833,7 @@ public final class OrderEngine {
             if (o.has(CoreOrder.F_DISPATCH_PENDING) && commandIdLow == (((long) o.attempt << 2) | kindCodeOf(o.pendingKind))) {
                 final DispatchKind kind = o.pendingKind == CoreOrder.PK_CANCEL ? DispatchKind.CANCEL
                         : o.pendingKind == CoreOrder.PK_AMEND ? DispatchKind.AMEND : DispatchKind.CREATE;
-                v.timeInForce = wireTif(o, kind);
+                v.timeInForce = kind == DispatchKind.CREATE ? createTimeInForce(o) : 0;
                 v.expectedOldRemaining = kind == DispatchKind.AMEND ? o.pendingExpectedOldRemaining : 0L;
             }
         }
@@ -2675,13 +2877,17 @@ public final class OrderEngine {
         final long[] parked = {0L};
         final long[] quarantined = {0L};
         for (int market = 1; market < working.length; market++) {
-            working[market] = working(market);
+            working[market] = notHalted(market);
             publishMarketState(market);
         }
         waitingIcebergs.clear();
+        Arrays.fill(held, false);
         orders.forEachByOrderId(o -> {
             restoreReservation(o);
-            if (waitsForRefill(o)) {
+            if (isHeld(o)) {
+                held[o.marketId] = true;
+            }
+            if (o.status != ST_PENDING_TRIGGER && (waitsForRefill(o) || isHeld(o))) {
                 waitingIcebergs.add(o.orderId);
             }
             if (o.has(CoreOrder.F_DISPATCH_PENDING)) {
@@ -2705,6 +2911,9 @@ public final class OrderEngine {
                 k[0]++;
             }
         });
+        for (int market = 1; market < held.length; market++) {
+            sweepHeld(market);
+        }
         index.rebuild(seqs, refs, tags, k[0]);
         orphanCapacityWait.clear(); // Node-local, not snapshotted
         capacityParked = parked[0];
@@ -2741,7 +2950,7 @@ public final class OrderEngine {
                 return "market " + id + " stopsWait " + m.stopsWait + " with trade id " + m.stopsWaitTradeId + " (last trade "
                         + m.lastTradeId + ")";
             }
-            if (m.stopsWaitTradeId == MarketRisk.NEVER_WORKED && working(id)) {
+            if (m.stopsWaitTradeId == MarketRisk.NEVER_WORKED && notHalted(id)) {
                 return "market " + id + " works but says it never did";
             }
         }
@@ -2757,14 +2966,17 @@ public final class OrderEngine {
                 breach[0] = "order " + o.orderId + " has an identity outside the admission ranges (user " + o.userId + ", market "
                         + o.marketId + ", side " + o.side + ", type " + o.orderType + ", tif " + o.timeInForce + ", attempt "
                         + o.attempt + ", legs " + o.currentLegId + "/" + o.oldLegId + ")";
-            } else if (ledger.coreConfig().behaviorVersion() >= CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION
-                    && o.holdAssetId != (o.side == SIDE_BUY ? ledger.coreConfig().market(o.marketId).quoteAssetId()
+            } else if (o.holdAssetId != (o.side == SIDE_BUY ? ledger.coreConfig().market(o.marketId).quoteAssetId()
                     : ledger.coreConfig().market(o.marketId).baseAssetId())) {
                 breach[0] = "order " + o.orderId + " hold asset differs from its market";
             } else if ((o.stateFlags & ~CoreOrder.KNOWN_STATE_FLAGS) != 0) {
                 breach[0] = "order " + o.orderId + " carries state flag bits 0x" + Integer.toHexString(o.stateFlags);
             } else if (o.has(CoreOrder.F_ME_CAPACITY_WAIT) && !o.has(CoreOrder.F_DISPATCH_PENDING)) {
                 breach[0] = "order " + o.orderId + " is ME_CAPACITY_WAIT without a pending dispatch";
+            } else if (o.has(CoreOrder.F_DISPATCH_PENDING) ? !mintable(o.mintBehaviour) : o.mintBehaviour != 0) {
+                breach[0] = "order " + o.orderId + " carries the mint behaviour " + o.mintBehaviour
+                        + (o.has(CoreOrder.F_DISPATCH_PENDING) ? ", which this state cannot have minted under"
+                        : " without a pending dispatch");
             } else if (o.has(CoreOrder.F_EXIT_WAITING)
                     && !(o.has(CoreOrder.F_QUARANTINED) && o.has(CoreOrder.F_CANCEL_PENDING))) {
                 breach[0] = "order " + o.orderId + " has a waiting quarantine exit without the quarantine and the cancel request";
@@ -2783,12 +2995,23 @@ public final class OrderEngine {
                     && o.status != ST_PENDING_TRIGGER)) {
                 breach[0] = "order " + o.orderId + " of type " + o.orderType + " and status " + o.status
                         + " carries the worst price " + o.protectionPrice;
-            } else if (waitsForRefill(o) && (o.currentLegId != 0 || working(o.marketId))) {
+            } else if (o.has(CoreOrder.F_DISPATCH_PENDING) ? o.lastKind != o.pendingKind
+                    : o.lastKind < CoreOrder.PK_NONE || o.lastKind > CoreOrder.PK_AMEND) {
+                breach[0] = "order " + o.orderId + " says its last command was of kind " + o.lastKind + ", pending is "
+                        + o.pendingKind;
+            } else if ((o.lastKind == CoreOrder.PK_NONE) != (o.status == ST_PENDING_TRIGGER)) {
+                breach[0] = "order " + o.orderId + " of status " + o.status + " says its last command was of kind " + o.lastKind;
+            } else if (waitsForRefill(o) && !o.has(CoreOrder.F_CANCEL_PENDING) && (o.currentLegId != 0 || working(o.marketId))) {
                 breach[0] = "order " + o.orderId + " waits for its next slice with leg " + o.currentLegId + " in market "
                         + o.marketId + (working(o.marketId) ? ", which works" : "");
             }
         });
         return breach[0];
+    }
+
+    /** A behaviour a pending command can carry: one this build has the rule of, not above the recorded one. */
+    private boolean mintable(final int behaviour) {
+        return behaviour <= ledger.recordedBehaviorVersion() && ledger.coreConfig().table().runs(behaviour);
     }
 
     /** Rules 1-7 against the restored sections 2, 8, 10 and 11; null when they hold, else the first breach. */
@@ -2852,6 +3075,10 @@ public final class OrderEngine {
                     breach[0] = what + ": the account of user " + b.userId + " still holds under the ORDER entry (rule 7)";
                     return;
                 }
+            }
+            if (b.stage == ReleaseBacklog.STAGE_PARKED ? b.mintBehaviour != 0 : !mintable(b.mintBehaviour)) {
+                breach[0] = what + ": mint behaviour " + b.mintBehaviour + " at stage " + b.stage;
+                return;
             }
             if (b.dispatchSeq < 1 || b.dispatchSeq > head || !seqs.add(b.dispatchSeq)) {
                 breach[0] = what + ": dispatchSeq outside [1, " + head + "] or not unique (rule 5)";
@@ -2972,7 +3199,7 @@ public final class OrderEngine {
             return;
         }
         if (!ledger.gate().admits(o.marketId)) {
-            rejectAmend(sink, c, CoreRejectReason.GATE_CLOSED, o.marketId, now, false);
+            rejectAmend(sink, c, entryRefusal(o.marketId), o.marketId, now, false);
             return;
         }
         final CoreRejectReason amendShape = behaviourShape(o.marketId, c.newPrice == 0 ? o.price : c.newPrice, 0L,
@@ -3008,7 +3235,7 @@ public final class OrderEngine {
         }
         u.secCount++;
         u.minCount++;
-        if (m.breakerTripped) {
+        if (m.breakerTripped()) {
             rejectAmend(sink, c, CoreRejectReason.CIRCUIT_BREAKER, o.marketId, now, true);
             return;
         }
@@ -3093,12 +3320,11 @@ public final class OrderEngine {
         o.oldLegId = o.currentLegId;
         o.set(CoreOrder.F_REPLACE_PENDING);
         o.status = (byte) ST_PENDING_REPLACE;
-        o.attempt++;
-        o.pendingKind = (byte) CoreOrder.PK_AMEND;
+        nextCommand(o, CoreOrder.PK_AMEND);
         o.updatedAtUs = now;
         o.replaceDeadlineUs = time().plus(now, replaceWindow);
         ledger.deadlines().add(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
-        dispatch(sink, o, DispatchKind.AMEND, o.currentLegId, newPrice, legQty, 0L);
+        dispatch(sink, o);
         remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_AMEND, o.orderId, 0);
         sink.onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, o.orderId, c.userId, o.marketId,
                 OrderStatus.PENDING_REPLACE, false, o.holdAssetId, o.holdAmount, now, o.eventSeq,
@@ -3147,7 +3373,7 @@ public final class OrderEngine {
     public enum ExitResult {
         /** The cancel went to the ME in this apply. */
         SENT,
-        /** A CREATE or AMEND is in flight; the cancel goes out when the ME answers it. */
+        /** A CREATE or AMEND is in flight and the cancel goes out when the ME answers it, or the end waits for a start check. */
         WAITING,
         /** The order ended in this apply. */
         ENDED,
@@ -3164,7 +3390,8 @@ public final class OrderEngine {
      * CancelOrder (51) from an ADMIN session: the operator's exit from a quarantine. The order is cancelled at the ME and
      * the ME's terminal releases the hold; nothing is released here while the order may still trade. It stays
      * quarantined until it ends, so an ME refusal leaves it visible and the next exit is accepted. Only an order that
-     * cannot trade ({@link #cannotTrade}) ends in this apply: the ME has nothing of it to cancel.
+     * cannot trade ({@link #cannotTrade}) ends in this apply, or after the opening while {@link #endsWait}: the ME has
+     * nothing of it to cancel.
      */
     public ExitAnswer applyQuarantineExit(final CancelOrderCommand c, final long timestamp) {
         if (ledger.refuseUnconfigured()) {
@@ -3190,7 +3417,8 @@ public final class OrderEngine {
             if (!seen.matches(RequestTable.KIND_QUARANTINE_EXIT, c.fingerprint())) {
                 return refuseExit(c, CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, now);
             }
-            ackExit(c, orders.get(c.orderId), true, now);
+            final CoreOrder live = orders.get(c.orderId);
+            ackExit(c, live, live, true, now);
             return new ExitAnswer(ExitResult.DUPLICATE, CoreRejectReason.NONE);
         }
         final CoreOrder o = orders.get(c.orderId);
@@ -3205,22 +3433,25 @@ public final class OrderEngine {
         }
         final boolean inFlight = o.has(CoreOrder.F_DISPATCH_PENDING);
         if (o.has(CoreOrder.F_EXIT_WAITING) || (inFlight && o.pendingKind == CoreOrder.PK_CANCEL)) {
-            ackExit(c, o, true, now);
+            ackExit(c, o, o, true, now);
             return new ExitAnswer(ExitResult.DUPLICATE, CoreRejectReason.NONE);
         }
-        final boolean ends = cannotTrade(o);
-        if (!ends && !inFlight && o.currentLegId == 0) {
+        final boolean stuck = cannotTrade(o);
+        final boolean ends = stuck && !endsWait();
+        if (!stuck && !inFlight && o.currentLegId == 0) {
             return refuseExit(c, CoreRejectReason.ME_UNKNOWN_LEG, now); // a leg may rest, and core has no id to cancel it by
         }
         o.set(CoreOrder.F_CANCEL_PENDING);
         o.updatedAtUs = now;
         remember(c.userId, c.requestIdHigh, c.requestIdLow, c.fingerprint(), now, RequestTable.KIND_QUARANTINE_EXIT, c.orderId, 0);
-        ackExit(c, o, false, now);
+        ackExit(c, ends ? null : o, o, false, now);
         if (ends) {
-            final boolean expired = o.has(CoreOrder.F_EXPIRY_REQUESTED);
-            terminalize(o, expired ? ST_EXPIRED : ST_CANCELLED, expired ? EventKind.EXPIRED : EventKind.CANCELLED,
-                    CoreRejectReason.NONE, 0L, 0L, 0L, now);
+            endCancelled(o, now);
             return new ExitAnswer(ExitResult.ENDED, CoreRejectReason.NONE);
+        }
+        if (stuck) {
+            hold(o);
+            return new ExitAnswer(ExitResult.WAITING, CoreRejectReason.NONE);
         }
         if (inFlight) {
             o.set(CoreOrder.F_EXIT_WAITING); // sent by afterAck or afterWindow
@@ -3244,9 +3475,9 @@ public final class OrderEngine {
                 || (o.orderType == TYPE_ICEBERG && o.sliceRemainingQty == 0 && o.hiddenQty > 0);
     }
 
-    /** The answer to an accepted exit. The quantities are the live record's, 0 when the order is gone or ends in this apply. */
-    private void ackExit(final CancelOrderCommand c, final CoreOrder live, final boolean duplicate, final long now) {
-        final CoreOrder after = live == null || (!duplicate && cannotTrade(live)) ? null : live;
+    /** The answer to an accepted exit. The quantities are {@code after}'s, 0 when the order is gone or ends in this apply. */
+    private void ackExit(final CancelOrderCommand c, final CoreOrder after, final CoreOrder live, final boolean duplicate,
+                         final long now) {
         ledger.eventSink().onOrderAck(c.correlationId, c.requestIdHigh, c.requestIdLow, c.orderId, c.userId,
                 live == null ? 0 : live.marketId, OrderStatus.PENDING_CANCEL, duplicate,
                 live == null ? 0 : live.holdAssetId, live == null ? 0L : live.holdAmount, now, live == null ? 0L : live.eventSeq,
@@ -3355,19 +3586,17 @@ public final class OrderEngine {
                         throw new IllegalStateException("pending-dispatch index names seq " + seq + " for order " + h
                                 + " but the record says " + (o == null ? "dead" : String.valueOf(o.pendingDispatchSeq)));
                     }
-                    replyTrading(sink, o);
+                    rules.apply(o.mintBehaviour).trading(sink, true, o, time());
                     break;
                 }
                 case PendingDispatchIndex.TAG_RELEASE: {
                     final ReleaseBacklog.Entry b = backlog.get(h);
-                    sink.onMeDispatchReply(seq, h, b.floor, DispatchKind.RELEASE_ID, 0L, 0L, 0L, 0, 0, 0, 0L, 0L, 0L, 0,
-                            scopeOf(b.scope), 0L);
+                    rules.apply(b.mintBehaviour).release(sink, true, b);
                     break;
                 }
                 default: {
                     final ReleaseBacklog.Entry b = backlog.get(h);
-                    sink.onMeDispatchReply(seq, h, ((long) b.attempt << 2) | DispatchKind.CANCEL.code(), DispatchKind.CANCEL, b.userId,
-                            h, b.legId, b.marketId, b.meOrderType, b.side, 0L, 0L, 0L, 0, ReleaseScope.UP_TO, 0L);
+                    rules.apply(b.mintBehaviour).orphanCancel(sink, true, b);
                     break;
                 }
             }
@@ -3377,34 +3606,7 @@ public final class OrderEngine {
         sink.onPendingDispatchEnd(correlationId, count, ledger.getDispatchSeq());
     }
 
-    /** The reply of one trading dispatch, computed from the record exactly as it was minted (3.6, 3.7, 3.8). */
-    private void replyTrading(final CoreEventSink sink, final CoreOrder o) {
-        final DispatchKind kind;
-        long oldLeg = 0L, price = 0L, qty = 0L, budget = 0L, eor = 0L;
-        switch (o.pendingKind) {
-            case CoreOrder.PK_CANCEL:
-                kind = DispatchKind.CANCEL;
-                oldLeg = o.currentLegId;
-                break;
-            case CoreOrder.PK_AMEND:
-                kind = DispatchKind.AMEND;
-                oldLeg = o.oldLegId;
-                price = o.pendingPrice;
-                qty = o.pendingLegQty; // The minted quantity, never recomputed from fills inside the window
-                eor = o.pendingExpectedOldRemaining;
-                break;
-            default:
-                kind = DispatchKind.CREATE;
-                price = createPrice(o); // the stored worst price, never one from the quote of now
-                qty = createQuantity(o);
-                budget = o.budget;
-                break;
-        }
-        sink.onMeDispatchReply(o.pendingDispatchSeq, o.orderId, ((long) o.attempt << 2) | kind.code(), kind, o.userId, o.orderId,
-                oldLeg, o.marketId, meOrderType(o), o.side, price, qty, budget, wireTif(o, kind), ReleaseScope.UP_TO, eor);
-    }
-
-    private static ReleaseScope scopeOf(final int scope) {
+    static ReleaseScope scopeOf(final int scope) {
         return scope == ReleaseBacklog.SCOPE_ORDER ? ReleaseScope.ORDER : ReleaseScope.UP_TO;
     }
 
@@ -3459,7 +3661,7 @@ public final class OrderEngine {
         if (o.replaceDeadlineUs > 0 && o.has(CoreOrder.F_REPLACE_PENDING)) {
             ledger.deadlines().add(o.replaceDeadlineUs, o.orderId, DeadlineIndex.KIND_REPLACE);
         }
-        if (o.status == ST_PENDING_TRIGGER && !o.has(CoreOrder.F_QUARANTINED)) {
+        if (o.status == ST_PENDING_TRIGGER && (!o.has(CoreOrder.F_QUARANTINED) || isHeld(o))) {
             triggers.add(o); // derived from the record
         }
     }
@@ -3491,12 +3693,12 @@ public final class OrderEngine {
         for (int m = 0; m < markets.length; m++) {
             final MarketRisk r = markets[m];
             final MarketRisk g = new MarketRisk(m);
-            if (r.configVersion != 0L || r.breakerTripped || r.stopsWait || r.stopsWaitTradeId != g.stopsWaitTradeId
-                    || r.lastTradePrice != 0L || r.lastTradeId != 0L || r.bestBid != 0L
+            if (r.configVersion != 0L || r.breakerTripped() || r.stopsWait || r.stopsWaitTradeId != g.stopsWaitTradeId
+                    || r.lastTradePrice != 0L || r.lastTradeId != 0L || r.lastTradeTime != 0L || !r.reference.untouched() || r.bestBid != 0L
                     || r.bestAsk != 0L || r.bookVersion != 0L || r.lastTickTs != 0L
                     || !r.sameConfig(g.minQuantity, g.maxQuantity, g.minNotional, g.maxNotional, g.priceCollarBps,
                             g.maxOrdersPerSec, g.maxOrdersPerMin, g.maxOpenOrders, g.maxPositionPerMarket, g.marketBuySlippageBps)) {
-                return "market " + m + " risk state (configVersion " + r.configVersion + ", breaker " + r.breakerTripped
+                return "market " + m + " risk state (configVersion " + r.configVersion + ", halted by " + r.haltedBy
                         + ", stopsWait " + r.stopsWait + "/" + r.stopsWaitTradeId + ", bookVersion " + r.bookVersion
                         + ", lastTradeId " + r.lastTradeId + ")";
             }

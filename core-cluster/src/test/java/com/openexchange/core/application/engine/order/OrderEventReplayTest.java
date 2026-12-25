@@ -88,9 +88,9 @@ public class OrderEventReplayTest {
                 replayed);
     }
 
-    /** A full lifecycle at behaviour 4: accepted, acked, partially filled, filled and terminal on both sides. */
+    /** A full lifecycle at behaviour 5: accepted, acked, partially filled, filled and terminal on both sides. */
     private static V3Rig filledBook() {
-        final V3Rig r = V3Rig.openAt(4);
+        final V3Rig r = V3Rig.openAt(5);
         r.twoParty();
         assertTrue(r.sellHits(1, V3Rig.ONE));
         assertTrue(r.sellHits(2, V3Rig.ONE));
@@ -114,7 +114,7 @@ public class OrderEventReplayTest {
 
     @Test
     public void controlRingCapacityZeroDoesNotReplay() {
-        final V3Rig r = V3Rig.openAt(4);
+        final V3Rig r = V3Rig.openAt(5);
         r.engine.applyCoreLimitsSet(1L, 1L, 900_000L, 256, 0, r.now); // replay off before the first event
         r.twoParty();
         final List<String> liveEvents = live(r.sink.events());
@@ -295,7 +295,7 @@ public class OrderEventReplayTest {
                         broadcastHex.add(hex.toString());
                     }
                 }, () -> false);
-        final V3Rig again = V3Rig.openAt(4);
+        final V3Rig again = V3Rig.openAt(5);
         again.engine.setEventSink(publisher);
         again.twoParty();
         again.sellHits(1, V3Rig.ONE);

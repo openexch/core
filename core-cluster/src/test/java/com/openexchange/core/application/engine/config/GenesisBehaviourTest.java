@@ -38,10 +38,10 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Behaviour 4 remains available alongside the recorded catalog. Before ADOPT, every money and order
+ * This build runs one behaviour, 5, with the catalog of the genesis. Before ADOPT, every money and order
  * command is refused. A snapshot that records an unsupported behaviour is refused at restore.
  */
-public class BehaviourFourOnlyTest {
+public class GenesisBehaviourTest {
 
     private static final long NOW = 1_700_000_000_000L;
 
@@ -64,9 +64,9 @@ public class BehaviourFourOnlyTest {
     // ---------------------------------------------------------------- the production jar
 
     @Test
-    public void theProductionJarSupportsBothGenesisBehaviours() {
-        assertArrayEquals(new int[] {4, 5}, CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS);
-        assertEquals(4L, CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION);
+    public void theProductionBuildRunsBehaviourFiveOnly() {
+        assertArrayEquals(new int[] {5}, BehaviourTable.CURRENT.behaviours());
+        assertEquals(new BehaviourTable.Row(5, 0, 14, 2, 2), BehaviourTable.CURRENT.newest());
         final CoreEngine e = engine(new RecordingCoreSink());
         assertFalse("nothing recorded at boot", e.configured());
         assertEquals("no behaviour runs before a CoreConfig", 0L, e.coreConfig().behaviorVersion());
@@ -75,8 +75,8 @@ public class BehaviourFourOnlyTest {
     // ---------------------------------------------------------------- the genesis CoreConfig
 
     @Test
-    public void aGenesisAtBehaviourOneTwoThreeOrSixIsInvalid() {
-        for (final long behaviour : new long[] {1L, 2L, 3L, 6L}) {
+    public void aGenesisAtAnyOtherBehaviourIsInvalid() {
+        for (final long behaviour : new long[] {0L, 1L, 4L, 6L}) {
             final RecordingCoreSink sink = new RecordingCoreSink();
             final CoreEngine e = engine(sink);
             e.applyCoreConfig(V3Genesis.config(1L, behaviour), NOW);
@@ -85,43 +85,23 @@ public class BehaviourFourOnlyTest {
             assertEquals("behaviour " + behaviour + " at genesis", CoreRejectReason.INVALID.code(), ack.reason());
             assertNull("behaviour " + behaviour + ": nothing recorded", e.coreConfig().recorded());
             assertFalse(e.configured());
-            // the log names why (an old ct-genesis adopting behaviour 1 meets this line)
-            final String why = e.coreConfig().adoptRefusedReason(V3Genesis.config(1L, behaviour));
-            assertTrue(why, why != null && why.startsWith("ADOPT at behaviour " + behaviour + ": this build adopts only behaviour 4"));
         }
-        assertNull("a genesis at 4 is not refused", engine(new RecordingCoreSink()).coreConfig()
-                .adoptRefusedReason(V3Genesis.config(1L, 4L)));
-        final var noGenesisId = V3Genesis.config(1L, 4L);
+        assertEquals("behaviour 4 does not exist: the oldest is 5", CoreConfigStateMachine.invalidReason(V3Genesis.config(1L, 4L)));
+        final var noGenesisId = V3Genesis.config(1L, 5L);
         noGenesisId.genesisId = 0;
         final String why = engine(new RecordingCoreSink()).coreConfig().adoptRefusedReason(noGenesisId);
         assertTrue(why, why != null && why.startsWith("ADOPT with genesisId 0"));
     }
 
     @Test
-    public void aGenesisAtBehaviourFourIsAdopted() {
+    public void aGenesisAtBehaviourFiveIsAdopted() {
         final RecordingCoreSink sink = new RecordingCoreSink();
         final CoreEngine e = engine(sink);
-        e.applyCoreConfig(V3Genesis.config(1L, 4L), NOW);
+        e.applyCoreConfig(V3Genesis.config(1L, 5L), NOW);
         assertEquals(AdminResult.ADOPTED, configAck(sink, 0).result());
         assertTrue(e.configured());
-        assertEquals(4L, e.coreConfig().behaviorVersion());
+        assertEquals(5L, e.coreConfig().behaviorVersion());
         assertNull("a matching node", e.coreConfig().crossCheck());
-    }
-
-    @Test
-    public void afterTheGenesisAStepDownIsInvalid() {
-        final RecordingCoreSink sink = new RecordingCoreSink();
-        final CoreEngine e = engine(sink);
-        V3Genesis.adopt(e, NOW);
-        long version = V3Genesis.GENESIS_CONFIG_VERSION;
-        for (final long behaviour : new long[] {1L, 2L, 3L}) {
-            final int from = sink.events().size();
-            e.applyCoreConfig(V3Genesis.config(++version, behaviour), NOW);
-            final CoreEngineEvent.AdminAck ack = configAck(sink, from);
-            assertEquals("behaviour " + behaviour + " after 4", AdminResult.REJECTED, ack.result());
-            assertEquals(CoreRejectReason.INVALID.code(), ack.reason());
-            assertEquals("still 4", 4L, e.coreConfig().behaviorVersion());
-        }
     }
 
     // ---------------------------------------------------------------- nothing runs before the genesis CoreConfig
@@ -254,7 +234,7 @@ public class BehaviourFourOnlyTest {
             assertEquals(when + ": none refused", refusedBefore, e.unconfiguredRefusedCount());
             assertEquals(when + ": the limits record taken", 1L, e.limits().version());
             assertEquals(when + ": the risk record taken", 1L, e.orders().market(1).configVersion);
-            assertTrue(when + ": the breaker tripped", e.orders().market(2).breakerTripped);
+            assertTrue(when + ": the breaker tripped", e.orders().market(2).breakerTripped());
             assertTrue(when + ": order 1 quarantined",
                     e.orders().orders().get(1L).has(com.openexchange.core.application.engine.order.CoreOrder.F_QUARANTINED));
             assertTrue(when + ": the internal gate bits set", (e.gate().reasons(1)
@@ -307,7 +287,7 @@ public class BehaviourFourOnlyTest {
         restored.verifyRestoredInvariants();
         final RecordingCoreSink sink = new RecordingCoreSink();
         restored.setEventSink(sink);
-        restored.applyCoreConfig(V3Genesis.config(1L, 4L), NOW);
+        restored.applyCoreConfig(V3Genesis.config(1L, 5L), NOW);
         assertEquals("the restored virgin ledger adopts", AdminResult.ADOPTED, configAck(sink, 0).result());
     }
 
@@ -329,7 +309,7 @@ public class BehaviourFourOnlyTest {
         m.put("request", e -> e.orders().requests().setNextRequestSeq(2));
         m.put("user risk", e -> e.orders().userOrCreate(9));
         m.put("market risk", e -> e.orders().market(1).configVersion = 1);
-        m.put("breaker", e -> e.orders().market(2).breakerTripped = true);
+        m.put("breaker", e -> e.orders().market(2).haltedBy = com.openexchange.core.domain.HaltedBy.OPERATOR);
         m.put("stops wait", e -> e.orders().market(2).stopsWait = true);
         m.put("worked once", e -> e.orders().market(2).stopsWaitTradeId = 0);
         m.put("tick", e -> e.orders().market(3).bookVersion = 5);
@@ -344,7 +324,7 @@ public class BehaviourFourOnlyTest {
             d.getValue().accept(e);
             final String why = e.virginBreach();
             assertTrue(d.getKey() + ": " + why, why != null);
-            e.applyCoreConfig(V3Genesis.config(1L, 4L), NOW);
+            e.applyCoreConfig(V3Genesis.config(1L, 5L), NOW);
             final CoreEngineEvent.AdminAck ack = configAck(sink, 0);
             assertEquals(d.getKey(), AdminResult.REJECTED, ack.result());
             assertEquals(d.getKey(), CoreRejectReason.INVALID.code(), ack.reason());
@@ -357,7 +337,7 @@ public class BehaviourFourOnlyTest {
     }
 
     /**
-     * The verifier's probe: a live image (genesis, a deposit) with its CoreConfig and feed sections (8, 10, 11, 12)
+     * The verifier's probe: a live image (genesis, a deposit) with its CoreConfig and other configured sections (0, 10, 11, 12, 16, 17)
      * stripped decodes as an image with no CoreConfig; it must be refused at restore (the applier fails), and an ADOPT
      * on top of the decoded ledger must be refused, so the money never rides into a new genesis.
      */
@@ -370,8 +350,9 @@ public class BehaviourFourOnlyTest {
         final ExpandableArrayBuffer img = new ExpandableArrayBuffer();
         final int fullLength = BalanceSnapshotCodec.serialize(live, img, 0);
         final byte[] full = Arrays.copyOf(img.byteArray(), fullLength);
-        final byte[] stripped = strip(full, BalanceSnapshotCodec.SECTION_CORE_CONFIG, BalanceSnapshotCodec.SECTION_FEED_STATE,
-                BalanceSnapshotCodec.SECTION_ME_LINK, BalanceSnapshotCodec.SECTION_FEED_HALTS);
+        final byte[] stripped = strip(full, BalanceSnapshotCodec.SECTION_CATALOG, BalanceSnapshotCodec.SECTION_FEED_STATE,
+                BalanceSnapshotCodec.SECTION_ME_LINK, BalanceSnapshotCodec.SECTION_FEED_HALTS, BalanceSnapshotCodec.SECTION_START_CHECK,
+                BalanceSnapshotCodec.SECTION_NO_MATCHING);
 
         // the codec alone decodes it (a well-formed image of an unconfigured core) ...
         final RecordingCoreSink sink = new RecordingCoreSink();
@@ -383,7 +364,7 @@ public class BehaviourFourOnlyTest {
         final IllegalStateException x = assertThrows(IllegalStateException.class, decoded::verifyRestoredInvariants);
         assertTrue(x.getMessage(), x.getMessage().contains("records no CoreConfig but is not virgin: 1 account(s), first user 5"));
         // ... and a genesis on top of it is refused
-        decoded.applyCoreConfig(V3Genesis.config(1L, 4L), NOW);
+        decoded.applyCoreConfig(V3Genesis.config(1L, 5L), NOW);
         assertEquals(AdminResult.REJECTED, configAck(sink, 0).result());
         assertFalse("not adopted", decoded.configured());
 
@@ -411,12 +392,12 @@ public class BehaviourFourOnlyTest {
         final ExpandableArrayBuffer img = new ExpandableArrayBuffer();
         final int length = BalanceSnapshotCodec.serialize(a, img, 0);
         final byte[] image = Arrays.copyOf(img.byteArray(), length);
-        final int behaviourAt = sectionPayload(image, BalanceSnapshotCodec.SECTION_CORE_CONFIG) + 8;
+        final int behaviourAt = sectionPayload(image, BalanceSnapshotCodec.SECTION_CATALOG) + 8;
 
         // control: the image as written restores
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(image), 0, length, engine(new RecordingCoreSink()));
 
-        for (final long behaviour : new long[] {1L, 2L, 3L, 6L}) {
+        for (final long behaviour : new long[] {1L, 4L, 6L}) {
             final byte[] patched = image.clone();
             new UnsafeBuffer(patched).putLong(behaviourAt, behaviour);
             final CoreEngine b = engine(new RecordingCoreSink());
@@ -424,8 +405,8 @@ public class BehaviourFourOnlyTest {
                     () -> BalanceSnapshotCodec.deserialize(new UnsafeBuffer(patched), 0, length, b));
             assertTrue(x.getMessage(), x.getMessage().contains("records behaviour " + behaviour));
             assertNull("behaviour " + behaviour + ": no config installed", b.coreConfig().recorded());
-            // Sections 1 to 7 were decoded into the engine before section 8 threw: what keeps that partial state from
-            // serving is that the restore path fails the instance (CoreLogApplier.restore), asserted here
+            // The scalars were read into the engine before the section threw: what keeps that partial state from serving is
+            // that the restore path fails the instance (CoreLogApplier.restore), asserted here
             final com.openexchange.core.infrastructure.persistence.CoreLogApplier applier = applier();
             final IllegalStateException y = assertThrows(IllegalStateException.class, () -> restore(applier, patched));
             assertTrue(y.getMessage(), y.getMessage().contains("records behaviour " + behaviour));
@@ -457,7 +438,7 @@ public class BehaviourFourOnlyTest {
         applier.restore(image, image.capacity());
     }
 
-    /** A v9 image with sections {@code ids} removed (the section count lowered, everything else byte for byte). */
+    /** An image with sections {@code ids} removed (the section count lowered, everything else byte for byte). */
     private static byte[] strip(final byte[] image, final short... ids) {
         final UnsafeBuffer b = new UnsafeBuffer(image);
         final int head = 8 + 7 * 8 + 1 + 1;
@@ -490,7 +471,7 @@ public class BehaviourFourOnlyTest {
         return out.toByteArray();
     }
 
-    /** The payload offset of section {@code id} in a v9 image. */
+    /** The payload offset of section {@code id} in an image. */
     private static int sectionPayload(final byte[] image, final short id) {
         final UnsafeBuffer b = new UnsafeBuffer(image);
         final int head = 8 + 7 * 8 + 1 + 1;

@@ -263,7 +263,7 @@ public class SweepSurvivesRestoreClusterTest {
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 
-    /** The behaviour-4 genesis: the ADMIN CoreConfig ADOPT of {@link #GENESIS}. */
+    /** The behaviour-5 genesis: the ADMIN CoreConfig ADOPT of {@link #GENESIS}. */
     private int encodeAdopt() {
         return CoreRestoreRig.Encoders.coreConfig(ingress, 0x70L, 1, GENESIS);
     }
@@ -375,7 +375,7 @@ public class SweepSurvivesRestoreClusterTest {
             final Capture fwd = new Capture();
             forwarder = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.FORWARDER), fwd);
             register(forwarder, SessionClass.FORWARDER, false, false, true);
-            // the behaviour-4 genesis first: nothing moves money before it
+            // the behaviour-5 genesis first: nothing moves money before it
             final Capture adminCap = new Capture();
             admin = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.ADMIN), adminCap);
             offer(admin, encodeAdopt());

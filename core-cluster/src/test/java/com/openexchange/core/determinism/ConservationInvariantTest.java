@@ -28,7 +28,7 @@ import static org.junit.Assert.assertTrue;
  *       RELEASE, and a trade's settlement never change a per-asset total (money is moved, never created/destroyed).</li>
  * </ul>
  *
- * <p>Behaviour 4: every case runs past the genesis ({@code V3GENESIS}); a hold of the ledger's own is external (a
+ * <p>Behaviour 5: every case runs past the genesis ({@code V3GENESIS}); a hold of the ledger's own is external (a
  * negative orderId, the core owns {@code >= 1}); a settlement is a trade between two core orders, journalled by the ME
  * in the bound epoch at the exactly-next journalSeq.</p>
  */
@@ -98,7 +98,7 @@ public class ConservationInvariantTest {
     @Test
     public void buyPriceImprovementResidualIsConservedAndReleased() {
         // Buyer holds 60000 USD for 1 BTC but fills at the maker's 59000; the 1000 residual is released when the order
-        // ends FILLED (in that trade's apply under behaviour 4, no separate release command)
+        // ends FILLED (in that trade's apply under behaviour 5, no separate release command)
         CoreScenarioRunner r = CoreScenarioRunner.newRunner();
         r.execAll(orders(59000.0));
         long[] before = perAssetTotal(r.engine());

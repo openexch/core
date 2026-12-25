@@ -30,6 +30,24 @@ import java.util.List;
 public final class RecordingCoreSink implements CoreEventSink {
 
     private final List<CoreEngineEvent> events = new ArrayList<>();
+    /** What StartCheckState (120) showed, one line per message; beside {@link #events}, whose rendering is a corpus. */
+    private final List<String> startChecks = new ArrayList<>();
+
+    public List<String> startChecks() {
+        return Collections.unmodifiableList(startChecks);
+    }
+
+    @Override
+    public void onStartCheckState(final com.openexchange.core.domain.StartCheckView s, final long atUs, final long logPosition,
+                                  final boolean toOrigin) {
+        final StringBuilder b = new StringBuilder(toOrigin ? "ORIGIN" : "ALL").append(" at ").append(atUs).append(" checks");
+        for (int i = 0; i < s.openChecks(); i++) {
+            b.append(' ').append(s.checkTerm(i)).append('@').append(s.checkTimeUs(i));
+        }
+        startChecks.add(b.append(" open ").append(s.openParts()).append(" older ").append(s.olderParts()).append(" dropped ")
+                .append(s.checksDropped()).append(' ').append(s.behindCause()).append(' ').append(s.behindSeq()).append(' ')
+                .append(s.behindOrderId()).append(' ').append(s.behindSinceUs()).toString());
+    }
 
     @Override
     public void onDepositAck(long correlationId, long userId, int assetId, long amount, long newAvailable, boolean duplicate) {
@@ -143,15 +161,9 @@ public final class RecordingCoreSink implements CoreEventSink {
     }
 
     @Override
-    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                 long atUs, long logPosition, boolean toOrigin) {
-        events.add(new CoreEngineEvent.AdmissionState(marketId, gateState, gateReason, circuitBreaker, toOrigin));
-    }
-
-    @Override
-    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
+    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, com.openexchange.core.domain.HaltedBy haltedBy,
                                  long atUs, long logPosition, boolean toOrigin, int gateReasons) {
-        events.add(new CoreEngineEvent.AdmissionState(marketId, gateState, gateReason, circuitBreaker, toOrigin, gateReasons));
+        events.add(new CoreEngineEvent.AdmissionState(marketId, gateState, gateReason, haltedBy, toOrigin, gateReasons));
     }
 
     @Override
@@ -199,17 +211,17 @@ public final class RecordingCoreSink implements CoreEventSink {
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode) {
         onMeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L);
+                sideCode, price, quantity, budget, timeInForceCode, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L, 0L);
     }
 
     @Override
     public void onMeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode, com.openexchange.core.domain.ReleaseScope releaseScope,
-                             long expectedOldRemaining) {
+                             long expectedOldRemaining, long executeBeforeUs) {
         events.add(new CoreEngineEvent.MeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId,
                 oldOrderId, marketId, orderTypeCode, sideCode, price, quantity, budget, timeInForceCode, releaseScope,
-                expectedOldRemaining));
+                expectedOldRemaining, executeBeforeUs));
     }
 
     @Override
@@ -227,6 +239,12 @@ public final class RecordingCoreSink implements CoreEventSink {
     @Override
     public void onConfigApplied(ConfigKind kind, int marketId, long configVersion, long logPosition) {
         events.add(new CoreEngineEvent.ConfigApplied(kind, marketId, configVersion));
+    }
+
+    @Override
+    public void onReferencePriceAck(long correlationId, int accepted, int refused, int firstRefusedMarketId,
+                                    com.openexchange.core.domain.ReferencePriceRefusal firstReason) {
+        events.add(new CoreEngineEvent.ReferencePriceAck(correlationId, accepted, refused, firstRefusedMarketId, firstReason));
     }
 
     // ---- ----
@@ -261,17 +279,18 @@ public final class RecordingCoreSink implements CoreEventSink {
                                   long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                   long quantity, long budget, int timeInForceCode) {
         onMeDispatchReply(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L);
+                sideCode, price, quantity, budget, timeInForceCode, com.openexchange.core.domain.ReleaseScope.UP_TO, 0L, 0L);
     }
 
     @Override
     public void onMeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                                   long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                   long quantity, long budget, int timeInForceCode,
-                                  com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining) {
+                                  com.openexchange.core.domain.ReleaseScope releaseScope, long expectedOldRemaining,
+                                  long executeBeforeUs) {
         events.add(new CoreEngineEvent.MeDispatchReply(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId,
                 oldOrderId, marketId, orderTypeCode, sideCode, price, quantity, budget, timeInForceCode, releaseScope,
-                expectedOldRemaining));
+                expectedOldRemaining, executeBeforeUs));
     }
 
     // ---- gateway query replies ----
@@ -330,7 +349,7 @@ public final class RecordingCoreSink implements CoreEventSink {
             markets.add(String.format("%d:%s base=%d quote=%d tick=%d min=%d max=%d lot=%d minQty=%d maxQty=%d minNotional=%d maxNotional=%d risk=%d gate=%d reasons=0x%x breaker=%d",
                     r.marketId(i), r.symbol(i), r.baseAssetId(i), r.quoteAssetId(i), r.tickSize(i), r.minPrice(i), r.maxPrice(i),
                     r.lotSize(i), r.minQuantity(i), r.maxQuantity(i), r.minNotional(i), r.maxNotional(i), r.riskConfigVersion(i),
-                    r.marketGateStateCode(i), r.marketGateReasons(i), r.circuitBreaker(i) ? 1 : 0));
+                    r.marketGateStateCode(i), r.marketGateReasons(i), r.haltedBy(i).code()));
         }
         final List<String> assets = new ArrayList<>();
         for (int i = 0; i < r.assetCount(); i++) {

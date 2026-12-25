@@ -10,11 +10,11 @@ import org.agrona.DirectBuffer;
 @SuppressWarnings("all")
 public final class AdmissionStateDecoder
 {
-    public static final int BLOCK_LENGTH = 27;
+    public static final int BLOCK_LENGTH = 28;
     public static final int TEMPLATE_ID = 109;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 12;
-    public static final String SEMANTIC_VERSION = "0.12";
+    public static final int SCHEMA_VERSION = 14;
+    public static final String SEMANTIC_VERSION = "0.14";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final AdmissionStateDecoder parentMessage = this;
@@ -451,6 +451,57 @@ public final class AdmissionStateDecoder
         return gateReasons;
     }
 
+    public static int haltedById()
+    {
+        return 8;
+    }
+
+    public static int haltedBySinceVersion()
+    {
+        return 14;
+    }
+
+    public static int haltedByEncodingOffset()
+    {
+        return 27;
+    }
+
+    public static int haltedByEncodingLength()
+    {
+        return 1;
+    }
+
+    public static String haltedByMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public short haltedByRaw()
+    {
+        if (parentMessage.actingVersion < 14)
+        {
+            return (short)255;
+        }
+
+        return ((short)(buffer.getByte(offset + 27) & 0xFF));
+    }
+
+    public HaltedBy haltedBy()
+    {
+        if (parentMessage.actingVersion < 14)
+        {
+            return HaltedBy.NULL_VAL;
+        }
+
+        return HaltedBy.get(((short)(buffer.getByte(offset + 27) & 0xFF)));
+    }
+
+
     public String toString()
     {
         if (null == buffer)
@@ -520,6 +571,9 @@ public final class AdmissionStateDecoder
         {
             builder.append("null");
         }
+        builder.append('|');
+        builder.append("haltedBy=");
+        builder.append(this.haltedBy());
 
         limit(originalLimit);
 

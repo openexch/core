@@ -36,6 +36,7 @@ public class AlertsFileTest {
     public void everyAlertOfTheTableAndEverySeriesRegistered() throws Exception {
         final String alerts = Files.readString(GRAFANA.resolve("alerts.yml"));
         for (final String name : new String[] {"FeedDuplicateMismatch", "FeedUnverifiedNoLaneBehind", "FeedUnverifiedLong", "FeedLatched",
+                "StartCheckWaiting", "CoreBehind", "MatchClockAhead", "MatchClockBehind", "OrdersWronglyLate",
                 "GlobalGateClosed", "MeLinkFault", "MeCapacityWhileOpen", "ReleaseBacklogParked", "OrderQuarantined", "DispatchStuck",
                 "ReleasePathStuck",
                 "MeCapacityParked", "CoreTickEpochDrops", "CoreTickInvalid", "CoreIngressUnknownTemplate"}) {
@@ -44,6 +45,7 @@ public class AlertsFileTest {
         final java.util.Set<String> registered = new java.util.HashSet<>(
                 OrderEngineMetricsTest.scrape(V3Rig.open().engine.metricsView()).keySet());
         registered.addAll(serviceSeries());
+        registered.addAll(OrderEngineMetricsTest.typed(V3Rig.open().engine.metricsView()));
         final TreeSet<String> named = new TreeSet<>();
         final Matcher m = Pattern.compile("\\bcore_[a-z_]+").matcher(alerts.replaceAll("(?m)^\\s*#.*$", "")
                 .replaceAll("summary: \".*\"", ""));

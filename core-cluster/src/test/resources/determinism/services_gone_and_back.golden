@@ -1,0 +1,64 @@
+ADMINACK corr=7004 ref=70 result=ADOPTED reason=0 cfg=4
+CONFIGAPPLIED kind=CORE market=0 version=4
+ADMINACK corr=0 ref=73 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=0 gate=OPEN reason=ADMIN breaker=off broadcast
+DEPOSITACK corr=0 u=1 asset=0 amt=100000000000 newAvail=100000000000
+BALANCE u=1 asset=0 avail=100000000000 locked=0
+DEPOSITACK corr=0 u=2 asset=1 amt=1000000000 newAvail=1000000000
+BALANCE u=2 asset=1 avail=1000000000 locked=0
+BALANCE u=1 asset=0 avail=90100000000 locked=9900000000
+MEDISPATCH seq=1 id=1/0 kind=CREATE u=1 order=1 old=0 market=1 type=0 side=0 px=9900000000 qty=100000000 budget=0 tif=0
+ORDERACK corr=0 order=1 u=1 market=1 status=PENDING_NEW dup=0 holdAsset=0 hold=9900000000 seq=1 filledQty=0 remainingQty=100000000 cumQuoteQty=0
+ORDEREVENT seq=1 order=1 u=1 market=1 kind=ACCEPTED status=PENDING_NEW reason=NONE px=9900000000 qty=100000000 filled=0 remaining=100000000 lastPx=0 lastQty=0 trade=0 leg=0 holdAsset=0 hold=9900000000 holdRemaining=9900000000
+BALANCE u=2 asset=1 avail=900000000 locked=100000000
+ORDERACK corr=0 order=2 u=2 market=1 status=PENDING_TRIGGER dup=0 holdAsset=1 hold=100000000 seq=2 filledQty=0 remainingQty=100000000 cumQuoteQty=0
+ORDEREVENT seq=2 order=2 u=2 market=1 kind=ACCEPTED status=PENDING_TRIGGER reason=NONE px=0 qty=100000000 filled=0 remaining=100000000 lastPx=0 lastQty=0 trade=0 leg=0 holdAsset=1 hold=100000000 holdRemaining=100000000
+ORDEREVENT seq=3 order=1 u=1 market=1 kind=ACK_NEW status=NEW reason=NONE px=9900000000 qty=100000000 filled=0 remaining=100000000 lastPx=0 lastQty=0 trade=0 leg=101 holdAsset=0 hold=9900000000 holdRemaining=9900000000
+MEDISPATCH seq=2 id=1/0 kind=RELEASE_ID u=0 order=0 old=0 market=0 type=0 side=0 px=0 qty=0 budget=0 tif=0 scope=UP_TO
+BALANCE u=1 asset=0 avail=80300000000 locked=19700000000
+MEDISPATCH seq=3 id=3/0 kind=CREATE u=1 order=3 old=0 market=1 type=0 side=0 px=9800000000 qty=100000000 budget=0 tif=0
+ORDERACK corr=0 order=3 u=1 market=1 status=PENDING_NEW dup=0 holdAsset=0 hold=9800000000 seq=4 filledQty=0 remainingQty=100000000 cumQuoteQty=0
+ORDEREVENT seq=4 order=3 u=1 market=1 kind=ACCEPTED status=PENDING_NEW reason=NONE px=9800000000 qty=100000000 filled=0 remaining=100000000 lastPx=0 lastQty=0 trade=0 leg=0 holdAsset=0 hold=9800000000 holdRemaining=9800000000
+ADMISSION market=0 gate=SUSPENDED reason=NO_MATCHING breaker=off broadcast
+ORDERREJECT corr=0 u=1 order=0 market=1 ref=50 reason=NO_MATCHING detail=1
+ORDERREJECT corr=0 u=1 order=1 market=0 ref=52 reason=NO_MATCHING detail=1
+ORDERACK corr=0 order=1 u=1 market=1 status=PENDING_CANCEL dup=0 holdAsset=0 hold=9900000000 seq=3 filledQty=0 remainingQty=100000000 cumQuoteQty=0
+MEDISPATCH seq=4 id=1/5 kind=CANCEL u=1 order=1 old=101 market=1 type=0 side=0 px=0 qty=0 budget=0 tif=0
+ORDEREVENT seq=5 order=1 u=1 market=1 kind=DISPATCHED status=NEW reason=NONE px=9900000000 qty=100000000 filled=0 remaining=100000000 lastPx=0 lastQty=0 trade=0 leg=101 holdAsset=0 hold=9900000000 holdRemaining=9900000000
+DEPOSITACK corr=0 u=1 asset=0 amt=500000000 newAvail=80800000000
+BALANCE u=1 asset=0 avail=80800000000 locked=19700000000
+WITHDRAWACK corr=0 u=1 asset=0 amt=500000000 newAvail=80300000000
+BALANCE u=1 asset=0 avail=80300000000 locked=19700000000
+ADMINACK corr=0 ref=73 result=REJECTED reason=50 cfg=0
+ADMINACK corr=0 ref=73 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=1 gate=SUSPENDED reason=ADMIN breaker=off broadcast
+ORDERREJECT corr=0 u=1 order=0 market=1 ref=50 reason=GATE_CLOSED detail=1
+ADMINACK corr=0 ref=73 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=1 gate=OPEN reason=ADMIN breaker=off broadcast
+ADMINACK corr=0 ref=73 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=0 gate=SUSPENDED reason=ADMIN breaker=off broadcast reasons=0x2001
+ORDERREJECT corr=0 u=1 order=0 market=1 ref=50 reason=GATE_CLOSED detail=1
+ADMINACK corr=0 ref=80 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=0 gate=SUSPENDED reason=ADMIN breaker=off broadcast
+ADMISSION market=0 gate=SUSPENDED reason=ADMIN breaker=off origin
+ADMINACK corr=0 ref=73 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=0 gate=OPEN reason=ADMIN breaker=off broadcast
+ADMINACK corr=0 ref=80 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=0 gate=OPEN reason=ADMIN breaker=off origin
+BALANCE u=1 asset=0 avail=70600000000 locked=29400000000
+MEDISPATCH seq=5 id=4/0 kind=CREATE u=1 order=4 old=0 market=1 type=0 side=0 px=9700000000 qty=100000000 budget=0 tif=0
+ORDERACK corr=0 order=4 u=1 market=1 status=PENDING_NEW dup=0 holdAsset=0 hold=9700000000 seq=6 filledQty=0 remainingQty=100000000 cumQuoteQty=0
+ORDEREVENT seq=6 order=4 u=1 market=1 kind=ACCEPTED status=PENDING_NEW reason=NONE px=9700000000 qty=100000000 filled=0 remaining=100000000 lastPx=0 lastQty=0 trade=0 leg=0 holdAsset=0 hold=9700000000 holdRemaining=9700000000
+ADMINACK corr=0 ref=80 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=0 gate=OPEN reason=ADMIN breaker=off origin
+ADMISSION market=0 gate=SUSPENDED reason=NO_MATCHING breaker=off broadcast
+ADMINACK corr=0 ref=80 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=0 gate=SUSPENDED reason=NO_MATCHING breaker=off origin
+ORDERREJECT corr=0 u=1 order=0 market=1 ref=50 reason=NO_MATCHING detail=1
+ADMINACK corr=0 ref=80 result=ACCEPTED reason=0 cfg=0
+ADMISSION market=0 gate=OPEN reason=ADMIN breaker=off broadcast
+ADMISSION market=0 gate=OPEN reason=ADMIN breaker=off origin
+BALANCE u=1 asset=0 avail=61000000000 locked=39000000000
+MEDISPATCH seq=6 id=5/0 kind=CREATE u=1 order=5 old=0 market=1 type=0 side=0 px=9600000000 qty=100000000 budget=0 tif=0
+ORDERACK corr=0 order=5 u=1 market=1 status=PENDING_NEW dup=0 holdAsset=0 hold=9600000000 seq=7 filledQty=0 remainingQty=100000000 cumQuoteQty=0
+ORDEREVENT seq=7 order=5 u=1 market=1 kind=ACCEPTED status=PENDING_NEW reason=NONE px=9600000000 qty=100000000 filled=0 remaining=100000000 lastPx=0 lastQty=0 trade=0 leg=0 holdAsset=0 hold=9600000000 holdRemaining=9600000000

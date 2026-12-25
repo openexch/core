@@ -10,11 +10,11 @@ import org.agrona.MutableDirectBuffer;
 @SuppressWarnings("all")
 public final class AdmissionStateEncoder
 {
-    public static final int BLOCK_LENGTH = 27;
+    public static final int BLOCK_LENGTH = 28;
     public static final int TEMPLATE_ID = 109;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 12;
-    public static final String SEMANTIC_VERSION = "0.12";
+    public static final int SCHEMA_VERSION = 14;
+    public static final String SEMANTIC_VERSION = "0.14";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final AdmissionStateEncoder parentMessage = this;
@@ -397,6 +397,42 @@ public final class AdmissionStateEncoder
     {
         gateReasons.wrap(buffer, offset + 23);
         return gateReasons;
+    }
+
+    public static int haltedById()
+    {
+        return 8;
+    }
+
+    public static int haltedBySinceVersion()
+    {
+        return 14;
+    }
+
+    public static int haltedByEncodingOffset()
+    {
+        return 27;
+    }
+
+    public static int haltedByEncodingLength()
+    {
+        return 1;
+    }
+
+    public static String haltedByMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public AdmissionStateEncoder haltedBy(final HaltedBy value)
+    {
+        buffer.putByte(offset + 27, (byte)value.value());
+        return this;
     }
 
     public String toString()

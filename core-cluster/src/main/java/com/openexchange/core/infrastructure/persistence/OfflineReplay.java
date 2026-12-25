@@ -18,13 +18,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
-/** OER1 is an export of service callbacks, not an Aeron recording. All integers are big endian. */
+/** OER2 is an export of service callbacks, not an Aeron recording. All integers are big endian. */
 record OfflineReplay(long snapshotPosition, long targetPosition, int events, String stateSha256) {
     static OfflineReplay verify(final Path directory, final ShadowEngine engine,
                                 final Consumer<TimeUnit> bindTime, final LongConsumer stampPosition)
             throws IOException, NoSuchAlgorithmException {
         try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(directory.resolve("replay.bin"))))) {
-            require(in.readInt() == 0x4f455231, "unknown replay format");
+            require(in.readInt() == 0x4f455232, "unknown replay format");
             final long start = in.readLong();
             final long end = in.readLong();
             final TimeUnit unit = switch (in.readUnsignedByte()) {
@@ -72,8 +72,9 @@ record OfflineReplay(long snapshotPosition, long targetPosition, int events, Str
                         engine.onTimerEvent(id, position, timestamp);
                     }
                     case 5 -> {
-                        require(length == 0, "invalid term");
-                        engine.onNewLeadershipTermEvent(id, position, timestamp, unit);
+                        require(length == Integer.BYTES, "a term needs its app version");
+                        engine.onNewLeadershipTermEvent(id, position, timestamp, unit,
+                                new UnsafeBuffer(payload).getInt(0, java.nio.ByteOrder.BIG_ENDIAN));
                     }
                     default -> throw new IOException("unknown callback");
                 }

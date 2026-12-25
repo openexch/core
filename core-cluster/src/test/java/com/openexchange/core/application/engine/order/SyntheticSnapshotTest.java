@@ -254,7 +254,7 @@ public class SyntheticSnapshotTest {
 
     private static final List<String> SPLICE = List.of(
             "CLOCK 1700000000000",
-            "V3GENESIS",                                                                       // behaviour 4, feed bound (jseq 1, epoch 0x5EED)
+            "V3GENESIS",                                                                       // behaviour 5, feed bound (jseq 1, epoch 0x5EED)
             "GATE market=0 open=1",
             "DEPOSIT u=1 asset=0 amt=100000.0",
             "DEPOSIT u=2 asset=1 amt=100.0",

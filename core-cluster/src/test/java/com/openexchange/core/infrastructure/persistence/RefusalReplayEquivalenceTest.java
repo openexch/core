@@ -28,6 +28,8 @@ public class RefusalReplayEquivalenceTest {
     private static final long ADMIN = 71;
     private static final long SCOPED_ADMIN = 72;
     private static final long SCOPED_FORWARDER = 73;
+    private static final long FORWARDER = 74;
+    private static final long BRIDGE = 75;
     private static final int ORDER_CAP = 3;
 
     private final CoreFrameEncoders enc = new CoreFrameEncoders();
@@ -44,6 +46,12 @@ public class RefusalReplayEquivalenceTest {
         step(CoreFrameStory.Kind.FRAME, bytes, CoreFrameStory.TRUSTED);
     }
 
+    private void service(final SessionClass cls, final long session) {
+        step(CoreFrameStory.Kind.OPEN_SESSION,
+                ClusterPrincipal.anyUser(CoreSessionClasses.toKit(cls), (int) session).encode(), session);
+        step(CoreFrameStory.Kind.FRAME, enc.register(session, cls), session);
+    }
+
     private void create(final long request) {
         frame(enc.create(100 + request, 1, 0, 0xC0L, request, 1, 0, 0, 0, 100 * ONE, ONE, 0, 0, 0, 0, 0));
     }
@@ -57,6 +65,8 @@ public class RefusalReplayEquivalenceTest {
     private List<CoreFrameStory.Step> build() {
         frame(enc.coreConfig(2, 1, 5, ONE, ONE, MAX_PRICE, 1));
         frame(enc.meEngineConfig(1, 1, CoreFrameStory.GENESIS, 1, 0));
+        service(SessionClass.FORWARDER, FORWARDER);
+        service(SessionClass.BRIDGE, BRIDGE);
         frame(enc.gate(3, 0, true));
         frame(enc.limits(4, 1, 900_000L, ORDER_CAP, 1_024));
         step(CoreFrameStory.Kind.OPEN_SESSION,

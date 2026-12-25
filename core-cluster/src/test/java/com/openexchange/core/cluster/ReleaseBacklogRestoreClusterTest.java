@@ -56,7 +56,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * 7 G9 on a real single-member cluster: behaviour 4 bound, a CREATE acked by the ME (its M6 UP_TO release enters the
+ * 7 G9 on a real single-member cluster: behaviour 5 bound, a CREATE acked by the ME (its M6 UP_TO release enters the
  * backlog), a service snapshot, a cold restart on the same dirs: the restored node's RequestPendingDispatch returns the
  * backlog entry (section 11 restored, the index rebuilt), and the 67 that confirms it drops it.
  */
@@ -154,11 +154,11 @@ public class ReleaseBacklogRestoreClusterTest {
 
     private int coreConfig(final long corr, final long version) {
         final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(ingress, 0, headerEnc).correlationId(corr)
-                .configVersion(version).behaviorVersion(4).genesisId(GENESIS).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
+                .configVersion(version).behaviorVersion(5).genesisId(GENESIS).maxWireVersion(com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION);
         final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
         for (final Market d : Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id()).quoteAssetId(d.quoteAsset().id())
-                    .tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L).lotSize(0);
+                    .tickSize(500_000L).minPrice(500_000L).maxPrice(1_000_000_000_000_000L).lotSize(1);
         }
         final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
         for (final Asset d : Asset.values()) {
@@ -318,6 +318,10 @@ public class ReleaseBacklogRestoreClusterTest {
             register(bridge, SessionClass.BRIDGE);
             bridgeCap.await(bridge, f -> f.startsWith("ADMINACK ref=80"), "the BRIDGE RegisterSession must be acked");
             offer(bridge, engineConfig(1, 1, ConfigDecision.FRESH));
+            final Capture fwdCap0 = new Capture();
+            fwd = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.FORWARDER), fwdCap0);
+            register(fwd, SessionClass.FORWARDER);
+            fwdCap0.await(fwd, f -> f.startsWith("ADMINACK ref=80"), "the first FORWARDER RegisterSession must be acked");
             // the FRESH bind and the ADMIN OPEN come from different sessions: retry the OPEN until the bind is in the log
             boolean opened = false;
             for (long corr = 0xAD1L; !opened && corr < 0xAD1L + 50; corr++) {
@@ -355,8 +359,8 @@ public class ReleaseBacklogRestoreClusterTest {
                 }
                 Thread.sleep(200);
             }
-            CloseHelper.quietCloseAll(gateway, tool, bridge, admin);
-            gateway = null; tool = null; bridge = null; admin = null;
+            CloseHelper.quietCloseAll(fwd, gateway, tool, bridge, admin);
+            fwd = null; gateway = null; tool = null; bridge = null; admin = null;
             node.close();
             node = boot(hosts, baseDir, aeronDir);
 

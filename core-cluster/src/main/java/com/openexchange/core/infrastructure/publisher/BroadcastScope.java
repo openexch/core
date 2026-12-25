@@ -13,6 +13,7 @@ import com.openexchange.core.infrastructure.generated.OrderFaultKind;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SettleFaultDecoder;
 import com.openexchange.core.infrastructure.generated.SettlementAppliedDecoder;
+import com.openexchange.core.infrastructure.generated.StartCheckStateDecoder;
 import org.agrona.DirectBuffer;
 
 /**
@@ -22,7 +23,8 @@ import org.agrona.DirectBuffer;
  * <ol>
  *   <li><b>Channel entitlement by class.</b> The order stream ({@link CoreEventPublisher#CH_ORDERS}) goes only to
  *       GATEWAY (the stream service) and TOOL (the runtime witness); the ME dispatch stream
- *       ({@link CoreEventPublisher#CH_DISPATCH}) only to FORWARDER and TOOL. Every other channel is open to every
+ *       ({@link CoreEventPublisher#CH_DISPATCH}) only to FORWARDER and TOOL. PRICE and PROJECTOR get
+ *       the control channel only. Every other channel is open to every
  *       class. A session's effective mask is what it asked for AND what its class is entitled to.</li>
  *   <li><b>User scope.</b> A frame about a user is offered to a session only if the session's principal may act for
  *       that user. A principal for any user sees everything its mask selects (one flag test on the egress path); a
@@ -71,6 +73,8 @@ public final class BroadcastScope {
             case ADMIN:
             case TREASURY:
             case REPLICA:   return COMMON_CHANNELS;
+            case PRICE:
+            case PROJECTOR: return CoreEventPublisher.CH_CONTROL; // no user's frame: they only follow status
             default:        return 0;
         }
     }
@@ -114,6 +118,7 @@ public final class BroadcastScope {
                 break;
             case AdmissionStateDecoder.TEMPLATE_ID:
             case ConfigAppliedDecoder.TEMPLATE_ID:
+            case StartCheckStateDecoder.TEMPLATE_ID:
                 kind = NO_USER;
                 break;
             default:

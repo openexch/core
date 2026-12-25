@@ -19,7 +19,7 @@ import java.util.Random;
  * <p>The builder drives its own {@link FrameReplica} while it writes: a fake ME reads that replica's state (pending
  * dispatches with their attempt and kind, learned legs, remaining quantities, hold remaining) to answer every
  * dispatch with a well-formed outcome, journal trade or terminal, so the story stays coherent (fills hit live legs,
- * outcomes name the pending attempt). Coverage: the behaviour-4 genesis (ADOPT, DUPLICATE, the ME's FRESH record binding
+ * outcomes name the pending attempt). Coverage: the behaviour-5 genesis (ADOPT, DUPLICATE, the ME's FRESH record binding
  * the epoch), a later ACCEPT and a STALE CoreConfig; gates; risk
  * config; breaker; registered GATEWAY and FORWARDER sessions plus unauthorised traffic; deposits and withdrawals
  * with requestIds (replay and mismatch); CreateOrder of every type and TIF; cancel; amend (and its replay); ticks
@@ -36,9 +36,9 @@ final class CoreFrameStory {
     static final long UNREGISTERED_BRIDGE = 502L;
     static final int USERS = 10;
 
-    enum Kind { FRAME, SWEEP, OPEN_SESSION }
+    enum Kind { FRAME, SWEEP, OPEN_SESSION, TERM }
 
-    /** One log entry: a session message (frame), a TimerEvent (sweep) or a SessionOpen (principal bytes). */
+    /** One log entry: a session message (frame), a TimerEvent (sweep), a SessionOpen (principal bytes) or a new leader (its term as the session). */
     record Step(Kind kind, byte[] bytes, long timestamp, long sessionId, long logPosition) {
         int templateId() {
             return kind == Kind.FRAME && bytes.length >= 4 ? (bytes[2] & 0xFF) | (bytes[3] & 0xFF) << 8 : -1;
@@ -46,13 +46,23 @@ final class CoreFrameStory {
     }
 
     /**
-     * The story boots the behaviour-4 genesis (CoreConfig ADOPT at behaviour 4 with genesisId {@link #GENESIS}, then the
+     * The story boots the behaviour-5 genesis (CoreConfig ADOPT at behaviour 5 with genesisId {@link #GENESIS}, then the
      * ME FRESH EngineConfig at journalSeq 1 binds the epoch); every ME-sourced frame carries the bound epoch and a dense
      * journalSeq, and two feed beats join the story: a lost 67 delivered after its successor (GAP latch, redelivery,
      * reach-clear, ADMIN OPEN) and a poisoned 67 skipped by FeedLatchClear 76 (then ADMIN OPEN).
      */
     static List<Step> build(final long seed, final int frames) {
         return new CoreFrameStory(seed).run(frames);
+    }
+
+    /**
+     * {@link #build} with a new leader every 200 frames: a start check opens, the traffic goes on for 40 frames while order
+     * entry waits, then the match engine and the money database answer. Every third time another leader comes first.
+     */
+    static List<Step> buildWithLeaderChanges(final long seed, final int frames) {
+        final CoreFrameStory b = new CoreFrameStory(seed);
+        b.nextLeaderAt = 400; // after the scheduled beats, whose orders have to be taken
+        return b.run(frames);
     }
 
     /**
@@ -112,6 +122,9 @@ final class CoreFrameStory {
     private int scheduled;
 
     private long jseq;
+    private long term;
+    private int nextLeaderAt = Integer.MAX_VALUE;
+    private int answerAt = Integer.MAX_VALUE;
 
     private CoreFrameStory(final long seed) {
         this.rnd = new Random(seed);
@@ -150,6 +163,37 @@ final class CoreFrameStory {
         steps.add(s);
     }
 
+    private void leader() {
+        position += 64;
+        final Step s = new Step(Kind.TERM, new byte[0], now, ++term, position);
+        model.apply(s);
+        steps.add(s);
+    }
+
+    private void leaderChanges() {
+        if (frameCount >= nextLeaderAt) {
+            leader();
+            if (term % 3 == 1) {
+                advance(10);
+                leader();
+            }
+            nextLeaderAt += 200;
+            answerAt = frameCount + 40;
+        } else if (frameCount >= answerAt) {
+            answerAt = Integer.MAX_VALUE;
+            final var check = model.engine.startCheck();
+            final long[][] open = new long[check.openChecks()][];
+            for (int i = 0; i < open.length; i++) {
+                open[i] = new long[] {check.checkTerm(i), check.checkTimeUs(i)};
+            }
+            // the money answer first: without a money journal the match answer alone closes the check
+            frame(enc.startCheckReport(com.openexchange.core.infrastructure.generated.StartCheckPart.MONEY, 0L, open));
+            frame(enc.startCheckReport(com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH, jseq,
+                    open[open.length - 1]));
+            require(check.openChecks() == 0 && !check.behind(), "the check closes");
+        }
+    }
+
     private void advance(final long ms) {
         now += ms;
     }
@@ -165,6 +209,7 @@ final class CoreFrameStory {
         setup();
         while (frameCount < target) {
             schedule();
+            leaderChanges();
             advance(1 + rnd.nextInt(30));
             final int r = rnd.nextInt(100);
             if (r < 24) {
@@ -204,8 +249,8 @@ final class CoreFrameStory {
     }
 
     private void setup() {
-        frame(enc.coreConfig(corr++, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // ADOPT (the behaviour-4 genesis)
-        frame(enc.coreConfig(corr++, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // DUPLICATE
+        frame(enc.coreConfig(corr++, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // ADOPT (the behaviour-5 genesis)
+        frame(enc.coreConfig(corr++, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // DUPLICATE
         // GLOBAL is SUSPENDED (genesis) until the FRESH record binds the epoch; the gate opens after it
         frame(enc.meEngineConfig(++egress, js(), GENESIS, 1, 0));
         frame(enc.gate(corr++, 0, true));
@@ -257,8 +302,8 @@ final class CoreFrameStory {
             case 3 -> create(6, 2, false);
             case 4 -> create(3, 2, false);                  // SELL or BUY stop on market 2
             case 5 -> { tick(2, -6); tick(2, 12); staleTick(2); } // a big move each way (the stop fires), then a stale copy
-            case 6 -> frame(enc.coreConfig(corr++, 2, 4, 1, 1, 1_000_000_000_000_000L, 0)); // ACCEPT (same behaviour)
-            case 7 -> frame(enc.coreConfig(corr++, 1, 4, 1, 1, 1_000_000_000_000_000L, 0)); // STALE
+            case 6 -> frame(enc.coreConfig(corr++, 2, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // ACCEPT (same behaviour)
+            case 7 -> frame(enc.coreConfig(corr++, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // STALE
             case 8 -> quarantine(false);
             case 9 -> quarantine(true);                     // unknown order: REJECTED
             case 10 -> frame(enc.riskConfig(corr++, 2, 2, 150, 40, 2_500));
@@ -511,6 +556,15 @@ final class CoreFrameStory {
                 kind, o.orderType, o.side, now, leg, reason, result, js());
     }
 
+    /** An order this core gave out and forgot: an id it never gave out would prove a lost part of its log. */
+    private long goneOrderId() {
+        long id = 1;
+        while (model.engine.orders().orders().get(id) != null) {
+            id++;
+        }
+        return id < model.engine.getNextOrderId() ? id : 0; // 0: none is gone yet
+    }
+
     /** A cancel the ME settles by its journal terminal (after a refused cancel), or a stale terminal for a gone leg. */
     private void meTerminal() {
         final List<CoreOrder> c = live(o -> o.has(CoreOrder.F_CANCEL_PENDING) && !o.has(CoreOrder.F_DISPATCH_PENDING)
@@ -519,7 +573,10 @@ final class CoreFrameStory {
             final CoreOrder o = c.get(0);
             frame(enc.terminal(++egress, o.currentLegId, o.userId, o.marketId, 3, now, o.orderId, js()));
         } else {
-            frame(enc.terminal(++egress, 10_000 + rnd.nextInt(50), 1, 1, 2, now, 800_000 + rnd.nextInt(50), js()));
+            final long gone = goneOrderId();
+            if (gone != 0) {
+                frame(enc.terminal(++egress, 10_000 + rnd.nextInt(50), 1, 1, 2, now, gone, js()));
+            }
         }
     }
 

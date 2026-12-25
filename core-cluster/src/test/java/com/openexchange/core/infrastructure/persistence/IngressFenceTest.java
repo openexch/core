@@ -40,7 +40,7 @@ import static org.junit.Assert.assertTrue;
  * input is dropped deterministically BEFORE any application callback and counted; an exception after a
  * mutation latches the demuxer so a partially applied command can never become an applied prefix; a
  * rejected command creates no account. Scenario ids follow the contract B5 (RED-F1..F12). Every rig runs past the
- * behaviour-4 genesis CoreConfig (nothing is applied before it).
+ * behaviour-5 genesis CoreConfig (nothing is applied before it).
  */
 public class IngressFenceTest {
 
@@ -179,10 +179,10 @@ public class IngressFenceTest {
 
     @Test
     public void versionOutsideTheJarRangeIsDropped() {
-        // This jar speaks [12, 12]; a v7 to v11 producer is not half-understood, it is dropped and counted, and so is
-        // a v13 one: the genesis records the ceiling 12, which decides first (an above-ceiling drop).
+        // This jar speaks [14, 14]; a v7 to v13 producer is not half-understood, it is dropped and counted, and so is
+        // a v15 one: the genesis records the ceiling 14, which decides first (an above-ceiling drop).
         final Rig r = new Rig();
-        for (final int version : new int[] {0, 7, 9, 10, 11, 13}) {
+        for (final int version : new int[] {0, 7, 11, 12, 13, 15}) {
             final int len = r.deposit(1, 0, 100);
             r.buf.putShort(6, (short) version, ByteOrder.LITTLE_ENDIAN);
             r.dispatch(len);
@@ -195,8 +195,8 @@ public class IngressFenceTest {
     }
 
     /**
-     * The jar floor is this jar's version (money schema 12, the only genesis schema): a well-formed frame of the previous
-     * version (v11, the same deposit block) is below the floor, a schema drop that changes nothing.
+     * The jar floor is this jar's version (money schema 14, the only genesis schema): a well-formed frame of the previous
+     * version (v13, the same deposit block) is below the floor, a schema drop that changes nothing.
      */
     @Test
     public void aFrameOfThePreviousVersionIsBelowTheFloor() {
@@ -418,7 +418,7 @@ public class IngressFenceTest {
             public void onSettleRejected(long t, int m, long p, SettleRejectReason r, long d) { }
             public void onOrderReject(long c, long rh, long rl, long u, long o, int m, int ref, com.openexchange.core.domain.CoreRejectReason r, int me, long d, long t) { }
             public void onAdminAck(long c, int ref, com.openexchange.core.domain.AdminResult r, int reason, long cfg) { }
-            public void onAdmissionState(int m, com.openexchange.core.domain.GateState gs, com.openexchange.core.domain.GateReason gr, boolean b, long at, long lp, boolean o) { }
+            public void onAdmissionState(int m, com.openexchange.core.domain.GateState gs, com.openexchange.core.domain.GateReason gr, com.openexchange.core.domain.HaltedBy b, long at, long lp, boolean o, int reasons) { }
             public void onOrderAck(long c, long rh, long rl, long o, long u, int m, com.openexchange.core.domain.OrderStatus st, boolean dup, int ha, long hm, long at, long seq) { }
             public void onOrderEvent(long seq, long lp, com.openexchange.core.domain.CoreOrderView o, com.openexchange.core.domain.EventKind k, com.openexchange.core.domain.CoreRejectReason r, long lpx, long lq, long t, long hr, long up) { }
             public void onMeDispatch(long ds, long ih, long il, com.openexchange.core.domain.DispatchKind k, long u, long o, long old, int m, int ot, int sd, long px, long q, long b, int tif) { }

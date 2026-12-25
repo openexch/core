@@ -4,7 +4,7 @@
 # visit. A snapshot carries the wrapped ring: the same replies after a restore. Shrinking to 2 keeps the newest two,
 # growing keeps them and takes new events, and capacity 0 switches the replay off.
 CLOCK 1700000000000
-V3GENESIS behavior=4
+V3GENESIS behavior=5
 GATE market=0 open=1
 LIMITS ver=1 ttlMs=900000 cap=256 ring=4 corr=1
 DEPOSIT u=1 asset=0 amt=100000.0

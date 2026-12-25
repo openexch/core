@@ -49,7 +49,7 @@ public class ConsensusTermClusterTest {
             final Member leader = rig.awaitLeader(null);
             // the client's Aeron runs on a follower's driver: the leader's driver dies with the leader
             final Member via = rig.followerOtherThan(leader, null);
-            rig.adopt(rig.connect(SessionClass.ADMIN, via)); // the behaviour-4 genesis: deposits apply only after it
+            rig.adopt(rig.connect(SessionClass.ADMIN, via)); // the behaviour-5 genesis: deposits apply only after it
             final Client tool = rig.connect(SessionClass.TOOL, via).withIdentity();
             tool.deposits(200);
             for (final Member m : rig.members) {
@@ -78,7 +78,7 @@ public class ConsensusTermClusterTest {
             }
             rig.bootAll();
             final Member leader = rig.awaitLeader(null);
-            rig.adopt(rig.connect(SessionClass.ADMIN, leader)); // the behaviour-4 genesis
+            rig.adopt(rig.connect(SessionClass.ADMIN, leader)); // the behaviour-5 genesis
             rig.connect(SessionClass.TOOL, leader).deposits(50);
             final String problems = consensusTermProblems(leader, TERM_BYTES, rig.members.size() - 1,
                     rig.members.size() - 1);

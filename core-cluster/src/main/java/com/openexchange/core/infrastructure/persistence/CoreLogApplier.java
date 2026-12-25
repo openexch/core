@@ -52,19 +52,25 @@ public final class CoreLogApplier implements ShadowEngine {
     public static final int ENGINE_ID_CORE = 1;
     /**
      * Timer ids are {@code BASE + leadershipTermId * TIMER_ID_TERM_STRIDE} ({@link #timerId}). The bases are ordered
-     * drain &lt; liveness &lt; sweep and each band runs up to the next base, so an id belongs to the highest base at or
-     * below it. Terms per band ((band end - base) / stride): drain (10^15 - 10^12) / 10^6 = 999 000 000 (terms 0 to
+     * drain &lt; liveness &lt; sweep &lt; start check and each band runs up to the next base, so an id belongs to the
+     * highest base at or below it; the last band ends too, and an id in no band stops the member: a build that does
+     * not know a timer cannot apply it. Terms per band ((band end - base) / stride): drain (10^15 - 10^12) / 10^6 = 999 000 000 (terms 0 to
      * 998 999 999); liveness (2 * 10^15 - 10^15) / 10^6 = 1 000 000 000 (terms 0 to 999 999 999); sweep
-     * (Long.MAX_VALUE - 2 * 10^15) / 10^6, about 9.2 * 10^12. {@link #timerId} refuses a term past its band's end.
+     * (3 * 10^15 - 2 * 10^15) / 10^6 = 1 000 000 000 (terms 0 to 999 999 999); start check the same. {@link #timerId} refuses a term past its band's end.
      */
     public static final long EGRESS_DRAIN_TIMER_BASE = 1_000_000_000_000L;
     public static final long LIVENESS_TIMER_BASE = 1_000_000_000_000_000L;
     public static final long SWEEP_TIMER_BASE = 2_000_000_000_000_000L;
+    public static final long SWEEP_TIMER_END = 3_000_000_000_000_000L;
+    /** The leader of a term says that its process ran before it: the check of that term closes at this entry. */
+    public static final long START_CHECK_TIMER_BASE = SWEEP_TIMER_END;
+    /** The end of the last band; a new timer takes the next 10^15 from here. */
+    public static final long START_CHECK_TIMER_END = 4_000_000_000_000_000L;
     public static final long TIMER_ID_TERM_STRIDE = 1_000_000L;
-    public static final int TIMER_NONE = 0;
     public static final int TIMER_SWEEP = 1;
     public static final int TIMER_DRAIN = 2;
     public static final int TIMER_LIVENESS = 3;
+    public static final int TIMER_START_CHECK = 4;
 
     /** Its cluster time unit is bound from the log ({@link #bindClusterTime}), never from the environment. */
     private final CoreEngine engine = CoreEngine.unitFromTheLog();
@@ -84,28 +90,34 @@ public final class CoreLogApplier implements ShadowEngine {
     private boolean failed;
 
     /**
-     * @param configFailFast the node-local stop for a CoreConfig cross-check failure; required
+     * @param configFailFast the node-local stop when this build cannot follow the recorded config, or cannot judge a
+     *                       CoreConfig (exit 78 on a member: no restart fixes it); required
      */
     public CoreLogApplier(final Runnable configFailFast) {
         engine.setConfigFailFast(Objects.requireNonNull(configFailFast, "configFailFast"));
         engine.setEventSink(NoopCoreEventSink.INSTANCE);
     }
 
-    /**
-     * @param configFailFast             the node-local stop for a CoreConfig cross-check failure; required
-     * @param configIncompatibleFailFast the stop for the part a restart cannot fix: a recorded behaviour or wire
-     *                                   ceiling this jar cannot run (S4 R-A6, exit 78 on a member); required
-     */
-    public CoreLogApplier(final Runnable configFailFast, final Runnable configIncompatibleFailFast) {
-        this(configFailFast);
-        engine.setConfigIncompatibleFailFast(Objects.requireNonNull(configIncompatibleFailFast,
-                "configIncompatibleFailFast"));
-    }
-
     // ---------------------------------------------------------------- node-local wiring, never replicated state
 
     public void setEventSink(final CoreEventSink sink) {
         engine.setEventSink(Objects.requireNonNull(sink, "sink"));
+    }
+
+    /** The egress writers by money schema version; the recorded behaviour's version picks. */
+    public void setEventSinks(final java.util.function.IntFunction<? extends CoreEventSink> byVersion) {
+        engine.setEventSinks(Objects.requireNonNull(byVersion, "byVersion"));
+    }
+
+    /** The money journal writers by schema version. */
+    public void setMoneyJournalSinks(final java.util.function.IntFunction<? extends MoneyJournalSink> byVersion) {
+        engine.setMoneyJournalSinks(Objects.requireNonNull(byVersion, "byVersion"));
+    }
+
+    /** The order journal writers by schema version. */
+    public void setOrderJournalSinks(
+            final java.util.function.IntFunction<? extends com.openexchange.core.domain.OrderJournalSink> byVersion) {
+        engine.setOrderJournalSinks(Objects.requireNonNull(byVersion, "byVersion"));
     }
 
     public void setMoneyJournalSink(final MoneyJournalSink sink) {
@@ -115,6 +127,15 @@ public final class CoreLogApplier implements ShadowEngine {
     /** The order journal port: every order event on every member (node-local transport, decides nothing). */
     public void setOrderJournalSink(final com.openexchange.core.domain.OrderJournalSink sink) {
         engine.setOrderJournalSink(sink);
+    }
+
+    /**
+     * Does the owner apply entries for the first time? Only then are the session lines logged and the match
+     * engine's clock watched; unset, they never are.
+     */
+    void setLiveLog(final java.util.function.BooleanSupplier live) {
+        engine.sessionLog().liveWhen(live);
+        engine.orders().matchClock().liveWhen(live);
     }
 
     /** The node-local listener told after each accepted config command (decides nothing); null installs NONE. */
@@ -130,6 +151,10 @@ public final class CoreLogApplier implements ShadowEngine {
     /** Test seam: restore as a build that carries another set of snapshot layouts. */
     void useLayouts(final com.openexchange.cluster.SnapshotLayouts<BalanceSnapshotCodec.Layout> layouts) {
         this.layouts = Objects.requireNonNull(layouts, "layouts");
+    }
+
+    com.openexchange.cluster.SnapshotLayouts<BalanceSnapshotCodec.Layout> layouts() {
+        return layouts;
     }
 
     // ---------------------------------------------------------------- cluster time
@@ -192,7 +217,7 @@ public final class CoreLogApplier implements ShadowEngine {
 
     /**
      * Restore from a reassembled snapshot image: open the kit envelope (magic, version, length, CRC32C), decode the
-     * v4 payload into this instance's engine, require it to end exactly where the envelope says, verify the ledger
+     * payload into this instance's engine, require it to end exactly where the envelope says, verify the ledger
      * invariants. Only legal on a pristine instance: the codec restores INTO the engine and is additive, so a second
      * restore (or a restore after any apply) would merge two states silently.
      */
@@ -253,7 +278,7 @@ public final class CoreLogApplier implements ShadowEngine {
             com.openexchange.cluster.auth.PrincipalGate.requireClass(encodedPrincipal, "session open",
                     clusterSessionId, logPosition);
             engine.setLogPosition(logPosition);
-            engine.sessions().open(clusterSessionId, encodedPrincipal);
+            engine.sessionLog().opened(engine.sessions().open(clusterSessionId, encodedPrincipal));
         } catch (final RuntimeException | Error failure) {
             failed = true;
             throw failure;
@@ -261,7 +286,8 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     /**
-     * SessionClose: drop the session's authority (an unknown id is a full no-op, the position stamp included).
+     * SessionClose: drop the session's authority; the last forwarder or bridge starts the time after which the global gate
+     * closes (an unknown id is a full no-op, the position stamp included).
      *
      * @param logPosition the entry's frame-end position; stamped only when the id is known
      */
@@ -273,7 +299,8 @@ public final class CoreLogApplier implements ShadowEngine {
             requireClusterTime("session close");
             if (engine.sessions().get(clusterSessionId) != null) {
                 engine.setLogPosition(logPosition);
-                engine.sessions().close(clusterSessionId);
+                engine.sessionLog().closed(engine.sessions().get(clusterSessionId), closeReason);
+                engine.onSessionClose(clusterSessionId, timestamp);
             }
         } catch (final RuntimeException | Error failure) {
             failed = true;
@@ -308,11 +335,11 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     /**
-     * A TimerEvent: the deadline sweep is replicated state; the egress drain, the liveness tick and any other id change
-     * nothing here.
+     * A TimerEvent: the deadline sweep and the end of a leader's own start check are replicated state; the egress drain
+     * and the liveness tick change nothing here. An id in no band throws, which stops the member.
      *
-     * @param logPosition the entry's frame-end position; stamped before the sweep; the drain, the liveness tick and any other
-     *                    id touch nothing here and do not stamp
+     * @param logPosition the entry's frame-end position; stamped before the sweep and the end of a start check; the
+     *                    drain and the liveness tick touch nothing here and do not stamp
      * @return {@link #timerKind(long)} of the id
      */
     @Override
@@ -324,6 +351,9 @@ public final class CoreLogApplier implements ShadowEngine {
             if (kind == TIMER_SWEEP) {
                 engine.setLogPosition(logPosition);
                 engine.sweep(timestamp);
+            } else if (kind == TIMER_START_CHECK) {
+                engine.setLogPosition(logPosition);
+                engine.onOwnStartCheckPassed((correlationId - START_CHECK_TIMER_BASE) / TIMER_ID_TERM_STRIDE, timestamp);
             }
             return kind;
         } catch (final RuntimeException | Error failure) {
@@ -334,23 +364,25 @@ public final class CoreLogApplier implements ShadowEngine {
 
     /**
      * Binds the cluster time unit the term event reports, or re-checks it against the bound one (a mismatch throws
-     * the {@code [CLUSTER-TIME]} text and latches). Nothing else: the term id is the owner's (timer ids); (G28) drives
-     * the owner's term event, not this. Like every {@code on*} entry it ends the pristine state, so a replayer
+     * the {@code [CLUSTER-TIME]} text and latches), then records which build leads the term: replicated state that a
+     * CoreConfig is judged by, and after the genesis moves the order ids up and opens a start check. An event at or below the last one recorded changes nothing, because a reader restored
+     * from an image is handed term events the image already holds. The term id is the owner's (timer ids). Like every {@code on*} entry it ends the pristine state, so a replayer
      * restores or declares genesis before the first term entry.
      */
     @Override
     public void onNewLeadershipTermEvent(final long leadershipTermId, final long logPosition, final long timestamp,
-                                         final TimeUnit timeUnit) {
+                                         final TimeUnit timeUnit, final int appVersion) {
         enter();
         bindClusterTime(timeUnit, "term " + leadershipTermId + " event");
+        engine.onLeadershipTerm(leadershipTermId, logPosition, timestamp, appVersion);
     }
 
     // ---------------------------------------------------------------- pure classification
 
     /**
      * True iff the frame is a well-formed Subscribe: a full header, Subscribe's template and schema ids, a header
-     * version the demuxer accepts ({@link CoreSbeDemuxer#headerVerdict}: in this jar's range and not above the recorded
-     * ceiling, the same verdict the demuxer gives every frame), and a declared block of exactly Subscribe's root at that
+     * version the demuxer accepts ({@link CoreSbeDemuxer#headerVerdict}: in this jar's range and not above the
+     * ceiling, before a CoreConfig the generation's lowest version, the same verdict the demuxer gives every frame), and a declared block of exactly Subscribe's root at that
      * version in a frame of exactly header plus root (no trailing byte). Anything else is an engine frame (a malformed
      * Subscribe, or one above the ceiling, reaches the demuxer, which refuses and counts it).
      */
@@ -374,6 +406,11 @@ public final class CoreLogApplier implements ShadowEngine {
                 && classifyHeader.blockLength() == root;
     }
 
+    /**
+     * The kind of a logged timer.
+     *
+     * @throws IllegalStateException for an id in no band: another build armed a timer this one does not know
+     */
     public static int timerKind(final long correlationId) {
         if (isSweepTimerId(correlationId)) {
             return TIMER_SWEEP;
@@ -381,7 +418,13 @@ public final class CoreLogApplier implements ShadowEngine {
         if (isLivenessTimerId(correlationId)) {
             return TIMER_LIVENESS;
         }
-        return isDrainTimerId(correlationId) ? TIMER_DRAIN : TIMER_NONE;
+        if (isDrainTimerId(correlationId)) {
+            return TIMER_DRAIN;
+        }
+        if (isStartCheckTimerId(correlationId)) {
+            return TIMER_START_CHECK;
+        }
+        throw new IllegalStateException("[TIMER-ID] timer id " + correlationId + " is in no band this build knows");
     }
 
     /**
@@ -398,7 +441,9 @@ public final class CoreLogApplier implements ShadowEngine {
         } else if (base == LIVENESS_TIMER_BASE) {
             bandEnd = SWEEP_TIMER_BASE;
         } else if (base == SWEEP_TIMER_BASE) {
-            bandEnd = Long.MAX_VALUE;
+            bandEnd = SWEEP_TIMER_END;
+        } else if (base == START_CHECK_TIMER_BASE) {
+            bandEnd = START_CHECK_TIMER_END;
         } else {
             throw new IllegalArgumentException("not a timer base: " + base);
         }
@@ -414,7 +459,13 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     public static boolean isSweepTimerId(final long correlationId) {
-        return correlationId >= SWEEP_TIMER_BASE;
+        return correlationId >= SWEEP_TIMER_BASE && correlationId < SWEEP_TIMER_END;
+    }
+
+    /** Only the ids {@link #timerId} makes: the term is read back from the id, so one between two of them is no band's. */
+    public static boolean isStartCheckTimerId(final long correlationId) {
+        return correlationId >= START_CHECK_TIMER_BASE && correlationId < START_CHECK_TIMER_END
+                && (correlationId - START_CHECK_TIMER_BASE) % TIMER_ID_TERM_STRIDE == 0;
     }
 
     public static boolean isDrainTimerId(final long correlationId) {

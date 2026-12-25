@@ -295,10 +295,10 @@ public class LaneHaltTableTest {
         assertTrue("the transport closes the refused session", r.rejectedSessions.contains(52L));
         assertFalse(r.engine.sessions().get(52).isRegistered());
         assertEquals("another identity is fine", AdminResult.ACCEPTED, registerAck(r, 52, SessionClass.BRIDGE, 8).result());
-        assertEquals(2, r.engine.sessions().registeredCount(SessionClass.BRIDGE));
+        assertEquals("with the rig's own", 3, r.engine.sessions().registeredCount(SessionClass.BRIDGE));
         // the first lane's session closes (a restart after its session timeout): its identity is free again
         r.engine.sessions().close(51);
-        assertEquals(1, r.engine.sessions().registeredCount(SessionClass.BRIDGE));
+        assertEquals(2, r.engine.sessions().registeredCount(SessionClass.BRIDGE));
         r.openSession(53, SessionClass.BRIDGE);
         assertEquals("a restarted lane re-registers its identity", AdminResult.ACCEPTED,
                 registerAck(r, 53, SessionClass.BRIDGE, 7).result());
@@ -321,7 +321,7 @@ public class LaneHaltTableTest {
         registerAck(r, 51, SessionClass.BRIDGE, 1);
         registerAck(r, 52, SessionClass.TOOL, 0);
         final CoreEngine restored = ReleaseTestSupport.restore(ReleaseTestSupport.image(r.engine));
-        assertEquals(1, restored.sessions().registeredCount(SessionClass.BRIDGE));
+        assertEquals("with the rig's own", 2, restored.sessions().registeredCount(SessionClass.BRIDGE));
         assertEquals(1, restored.sessions().registeredCount(SessionClass.TOOL));
         assertEquals(0, restored.sessions().registeredCount(SessionClass.ADMIN));
     }
@@ -377,7 +377,7 @@ public class LaneHaltTableTest {
         assertEquals(2L, restored.feed().laneHaltIdentity(0));
         assertEquals(9L, restored.feed().laneHaltSeen(1));
         assertEquals(FeedState.HOLDER_GAP, restored.feed().holders());
-        assertEquals("layout v9 tag", BalanceSnapshotCodec.LAYOUT_V9_TAG, new UnsafeBuffer(ia).getLong(0));
+        assertEquals("layout v12 tag", BalanceSnapshotCodec.LAYOUT_V12_TAG, new UnsafeBuffer(ia).getLong(0));
     }
 
     @Test
@@ -447,14 +447,10 @@ public class LaneHaltTableTest {
         final int[] so = section(openImage, BalanceSnapshotCodec.SECTION_FEED_HALTS);
         openImage[so[0] + 1] = (byte) FeedState.HOLDER_NONGAP_AWAITING_OPEN;
         assertRefused(openImage, "BRIDGE_HALT bit clear with holder set 0x2");
-        // a v4 tag
-        final byte[] v4 = good.clone();
-        new UnsafeBuffer(v4).putLong(0, BalanceSnapshotCodec.LAYOUT_V4_TAG);
-        assertRefused(v4, "reads only v10 and v9");
-        // and the v5 tag (the layout before the limits record and the event ring)
-        final byte[] v5 = good.clone();
-        new UnsafeBuffer(v5).putLong(0, BalanceSnapshotCodec.LAYOUT_V5_TAG);
-        assertRefused(v5, "reads only v10 and v9");
+        // an earlier layout's tag
+        final byte[] earlier = good.clone();
+        new UnsafeBuffer(earlier).putLong(0, -10L);
+        assertRefused(earlier, "reads only v12");
     }
 
     @Test
@@ -468,7 +464,7 @@ public class LaneHaltTableTest {
         System.arraycopy(img, after, cut, s[0] - 6, img.length - after);
         final UnsafeBuffer c = new UnsafeBuffer(cut);
         c.putInt(8 + 7 * 8 + 1 + 1, c.getInt(8 + 7 * 8 + 1 + 1) - 1);
-        assertRefused(cut, "no FEED_HALTS section (12)");
+        assertRefused(cut, "holds 15 sections, not 16");
         final byte[] v2 = image(V3Rig.preGenesis());
         // a section 12 spliced into an image taken before the genesis CoreConfig, in id order: before the limits record
         final int at = section(v2, BalanceSnapshotCodec.SECTION_LIMITS)[0] - 6;
@@ -481,7 +477,7 @@ public class LaneHaltTableTest {
         b.putInt(at + 2, FeedState.HALT_SECTION_HEAD_BYTES);
         b.putByte(at + 6, (byte) 1);
         b.putInt(8 + 7 * 8 + 1 + 1, b.getInt(8 + 7 * 8 + 1 + 1) + 1);
-        assertRefused(longer, "without a CoreConfig carries a FEED_HALTS section (12)");
+        assertRefused(longer, "holds 11 sections, not 16 (or 10 before a CoreConfig)");
     }
 
     private static void assertRefused(final byte[] img, final String text) {

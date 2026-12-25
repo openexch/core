@@ -119,7 +119,8 @@ public class ConfigStatusClusterTest {
             assertEqualAcrossMembers(genesis, "after the genesis");
             final String g = genesis.get(leader.id);
             assertTrue(g, g.startsWith("{\"format\":\"oe-config-status/1\",\"engine\":\"core\","));
-            assertTrue(g, g.contains("\"genesisId\":" + ShadowClusterRig.GENESIS + ",\"configVersion\":1,\"behaviourVersion\":4,"
+            assertTrue(g, g.contains("\"genesisId\":" + ShadowClusterRig.GENESIS + ",\"configVersion\":1,\"behaviourVersion\":"
+                    + com.openexchange.core.application.engine.config.BehaviourTable.CURRENT.oldest().behaviour() + ","
                     + "\"maxWireVersion\":" + com.openexchange.core.infrastructure.generated.MessageHeaderEncoder.SCHEMA_VERSION + ","));
             assertTrue("the applying entry's position, a number: " + g, g.matches(".*\"logPosition\":[1-9]\\d*,.*"));
             assertTrue(g, g.contains("\"limits\":{\"limitsVersion\":0,"));

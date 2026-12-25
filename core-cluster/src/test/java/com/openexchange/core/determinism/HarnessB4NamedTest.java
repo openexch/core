@@ -258,7 +258,7 @@ public class HarnessB4NamedTest {
     /** Every MARKETTICK carries the bound epoch (a tick of another epoch is dropped). */
     private static final String TICK_EPOCH = " epoch=" + V3Genesis.GENESIS_ID;
 
-    /** The behaviour-4 genesis (ADOPT 4, the ME FRESH 68 at journalSeq 1), then the gate opens. */
+    /** The behaviour-5 genesis (ADOPT 4, the ME FRESH 68 at journalSeq 1), then the gate opens. */
     private static List<String> start() {
         return new ArrayList<>(List.of("CLOCK " + T0, "V3GENESIS", "GATE market=0 open=1"));
     }

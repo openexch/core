@@ -47,7 +47,7 @@ public class OrderConservationFuzzTest {
     // ---------------------------------------------------------------- 7 G10: reference-ME seeds
 
     /**
-     * Behaviour 4 against the reference ME of {@link V3CoreFuzzDriver}, with releases, confirmations, LEG_LIVE and orphan
+     * Behaviour 5 against the reference ME of {@link V3CoreFuzzDriver}, with releases, confirmations, LEG_LIVE and orphan
      * rounds, CAPACITY with resync re-offers, INVALID, RELEASED and leg-0 entries: the invariant set (locked ==
      * sum(holds), the 5.1/5.2 rules, no live order with remainingQty 0, the R1 counter) after every apply, a snapshot round
      * trip at random steps, and once the backlog drains no ME ledger entry of a dead order that is not PARKED.
@@ -84,17 +84,76 @@ public class OrderConservationFuzzTest {
                 && roundTrips > 0);
     }
 
-    // ---------------------------------------------------------------- behaviour 4: retries across gate closes and deadlines
+    /**
+     * A core that lost nothing never takes itself for an older one: stops, icebergs, amends, trades journaled before the
+     * outcome of their command, commands sent twice, entries delivered twice, leader changes, and cancels and expiries while
+     * a check is open. The driver asserts after
+     * every apply that the feed is not latched, which every proof does.
+     */
+    @Test
+    public void aCoreThatLostNothingIsNeverProvedBehind() {
+        long leaders = 0, redelivered = 0, resyncs = 0, stops = 0, creates = 0, amends = 0, later = 0, roundTrips = 0, slices = 0;
+        long heldCancels = 0, heldExpiries = 0, heldEnded = 0, cancels = 0, late = 0;
+        for (long seed = 301; seed <= 360; seed++) {
+            final V3CoreFuzzDriver d = V3CoreFuzzDriver.story(seed);
+            d.run(1_500);
+            d.drainAndCheckLedger();
+            org.junit.Assert.assertFalse("seed " + seed, d.r.engine.startCheck().behind());
+            org.junit.Assert.assertEquals("seed " + seed, 0L, d.r.feed().coreBehindCount());
+            leaders += d.leaderChanges;
+            redelivered += d.redelivered;
+            resyncs += d.resyncs;
+            stops += d.stopsFired;
+            creates += d.createLegsFirstSeenInATrade;
+            amends += d.amendLegsFirstSeenInATrade;
+            later += d.tradesOnALaterLeg;
+            roundTrips += d.roundTrips;
+            slices += d.r.engine.orders().sliceCount();
+            heldCancels += d.heldByACancel;
+            heldExpiries += d.heldByAnExpiry;
+            heldEnded += d.heldEnded;
+            cancels += d.cancelsDuringACheck;
+            late += d.lastCommandAnsweredLate;
+        }
+        final String seen = "leader changes " + leaders + ", entries delivered again " + redelivered + ", resyncs " + resyncs
+                + ", stops fired " + stops + ", slices " + slices + ", legs first seen in a trade: of a create " + creates
+                + ", of an amend " + amends + ", on an order with an older leg " + later + ", round trips " + roundTrips
+                + ", held by a cancel " + heldCancels + ", by an expiry " + heldExpiries + ", held ones ended " + heldEnded
+                + ", cancels sent during a check " + cancels + ", last commands answered late " + late;
+        System.out.println("[story-fuzz] seeds 301-360 x 1500 steps: " + seen);
+        org.junit.Assert.assertTrue(seen, leaders > 100 && redelivered > 500 && resyncs > leaders && stops > 100 && slices > 100
+                && creates > 100 && amends > 30 && later > 100 && heldCancels > 100 && heldExpiries > 20 && heldEnded > 100
+                && cancels > 50 && late > 100);
+    }
 
     /**
-     * Behaviour 4 against the same reference ME, with the retry verbs on: retried requestIds interleaved with ADMIN closes of
+     * A core that lost the end of its log is proved older, or it missed nothing at the ME. {@code -DlostTail.seeds} sets how
+     * many stories run.
+     */
+    @Test
+    public void aCoreThatLostItsTailIsProvedOlderOrMissedNothing() {
+        final int seeds = Integer.getInteger("lostTail.seeds", 300);
+        int proved = 0;
+        for (int i = 1; i <= seeds; i++) {
+            if (V3CoreFuzzDriver.story(50_000 + i).loseATail(50 + i % 400) == V3CoreFuzzDriver.Loss.PROVED) {
+                proved++;
+            }
+        }
+        System.out.println("[lost-tail-fuzz] " + seeds + " stories: proved older " + proved + ", missed nothing " + (seeds - proved));
+        org.junit.Assert.assertTrue("proved " + proved + " of " + seeds, proved > seeds / 10 && proved < seeds);
+    }
+
+    // ---------------------------------------------------------------- behaviour 5: retries across gate closes and deadlines
+
+    /**
+     * Behaviour 5 against the same reference ME, with the retry verbs on: retried requestIds interleaved with ADMIN closes of
      * the market and GLOBAL gates and with jumps past GTD deadlines. The same invariant set runs after every apply, the same
      * drain and ledger check close each seed, and every retry of a remembered requestId mints nothing, creates nothing,
      * moves no balance and is answered with exactly the stored decision.
      */
     @Test
     public void v4SeedsWithRetriesAcrossGateClosesAndGtdDeadlinesHoldTheInvariants() {
-        runRetrySeeds(4);
+        runRetrySeeds(5);
     }
 
     private static void runRetrySeeds(final long behavior) {

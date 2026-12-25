@@ -77,7 +77,7 @@ public class CoreDumpDriverModeTest {
     static final String EMBEDDED_IN_EXTERNAL = "CoreDump started an embedded driver in external mode";
 
     private static final String TOOL_SECRET = "44".repeat(32);
-    /** The ADMIN key that sends the genesis CoreConfig: under behaviour 4 no deposit applies before it. */
+    /** The ADMIN key that sends the genesis CoreConfig: under behaviour 5 no deposit applies before it. */
     private static final String ADMIN_SECRET = "55".repeat(32);
     /** The BRIDGE key that binds the ME epoch (the gate opens only on a bound epoch). */
     private static final String BRIDGE_SECRET = "66".repeat(32);
@@ -85,6 +85,8 @@ public class CoreDumpDriverModeTest {
     private static final String GATEWAY_SECRET = "77".repeat(32);
     /** The member's own REPLICA key: what it presents to its peers' archives. */
     private static final String MEMBER_SECRET = "88".repeat(32);
+    /** The FORWARDER key: without a forwarder and a bridge the global gate closes. */
+    private static final String FORWARDER_SECRET = "aa".repeat(32);
     private static final String LIMITED_TOOL_SECRET = "99".repeat(32);
     /** The genesis id the genesis CoreConfig records and the ME bind names. */
     private static final long GENESIS_ID = 0x5EEDL;
@@ -103,13 +105,18 @@ public class CoreDumpDriverModeTest {
     private static final java.util.Map<String, String> MEMBER_ENV = java.util.Map.of(
             "CORE_AUTH_KEYS", "1:ADMIN:" + ADMIN_SECRET + "::users=*;2:TOOL:" + TOOL_SECRET + "::users=*;3:BRIDGE:"
                     + BRIDGE_SECRET + "::users=*;4:GATEWAY:" + GATEWAY_SECRET + "::users=*;5:REPLICA:" + MEMBER_SECRET
-                    + "::users=*;6:TOOL:" + LIMITED_TOOL_SECRET + "::users=" + USER_A,
+                    + "::users=*;6:TOOL:" + LIMITED_TOOL_SECRET + "::users=" + USER_A
+                    + ";7:FORWARDER:" + FORWARDER_SECRET + "::users=*",
             "CORE_AUTH_CREDENTIAL", "5:REPLICA:" + MEMBER_SECRET);
 
     private static File tmp;
     private static String clusterDriverDir;
     private static ClusteredMediaDriver coreDriver;
     private static ClusteredServiceContainer coreContainer;
+    /** What stands for a running match engine: one FORWARDER and one BRIDGE session, kept alive for the whole class. */
+    private static final java.util.List<FundingClient> SERVICES = new java.util.ArrayList<>();
+    private static volatile boolean servicesStop;
+    private static Thread services;
 
     @BeforeClass
     public static void startClusterAndFund() {
@@ -149,12 +156,24 @@ public class CoreDumpDriverModeTest {
             funding.awaitAtLeast(funding.balanceUpdates, 2, "deposit balance updates");
         }
         // one resting order of USER_B: bind the ME epoch, open the gate, then the create takes the order's hold
-        try (FundingClient bridge = new FundingClient(clusterDriverDir, SessionClass.BRIDGE, 3, BRIDGE_SECRET)) {
-            bridge.register(SessionClass.BRIDGE);
-            bridge.awaitAtLeast(bridge.registered, 1, "the BRIDGE RegisterSession accepted");
-            bridge.bindMe();
-            bridge.awaitAtLeast(bridge.boundReports, 1, "a feed report naming the bound epoch");
-        }
+        final FundingClient forwarder = new FundingClient(clusterDriverDir, SessionClass.FORWARDER, 7, FORWARDER_SECRET);
+        SERVICES.add(forwarder);
+        forwarder.register(SessionClass.FORWARDER);
+        forwarder.awaitAtLeast(forwarder.registered, 1, "the FORWARDER RegisterSession accepted");
+        final FundingClient bridge = new FundingClient(clusterDriverDir, SessionClass.BRIDGE, 3, BRIDGE_SECRET);
+        SERVICES.add(bridge);
+        bridge.register(SessionClass.BRIDGE);
+        bridge.awaitAtLeast(bridge.registered, 1, "the BRIDGE RegisterSession accepted");
+        bridge.bindMe();
+        bridge.awaitAtLeast(bridge.boundReports, 1, "a feed report naming the bound epoch");
+        services = new Thread(() -> { // from here on the only thread that touches the two
+            while (!servicesStop) {
+                SERVICES.forEach(FundingClient::keepAlive);
+                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+            }
+        }, "forwarder-and-bridge");
+        services.setDaemon(true);
+        services.start();
         try (FundingClient admin = new FundingClient(clusterDriverDir, SessionClass.ADMIN, 1, ADMIN_SECRET)) {
             admin.gateOpen();
             admin.awaitAtLeast(admin.gateAccepted, 1, "the global gate OPEN accepted");
@@ -168,7 +187,12 @@ public class CoreDumpDriverModeTest {
     }
 
     @AfterClass
-    public static void stopCluster() {
+    public static void stopCluster() throws InterruptedException {
+        servicesStop = true;
+        if (services != null) {
+            services.join(10_000);
+        }
+        CloseHelper.quietCloseAll(SERVICES);
         CloseHelper.quietCloseAll(coreContainer, coreDriver);
         IoUtil.delete(tmp, true);
     }
@@ -353,15 +377,15 @@ public class CoreDumpDriverModeTest {
             }
         }
 
-        /** The genesis CoreConfig: the compiled market and asset tables, configVersion 1 at behaviour 4. */
+        /** The genesis CoreConfig: the compiled market and asset tables, configVersion 1 at behaviour 5. */
         void genesis() {
             final CoreConfigEncoder e = new CoreConfigEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
-                    .correlationId(0x70).configVersion(1).behaviorVersion(4).genesisId(GENESIS_ID)
+                    .correlationId(0x70).configVersion(1).behaviorVersion(5).genesisId(GENESIS_ID)
                     .maxWireVersion(MessageHeaderEncoder.SCHEMA_VERSION);
             final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
             for (final Market d : Market.ALL) {
                 m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id())
-                        .quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(Long.MAX_VALUE / 4).lotSize(1);
+                        .quoteAssetId(d.quoteAsset().id()).tickSize(500_000L).minPrice(500_000L).maxPrice(1_000_000_000_000_000L).lotSize(1);
             }
             final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
             for (final Asset d : Asset.values()) {
@@ -429,13 +453,17 @@ public class CoreDumpDriverModeTest {
             }
         }
 
+        void keepAlive() {
+            cluster.pollEgress();
+            cluster.sendKeepAlive();
+        }
+
         void awaitAtLeast(final AtomicInteger counter, final int expected, final String what) {
             final long deadline = System.currentTimeMillis() + 15_000;
             while (counter.get() < expected) {
                 assertTrue("timed out waiting for " + what + ", have " + counter.get(),
                         System.currentTimeMillis() < deadline);
-                cluster.pollEgress();
-                cluster.sendKeepAlive();
+                keepAlive();
                 try {
                     Thread.sleep(5);
                 } catch (final InterruptedException e) {

@@ -74,7 +74,9 @@ public class CorePrincipalTest {
         assertEquals(SessionClass.GATEWAY, CoreSessionClasses.of(1));
         assertEquals(SessionClass.TREASURY, CoreSessionClasses.of(6));
         assertEquals(SessionClass.REPLICA, CoreSessionClasses.of(7));
-        assertEquals(SessionClass.UNSET, CoreSessionClasses.of(8));
+        assertEquals(SessionClass.PRICE, CoreSessionClasses.of(8));
+        assertEquals(SessionClass.PROJECTOR, CoreSessionClasses.of(9));
+        assertEquals(SessionClass.UNSET, CoreSessionClasses.of(10));
         assertEquals(SessionClass.UNSET, CoreSessionClasses.of(0));
         assertEquals(ClusterSessionClass.UNSET, CoreSessionClasses.toKit(SessionClass.NULL_VAL));
         final ClusterPrincipal replica = any(SessionClass.REPLICA, 3);

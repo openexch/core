@@ -138,6 +138,12 @@ final class ShadowClusterRig implements AutoCloseable {
             return cfg.archiveContext().archiveDir();
         }
 
+        boolean electionClosed() {
+            final io.aeron.Counter state = cfg == null ? null : cfg.consensusModuleContext().electionStateCounter();
+            return state != null && !state.isClosed()
+                    && io.aeron.cluster.ElectionState.get(state) == io.aeron.cluster.ElectionState.CLOSED;
+        }
+
         Cluster.Role role() {
             if (killed) {
                 throw new IllegalStateException("member " + id + " is killed");
@@ -649,6 +655,23 @@ final class ShadowClusterRig implements AutoCloseable {
         return sb.toString();
     }
 
+    /**
+     * Until every live member has finished its election. The leader's role is visible before that, while its followers
+     * still join its log. A leader stopped in that moment can leave a follower whose consensus module and service wait
+     * for that log without a deadline (Aeron 1.54.3, {@code awaitServicesReady} and {@code awaitImage}): it takes part
+     * in no election until it is restarted, so three members with one stopped have no quorum.
+     */
+    void awaitElectionsClosed() {
+        await(() -> {
+            for (final Member m : members) {
+                if (!m.killed && !m.electionClosed()) {
+                    return false;
+                }
+            }
+            return true;
+        }, 60_000, () -> "an election did not finish: " + roles());
+    }
+
     Member awaitLeader(final Member except) {
         final Member[] found = new Member[1];
         await(() -> {
@@ -764,6 +787,18 @@ final class ShadowClusterRig implements AutoCloseable {
             }
         }
         throw new IllegalStateException("could not connect a " + cls + " session via member " + host.id, last);
+    }
+
+    /** {@link CoreRestoreRig#passStartCheck} through the driver of {@code host}. */
+    void passStartCheck(final Member host) throws InterruptedException {
+        CoreRestoreRig.passStartCheck(host.driverDir, ingressEndpoints());
+    }
+
+    /** {@link CoreRestoreRig#registerServices} through {@code host}, for a story that places orders after a restart. */
+    void services(final Member host) throws InterruptedException {
+        final Client forwarder = connect(SessionClass.FORWARDER, host);
+        final Client bridge = connect(SessionClass.BRIDGE, host);
+        CoreRestoreRig.registerServices(forwarder.session, bridge.session, sessions());
     }
 
     void forget(final Client c) {
@@ -940,7 +975,7 @@ final class ShadowClusterRig implements AutoCloseable {
     /** The nonce {@link #adopt} ADOPTs: {@link #GENESIS} unless a re-genesis test sets another. */
     long adoptGenesis = GENESIS;
 
-    /** ADMIN CoreConfig version 1 at behaviour 4: the ADOPT of the genesis nonce (A7); nothing moves money before it. */
+    /** ADMIN CoreConfig version 1 at behaviour 5: the ADOPT of the genesis nonce (A7); nothing moves money before it. */
     void adopt(final Client admin) {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
         admin.offer(buf, encodeAdopt(buf, adoptGenesis));
@@ -949,11 +984,14 @@ final class ShadowClusterRig implements AutoCloseable {
     }
 
     /**
-     * The behaviour-4 bind after {@link #adopt}: a registered BRIDGE session through {@code host} sends the ME's FRESH
+     * The behaviour-5 bind after {@link #adopt}: a registered BRIDGE session through {@code host} sends the ME's FRESH
      * 68 for {@link #adoptGenesis} and waits for the feed report naming the bound epoch (GLOBAL opens only on a bound
-     * epoch). The session stays open and is returned: a BRIDGE identity is exclusive, so a later ME entry rides it.
+     * epoch). The session stays open and is returned: a BRIDGE identity is exclusive, so a later ME entry rides it. A
+     * registered FORWARDER goes with it: without one the global gate closes.
      */
     Client bindMe(final Member host) throws InterruptedException {
+        CoreRestoreRig.register(connect(SessionClass.FORWARDER, host).session, SessionClass.FORWARDER, false, false,
+                sessions());
         final Client bridge = connect(SessionClass.BRIDGE, host);
         CoreRestoreRig.register(bridge.session, SessionClass.BRIDGE, true, false, sessions());
         CoreRestoreRig.bindMe(bridge.session, adoptGenesis, sessions());
@@ -1404,6 +1442,29 @@ final class ShadowClusterRig implements AutoCloseable {
     static final int IMAGE_FLAGS_OFFSET = IMAGE_UNIT_OFFSET - 1;
     static final int IMAGE_SECTION_COUNT_OFFSET = IMAGE_UNIT_OFFSET + 1;
     static final int IMAGE_SECTIONS_OFFSET = IMAGE_SECTION_COUNT_OFFSET + 4;
+
+    /**
+     * An image without what a leader change writes, so that a member that started again compares with its state of before:
+     * the log time, the next order id, the gate, the leadership term and the start check. The rest is kept byte by byte.
+     */
+    static byte[] withoutTheTerm(final byte[] image) {
+        final java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(image).order(java.nio.ByteOrder.nativeOrder());
+        final java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(image.length).order(java.nio.ByteOrder.nativeOrder());
+        final int base = com.openexchange.cluster.SnapshotEnvelope.payloadOffset();
+        out.put(image, base, IMAGE_SECTIONS_OFFSET);
+        final List<String> header = List.of(IMAGE_HEADER_FIELDS);
+        out.putLong(8 * header.indexOf("lastLogTime"), 0L);
+        out.putLong(8 * header.indexOf("nextOrderId"), 0L);
+        final int end = base + in.getInt(8);
+        for (int p = base + IMAGE_SECTIONS_OFFSET; p < end; p += 6 + in.getInt(p + 2)) {
+            final short id = in.getShort(p);
+            if (id != BalanceSnapshotCodec.SECTION_GATES && id != BalanceSnapshotCodec.SECTION_LEADERSHIP_TERM
+                    && id != BalanceSnapshotCodec.SECTION_START_CHECK) {
+                out.put(image, p, 6 + in.getInt(p + 2));
+            }
+        }
+        return java.util.Arrays.copyOf(out.array(), out.position());
+    }
 
     /**
      * Where two enveloped v9 images differ: the envelope's payload length, the payload header fields by name (a vs b),

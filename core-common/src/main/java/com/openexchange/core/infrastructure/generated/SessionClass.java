@@ -24,6 +24,18 @@ public enum SessionClass
      */
     REPLICA((short)7),
 
+
+    /**
+     * v14: a receiver of outside prices. It may send RegisterSession and ReferencePrices (81), nothing else, and no other class may send 81
+     */
+    PRICE((short)8),
+
+
+    /**
+     * v14: the money projector. It may send RegisterSession and StartCheckReport (83) for the part MONEY, nothing else
+     */
+    PROJECTOR((short)9),
+
     /**
      * To be used to represent not present or null.
      */
@@ -64,6 +76,8 @@ public enum SessionClass
             case 5: return TOOL;
             case 6: return TREASURY;
             case 7: return REPLICA;
+            case 8: return PRICE;
+            case 9: return PROJECTOR;
             case 255: return NULL_VAL;
         }
 

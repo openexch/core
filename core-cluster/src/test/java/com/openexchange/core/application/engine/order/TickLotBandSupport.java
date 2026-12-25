@@ -22,7 +22,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Fixture for {@link TickLotBandAdmissionTest}: a genesis CoreConfig (behaviour 4) built from the compiled tables
+ * Fixture for {@link TickLotBandAdmissionTest}: a genesis CoreConfig (behaviour 5) built from the compiled tables
  * with tick 0.5, band [10, 1000] and lot 0.1 on every market, and the structural-refusal check (no rate budget, no
  * stored request, no hold, no record). Package-private.
  */
@@ -48,9 +48,9 @@ final class TickLotBandSupport {
         return CoreScenarioRunner.coreConfigFor(version, behavior, TICK, MIN, MAX, lot, corr);
     }
 
-    /** The genesis CoreConfig at behaviour 4 with tick 0.5, band [10, 1000] and {@code lot}. */
+    /** The genesis CoreConfig at behaviour 5 with tick 0.5, band [10, 1000] and {@code lot}. */
     static CoreConfigCommand genesis(final long lot) {
-        return config(V3Genesis.GENESIS_CONFIG_VERSION, CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, lot, 701);
+        return config(V3Genesis.GENESIS_CONFIG_VERSION, CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION, lot, 701);
     }
 
     /** A rig booted from {@link #genesis(long)}, GLOBAL open; the recorded tables are asserted. */
@@ -58,7 +58,7 @@ final class TickLotBandSupport {
         final OrderRig r = OrderRig.open(genesis(lot));
         final CoreConfigCommand rec = r.engine.coreConfig().recorded();
         assertNotNull("precondition: the genesis CoreConfig is recorded", rec);
-        assertEquals("precondition: behaviour 4", CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, r.engine.coreConfig().behaviorVersion());
+        assertEquals("precondition: behaviour 5", CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION, r.engine.coreConfig().behaviorVersion());
         assertEquals("precondition: tick 0.5 recorded", TICK, rec.markets[0].tickSize());
         assertEquals("precondition: lot recorded", lot, rec.markets[0].lotSize());
         return r;

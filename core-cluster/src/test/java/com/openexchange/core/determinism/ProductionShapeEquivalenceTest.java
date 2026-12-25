@@ -99,7 +99,7 @@ public class ProductionShapeEquivalenceTest {
         assertTrue("one-sided ticks " + s, s.oneSidedTicks() > 0);
         assertTrue("exact requestId replays " + s, s.replays() > 0);
         assertTrue("payload mismatches " + s, s.mismatches() > 0);
-        assertTrue("FOKs the ME kills (FOK is native under behaviour 4) " + s, s.fokKills() > 0);
+        assertTrue("FOKs the ME kills (FOK is native under behaviour 5) " + s, s.fokKills() > 0);
         assertEquals("no trade refused by the ledger", 0, (int) c.getOrDefault("SETTLEREJECTED", 0));
         assertEquals("no settle fault", 0, (int) c.getOrDefault("SETTLEFAULT", 0));
         assertEquals("no order fault", 0, (int) c.getOrDefault("ORDERFAULT", 0));

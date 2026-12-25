@@ -1125,6 +1125,7 @@ public class ShadowRestoreExternalDriverProcessTest {
         Session admin;
         Session tool;
         final List<Session> all = new ArrayList<>();
+        private final List<Session> services = new ArrayList<>();
         long corr = 1;
 
         private final List<Node> nodes;
@@ -1209,10 +1210,11 @@ public class ShadowRestoreExternalDriverProcessTest {
         }
 
         /**
-         * The behaviour-4 bind after {@link #adopt}: a registered BRIDGE session sends the ME's FRESH 68 for the
+         * The behaviour-5 bind after {@link #adopt}: a registered BRIDGE session sends the ME's FRESH 68 for the
          * genesis (GLOBAL opens only on a bound epoch). The session stays open (a BRIDGE identity is exclusive).
          */
         Session bindMe() throws InterruptedException {
+            services();
             final Session bridge = session(nodes, SessionClass.BRIDGE);
             CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, all);
             CoreRestoreRig.bindMe(bridge, GENESIS, all);
@@ -1220,7 +1222,7 @@ public class ShadowRestoreExternalDriverProcessTest {
         }
 
         /**
-         * The order path after {@link #adopt}: the request limits, the behaviour-4 bind, the gate OPEN, then a
+         * The order path after {@link #adopt}: the request limits, the behaviour-5 bind, the gate OPEN, then a
          * registered GATEWAY session (returned) that places orders.
          */
         Session openOrders() throws InterruptedException {
@@ -1233,8 +1235,21 @@ public class ShadowRestoreExternalDriverProcessTest {
             return gateway();
         }
 
-        /** A new registered GATEWAY session (the order path must be open). */
+        /** The registered FORWARDER and BRIDGE that keep the global gate open, new ones in the place of older ones. */
+        private void services() throws InterruptedException {
+            for (final Session s : services) {
+                all.remove(s);
+                CloseHelper.quietClose(s.client);
+            }
+            services.clear();
+            services.add(session(nodes, SessionClass.FORWARDER));
+            services.add(session(nodes, SessionClass.BRIDGE));
+            CoreRestoreRig.registerServices(services.get(0), services.get(1), all);
+        }
+
+        /** A new registered GATEWAY session (the order path must be open), with a match engine's sessions beside it. */
         Session gateway() throws InterruptedException {
+            services();
             final Session gateway = session(nodes, SessionClass.GATEWAY);
             CoreRestoreRig.register(gateway, SessionClass.GATEWAY, false, false, all);
             return gateway;

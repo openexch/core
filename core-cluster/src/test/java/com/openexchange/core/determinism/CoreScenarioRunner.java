@@ -47,7 +47,9 @@ import java.util.Map;
  *   MEOUTCOME order= kind= attempt= result= [leg= reason= old=] ; AMEND u= order= [px=] [qty=] [rid=] [cid=] [cidHi=] ; QUARANTINE order=
  *   ORDERSNAP u= [from=] ; PENDINGDISPATCH [from=] [max=]
  *   ORDEREVENTS [from=] [max=] [corr=] ; USERBALANCES u= [corr=] ; CONFIGREPORT [corr=]
- *   LIMITS ver= ttlMs= cap= ring= [corr=]   the limits record (ADMIN); V3GENESIS the genesis CoreConfig (behaviour 4)
+ *   SERVICES                               a registered forwarder and bridge, no events (V3GENESIS has them)
+ *   REGISTER sid= class= [epoch=]          open a session and register it ; CLOSE sid=   the session ends
+ *   LIMITS ver= ttlMs= cap= ring= [corr=]   the limits record (ADMIN); V3GENESIS the genesis CoreConfig (behaviour 5)
  * (the ME feed; seq= stays the egressSeq): METRADE/METERMINAL/MEOUTCOME [jseq=] [epoch=],
  *   METERMINAL [meReason=], MEOUTCOME [oldCancelled=], MARKETTICK [epoch=], GATE [reason=] [corr=],
  *   V3GENESIS [bind=0], MECONFIG jseq= epoch= cfg= behavior= cap= maxWire= decision=, MERELEASE jseq= epoch=,
@@ -128,11 +130,11 @@ public final class CoreScenarioRunner {
         return new CoreScenarioRunner(time, clockScale);
     }
 
-    /** Run as another build: its snapshot layouts and the behaviour versions it supports. */
+    /** Run as another build: its snapshot layouts and its behaviours. */
     void useBuild(final com.openexchange.cluster.SnapshotLayouts<BalanceSnapshotCodec.Layout> layouts,
-                  final int... supportedBehaviorVersions) {
+                  final com.openexchange.core.application.engine.config.BehaviourTable table) {
         this.layouts = layouts;
-        engine.coreConfig().setSupportedBehaviorVersions(supportedBehaviorVersions);
+        com.openexchange.core.application.engine.config.TestBuilds.install(engine, table);
     }
 
     /** Execute all lines against this runner's engine (accumulating output). */
@@ -195,7 +197,7 @@ public final class CoreScenarioRunner {
         final int payloadLength = new SnapshotEnvelope().open(buffer, image.length);
         final CoreEngine fresh = new CoreEngine(time);
         // the jar's supported behaviour set is node-local (the V3Genesis test seam); a restarted node keeps its own
-        fresh.coreConfig().setSupportedBehaviorVersions(engine.coreConfig().supportedBehaviorVersions());
+        com.openexchange.core.application.engine.config.TestBuilds.install(fresh, engine.coreConfig().table());
         final BalanceSnapshotCodec.Decoded decoded =
                 BalanceSnapshotCodec.deserialize(layouts, buffer, SnapshotEnvelope.payloadOffset(), payloadLength, fresh);
         if (decoded.bytesConsumed != payloadLength) {
@@ -260,8 +262,8 @@ public final class CoreScenarioRunner {
             case "CORECONFIG":
                 // The compiled markets and assets as a CoreConfig; tick/min/max/lot apply to every market
                 engine.applyCoreConfig(coreConfigFor(reqLong(kv, "ver"), reqLong(kv, "behavior"),
-                        kv.containsKey("tick") ? reqAmount(kv, "tick") : 1L, kv.containsKey("min") ? reqAmount(kv, "min") : 1L,
-                        kv.containsKey("max") ? reqAmount(kv, "max") : 1_000_000_000_000_000L, kv.containsKey("lot") ? reqAmount(kv, "lot") : 0L,
+                        kv.containsKey("tick") ? reqAmount(kv, "tick") : V3Genesis.TICK, kv.containsKey("min") ? reqAmount(kv, "min") : V3Genesis.TICK,
+                        kv.containsKey("max") ? reqAmount(kv, "max") : 1_000_000_000_000_000L, kv.containsKey("lot") ? reqAmount(kv, "lot") : 1L,
                         kv.containsKey("corr") ? reqLong(kv, "corr") : 0L), clock.now());
                 break;
             // ---- ME feed events (bridge class), amend, quarantine, queries ----
@@ -341,10 +343,25 @@ public final class CoreScenarioRunner {
                 break;
             }
             // ---- the v3 feed verbs (contract section 15) ----
+            case "SERVICES":
+                V3Genesis.services(engine);
+                break;
+            case "REGISTER": {
+                final com.openexchange.core.infrastructure.generated.SessionClass cls =
+                        com.openexchange.core.infrastructure.generated.SessionClass.valueOf(req(kv, "class"));
+                final long sid = reqLong(kv, "sid");
+                engine.sessions().open(sid, com.openexchange.cluster.auth.ClusterPrincipal.anyUser(
+                        com.openexchange.core.auth.CoreSessionClasses.toKit(cls), (int) sid).encode());
+                engine.applyRegisterSession(sid, optLong(kv, "corr", 0L), cls, 0, true, 0, sid, optLong(kv, "epoch", 0L), clock.now());
+                break;
+            }
+            case "CLOSE":
+                engine.onSessionClose(reqLong(kv, "sid"), clock.now());
+                break;
             case "V3GENESIS":
-                // The genesis CoreConfig (ADOPT at behaviour 4, genesisId 0x5EED) and, unless bind=0, 68 FRESH jseq 1
-                if (optLong(kv, "behavior", 4L) != 4L) {
-                    throw new IllegalArgumentException("V3GENESIS records behaviour 4 only, got " + kv.get("behavior"));
+                // The genesis CoreConfig (ADOPT at behaviour 5, genesisId 0x5EED) and, unless bind=0, 68 FRESH jseq 1
+                if (optLong(kv, "behavior", 5L) != 5L) {
+                    throw new IllegalArgumentException("V3GENESIS records behaviour 5 only, got " + kv.get("behavior"));
                 }
                 if (optLong(kv, "bind", 1L) != 0) {
                     V3Genesis.boot(engine, clock.now());

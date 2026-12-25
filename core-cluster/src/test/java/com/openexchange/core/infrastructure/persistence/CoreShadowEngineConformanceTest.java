@@ -165,8 +165,8 @@ public class CoreShadowEngineConformanceTest {
         R1_GENESIS_TWICE("R1: second genesis was accepted", ""),
         R2_SERIALIZE_MUTATES("R2: two serializations of the same state differ", ""),
         R3_RESTORE_DRIFTS("R3: restore(serialize()) does not reproduce the bytes at frame 0", ""),
-        R4_TERM_MUTATES("R4: a term event changed the image", ""),
-        R4_TERM_EMITS("R4: a term event emitted an event", ""),
+        R4_TERM_MUTATES("R4: a repeated term event changed the image", ""),
+        R4_TERM_EMITS("R4: a repeated term event emitted an event", ""),
         R5_UNKNOWN_CLOSE_MUTATES("R5: a close of never-opened id", "changed the image"),
         R5_UNKNOWN_CLOSE_EMITS("R5: a close of never-opened id", "emitted an event"),
         R6_CLASH_ACCEPTED("R6: a clashing open of id", "was accepted"),
@@ -268,8 +268,9 @@ public class CoreShadowEngineConformanceTest {
             return d.onTimerEvent(correlationId, p, ts);
         }
 
-        public void onNewLeadershipTermEvent(final long term, final long p, final long ts, final TimeUnit unit) {
-            d.onNewLeadershipTermEvent(term, p, ts, unit);
+        public void onNewLeadershipTermEvent(final long term, final long p, final long ts, final TimeUnit unit,
+                                             final int appVersion) {
+            d.onNewLeadershipTermEvent(term, p, ts, unit, appVersion);
             if (off == Off.R4_TERM_MUTATES) {
                 drift();
             } else if (off == Off.R4_TERM_EMITS) {

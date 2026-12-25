@@ -130,6 +130,7 @@ public class AmendOldCancelledTest {
             o.set(CoreOrder.F_REPLACE_PENDING);
             o.set(CoreOrder.F_DISPATCH_PENDING);
             o.pendingKind = (byte) CoreOrder.PK_AMEND;
+            o.lastKind = (byte) CoreOrder.PK_AMEND;
             o.attempt++;
             o.status = (byte) OrderStatus.PENDING_REPLACE.code();
             r.mark();

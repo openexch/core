@@ -32,11 +32,15 @@ public class HaltDrillVerbsClusterTest {
 
     private final FeedHarnessClusterTest rig = new FeedHarnessClusterTest();
     private T1Session bridge;
+    private T1Session forwarder;
 
     @After
     public void tearDown() {
         if (bridge != null) {
             bridge.close();
+        }
+        if (forwarder != null) {
+            forwarder.close();
         }
         rig.tearDown();
     }
@@ -56,6 +60,14 @@ public class HaltDrillVerbsClusterTest {
         bridge.offer(new CoreFrames().register(0x77_01L, SessionClass.BRIDGE, LANE, 0));
         assertEquals("the test lane registers", 0, bridge.reply(0x77_01L, 110)[8 + 10] & 0xFF);
         return bridge;
+    }
+
+    /** The other service of a running exchange: without it the core closes the gate on its own (NO_MATCHING). */
+    private T1Session forwarder(final Map<String, String> env) throws Exception {
+        forwarder = T1Session.connect(env, "T1_FORWARDER_KEY");
+        forwarder.offer(new CoreFrames().register(0x77_02L, SessionClass.FORWARDER, 1, 0));
+        assertEquals("the forwarder registers", 0, ackResult(forwarder.reply(0x77_02L, 110)));
+        return forwarder;
     }
 
     private static final java.util.concurrent.atomic.AtomicLong QUERY = new java.util.concurrent.atomic.AtomicLong(0x17_000L);
@@ -354,6 +366,7 @@ public class HaltDrillVerbsClusterTest {
         final T1Session b = bridge(env);
         final long[] p = position(b);
         assertEquals(s.length(), p[1]);
+        forwarder(env);
         final Watch w = new Watch(env, 15);
         try {
             w.awaitLine("INITIAL ");
@@ -372,6 +385,11 @@ public class HaltDrillVerbsClusterTest {
             o = t1(env, "t1-core", "open");
             assertTrue(o.text(), o.text().contains("ref=73 result=ACCEPTED"));
             awaitTransitions(w, 4);
+            while (w.thread.isAlive()) { // both services stay to the end of the watch
+                b.poll();
+                forwarder.poll();
+                Thread.sleep(10);
+            }
         } finally {
             w.close();
         }
@@ -385,6 +403,8 @@ public class HaltDrillVerbsClusterTest {
         final String[] states = {"names=ADMIN ", "names=ADMIN,BRIDGE_HALT ", "names=ADMIN ", "state=OPEN reasons=0 "};
         final long deadline = System.currentTimeMillis() + 10_000;
         while (System.currentTimeMillis() < deadline) {
+            bridge.poll();
+            forwarder.poll();
             final FeedHarnessClusterTest.Out o = t1(rigEnv, "t1-core", "gate");
             if (o.text().contains(n == 4 ? "\"gateReasons\":0" : n == 2 ? "\"gateReasons\":5" : "\"gateReasons\":1")) {
                 Thread.sleep(300); // the broadcast reaches the watch's session within the same egress drain

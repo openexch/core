@@ -75,9 +75,23 @@ public final class CoreOrderLoadGenerator {
     /** Fixed-point scale of prices and quantities (8 decimals). */
     public static final long ONE = 100_000_000L;
     /** The default base price per market id 1..5 (the rigs' table); a resting order never crosses it. */
-    static final long[] DEFAULT_BASE_PRICE = {0, 50_000 * ONE, 3_000 * ONE, 150 * ONE, 2 * ONE, ONE};
+    public static final long[] DEFAULT_BASE_PRICE = {0, 50_000 * ONE, 3_000 * ONE, 150 * ONE, 2 * ONE, ONE};
+    /**
+     * The finest tick of a catalog whose band ends at 10^15 raw: a smaller one has more price levels than the matching
+     * engine holds. Every price sent is a multiple of it.
+     */
+    public static final long PRICE_TICK = 500_000L;
+    /** The price levels on each side of the base price. */
+    public static final int PRICE_LEVELS = 7;
     /** Base asset per market id 1..5 (BTC, ETH, SOL, XRP, DOGE); USD is asset 0. */
     static final int[] DEFAULT_BASE_ASSET = {-1, 1, 2, 3, 4, 5};
+
+    /** A resting price: a buy {@code 1 + level} steps below the base price of the market, a sell above it. */
+    public static long priceOf(final int market, final boolean buy, final int level) {
+        final long base = DEFAULT_BASE_PRICE[market];
+        final long step = Math.max(1, base / 1000 / PRICE_TICK) * PRICE_TICK;
+        return buy ? base - (1 + level) * step : base + (1 + level) * step;
+    }
     static final int USD = 0;
 
     /** Deposits per user when prefunding (one USD, one base asset); each takes a requestId out of the user's cap. */
@@ -575,7 +589,7 @@ public final class CoreOrderLoadGenerator {
             final long u = nextUser();
             final int market = marketOf(u);
             final boolean buy = (slot & 1) == 0;
-            final int level = (int)((slot >> 1) % 7); // within the rigs' resting ladder
+            final int level = (int)((slot >> 1) % PRICE_LEVELS);
             final Pending p = newPending(CREATE, slot, t0);
             final int len = wire.limit(buf, slot, u, s.requestIdHigh, p.requestLow, s.requestIdHigh, p.requestLow,
                     market, buy, priceOf(market, buy, level), s.qty, TimeInForce.GTC, 0);
@@ -609,12 +623,6 @@ public final class CoreOrderLoadGenerator {
 
         private int marketOf(final long user) {
             return 1 + (int)(user % s.markets);
-        }
-
-        private long priceOf(final int market, final boolean buy, final int level) {
-            final long base = DEFAULT_BASE_PRICE[market];
-            final long step = base / 1000;
-            return buy ? base - (1 + level) * step : base + (1 + level) * step;
         }
 
         private Pending newPending(final int kind, final long slot, final long scheduledNs) {

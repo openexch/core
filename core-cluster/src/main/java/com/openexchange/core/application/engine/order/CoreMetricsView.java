@@ -32,6 +32,10 @@ public final class CoreMetricsView {
     public long tradeGaps() { return o().tradeGapCount(); }
     public long tradeUnbound(final int row) { return o().tradeUnboundCount(row); }
     public long faults() { return o().orderFaultCount(); }
+    public long wronglyLateOrders() { return o().matchClock().wronglyLate(); }
+    public long immediateWithoutLimit() { return o().immediateWithoutLimitCount(); }
+    /** The bounds of the match engine's clock against this core's; null when nothing was answered in the last window. */
+    public MatchClock.Bounds matchClockAhead() { return o().matchClock().lastWindow(); }
     public long legRegressions() { return o().legRegressionCount(); }
     public long quarantinedLive() { return o().quarantinedLive(); }
     public long quarantineExits(final OrderEngine.ExitResult result) { return o().quarantineExits(result); }
@@ -60,6 +64,21 @@ public final class CoreMetricsView {
     public long sessionsRegistered(final com.openexchange.core.infrastructure.generated.SessionClass cls) {
         return engine.sessions().registeredCount(cls);
     }
+
+    // The start check: replicated state, and what this node dropped or refused
+    public long startChecksOpen() { return engine.startCheck().openChecks(); }
+    public long startCheckOpenParts() { return engine.startCheck().openParts(); }
+    public long startCheckOlderParts() { return engine.startCheck().olderParts(); }
+    public long startChecksDropped() { return engine.startCheck().checksDropped() ? 1L : 0L; }
+    public long startCheckReports(final com.openexchange.core.application.engine.startcheck.StartCheck.Report result) {
+        return engine.startCheck().reports(result);
+    }
+    public long startCheckPasses() { return engine.startCheck().passes(); }
+    public long startCheckPassesRefused() { return engine.startCheck().passesRefused(); }
+    public long coreBehindCause() { return engine.startCheck().behindCause().code(); }
+    public long feedCoreBehindRefused() { return engine.feed().coreBehindCount(); }
+    public long skippedIdRanges() { return engine.startCheck().rangeCount() + engine.startCheck().rangesDropped(); }
+    public long skippedIdRangesForgotten() { return engine.startCheck().rangesDropped(); }
 
     // Counters
     public long releaseMintedUpTo() { return o().releaseMintedUpToCount(); }
@@ -122,5 +141,69 @@ public final class CoreMetricsView {
     public long marketTickClusterMs(final int marketId) {
         final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
         return time == null ? 0L : time.toMillis(o().market(marketId).lastTickTs);
+    }
+
+    // ---- the outside price of a market ----
+
+    /** 0 the market is off, 1 live, 2 stale, 3 no price (none received yet, or the price service has none). */
+    public long marketReferenceState(final int marketId) {
+        final ReferencePrice r = o().market(marketId).reference;
+        if (r.mode == ReferencePrice.MODE_OFF) {
+            return 0L;
+        }
+        return r.state != ReferencePrice.STATE_LIVE ? 3L : r.live(engine.getLastLogTime()) ? 1L : 2L;
+    }
+
+    /** The stored price, a stale one too; 0 = none. */
+    public long marketReferencePrice(final int marketId) { return o().market(marketId).reference.price; }
+    public long marketReferenceSources(final int marketId) { return o().market(marketId).reference.sources; }
+    public long marketReferenceCandidate(final int marketId) { return o().market(marketId).reference.hasCandidate() ? 1L : 0L; }
+
+    /** Cluster time minus the service's own time of the last accepted entry, in ms; 0 = none, or not yet passed. */
+    public long marketReferenceAgeMs(final int marketId) {
+        final long at = o().market(marketId).reference.priceTime;
+        final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
+        return time == null || at == 0L ? 0L : time.toMillis(Math.max(0L, engine.getLastLogTime() - at));
+    }
+
+    /** The last cluster ms at which the price is live: the same on every member; 0 = no price. */
+    public long marketReferenceValidUntilMs(final int marketId) {
+        final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
+        return time == null ? 0L : time.toMillis(o().market(marketId).reference.validUntil);
+    }
+
+    /** The live outside price above (+) or below (-) the market's own last trade in bps; 0 without either. */
+    public long marketReferenceDifferenceBps(final int marketId) {
+        final MarketRisk m = o().market(marketId);
+        final long own = m.lastTradePrice;
+        final long outside = m.reference.price;
+        return own == 0L || outside == 0L || !m.reference.live(engine.getLastLogTime()) ? 0L
+                : Math.round((outside - own) * 10_000.0 / own);
+    }
+
+    // The recorded settings, as the core judges by them (on a coarser cluster unit the times are rounded down to it)
+    public long marketReferenceConfigVersion(final int marketId) { return o().market(marketId).reference.configVersion; }
+    public long marketReferenceSourceId(final int marketId) { return o().market(marketId).reference.sourceId; }
+    public long marketReferenceMaxAgeUs(final int marketId) { return micros(o().market(marketId).reference.maxAge); }
+    public long marketReferenceStepBps(final int marketId) { return o().market(marketId).reference.stepBps; }
+    public long marketReferenceStepConfirm(final int marketId) { return o().market(marketId).reference.stepConfirm; }
+    public long marketReferenceMaxSkewUs(final int marketId) { return micros(o().market(marketId).reference.maxSkew); }
+
+    private long micros(final long units) {
+        final com.openexchange.cluster.time.ClusterTime time = engine.clusterTime();
+        return time == null ? 0L : time.toMicros(units);
+    }
+
+    /** The authenticated id of the sender the market follows; -1 = nobody. */
+    public long marketReferenceFollowed(final int marketId) {
+        final long followed = o().market(marketId).reference.followed;
+        return followed == ReferencePrice.NOBODY ? -1L : followed;
+    }
+
+    /** 0 nobody, 1 an operator, 2 the core itself. */
+    public long marketHaltedBy(final int marketId) { return o().market(marketId).haltedBy.code(); }
+
+    public long referenceRefused(final com.openexchange.core.domain.ReferencePriceRefusal reason) {
+        return engine.referencePrices().refusedCount(reason);
     }
 }

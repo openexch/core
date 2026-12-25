@@ -3,7 +3,7 @@
 # and after a restore. A first-time GTD create whose deadline has already passed (rid 2) is still EXPIRED and stores
 # nothing.
 CLOCK 1700000000000
-V3GENESIS behavior=4
+V3GENESIS behavior=5
 GATE market=0 open=1
 DEPOSIT u=1 asset=0 amt=100000.0
 CREATE u=1 market=1 side=0 type=0 px=100.0 qty=1.0 tif=3 exp=1700000001000 rid=1 corr=21   # accepted: order 1

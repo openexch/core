@@ -3,6 +3,7 @@ package com.openexchange.core.infrastructure.metrics;
 
 import com.openexchange.core.application.engine.order.CoreMetricsView;
 import com.openexchange.core.application.engine.order.OrderEngine;
+import com.openexchange.core.application.engine.startcheck.StartCheck;
 
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -34,7 +35,8 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
     }
 
     /** The {@code class} label values of {@code core_sessions} (4R.1 rule 7). */
-    static final String[] SESSION_CLASS_LABELS = {"ADMIN", "TOOL", "BRIDGE", "GATEWAY", "TREASURY", "FORWARDER", "REPLICA"};
+    static final String[] SESSION_CLASS_LABELS = {"ADMIN", "TOOL", "BRIDGE", "GATEWAY", "TREASURY", "FORWARDER", "REPLICA",
+        "PRICE", "PROJECTOR"};
 
     private static LongSupplier[] sessionSuppliers(final CoreMetricsView view) {
         final LongSupplier[] out = new LongSupplier[SESSION_CLASS_LABELS.length];
@@ -70,6 +72,28 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
         return out;
     }
 
+    /** The {@code reason} label values of {@code core_reference_price_refused_total}, in wire code order from 1. */
+    static final String[] REFERENCE_REFUSAL_LABELS = java.util.Arrays.stream(
+            com.openexchange.core.domain.ReferencePriceRefusal.values()).skip(1)
+            .map(reason -> reason.name().toLowerCase(java.util.Locale.ROOT)).toArray(String[]::new);
+
+    private static LongSupplier[] referenceRefusals(final CoreMetricsView view) {
+        return java.util.Arrays.stream(com.openexchange.core.domain.ReferencePriceRefusal.values()).skip(1)
+                .map(reason -> (LongSupplier) () -> view.referenceRefused(reason)).toArray(LongSupplier[]::new);
+    }
+
+    /** The {@code result} label values of {@code core_start_check_reports_total}, in {@link StartCheck.Report} order. */
+    static final String[] REPORT_LABELS = {"taken", "money_ahead", "no_check", "not_newest", "not_the_open_ones", "invalid"};
+
+    private static LongSupplier[] reportSuppliers(final CoreMetricsView view) {
+        final LongSupplier[] out = new LongSupplier[REPORT_LABELS.length];
+        for (int i = 0; i < out.length; i++) {
+            final StartCheck.Report r = StartCheck.Report.valueOf(REPORT_LABELS[i].toUpperCase(java.util.Locale.ROOT));
+            out[i] = () -> view.startCheckReports(r);
+        }
+        return out;
+    }
+
     /** The {@code market} label values of the per-market quote gauges: marketId 1..catalog capacity. */
     static final String[] MARKET_LABELS = marketLabels();
 
@@ -90,6 +114,20 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
         return out;
     }
 
+    /** Two gauges in seconds without a sample while there is nothing to say: 0 would read as equal clocks. */
+    private String matchClock() {
+        final com.openexchange.core.application.engine.order.MatchClock.Bounds ahead = v.matchClockAhead();
+        return clockGauge("core_match_clock_ahead_min_seconds", "at least", ahead == null ? null : ahead.minUs())
+                + clockGauge("core_match_clock_ahead_max_seconds", "at most", ahead == null ? null : ahead.maxUs());
+    }
+
+    private static String clockGauge(final String name, final String bound, final Long us) {
+        return "# HELP " + name + " The match engine's cluster time is ahead of this core's by " + bound + " this, from the"
+                + " creates answered in the last full 10 s of log time (no sample when none was; negative: behind)\n"
+                + "# TYPE " + name + " gauge\n"
+                + (us == null ? "" : name + ' ' + java.math.BigDecimal.valueOf(us, 6).toPlainString() + '\n');
+    }
+
     @Override
     public void accept(final CoreMetricsBody b) {
         // Order counters and the quarantine gauge
@@ -104,6 +142,13 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .labelledCounter("core_trade_unbound_total",
                  "Trades refused before any money moved because core could not bind them to its own orders, by binding row",
                  "row", UNBOUND_ROW_LABELS, unboundSuppliers(v))
+         .counter("core_wrongly_late_orders_total",
+                 "Orders the match engine refused as too late (reason 19) less than 10 s after this core took them: the clocks"
+                         + " of the two clusters differ", v::wronglyLateOrders)
+         .counter("core_immediate_without_limit_total",
+                 "Creates sent for the first time that trade now or not at all and carry no time limit (fired stops), a"
+                         + " replay after a start included", v::immediateWithoutLimit)
+         .text(this::matchClock)
          .counter("core_order_faults_total", "OrderFault events emitted by the order core", v::faults)
          .counter("core_order_leg_regressions_total", "Leg installs refused by the monotonicity belt", v::legRegressions)
          .gauge("core_order_quarantined", "Live quarantined core orders", v::quarantinedLive)
@@ -135,6 +180,24 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
                  v::feedGapRejects)
          .counter("core_gate_auto_reopen_total", "GLOBAL order-entry gate OPENed by a GAP reach-clear (opens, not bit clears)",
                  v::gateAutoReopen)
+         .gauge("core_start_checks_open", "Open checks after a leader change; order entry and withdrawals wait while above 0",
+                 v::startChecksOpen)
+         .gauge("core_start_check_open_parts", "Parts of the newest check that have not passed: 1 match, 2 money", v::startCheckOpenParts)
+         .gauge("core_start_check_older_parts", "Missing parts whose latest answer is older than this core: 1 match, 2 money",
+                 v::startCheckOlderParts)
+         .gauge("core_start_checks_dropped", "1 when more checks came up than the list holds: only the operator can pass",
+                 v::startChecksDropped)
+         .labelledCounter("core_start_check_reports_total", "Start check reports, by what this node did with them",
+                 "result", REPORT_LABELS, reportSuppliers(v))
+         .labelledCounter("core_start_check_passes_total", "Operator passes of a start check part, by answer",
+                 "result", new String[] {"accepted", "refused"},
+                 new LongSupplier[] {v::startCheckPasses, v::startCheckPassesRefused})
+         .gauge("core_behind_cause", "0, or what proved that this core lost a part of its log: 1 unknown order, 2 a command of a"
+                 + " known order that this core has not sent, 3 money database ahead", v::coreBehindCause)
+         .counter("core_feed_core_behind_refused_total", "Feed entries refused while the core is closed with CORE_BEHIND",
+                 v::feedCoreBehindRefused)
+         .gauge("core_order_id_skipped_ranges", "Order id ranges skipped at leader changes since the genesis", v::skippedIdRanges)
+         .gauge("core_order_id_skipped_ranges_forgotten", "Skipped ranges older than the ones kept", v::skippedIdRangesForgotten)
          .gauge("core_feed_lane_halts", "Open GAP records in the replicated lane-halt table", v::feedLaneHalts)
          .gauge("core_feed_halt_table_overflow", "1 while the lane-halt overflow record is set (an operator latch)",
                  v::feedHaltTableOverflow)
@@ -212,6 +275,43 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
                  "market", MARKET_LABELS, marketSuppliers(v::marketGateReasons), v::marketCount)
          .labelledGauge("core_market_stops_waiting",
                  "1 while the stops of a reopened market wait for its first trade, by market", "market",
-                 MARKET_LABELS, marketSuppliers(v::marketStopsWaiting), v::marketCount);
+                 MARKET_LABELS, marketSuppliers(v::marketStopsWaiting), v::marketCount)
+         .labelledGauge("core_market_halted_by", "Who holds the market halted, by market (0 nobody, 1 operator, 2 automatic)",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketHaltedBy), v::marketCount)
+        // The outside price of a market: shown, it decides nothing
+         .labelledGauge("core_market_reference_state", "Outside price, by market: 0 off, 1 live, 2 stale, 3 none", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceState), v::marketCount)
+         .labelledGauge("core_market_reference_price", "Outside price (8 dp) the core holds, by market (0 = none)", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferencePrice), v::marketCount)
+         .labelledGauge("core_market_reference_age_ms", "Age (ms of cluster time) of the outside price, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceAgeMs), v::marketCount)
+         .labelledGauge("core_market_reference_valid_until_cluster_ms",
+                 "Last cluster time (ms) at which the outside price is live, by market (0 = no price)", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceValidUntilMs), v::marketCount)
+         .labelledGauge("core_market_reference_sources", "Sources behind the outside price, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceSources), v::marketCount)
+         .labelledGauge("core_market_reference_difference_bps",
+                 "Live outside price above (+) or below (-) the market's own last trade, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceDifferenceBps), v::marketCount)
+         .labelledGauge("core_market_reference_candidate_waiting",
+                 "1 while a price more than one step away waits for its confirmations, by market", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceCandidate), v::marketCount)
+         .labelledGauge("core_market_reference_followed_sender",
+                 "Authenticated id of the price sender the market follows, by market (-1 = nobody)", "market",
+                 MARKET_LABELS, marketSuppliers(v::marketReferenceFollowed), v::marketCount)
+         .labelledGauge("core_market_reference_config_version", "Version of the recorded reference price settings, by market (0 = none recorded)",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceConfigVersion), v::marketCount)
+         .labelledGauge("core_market_reference_source_id", "Recorded source id of the outside price, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceSourceId), v::marketCount)
+         .labelledGauge("core_market_reference_max_age_us", "Recorded age limit (us) of the outside price, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceMaxAgeUs), v::marketCount)
+         .labelledGauge("core_market_reference_step_bps", "Recorded step (bps) an outside price may move without confirmation, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceStepBps), v::marketCount)
+         .labelledGauge("core_market_reference_step_confirm", "Recorded confirmations a price more than one step away needs, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceStepConfirm), v::marketCount)
+         .labelledGauge("core_market_reference_max_skew_us", "Recorded time (us) an outside price may run ahead of the cluster, by market",
+                 "market", MARKET_LABELS, marketSuppliers(v::marketReferenceMaxSkewUs), v::marketCount)
+         .labelledCounter("core_reference_price_refused_total", "Outside price entries this node refused, by reason", "reason",
+                 REFERENCE_REFUSAL_LABELS, referenceRefusals(v));
     }
 }

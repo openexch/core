@@ -8,14 +8,15 @@ import com.openexchange.core.domain.CoreOrderView;
  * indexed by the dense {@code orderId}. Every field is replicated state except nothing: diagnostics live on
  * the engine. Codes are wire codes (money-schema v6 enums) so the record serializes without a mapping table.
  *
- * <p>Serialized size is fixed at {@link #SNAPSHOT_BYTES}: 38 longs, 4 ints, 1 short, 6 bytes (added
+ * <p>Serialized size is fixed at {@link #SNAPSHOT_BYTES}: 38 longs, 5 ints, 1 short, 6 bytes (added
  * {@code pendingDispatchSeq} and {@code replaceDeadlineUs}; added {@code pendingLegQty} and
  * {@code pendingExpectedOldRemaining}, 288 -> 304 B; snapshot layout v8 added {@code pendingClientOrderIdHigh} and
- * {@code pendingClientOrderIdLow}, 304 -> 320 B, every behaviour; added {@code protectionPrice}, 320 -> 328 B).</p>
+ * {@code pendingClientOrderIdLow}, 304 -> 320 B, every behaviour; added {@code protectionPrice}, 320 -> 328 B; layout v12 added
+ * {@code mintBehaviour}, 328 -> 332 B, and {@code lastKind}, 332 -> 333 B).</p>
  */
 public final class CoreOrder implements CoreOrderView {
 
-    public static final int SNAPSHOT_BYTES = 38 * 8 + 4 * 4 + 2 + 6;
+    public static final int SNAPSHOT_BYTES = 38 * 8 + 5 * 4 + 2 + 7;
 
     // state flags (u16)
     public static final int F_CANCEL_PENDING = 1;
@@ -34,7 +35,8 @@ public final class CoreOrder implements CoreOrderView {
     public static final int F_ME_RELEASED = 1 << 8;
     /**
      * A quarantine exit was accepted while a CREATE or AMEND was in flight: its cancel goes out when that command is
-     * answered. Only on a quarantined order with F_CANCEL_PENDING; cleared when the cancel is sent, when the order is
+     * answered. Or it was accepted for an order with nothing at the match engine during a start check, and the order ends
+     * after the opening. Only on a quarantined order with F_CANCEL_PENDING; cleared when the cancel is sent, when the order is
      * quarantined again by a CONFLICT, and by the end of the order.
      */
     public static final int F_EXIT_WAITING = 1 << 9;
@@ -105,6 +107,8 @@ public final class CoreOrder implements CoreOrderView {
     public int flags;
     public int holdAssetId;
     public int attempt;
+    /** The core behaviour the command in flight was minted under; 0 while none is. Its repeat is built by that rule. */
+    public int mintBehaviour;
     public int stateFlags;
     public byte side;
     public byte orderType;
@@ -112,6 +116,11 @@ public final class CoreOrder implements CoreOrderView {
     public byte status;
     public byte rejectReason;
     public byte pendingKind;
+    /**
+     * The kind of the last command sent, the one of {@link #attempt}; it stays when the match engine answered. PK_NONE while
+     * nothing was sent (an armed order). An outcome of the same attempt and another kind answers a command this core lost.
+     */
+    public byte lastKind;
 
     public void clear() {
         orderId = 0; userId = 0; clientOrderIdHigh = 0; clientOrderIdLow = 0; requestIdHigh = 0; requestIdLow = 0;
@@ -121,8 +130,8 @@ public final class CoreOrder implements CoreOrderView {
         pendingPrice = 0; pendingQuantity = 0; pendingHoldDelta = 0; pendingHoldTarget = 0; oldLegId = 0; pendingDispatchSeq = 0; replaceDeadlineUs = 0;
         pendingLegQty = 0; pendingExpectedOldRemaining = 0; pendingClientOrderIdHigh = 0; pendingClientOrderIdLow = 0;
         protectionPrice = 0;
-        marketId = 0; flags = 0; holdAssetId = 0; attempt = 0; stateFlags = 0;
-        side = 0; orderType = 0; timeInForce = 0; status = 0; rejectReason = 0; pendingKind = 0;
+        marketId = 0; flags = 0; holdAssetId = 0; attempt = 0; mintBehaviour = 0; stateFlags = 0;
+        side = 0; orderType = 0; timeInForce = 0; status = 0; rejectReason = 0; pendingKind = 0; lastKind = 0;
     }
 
     public boolean has(final int flag) {

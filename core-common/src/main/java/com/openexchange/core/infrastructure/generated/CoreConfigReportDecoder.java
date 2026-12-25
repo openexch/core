@@ -13,8 +13,8 @@ public final class CoreConfigReportDecoder
     public static final int BLOCK_LENGTH = 59;
     public static final int TEMPLATE_ID = 118;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 12;
-    public static final String SEMANTIC_VERSION = "0.12";
+    public static final int SCHEMA_VERSION = 14;
+    public static final String SEMANTIC_VERSION = "0.14";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final CoreConfigReportDecoder parentMessage = this;
@@ -810,7 +810,7 @@ public final class CoreConfigReportDecoder
 
         public static int sbeBlockLength()
         {
-            return 102;
+            return 103;
         }
 
         public int actingBlockLength()
@@ -1693,6 +1693,57 @@ public final class CoreConfigReportDecoder
         }
 
 
+        public static int haltedById()
+        {
+            return 17;
+        }
+
+        public static int haltedBySinceVersion()
+        {
+            return 14;
+        }
+
+        public static int haltedByEncodingOffset()
+        {
+            return 102;
+        }
+
+        public static int haltedByEncodingLength()
+        {
+            return 1;
+        }
+
+        public static String haltedByMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public short haltedByRaw()
+        {
+            if (parentMessage.actingVersion < 14)
+            {
+                return (short)255;
+            }
+
+            return ((short)(buffer.getByte(offset + 102) & 0xFF));
+        }
+
+        public HaltedBy haltedBy()
+        {
+            if (parentMessage.actingVersion < 14)
+            {
+                return HaltedBy.NULL_VAL;
+            }
+
+            return HaltedBy.get(((short)(buffer.getByte(offset + 102) & 0xFF)));
+        }
+
+
         public StringBuilder appendTo(final StringBuilder builder)
         {
             if (null == buffer)
@@ -1759,6 +1810,9 @@ public final class CoreConfigReportDecoder
             builder.append('|');
             builder.append("circuitBreaker=");
             builder.append(this.circuitBreaker());
+            builder.append('|');
+            builder.append("haltedBy=");
+            builder.append(this.haltedBy());
             builder.append(')');
 
             return builder;

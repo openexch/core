@@ -67,7 +67,7 @@ public class GatewayQueryAuthorityTest {
     // ---------------------------------------------------------------- RequestUserBalances (55)
 
     private V3Rig twoFundedUsers() {
-        final V3Rig r = V3Rig.openAt(4);
+        final V3Rig r = V3Rig.openAt(5);
         r.deposit(1, V3Rig.USD, 1_000 * ONE);
         r.deposit(1, V3Rig.BTC, 3 * ONE);
         r.deposit(2, V3Rig.USD, 77 * ONE);
@@ -209,14 +209,14 @@ public class GatewayQueryAuthorityTest {
 
     @Test
     public void theConfigReportCarriesStateSetBeforeTheAskingSessionConnected() {
-        final V3Rig r = V3Rig.openAt(4);
+        final V3Rig r = V3Rig.openAt(5);
         final long admin = session(r, 43, SessionClass.ADMIN);
         // before any gateway exists: a risk row, the limits record, a suspended market, a tripped breaker
         r.dispatch(admin, r.load(frames.riskConfig(711L, 2, 3, 7, 25, 1_500)));
         r.dispatch(admin, r.load(frames.limits(774L, 2, 120_000, 32, 4_096)));
         r.adminGate(3, GateState.SUSPENDED, GateReason.ADMIN);
         r.dispatch(admin, r.load(frames.breaker(721L, 4, true)));
-        assertTrue("precondition: the breaker of market 4 is tripped", r.engine.orders().market(4).breakerTripped);
+        assertTrue("precondition: the breaker of market 4 is tripped", r.engine.orders().market(4).breakerTripped());
         assertEquals("precondition: market 3 is suspended", GateState.SUSPENDED, r.engine.gate().state(3));
 
         final long gateway = registered(r, 42, SessionClass.GATEWAY); // connects after all of it
@@ -225,7 +225,7 @@ public class GatewayQueryAuthorityTest {
         final CoreEngineEvent.CoreConfigReport report = (CoreEngineEvent.CoreConfigReport) reply.get(0);
         assertEquals(564L, report.correlationId());
         assertEquals("the recorded config", 4L, report.configVersion());
-        assertEquals(4L, report.behaviorVersion());
+        assertEquals(5L, report.behaviorVersion());
         assertEquals("the limits record", 2L, report.limitsVersion());
         assertEquals(120_000L, report.requestTtlMs());
         assertEquals(32, report.requestPerUserCap());

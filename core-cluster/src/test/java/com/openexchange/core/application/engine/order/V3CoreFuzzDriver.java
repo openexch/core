@@ -41,7 +41,13 @@ final class V3CoreFuzzDriver {
     private static final long ONE = V3Rig.ONE;
     private static final int C = (int) V3Genesis.ME_CAPACITY;
 
-    final V3Rig r;
+    /** Final but for {@link #loseATail}, which goes on with the core that lost its tail. */
+    V3Rig r;
+    /** The entries delivered since the loss, and whether the older core runs now (its story checks do not apply). */
+    private List<Runnable> lost;
+    private boolean older;
+    /** Trades the older core refused and an operator skipped. */
+    long skipped;
     private final Random rng;
     private final boolean faults;
     private final long seed;
@@ -91,12 +97,47 @@ final class V3CoreFuzzDriver {
     // ---- the creates the users sent (copies taken before the apply), for retries with the same requestId
     private final List<CreateOrderCommand> sent = new ArrayList<>();
 
+    // ---- the story: stops, icebergs, trades inside a command, leader changes (off unless asked for)
+    private boolean story;
+    private final ArrayDeque<Runnable> delivered = new ArrayDeque<>();
+    private long quotes;
+    private long terms;
+    private long position = 1_000;
+    long leaderChanges;
+    long redelivered;
+    long stopsFired;
+    /** Trades that were the first word about a leg of a pending create, and of a pending amend. */
+    long createLegsFirstSeenInATrade;
+    long amendLegsFirstSeenInATrade;
+    /** Trades on an order that had been given an older leg before. */
+    long tradesOnALaterLeg;
+    /** Orders that wait in the core whose cancel or expiry was accepted during a start check, and those that ended later. */
+    long heldByACancel;
+    long heldByAnExpiry;
+    long heldEnded;
+    /** Cancels minted while a check was open. */
+    long cancelsDuringACheck;
+    /** Outcomes of the last command of an order that arrived when that command was no longer pending. */
+    long lastCommandAnsweredLate;
+
     V3CoreFuzzDriver(final long seed, final boolean faults) {
-        this(seed, faults, 4, false);
+        this(seed, faults, 5, false);
     }
 
     /**
-     * {@code behavior} is the recorded core behaviour (4, the only one the core runs). With {@code retries} about one step in seven is drawn from
+     * A driver that also sends stops and icebergs, amends prices, lets the ME trade inside a create or an amend (the trades
+     * are journaled before the outcome) and changes the leader: the start check opens and is answered, the new forwarder
+     * asks for every pending command again (late copies of the old one included) and the bridge sends the last entries again.
+     */
+    static V3CoreFuzzDriver story(final long seed) {
+        final V3CoreFuzzDriver d = new V3CoreFuzzDriver(seed, true);
+        d.story = true;
+        d.quote();
+        return d;
+    }
+
+    /**
+     * {@code behavior} is the recorded core behaviour (5, the only one the core runs). With {@code retries} about one step in seven is drawn from
      * the retry verbs instead: a retry of an earlier create with the same requestId and payload, an ADMIN close of the
      * market or GLOBAL gate, or a jump past a GTD create's deadline (swept) followed by its retry. Without {@code retries}
      * the random sequence is exactly the original one.
@@ -124,6 +165,14 @@ final class V3CoreFuzzDriver {
             step = i;
             if (retries && rng.nextInt(100) < 15) {
                 retryVerb();
+                continue;
+            }
+            if (story && r.engine.startCheck().openChecks() != 0 && rng.nextInt(100) < 25) {
+                duringACheck();
+                continue;
+            }
+            if (story && rng.nextInt(100) < 25) {
+                storyVerb();
                 continue;
             }
             final int roll = rng.nextInt(100);
@@ -155,10 +204,210 @@ final class V3CoreFuzzDriver {
         }
     }
 
+    // ---------------------------------------------------------------- the story
+
+    private void storyVerb() {
+        final int v = rng.nextInt(100);
+        if (v < 20) {
+            userStop();
+        } else if (v < 40) {
+            userIceberg();
+        } else if (v < 60) {
+            quote();
+        } else if (v < 85) {
+            userAmend();
+        } else if (v < 91) {
+            leaderChange();
+        } else {
+            matchAnswers();
+            deliver(20);
+        }
+    }
+
+    private static boolean waitsInTheCore(final CoreOrder o) {
+        return o.status == com.openexchange.core.domain.OrderStatus.PENDING_TRIGGER.code()
+                || (o.orderType == OrderEngine.TYPE_ICEBERG && o.sliceRemainingQty == 0 && o.hiddenQty > 0);
+    }
+
+    private Set<Long> held() {
+        final Set<Long> out = new HashSet<>();
+        r.engine.orders().orders().forEachByOrderId(o -> {
+            if (o.has(CoreOrder.F_CANCEL_PENDING) && waitsInTheCore(o)) {
+                out.add(o.orderId);
+            }
+        });
+        return out;
+    }
+
+    /** What a user, the clock and the market do while a check is open, the orders that wait in the core first. */
+    private void duringACheck() {
+        final int v = rng.nextInt(100);
+        final Set<Long> before = held();
+        if (v < 45) {
+            final List<CoreOrder> l = live();
+            l.removeIf(o -> !waitsInTheCore(o) || o.has(CoreOrder.F_CANCEL_PENDING));
+            if (!l.isEmpty()) {
+                final CoreOrder o = l.get(rng.nextInt(l.size()));
+                final long user = o.userId, id = o.orderId;
+                core(() -> ReleaseTestSupport.cancel(r, user, id));
+                assertTrue(tag() + ": not ended during the check", r.engine.orders().orders().get(id) == o);
+            }
+            heldByACancel += held().size() - before.size();
+        } else if (v < 65) {
+            sweep();
+            heldByAnExpiry += held().size() - before.size();
+        } else if (v < 90) {
+            final long minted = r.engine.getDispatchSeq();
+            userCancel();
+            cancelsDuringACheck += r.engine.getDispatchSeq() - minted;
+        } else {
+            quote();
+            assertEquals(tag() + ": no tick ends one during the check", before, held());
+        }
+    }
+
+    private void userStop() {
+        final int side = rng.nextInt(2);
+        final boolean limit = rng.nextBoolean();
+        final CreateOrderCommand c = r.limit(1 + rng.nextInt(3), side, 0L, (1 + rng.nextInt(10)) * (ONE / 10));
+        c.orderType = limit ? OrderEngine.TYPE_STOP_LIMIT : OrderEngine.TYPE_STOP_LOSS;
+        c.stopPrice = (side == 0 ? 101 + rng.nextInt(4) : 99 - rng.nextInt(4)) * ONE;
+        if (limit) {
+            c.price = c.stopPrice + (side == 0 ? ONE : -ONE);
+        } else if (side == 0) {
+            c.budget = 200 * c.quantity;
+        }
+        if (limit) {
+            sometimesGtd(c);
+        }
+        core(() -> r.engine.orders().applyCreate(c, r.now));
+    }
+
+    private void userIceberg() {
+        final CreateOrderCommand c = r.iceberg(1 + rng.nextInt(3), rng.nextInt(2), (97 + rng.nextInt(7)) * ONE,
+                (4 + rng.nextInt(8)) * (ONE / 10), (1 + rng.nextInt(3)) * (ONE / 10));
+        sometimesGtd(c);
+        core(() -> r.engine.orders().applyCreate(c, r.now));
+    }
+
+    private void sometimesGtd(final CreateOrderCommand c) {
+        if (rng.nextInt(3) == 0) {
+            c.timeInForce = OrderEngine.TIF_GTD;
+            c.expiresAtUs = r.now + 1_000 + rng.nextInt(8_000);
+        }
+    }
+
+    private void quote() {
+        final long bid = (95 + rng.nextInt(10)) * ONE;
+        final long before = r.engine.orders().triggeredCount();
+        if (r.engine.startCheck().openChecks() == 0) {
+            heldEnded += held().size();
+        }
+        core(() -> r.tick(++quotes, bid, bid + ONE, V3Rig.EPOCH));
+        stopsFired += r.engine.orders().triggeredCount() - before;
+        if (r.engine.startCheck().openChecks() == 0) {
+            assertTrue(tag() + ": the first tick after the opening ends them", held().isEmpty());
+        }
+    }
+
+    private void leaderChange() {
+        leaderChanges++;
+        r.now += 1 + rng.nextInt(1_000);
+        core(() -> assertTrue(r.engine.onLeadershipTerm(++terms, position += 64, r.now,
+                com.openexchange.core.application.engine.config.TestBuilds.appVersion(0))));
+        if (rng.nextBoolean()) {
+            inbox.clear(); // what the old forwarder had not sent; otherwise its copies arrive beside the new ones
+        }
+        resyncWanted = true;
+        resync();
+        final List<Runnable> last = new ArrayList<>(delivered);
+        for (int i = last.size() - rng.nextInt(last.size() + 1); i < last.size(); i++) {
+            last.get(i).run();
+            redelivered++;
+        }
+        if (rng.nextBoolean()) {
+            matchAnswers();
+        }
+    }
+
+    /** The answer to the newest open check: the head of the ME journal, delivered or not. */
+    private void matchAnswers() {
+        final var check = r.engine.startCheck();
+        final int last = check.openChecks() - 1;
+        if (last < 0) {
+            return;
+        }
+        core(() -> {
+            r.engine.startCheckEntry(0, check.checkTerm(last), check.checkTimeUs(last), r.jseq);
+            r.engine.applyStartCheckReport(true, 1, r.now);
+            if (check.checksDropped()) { // a ninth check: only the operator opens
+                r.engine.applyStartCheckPass(8_400, check.checkTerm(last), check.checkTimeUs(last), true, r.now);
+            }
+        });
+    }
+
+    /** The ME matches {@code taker}, just placed for {@code h}, against the book; {@code budget} 0 is no budget. */
+    private void matchInside(final long h, final long[] taker, final long budget) {
+        long left = budget == 0 ? Long.MAX_VALUE : budget;
+        for (final long mh : new ArrayList<>(rest.keySet())) {
+            final long[] maker = rest.get(mh);
+            if (mh == h || maker[3] == taker[3] || maker[4] == taker[4]
+                    || (taker[3] == 0 ? maker[2] > taker[2] : maker[2] < taker[2])) {
+                continue;
+            }
+            final long qty = Math.min(maker[1], taker[1]);
+            final long cost = com.openexchange.core.domain.FixedPoint.multiply(maker[2], qty);
+            if (qty == 0 || cost > left) {
+                return;
+            }
+            left -= cost;
+            journalTrade(h, taker, mh, maker, maker[2], qty);
+            if (maker[1] == 0) {
+                rest.remove(mh);
+                terminal(mh, maker[0], maker[4], V3Rig.ME_FILLED, 0);
+            }
+        }
+    }
+
+    /** A placed leg: its trades, then its end unless it rests. */
+    private void place(final CoreEngineEvent.MeDispatch d, final long[] leg) {
+        final long h = d.commandIdHigh();
+        final String id = key(h, d.commandIdLow());
+        journal.addLast(() -> resolvedAtCore.add(id)); // a trade or terminal right behind this resolves the command
+        matchInside(h, leg, d.budget());
+        if (leg[1] == 0) {
+            terminal(h, leg[0], leg[4], V3Rig.ME_FILLED, 0);
+        } else if (d.orderType() == OrderEngine.TYPE_MARKET || d.timeInForce() == OrderEngine.TIF_IOC) {
+            terminal(h, leg[0], leg[4], V3Rig.ME_CANCELLED, 12);
+        } else {
+            rest.put(h, leg);
+        }
+        outcome(d, ReleaseTestSupport.APPLIED, leg[0], 0);
+    }
+
+    private void observeLeg(final long h, final long leg) {
+        final CoreOrder o = r.engine.orders().orders().get(h);
+        if (o == null || leg <= Math.max(o.currentLegId, o.oldLegId)) {
+            return;
+        }
+        if (o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_CREATE) {
+            createLegsFirstSeenInATrade++;
+        } else if (o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind == CoreOrder.PK_AMEND) {
+            amendLegsFirstSeenInATrade++;
+        }
+        if (o.currentLegId != 0 || o.oldLegId != 0) {
+            tradesOnALaterLeg++;
+        }
+    }
+
     // ---------------------------------------------------------------- the core side
 
     /** Run one core apply: mark, apply, then the invariant set, density and the inbox capture. */
     private void core(final Runnable apply) {
+        if (older) {
+            apply.run();
+            return;
+        }
         final long before = r.engine.getDispatchSeq();
         final Set<Long> flagged = new HashSet<>();
         r.engine.orders().orders().forEachByOrderId(o -> {
@@ -297,7 +546,7 @@ final class V3CoreFuzzDriver {
     /**
      * Offer {@code original} again (same requestId, same payload). Every behaviour: the conservation set after the apply
      * (through {@link #core}). When the core still remembers the requestId, nothing is created twice: no dispatch, no new
-     * order, no balance moves. Under behaviour 4 the answer is also exactly the stored decision, whatever the gate and the
+     * order, no balance moves. Under behaviour 5 the answer is also exactly the stored decision, whatever the gate and the
      * clock say now: one duplicate ack naming the stored orderId, or the stored reject.
      */
     private void retry(final CreateOrderCommand original) {
@@ -369,7 +618,8 @@ final class V3CoreFuzzDriver {
         final long newQty = o.filledQty + (1 + rng.nextInt(10)) * (ONE / 10);
         final long user = o.userId;
         final long id = o.orderId;
-        core(() -> r.amend(user, id, 0, newQty));
+        final long newPx = story && rng.nextInt(4) != 0 ? (o.side == 0 ? 99 + rng.nextInt(7) : 101 - rng.nextInt(7)) * ONE : 0L;
+        core(() -> r.amend(user, id, newPx, newQty));
     }
 
     private void adminOpen() {
@@ -385,7 +635,12 @@ final class V3CoreFuzzDriver {
 
     private void sweep() {
         r.now += 1 + rng.nextInt(5_000);
+        final int before = held().size();
         core(() -> r.engine.sweep(r.now));
+        if (story && r.engine.startCheck().openChecks() == 0) {
+            heldEnded += before;
+            assertTrue(tag() + ": the first sweep after the opening ends them", held().isEmpty());
+        }
     }
 
     private void legZero() {
@@ -399,7 +654,8 @@ final class V3CoreFuzzDriver {
         legZeroInjected++;
         final long js = ++r.jseq; // journal order: the seq is taken when the ME journals the entry
         final long g = ++r.egress;
-        journal.addLast(() -> core(() -> r.engine.onMeTerminal(g, js, 0L, user, V3Rig.MKT, V3Rig.ME_CANCELLED, 0, r.now, id,
+        final long at = r.now;
+        journal.addLast(() -> core(() -> r.engine.onMeTerminal(g, js, 0L, user, V3Rig.MKT, V3Rig.ME_CANCELLED, 0, at, id,
                 V3Rig.EPOCH, r.now)));
     }
 
@@ -421,7 +677,17 @@ final class V3CoreFuzzDriver {
     /** Deliver up to {@code n} ME journal entries to the core, in order. */
     private void deliver(final int n) {
         for (int i = 0; i < n && !journal.isEmpty(); i++) {
-            journal.pollFirst().run();
+            final Runnable entry = journal.pollFirst();
+            if (lost != null) {
+                lost.add(entry);
+            }
+            entry.run();
+            if (story) {
+                delivered.addLast(entry);
+                if (delivered.size() > 20) {
+                    delivered.removeFirst();
+                }
+            }
         }
     }
 
@@ -454,6 +720,7 @@ final class V3CoreFuzzDriver {
         final long js = ++r.jseq;
         final long g = ++r.egress;
         final int kind = d.kind().code();
+        final long at = r.now;
         journal.addLast(() -> {
             final MeOutcomeView v = new MeOutcomeView();
             v.egressSeq = g;
@@ -472,7 +739,7 @@ final class V3CoreFuzzDriver {
             v.orderType = d.orderType();
             v.orderSide = d.side();
             v.appliedPosition = g;
-            v.meTimestamp = r.now;
+            v.meTimestamp = at;
             v.orderId = result <= 1 ? leg : 0L;
             v.status = result == 0 ? 0 : result == 1 ? 4 : -1;
             v.reason = reason;
@@ -482,6 +749,10 @@ final class V3CoreFuzzDriver {
             v.ledgerSize = size;
             v.ledgerCapacity = C;
             v.behaviorVersion = V3Genesis.ME_BEHAVIOR;
+            final CoreOrder known = r.engine.orders().orders().get(d.commandIdHigh());
+            if (known != null && !known.has(CoreOrder.F_DISPATCH_PENDING) && d.commandIdLow() >> 2 == known.attempt) {
+                lastCommandAnsweredLate++;
+            }
             resolvedAtCore.add(key(d.commandIdHigh(), d.commandIdLow())); // applied in the next line, before any mint it causes
             core(() -> r.apply(v));
         });
@@ -490,9 +761,10 @@ final class V3CoreFuzzDriver {
     private void terminal(final long h, final long leg, final long user, final int status, final int reason) {
         final long js = ++r.jseq;
         final long g = ++r.egress;
+        final long at = r.now;
         journal.addLast(() -> {
             implicitEvidence(h);
-            core(() -> r.engine.onMeTerminal(g, js, leg, user, V3Rig.MKT, status, reason, r.now, h, V3Rig.EPOCH, r.now));
+            core(() -> r.engine.onMeTerminal(g, js, leg, user, V3Rig.MKT, status, reason, at, h, V3Rig.EPOCH, r.now));
         });
     }
 
@@ -575,6 +847,8 @@ final class V3CoreFuzzDriver {
                 final long newLeg = ++nextLeg;
                 if (faults && rng.nextInt(100) < 5) {
                     outcome(d, ReleaseTestSupport.REJECTED, newLeg, 3);
+                } else if (story && d.timeInForce() != OrderEngine.TIF_FOK) {
+                    place(d, new long[] {newLeg, d.quantity(), d.price(), d.side(), d.userId()});
                 } else if (d.timeInForce() == OrderEngine.TIF_IOC || d.timeInForce() == OrderEngine.TIF_FOK) {
                     terminal(h, newLeg, d.userId(), V3Rig.ME_CANCELLED, 12); // The ME ends it inside the create
                     outcome(d, ReleaseTestSupport.APPLIED, newLeg, 0);
@@ -599,6 +873,10 @@ final class V3CoreFuzzDriver {
                 record(h, low, 2);
                 if (leg == null || leg[0] != d.oldOrderId()) {
                     outcome(d, ReleaseTestSupport.UNKNOWN_LEG, 0L, 0);
+                } else if (story && d.quantity() - (d.expectedOldRemaining() - leg[1]) > 0
+                        && leg[1] <= d.expectedOldRemaining()) {
+                    rest.remove(h); // the replacement gets what the fills since the mint leave of it
+                    place(d, new long[] {++nextLeg, d.quantity() - (d.expectedOldRemaining() - leg[1]), d.price(), leg[3], leg[4]});
                 } else if (leg[1] != d.expectedOldRemaining()) {
                     outcome(d, ReleaseTestSupport.REJECTED, leg[0], 16);
                 } else {
@@ -648,6 +926,7 @@ final class V3CoreFuzzDriver {
         final long g = ++r.egress;
         final long size = ledgerSize();
         final int rm = removed;
+        final int tombstones = tomb.size();
         journal.addLast(() -> {
             final MeReleaseView v = new MeReleaseView();
             v.egressSeq = g;
@@ -656,7 +935,7 @@ final class V3CoreFuzzDriver {
             v.releaseSeq = js;
             v.ledgerSize = size;
             v.ledgerCapacity = C;
-            v.tombstoneRanges = tomb.size();
+            v.tombstoneRanges = tombstones;
             v.add(h, f, scope == ReleaseScope.ORDER ? 1 : 0, result, rm);
             core(() -> r.apply(v));
         });
@@ -683,24 +962,11 @@ final class V3CoreFuzzDriver {
         }
         final long qty = Math.min(Math.min(buy[1], sell[1]), (1 + rng.nextInt(5)) * (ONE / 10));
         final long px = sell[2];
-        final long tradeId = nextTrade++;
-        final long js = ++r.jseq;
-        final long g = ++r.egress;
-        final long[] b = buy, s = sell;
-        final long buyH = bh, sellH = sh;
-        final boolean takerIsBuy = rng.nextBoolean();
-        journal.addLast(() -> implicitEvidence2(buyH, sellH));
-        journal.addLast(() -> core(() -> {
-            if (takerIsBuy) {
-                r.engine.onMeTrade(g, js, tradeId, V3Rig.MKT, b[0], b[4], s[0], s[4], px, qty, true, r.now, buyH, sellH, V3Rig.EPOCH,
-                        r.now);
-            } else {
-                r.engine.onMeTrade(g, js, tradeId, V3Rig.MKT, s[0], s[4], b[0], b[4], px, qty, false, r.now, sellH, buyH, V3Rig.EPOCH,
-                        r.now);
-            }
-        }));
-        buy[1] -= qty;
-        sell[1] -= qty;
+        if (rng.nextBoolean()) {
+            journalTrade(bh, buy, sh, sell, px, qty);
+        } else {
+            journalTrade(sh, sell, bh, buy, px, qty);
+        }
         if (buy[1] == 0) {
             rest.remove(bh);
             terminal(bh, buy[0], buy[4], V3Rig.ME_FILLED, 0);
@@ -711,10 +977,141 @@ final class V3CoreFuzzDriver {
         }
     }
 
+    private void journalTrade(final long takerH, final long[] taker, final long makerH, final long[] maker, final long px,
+                              final long qty) {
+        final long tradeId = nextTrade++;
+        final long js = ++r.jseq;
+        final long g = ++r.egress;
+        final long at = r.now;
+        journal.addLast(() -> implicitEvidence2(takerH, makerH));
+        journal.addLast(() -> {
+            observeLeg(takerH, taker[0]);
+            observeLeg(makerH, maker[0]);
+            core(() -> r.engine.onMeTrade(g, js, tradeId, V3Rig.MKT, taker[0], taker[4], maker[0], maker[4], px, qty,
+                    taker[3] == 0, at, takerH, makerH, V3Rig.EPOCH, r.now));
+        });
+        taker[1] -= qty;
+        maker[1] -= qty;
+    }
+
     private void implicitEvidence2(final long a, final long b) {
         // bookkeeping only (no core apply, no journalSeq): the trade right behind this marker is the evidence
         implicitEvidence(a);
         implicitEvidence(b);
+    }
+
+    // ---------------------------------------------------------------- a core that lost its tail
+
+    enum Loss { PROVED, NOTHING_MISSED }
+
+    /**
+     * Runs {@code steps}, then goes on for a few steps whose log is lost: an image from before them opens a start check and
+     * reads the whole journal of the ME, while users cancel, orders expire, ticks come and the member restores. Either an
+     * entry proves that the core is older, or it missed nothing: no trade was skipped, every leg that rests at the ME is
+     * the live leg of its order, and no order stays held.
+     */
+    Loss loseATail(final int steps) {
+        run(steps);
+        for (int i = 0; i < 6; i++) {
+            settle();
+        }
+        if (rng.nextBoolean()) {
+            quote();
+        }
+        while (!inbox.isEmpty()) {
+            meProcess();
+        }
+        deliver(rng.nextInt(20));
+        final V3Rig image = r.fork();
+        lost = new ArrayList<>();
+        for (int i = 1 + rng.nextInt(6); i > 0; i--) {
+            lostStep();
+            for (int k = rng.nextInt(12); k > 0 && !inbox.isEmpty(); k--) {
+                meProcess();
+            }
+        }
+        final List<Runnable> entries = lost;
+        lost = null;
+        entries.addAll(journal);
+        final long head = r.jseq;
+        image.now = r.now + 1_000 + rng.nextInt(20_000);
+        r = image;
+        older = true;
+        assertTrue(r.engine.onLeadershipTerm(terms + 1, position += 64, r.now,
+                com.openexchange.core.application.engine.config.TestBuilds.appVersion(0)));
+        final var check = r.engine.startCheck();
+        assertEquals(tag() + ": the only check", 1, check.openChecks());
+        r.engine.startCheckEntry(0, check.checkTerm(0), check.checkTimeUs(0), head);
+        r.engine.applyStartCheckReport(true, 1, r.now);
+        for (final Runnable entry : entries) {
+            if (r.engine.startCheck().openChecks() != 0) {
+                whileTheOlderCoreWaits();
+            }
+            entry.run();
+            if (r.engine.startCheck().behind()) {
+                return Loss.PROVED;
+            }
+            final var latch = r.feed().latchReason();
+            if (latch == com.openexchange.core.domain.FeedHaltReason.SETTLE_REFUSED) {
+                // an order whose link to the ME broke before (its command came back RELEASED): the trade alone proves
+                // nothing, so the operator skips it, and the outcome behind it has to prove it
+                skipped++;
+                r.clear(latch, r.feed().latchSkipSeq());
+            } else {
+                assertEquals(tag() + ": the feed", com.openexchange.core.domain.FeedHaltReason.NONE, latch);
+            }
+        }
+        assertEquals(tag() + ": the check ended well although a trade was skipped", 0L, skipped);
+        assertEquals(tag() + ": the head is reached", head, r.cursor());
+        assertEquals(tag() + ": the check ended", 0, r.engine.startCheck().openChecks());
+        for (final Map.Entry<Long, long[]> e : rest.entrySet()) {
+            final CoreOrder o = r.engine.orders().orders().get(e.getKey());
+            assertTrue(tag() + ": the resting order " + e.getKey() + " is known", o != null);
+            assertEquals(tag() + ": the resting leg of order " + e.getKey(), e.getValue()[0], o.currentLegId);
+        }
+        r.engine.sweep(r.now);
+        assertTrue(tag() + ": no order stays held", held().isEmpty());
+        return Loss.NOTHING_MISSED;
+    }
+
+    /** Close the check and let the ME and the core work off what they have, so that the lost part is about new commands. */
+    private void settle() {
+        matchAnswers();
+        while (!inbox.isEmpty()) {
+            meProcess();
+        }
+        deliver(Integer.MAX_VALUE);
+        resyncWanted = true;
+        resync();
+        adminOpen();
+    }
+
+    private void lostStep() {
+        switch (rng.nextInt(7)) {
+            case 0 -> userAmend();
+            case 1 -> userCancel();
+            case 2 -> meTrade();
+            case 3 -> sweep();
+            case 4 -> deliver(5);
+            default -> quote();
+        }
+    }
+
+    private void whileTheOlderCoreWaits() {
+        for (int k = rng.nextInt(4); k > 0; k--) {
+            userCancel();
+        }
+        if (rng.nextInt(10) == 0) {
+            r.now += rng.nextInt(5_000);
+            r.engine.sweep(r.now);
+        }
+        if (rng.nextInt(10) == 0) {
+            final long bid = (95 + rng.nextInt(10)) * ONE;
+            r.tick(++quotes, bid, bid + ONE, V3Rig.EPOCH);
+        }
+        if (rng.nextInt(12) == 0) {
+            r = r.fork();
+        }
     }
 
     // ---------------------------------------------------------------- the end
@@ -728,6 +1125,14 @@ final class V3CoreFuzzDriver {
     void drainAndCheckLedger() {
         for (int round = 0; round < 400; round++) {
             adminOpen();
+            matchAnswers();
+            if (story) {
+                quote(); // what a check held ends at the first tick after it
+            }
+            if (story && round % 50 == 49) {
+                r.now += 86_400_000_000L; // a day: the requests of the counter orders are forgotten, so new ones are admitted
+                core(() -> r.engine.sweep(r.now));
+            }
             for (final CoreOrder o : live()) {
                 if (!o.has(CoreOrder.F_CANCEL_PENDING)) {
                     final long user = o.userId, id = o.orderId;

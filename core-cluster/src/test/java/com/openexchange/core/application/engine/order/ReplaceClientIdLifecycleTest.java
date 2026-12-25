@@ -21,7 +21,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The reservation of a replace's new clientOrderId (AmendOrder v11 newClientOrderId) through every way a replace window
- * ends under behaviour 4 (the core's only behaviour): resolve by the AMEND outcome,
+ * ends under behaviour 5 (the core's only behaviour): resolve by the AMEND outcome,
  * resolve by a trade or a terminal on the new leg, abort by the outcome (REJECTED, RELEASED and INVALID), fills on
  * the old leg inside the window, an order with no id that adopts one, and a snapshot taken inside the window followed by
  * an abort, a terminal or a resolve. After each step the index (which order each of the two ids names, as a reservation
@@ -167,7 +167,7 @@ public class ReplaceClientIdLifecycleTest {
     private D window(final boolean buyHasId) {
         final V3Rig r = ReleaseTestSupport.funded();
         final D d = new D(r.engine, r.sink, r.now, r.jseq, r.egress);
-        assertEquals("behaviour", 4L, d.e.coreConfig().behaviorVersion());
+        assertEquals("behaviour", 5L, d.e.coreConfig().behaviorVersion());
         d.buy = d.create(1, 0, 100 * ONE, 2 * ONE, buyHasId ? A : 0);
         d.sell = d.create(2, 1, 99 * ONE, 4 * ONE, 0);
         d.outcome(d.buy, 0, KIND_CREATE, APPLIED, OLD_LEG, 0L);

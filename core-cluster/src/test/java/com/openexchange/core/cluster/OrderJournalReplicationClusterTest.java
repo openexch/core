@@ -329,7 +329,7 @@ public class OrderJournalReplicationClusterTest {
                     CoreRestoreRig.register(gateway.session, SessionClass.GATEWAY, false, false, a.sessions());
                     for (long request = 1; request <= 40; request++) {
                         gateway.offer(enc.buf, enc.limit(0x6000L + request, 1 + (request % 5), request, 1, true,
-                                ONE / 10 + request, ONE, TimeInForce.GTC, 0L));
+                                ONE / 10 + request * com.openexchange.core.determinism.V3Genesis.TICK, ONE, TimeInForce.GTC, 0L));
                     }
                     a.await(() -> gateway.in.acks >= 40, 60_000, () -> "acks " + gateway.in.acks);
                     head = leader.service.engine().getEventSeq();

@@ -33,10 +33,9 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * (node-local cross-check, rule) and section 2 (snapshot section 8 CORE_CONFIG).
- * A mismatch between the recorded config and this jar's compiled tables or supported behaviour set is never a
- * reject: the replicated decision stands (recorded, AdminAck ADOPTED/ACCEPTED) and THIS node calls failFast.
- * The failFast seam is a recording Runnable installed through {@link CoreEngine#setConfigFailFast}.
+ * The recorded CoreConfig against the build that reads it: the catalog of the genesis is the truth (nothing compiled is
+ * compared with it), a restored behaviour this build does not run is refused, and the CORE_CONFIG section of the snapshot
+ * keeps every field. Which build may take a switch is {@link TermRuleTest}.
  */
 public class CoreConfigCrossCheckTest {
 
@@ -59,8 +58,7 @@ public class CoreConfigCrossCheckTest {
         Node() {
             engine.setEventSink(sink);
             engine.setConfigFailFast(() -> failFastCalls++);
-            // a jar that also runs 5: the test's behaviour 2 (see config) stands for the next behaviour of the mechanism
-            engine.coreConfig().setSupportedBehaviorVersions(4, 5);
+            TestBuilds.standIn(engine, TestBuilds.NEXT); // a build that also runs 6, the test's behaviour 2 (see config)
         }
 
         CoreConfigStateMachine cfg() {
@@ -115,93 +113,22 @@ public class CoreConfigCrossCheckTest {
         }
     }
 
-    /** The config at {@code version}, behaviour {@code behavior + 3}: the test's 1 is the genesis behaviour 4, its 2 is 5. */
+    /** The config at {@code version}, behaviour {@code behavior + 4}: the test's 1 is behaviour 5, its 2 is 6. */
     private static CoreConfigCommand config(final long version, final long behavior) {
-        return CoreScenarioRunner.coreConfigFor(version, behavior + 3, TICK, MIN, MAX, LOT, 900 + version);
+        return CoreScenarioRunner.coreConfigFor(version, behavior + 4, TICK, MIN, MAX, LOT, 900 + version);
     }
 
-    /** A v1 config with one market row replaced; the config stays structurally valid. */
-    private static CoreConfigCommand withMarket(final int index, final MarketDef replacement) {
+    @Test
+    public void aCatalogOfItsOwnIsAdoptedAndNothingCompiledIsComparedWithIt() {
+        final Node n = new Node();
         final CoreConfigCommand c = config(1, 1);
-        c.markets = c.markets.clone();
-        c.markets[index] = replacement;
-        return c;
-    }
-
-    private static void assertAdoptedAndHalted(final Node n, final CoreConfigCommand c) {
-        n.markNow();
+        c.assets = new AssetDef[] {new AssetDef(0, "EUR", 8), new AssetDef(1, "XBT", 8)};
+        c.markets = new MarketDef[] {new MarketDef(1, "XBT-EUR", 1, 0, TICK, MIN, MAX, LOT)};
         n.apply(c);
-        final CoreEngineEvent.AdminAck ack = n.onlyAdminAck();
-        assertEquals("the replicated decision is ADOPT, never a node-local reject", AdminResult.ADOPTED, ack.result());
-        assertNotNull("the config is recorded on every replica", n.cfg().recorded());
-        assertEquals(1, n.cfg().adoptedCount());
-        assertEquals("this node halts exactly once", 1, n.failFastCalls);
-        assertNotNull("crossCheck() names the mismatch", n.cfg().crossCheck());
-    }
-
-    // ---- section 4a: markets against the compiled Market.ALL ----
-
-    @Test
-    public void adoptWithAMarketSymbolThatDiffersFromTheCompiledTableIsRecordedAndFailsFast() {
-        final Node n = new Node();
-        final MarketDef m1 = config(1, 1).markets[0];
-        assertEquals("BTC-USD", m1.symbol());
-        final CoreConfigCommand c = withMarket(0, new MarketDef(1, "XBT-USD", m1.baseAssetId(), m1.quoteAssetId(),
-                m1.tickSize(), m1.minPrice(), m1.maxPrice(), m1.lotSize()));
-        assertAdoptedAndHalted(n, c);
-        assertEquals("XBT-USD", n.cfg().recorded().markets[0].symbol());
-        final String reason = n.cfg().crossCheck();
-        assertTrue("names the recorded side: " + reason, reason.contains("XBT-USD"));
-        assertTrue("names the compiled side: " + reason, reason.contains("BTC-USD"));
-    }
-
-    @Test
-    public void adoptMissingACompiledMarketFailsFast() {
-        final Node n = new Node();
-        final CoreConfigCommand c = config(1, 1);
-        c.markets = Arrays.copyOf(c.markets, c.markets.length - 1); // DOGE-USD (5) dropped
-        assertAdoptedAndHalted(n, c);
-        assertEquals(4, n.cfg().recorded().markets.length);
-    }
-
-    @Test
-    public void adoptWithAnExtraMarketIdNineIsRefusedBeforeTheCrossCheck() {
-        // market 9 is above the order engine's markets: structurally INVALID on every replica, never recorded, no halt
-        final Node n = new Node();
-        final CoreConfigCommand c = config(1, 1);
-        c.markets = Arrays.copyOf(c.markets, c.markets.length + 1);
-        c.markets[c.markets.length - 1] = new MarketDef(9, "BTC-ETH", 1, 2, TICK, MIN, MAX, LOT);
-        n.markNow();
-        n.apply(c);
-        final CoreEngineEvent.AdminAck ack = n.onlyAdminAck();
-        assertEquals(AdminResult.REJECTED, ack.result());
-        assertEquals(CoreRejectReason.INVALID.code(), ack.reason());
-        assertNull("an invalid config is never recorded", n.cfg().recorded());
-        assertEquals("structural rejects never reach the cross-check", 0, n.failFastCalls);
-    }
-
-    @Test
-    public void adoptWithBaseAndQuoteSwappedFailsFast() {
-        final Node n = new Node();
-        final MarketDef m1 = config(1, 1).markets[0];
-        final CoreConfigCommand c = withMarket(0, new MarketDef(1, m1.symbol(), m1.quoteAssetId(), m1.baseAssetId(),
-                m1.tickSize(), m1.minPrice(), m1.maxPrice(), m1.lotSize()));
-        assertAdoptedAndHalted(n, c);
-    }
-
-    // ---- section 4b: assets against the compiled Asset table ----
-
-    @Test
-    public void adoptWithAnAssetCodeThatDiffersFromTheCompiledTableFailsFast() {
-        final Node n = new Node();
-        final CoreConfigCommand c = config(1, 1);
-        c.assets = c.assets.clone();
-        final AssetDef doge = c.assets[5];
-        assertEquals("DOGE", doge.code());
-        c.assets[5] = new AssetDef(doge.assetId(), "DOG", doge.scale());
-        assertAdoptedAndHalted(n, c);
-        final String reason = n.cfg().crossCheck();
-        assertTrue("names both sides: " + reason, reason.contains("DOG") && reason.contains("DOGE"));
+        assertEquals(AdminResult.ADOPTED, n.onlyAdminAck().result());
+        assertEquals("XBT-EUR", n.cfg().recorded().markets[0].symbol());
+        assertEquals(0, n.failFastCalls);
+        assertNull(n.cfg().crossCheck());
     }
 
     @Test
@@ -219,61 +146,38 @@ public class CoreConfigCrossCheckTest {
         assertNull(n.cfg().crossCheck());
     }
 
-    // ---- section 4c: the supported behaviour set ----
-
-    @Test
-    public void switchToBehaviorTwoOnAJarThatSupportsOnlyOneIsRecordedAndFailsFast() {
-        final Node n = new Node();
-        n.cfg().setSupportedBehaviorVersions(4);
-        n.apply(config(1, 1));
-        assertNotNull(n.cfg().recorded());
-        assertEquals("v1 is supported: the adopt does not halt", 0, n.failFastCalls);
-        n.markNow();
-        n.apply(config(2, 2));
-        final CoreEngineEvent.AdminAck ack = n.onlyAdminAck();
-        assertEquals("the switch is the replicated decision", AdminResult.ACCEPTED, ack.result());
-        assertEquals(2, ack.configVersion());
-        assertEquals(5, n.cfg().recorded().behaviorVersion);
-        assertEquals(5, n.cfg().behaviorVersion());
-        assertEquals(1, n.cfg().switchCount());
-        assertEquals("this node cannot run v2: it halts exactly once", 1, n.failFastCalls);
-        final String reason = n.cfg().crossCheck();
-        assertNotNull(reason);
-        assertTrue("names the version: " + reason, reason.contains("5"));
-    }
-
     @Test
     public void restoredImageWhoseBehaviorVersionIsUnsupportedIsRefusedAtRestore() {
         final Node a = new Node();
         a.apply(config(1, 1));
         a.apply(config(2, 2));
-        assertEquals(5, a.cfg().behaviorVersion());
+        assertEquals(6, a.cfg().behaviorVersion());
         final byte[] image = bytes(a.engine);
 
         // a jar that does not run the image's behaviour refuses the image while decoding it, before anything is installed
         final Node narrowed = new Node();
-        narrowed.cfg().setSupportedBehaviorVersions(4);
+        TestBuilds.install(narrowed.engine, BehaviourTable.CURRENT);
         final IllegalStateException refused = org.junit.Assert.assertThrows(IllegalStateException.class,
                 () -> restoreInto(narrowed, image));
-        assertTrue(refused.getMessage(), refused.getMessage().contains("records behaviour 5"));
+        assertTrue(refused.getMessage(), refused.getMessage().contains("records behaviour 6"));
         assertNull("nothing installed", narrowed.cfg().recorded());
 
         final Node full = new Node();
         restoreInto(full, image);
-        assertEquals("control: the {1, 2} jar restores the same image without halting", 0, full.failFastCalls);
-        assertEquals(5, full.cfg().behaviorVersion());
+        assertEquals("control: the build that runs it restores the same image without halting", 0, full.failFastCalls);
+        assertEquals(6, full.cfg().behaviorVersion());
         assertNull(full.cfg().crossCheck());
     }
 
-    // ---- section 2: snapshot section 8 CORE_CONFIG ----
+    // ---- section 2: snapshot section 0 CORE_CONFIG ----
 
     @Test
-    public void noConfigRecordedWritesNoSectionEightAndRestoresToNoneRecorded() {
+    public void noConfigRecordedWritesNoCatalogSectionAndRestoresToNoneRecorded() {
         final Node a = new Node();
         a.deposit(1, 0, 10 * ONE);
         final byte[] image = bytes(a.engine);
-        assertFalse("section 8 is written only when a config is recorded: " + sectionIds(image),
-                sectionIds(image).contains((int) BalanceSnapshotCodec.SECTION_CORE_CONFIG));
+        assertFalse("the catalog section is written only when a config is recorded: " + sectionIds(image),
+                sectionIds(image).contains((int) BalanceSnapshotCodec.SECTION_CATALOG));
         final Node b = new Node();
         restoreInto(b, image);
         assertNull(b.cfg().recorded());
@@ -302,7 +206,7 @@ public class CoreConfigCrossCheckTest {
         final CoreConfigCommand back = b.cfg().recorded();
         assertNotNull(back);
         assertEquals(2, back.configVersion);
-        assertEquals(5, back.behaviorVersion);
+        assertEquals(6, back.behaviorVersion);
         assertEquals(recorded.configVersion, back.configVersion);
         assertEquals(recorded.behaviorVersion, back.behaviorVersion);
         assertArrayEquals("markets, ascending marketId, every field", recorded.markets, back.markets);
@@ -311,26 +215,25 @@ public class CoreConfigCrossCheckTest {
         assertEquals(MIN, back.markets[0].minPrice());
         assertEquals(MAX, back.markets[0].maxPrice());
         assertEquals(LOT, back.markets[0].lotSize());
-        assertEquals(5, b.cfg().behaviorVersion());
+        assertEquals(6, b.cfg().behaviorVersion());
         assertEquals(0, b.failFastCalls);
         assertArrayEquals("bytes are a function of state", image, bytes(b.engine));
     }
 
     @Test
-    public void restoredV2EngineEnforcesTickLotAndBandAtAdmission() {
+    public void restoredEngineEnforcesTickLotAndBandAtAdmission() {
         final Node a = new Node();
         a.apply(config(1, 1)); // the genesis: nothing is admitted before it
         assertTrue("the feed binds before the gate opens (an unbound image with GLOBAL OPEN is refused at restore)",
                 com.openexchange.core.determinism.V3Genesis.bind(a.engine, 1L, TS));
         a.openGate();
         a.deposit(1, 0, 1_000_000 * ONE);
-        a.apply(config(2, 2));
-        assertEquals(5, a.cfg().behaviorVersion());
+        a.apply(config(2, 1));
         final byte[] image = bytes(a.engine);
 
         final Node b = new Node();
         restoreInto(b, image);
-        assertEquals(5, b.cfg().behaviorVersion());
+        assertEquals(2L, b.cfg().recorded().configVersion);
 
         b.markNow();
         b.engine.orders().applyCreate(limit(1, 100 * ONE + 1, ONE, 1), TS);

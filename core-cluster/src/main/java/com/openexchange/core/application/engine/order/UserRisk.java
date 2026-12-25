@@ -10,7 +10,7 @@ import com.openexchange.core.domain.Market;
  */
 public final class UserRisk {
 
-    public static final int MARKET_SLOTS = Market.MAX_ID + 1; // behaviour 4, slot 0 unused
+    public static final int MARKET_SLOTS = Market.MAX_ID + 1; // before a catalog is recorded, slot 0 unused
     public static final int SNAPSHOT_BYTES = snapshotBytes(MARKET_SLOTS);
 
     public final long userId;

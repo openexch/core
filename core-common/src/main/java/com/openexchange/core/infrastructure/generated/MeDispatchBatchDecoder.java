@@ -13,8 +13,8 @@ public final class MeDispatchBatchDecoder
     public static final int BLOCK_LENGTH = 0;
     public static final int TEMPLATE_ID = 105;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 12;
-    public static final String SEMANTIC_VERSION = "0.12";
+    public static final int SCHEMA_VERSION = 14;
+    public static final String SEMANTIC_VERSION = "0.14";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final MeDispatchBatchDecoder parentMessage = this;
@@ -211,7 +211,7 @@ public final class MeDispatchBatchDecoder
 
         public static int sbeBlockLength()
         {
-            return 89;
+            return 97;
         }
 
         public int actingBlockLength()
@@ -1055,6 +1055,62 @@ public final class MeDispatchBatchDecoder
         }
 
 
+        public static int executeBeforeUsId()
+        {
+            return 17;
+        }
+
+        public static int executeBeforeUsSinceVersion()
+        {
+            return 14;
+        }
+
+        public static int executeBeforeUsEncodingOffset()
+        {
+            return 89;
+        }
+
+        public static int executeBeforeUsEncodingLength()
+        {
+            return 8;
+        }
+
+        public static String executeBeforeUsMetaAttribute(final MetaAttribute metaAttribute)
+        {
+            if (MetaAttribute.PRESENCE == metaAttribute)
+            {
+                return "required";
+            }
+
+            return "";
+        }
+
+        public static long executeBeforeUsNullValue()
+        {
+            return -9223372036854775808L;
+        }
+
+        public static long executeBeforeUsMinValue()
+        {
+            return -9223372036854775807L;
+        }
+
+        public static long executeBeforeUsMaxValue()
+        {
+            return 9223372036854775807L;
+        }
+
+        public long executeBeforeUs()
+        {
+            if (parentMessage.actingVersion < 14)
+            {
+                return -9223372036854775808L;
+            }
+
+            return buffer.getLong(offset + 89, BYTE_ORDER);
+        }
+
+
         public StringBuilder appendTo(final StringBuilder builder)
         {
             if (null == buffer)
@@ -1110,6 +1166,9 @@ public final class MeDispatchBatchDecoder
             builder.append('|');
             builder.append("expectedOldRemaining=");
             builder.append(this.expectedOldRemaining());
+            builder.append('|');
+            builder.append("executeBeforeUs=");
+            builder.append(this.executeBeforeUs());
             builder.append(')');
 
             return builder;

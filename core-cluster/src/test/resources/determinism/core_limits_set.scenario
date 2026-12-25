@@ -4,7 +4,7 @@
 # version is STALE, a zero TTL is REJECTED. The record rides the snapshot: the same decisions after a restore, and the
 # config report carries it. Requests remembered under the 60 s TTL are gone 60 s later while the cap of the day stays.
 CLOCK 1700000000000
-V3GENESIS behavior=4
+V3GENESIS behavior=5
 GATE market=0 open=1
 DEPOSIT u=1 asset=0 amt=100000.0
 CONFIGREPORT corr=1                                                        # limits version 0, the defaults

@@ -277,10 +277,12 @@ public class CoreChunkedRestore100kClusterTest {
         final Session gw = session(l, aeronDir, SessionClass.GATEWAY, deadline);
         final Session bridge = session(l, aeronDir, SessionClass.BRIDGE, deadline);
         CoreRestoreRig.register(gw, SessionClass.GATEWAY, false, false, l.sessions);
+        CoreRestoreRig.register(session(l, aeronDir, SessionClass.FORWARDER, deadline), SessionClass.FORWARDER, false, false,
+                l.sessions);
         CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, l.sessions);
         final Encoders enc = new Encoders();
 
-        // the behaviour-4 genesis: the ADOPT, then the ME epoch bound (GLOBAL opens only on a bound epoch)
+        // the behaviour-5 genesis: the ADOPT, then the ME epoch bound (GLOBAL opens only on a bound epoch)
         final UnsafeBuffer adopt = new UnsafeBuffer(new byte[4096]);
         CoreRestoreRig.offer(admin, adopt, ShadowClusterRig.encodeAdopt(adopt), l.sessions);
         CoreRestoreRig.await(l.sessions, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,

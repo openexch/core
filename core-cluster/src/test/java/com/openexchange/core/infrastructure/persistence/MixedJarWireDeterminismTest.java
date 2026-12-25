@@ -2,6 +2,7 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.config.TestBuilds;
 import com.openexchange.core.determinism.RecordingCoreSink;
 import org.agrona.ExpandableArrayBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -21,7 +22,7 @@ import static org.junit.Assert.assertNotEquals;
  * Two members on different jars (money-schema 12, and the next jar standing in as 13) fed one log: v12 commands, v13
  * frames, the raise, more v13 frames. Until the raise both write the same snapshot bytes at every position, because the
  * v13 frames are dropped from the header on both. At the raise the member on the earlier jar stops itself with the
- * node-local text; the other one continues and applies v13.
+ * node-local text; the other one continues and applies v15.
  *
  * <p>This proves the wire gate, not that two jars write equal bytes: both members run this jar's compiled codecs and
  * differ only in their supported version. Two real jars whose OrderEvent differs write different replay-ring and order
@@ -40,8 +41,8 @@ public class MixedJarWireDeterminismTest {
 
         Member(final int jarMax) {
             engine.setEventSink(new RecordingCoreSink());
-            engine.coreConfig().setSupportedMaxWireVersion(jarMax);
-            engine.setConfigFailFast(() -> stops.add(engine.coreConfig().crossCheck()));
+            TestBuilds.install(engine, TestBuilds.ofWire(jarMax));
+            engine.setConfigFailFast(() -> stops.add("stop"));
             demuxer = new CoreSbeDemuxer(engine, jarMax);
         }
 
@@ -70,19 +71,19 @@ public class MixedJarWireDeterminismTest {
     public void beforeTheRaiseTheJarsAgreeByteForByteAndAtTheRaiseTheEarlierJarStops() throws Exception {
         final WireVersionFrames f = new WireVersionFrames();
         final List<byte[]> beforeRaise = new ArrayList<>();
-        beforeRaise.add(f.coreConfig(12, 1, 1, 4, 12));
+        beforeRaise.add(f.coreConfig(14, 1, 1, 5, 14));
         long corr = 100;
         for (int i = 0; i < 6; i++) {
             final long user = 1 + (i % 3);
-            beforeRaise.add(f.deposit(12, corr++, user, 0, (10 + i) * ONE));
-            beforeRaise.add(f.deposit(13, corr++, user, 0, 1_000 * ONE)); // the next producer, too early
-            beforeRaise.add(f.withdraw(12, corr++, user, 0, ONE));
-            beforeRaise.add(f.withdraw(13, corr++, user, 0, 5 * ONE)); // too early, too
+            beforeRaise.add(f.deposit(14, corr++, user, 0, (10 + i) * ONE));
+            beforeRaise.add(f.deposit(15, corr++, user, 0, 1_000 * ONE)); // the next producer, too early
+            beforeRaise.add(f.withdraw(14, corr++, user, 0, ONE));
+            beforeRaise.add(f.withdraw(15, corr++, user, 0, 5 * ONE)); // too early, too
         }
-        beforeRaise.add(f.coreConfig(13, corr++, 2, 4, 13)); // a raise encoded above the ceiling: dropped by both
+        beforeRaise.add(f.coreConfig(15, corr++, 2, 5, 15)); // a raise encoded above the ceiling: dropped by both
 
-        final Member atThis = new Member(12);
-        final Member atNext = new Member(13);
+        final Member atThis = new Member(14);
+        final Member atNext = new Member(15);
         long ts = 1_700_000_000_000L;
         int position = 0;
         for (final byte[] frame : beforeRaise) {
@@ -96,21 +97,34 @@ public class MixedJarWireDeterminismTest {
         assertEquals(13L, atNext.demuxer.aboveCeilingDropCount());
         assertEquals(List.of(), atThis.stops);
 
-        // the raise, encoded at v12
-        final byte[] raise = f.coreConfig(12, corr++, 2, 4, 13);
+        // the raise, encoded at v14: refused by both while this build leads the term
+        final byte[] raise = f.coreConfig(14, corr++, 2, 5, 15);
         atThis.apply(raise, ts);
         atNext.apply(raise, ts);
         ts++;
-        assertEquals("the earlier jar stops at the raise",
-                List.of("recorded maxWireVersion=13 is above this jar's money-schema version 12"), atThis.stops);
-        assertEquals(List.of(), atNext.stops);
         assertSameImages(++position, atThis.image(), atNext.image());
+        assertEquals(List.of(), atThis.stops);
+        assertEquals(List.of(), atNext.stops);
+        assertEquals(14L, atNext.engine.coreConfig().recordedMaxWireVersion());
 
-        // the next jar continues and applies v13
+        // the next build leads: it takes the raise, and this one stops with nothing changed
+        TestBuilds.term(atThis.engine.coreConfig(), 1);
+        TestBuilds.term(atNext.engine.coreConfig(), 1);
+        assertSameImages(position, atThis.image(), atNext.image());
+        final byte[] beforeTheStop = atThis.image();
+        atThis.apply(raise, ts);
+        atNext.apply(raise, ts);
+        ts++;
+        assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops);
+        assertArrayEquals("before anything changes", beforeTheStop, atThis.image());
+        assertEquals(List.of(), atNext.stops);
+        assertEquals(15L, atNext.engine.coreConfig().recordedMaxWireVersion());
+
+        // the next jar continues and applies v15
         final byte[] before = atNext.image();
-        atNext.apply(f.deposit(13, corr++, 1, 0, 3 * ONE), ts++);
-        atNext.apply(f.withdraw(13, corr, 1, 0, ONE), ts);
-        assertNotEquals("v13 frames now move state", sha256(before), sha256(atNext.image()));
+        atNext.apply(f.deposit(15, corr++, 1, 0, 3 * ONE), ts++);
+        atNext.apply(f.withdraw(15, corr, 1, 0, ONE), ts);
+        assertNotEquals("v15 frames now move state", sha256(before), sha256(atNext.image()));
         assertEquals(13L, atNext.demuxer.aboveCeilingDropCount());
     }
 }

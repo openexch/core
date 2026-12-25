@@ -39,7 +39,7 @@ public class TradeBatchWideBlockFenceTest {
     }
 
     /**
-     * A replica past the behaviour-4 genesis and the ME's FRESH bind, with the book the batch trades: user 1 BUY 100 x 6
+     * A replica past the behaviour-5 genesis and the ME's FRESH bind, with the book the batch trades: user 1 BUY 100 x 6
      * (order 1) and user 2 SELL 100 x 6 (order 2), both acked by the ME (legs 101 and 202, journalSeq 2 and 3).
      */
     private static FrameReplica booted() {

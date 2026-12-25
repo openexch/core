@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core;
 
-import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
+import com.openexchange.core.application.engine.config.BehaviourTable;
 import com.openexchange.core.config.PackageDescription;
 import com.openexchange.core.infrastructure.status.ConfigStatusJson;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -61,7 +60,7 @@ public final class CoreInterfaces {
         p.put("order-journal",
                 com.openexchange.core.infrastructure.orderjournal.generated.MessageHeaderDecoder.SCHEMA_VERSION);
         p.put("cluster-auth", CLUSTER_AUTH);
-        p.put("core-behaviour", Arrays.stream(CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS).max().orElseThrow());
+        p.put("core-behaviour", BehaviourTable.CURRENT.newest().behaviour());
         p.put("aeron-protocol", AERON_PROTOCOL);
         p.put("config-status", configStatusVersion());
         p.put("engine-http", ENGINE_HTTP);

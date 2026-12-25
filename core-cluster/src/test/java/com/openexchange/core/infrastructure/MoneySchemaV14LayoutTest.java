@@ -52,18 +52,19 @@ import static org.junit.Assert.assertTrue;
  * AmendOrder 52 (root 56 to 72), OrderAck 100 (74 to 98), OrderEvent 102 and the entries of 103 and 115 (167 to 192),
  * the OrderSnapshotBatch 106 entry (160 to 168) and its root (0 to 8), one enum (Liquidity) and one OrderFaultKind
  * value, and moves nothing else. Version 12 removes the manual Hold 3 and Release 4 with their replies 10, 11 and 23,
- * and the legacy settle templates 5, 6, 30 and 33; every remaining template keeps its id, blocks and offsets. A frame
- * below version 12 is refused by the jar range (schema reject, counted).
+ * and the legacy settle templates 5, 6, 30 and 33; every remaining template keeps its id, blocks and offsets. There is no
+ * version 13. Version 14 adds haltedBy to AdmissionState 109 and to the market entry of 118, the templates 81 to 84 and
+ * the session classes PRICE and PROJECTOR. A frame below version 14 is refused by the jar range (schema reject, counted).
  */
-public class MoneySchemaV12LayoutTest {
+public class MoneySchemaV14LayoutTest {
 
     private static final int HEADER = MessageHeaderEncoder.ENCODED_LENGTH;
 
     @Test
     public void schemaIdentity() {
         assertEquals(2, MessageHeaderDecoder.SCHEMA_ID);
-        assertEquals(12, MessageHeaderDecoder.SCHEMA_VERSION);
-        assertEquals("0.12", MessageHeaderDecoder.SEMANTIC_VERSION);
+        assertEquals(14, MessageHeaderDecoder.SCHEMA_VERSION);
+        assertEquals("0.14", MessageHeaderDecoder.SEMANTIC_VERSION);
     }
 
     /** Version 8: the gateway queries 54 to 56, the limits record 77 and the replies 115 to 118. */
@@ -81,7 +82,7 @@ public class MoneySchemaV12LayoutTest {
                 final Class<?> c = Class.forName(g + row[0]);
                 assertEquals(row[0] + " templateId", row[1], c.getField("TEMPLATE_ID").get(null));
                 assertEquals(row[0] + " block length", row[2], c.getField("BLOCK_LENGTH").get(null));
-                assertEquals(row[0] + " is generated from the v12 schema", 12, c.getField("SCHEMA_VERSION").get(null));
+                assertEquals(row[0] + " is generated from the v14 schema", 14, c.getField("SCHEMA_VERSION").get(null));
                 // the ingress templates are in the demuxer's table; the replies are egress and are not
                 assertEquals(row[0] + " in the ingress table", (Integer) row[1] < 100 ? row[2] : (Object) (-1),
                         CoreSbeDemuxerAccess.blockLength((Integer) row[1]));
@@ -152,14 +153,15 @@ public class MoneySchemaV12LayoutTest {
         assertEquals(2, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.maxWireVersionEncodingLength());
         assertEquals(12, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.maxWireVersionId());
         assertEquals(10, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.maxWireVersionSinceVersion());
-        assertEquals(102, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.sbeBlockLength());
+        assertEquals(103, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.sbeBlockLength());
         assertEquals(60, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.minQuantityEncodingOffset());
         assertEquals(92, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.riskConfigVersionEncodingOffset());
         assertEquals(96, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.gateStateEncodingOffset());
         assertEquals(97, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.gateReasonsEncodingOffset());
         assertEquals(101, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.circuitBreakerEncodingOffset());
+        assertEquals(102, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.MarketsDecoder.haltedByEncodingOffset());
         assertEquals(13, com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder.AssetsDecoder.sbeBlockLength());
-        assertEquals("118 with five markets and four assets is one small frame", true, HEADER + 59 + 4 + 5 * 102 + 4 + 4 * 13 < 1408);
+        assertEquals("118 with five markets and four assets is one small frame", true, HEADER + 59 + 4 + 5 * 103 + 4 + 4 * 13 < 1408);
         // the new ConfigKind value, wire and domain
         assertEquals(4, com.openexchange.core.infrastructure.generated.ConfigKind.LIMITS.value());
         assertEquals(4, com.openexchange.core.domain.ConfigKind.LIMITS.code());
@@ -272,14 +274,20 @@ public class MoneySchemaV12LayoutTest {
         assertEquals(166, OrderEventBatchDecoder.EventsDecoder.meReasonEncodingOffset());
         assertEquals("103 at cap 42 inside the 8 KiB scratch", 8076, HEADER + 4 + 42 * OrderEventBatchDecoder.EventsDecoder.sbeBlockLength());
 
-        assertEquals(89, MeDispatchDecoder.BLOCK_LENGTH);
+        assertEquals(97, MeDispatchDecoder.BLOCK_LENGTH);
+        assertEquals(89, MeDispatchDecoder.executeBeforeUsEncodingOffset());
+        assertEquals(17, MeDispatchDecoder.executeBeforeUsId());
+        assertEquals(14, MeDispatchDecoder.executeBeforeUsSinceVersion());
         assertEquals(80, MeDispatchDecoder.releaseScopeEncodingOffset());
         assertEquals(81, MeDispatchDecoder.expectedOldRemainingEncodingOffset());
-        assertEquals(89, MeDispatchBatchDecoder.DispatchesDecoder.sbeBlockLength());
+        assertEquals(97, MeDispatchBatchDecoder.DispatchesDecoder.sbeBlockLength());
+        assertEquals(89, MeDispatchBatchDecoder.DispatchesDecoder.executeBeforeUsEncodingOffset());
+        assertEquals(17, MeDispatchBatchDecoder.DispatchesDecoder.executeBeforeUsId());
         assertEquals(80, MeDispatchBatchDecoder.DispatchesDecoder.releaseScopeEncodingOffset());
         assertEquals(81, MeDispatchBatchDecoder.DispatchesDecoder.expectedOldRemainingEncodingOffset());
 
-        assertEquals(27, AdmissionStateDecoder.BLOCK_LENGTH);
+        assertEquals(28, AdmissionStateDecoder.BLOCK_LENGTH);
+        assertEquals(27, AdmissionStateDecoder.haltedByEncodingOffset());
         assertEquals(23, AdmissionStateDecoder.gateReasonsEncodingOffset());
         assertEquals(4, GateReasonsDecoder.ENCODED_LENGTH);
     }
@@ -294,28 +302,37 @@ public class MoneySchemaV12LayoutTest {
             assertEquals(g.name(), g.code(), com.openexchange.core.infrastructure.generated.GateReason.valueOf(g.name()).value());
             assertEquals(g, GateReason.fromCode(g.code()));
         }
-        assertEquals(9, GateReason.values().length);
-        assertEquals(null, GateReason.fromCode(9));
+        assertEquals(13, GateReason.values().length);
+        assertEquals("12 is reserved", null, GateReason.fromCode(12));
+        assertEquals(13, GateReason.NO_MATCHING.code());
+        assertEquals(null, GateReason.fromCode(14));
+        assertEquals("the set has a bit per reason", 13, java.util.Arrays.stream(GateReasonsDecoder.class.getDeclaredMethods())
+                .filter(m -> m.getReturnType() == boolean.class && m.getParameterCount() == 0 && !m.getName().equals("isEmpty"))
+                .count());
+        assertEquals(50, CoreRejectReason.NO_MATCHING.code());
+        for (final CoreRejectReason c : CoreRejectReason.values()) {
+            assertTrue("49 is reserved", c.code() != 49);
+        }
 
         assertEquals(40, CoreRejectReason.FEED_HALTED.code());
         assertEquals(41, CoreRejectReason.ME_LANE_INACTIVE.code());
         assertEquals(42, CoreRejectReason.ME_INVALID.code());
-        for (final CoreRejectReason c : CoreRejectReason.values()) {
-            if (c.adminAckOnly()) {
-                // An AdminAck-only code (AdminAck.reason is a uint8): never in the schema enum, no schema change
-                for (final com.openexchange.core.infrastructure.generated.CoreRejectReason g
-                        : com.openexchange.core.infrastructure.generated.CoreRejectReason.values()) {
-                    assertTrue(c + " is not a money-schema value", !g.name().equals(c.name()) && g.value() != c.code());
-                }
-                continue;
+        // Equal value by value in both directions: a code only one side has is a code the other side can give away.
+        final java.util.Map<String, Integer> wire = new java.util.TreeMap<>();
+        for (final com.openexchange.core.infrastructure.generated.CoreRejectReason g
+                : com.openexchange.core.infrastructure.generated.CoreRejectReason.values()) {
+            if (g != com.openexchange.core.infrastructure.generated.CoreRejectReason.NULL_VAL) {
+                wire.put(g.name(), (int) g.value());
             }
-            assertEquals(c.name(), c.code(), com.openexchange.core.infrastructure.generated.CoreRejectReason.valueOf(c.name()).value());
         }
+        final java.util.Map<String, Integer> domain = new java.util.TreeMap<>();
+        for (final CoreRejectReason c : CoreRejectReason.values()) {
+            domain.put(c.name(), c.code());
+        }
+        assertEquals(wire, domain);
+        assertEquals("no code twice", domain.size(), new java.util.HashSet<>(domain.values()).size());
         assertEquals(44, CoreRejectReason.DUPLICATE_IDENTITY.code());
-        // HALT_HOLDER_PENDING is AdminAck-only, code 45, absent from the schema enum
-        final CoreRejectReason pending = CoreRejectReason.valueOf("HALT_HOLDER_PENDING");
-        assertEquals(45, pending.code());
-        assertTrue("HALT_HOLDER_PENDING is AdminAck-only", pending.adminAckOnly());
+        assertEquals(45, CoreRejectReason.HALT_HOLDER_PENDING.code());
         for (final OrderFaultKind k : OrderFaultKind.values()) {
             assertEquals(k.name(), k.code(), com.openexchange.core.infrastructure.generated.OrderFaultKind.valueOf(k.name()).value());
         }
@@ -325,7 +342,7 @@ public class MoneySchemaV12LayoutTest {
         }
         assertEquals(8, com.openexchange.core.infrastructure.generated.SettleRejectReason.FEED_UNBOUND.value());
 
-        assertEquals(6, FeedHaltReason.values().length);
+        assertEquals(7, FeedHaltReason.values().length);
         for (final FeedHaltReason f : FeedHaltReason.values()) {
             assertEquals(f.name(), f.code(), com.openexchange.core.infrastructure.generated.FeedHaltReason.valueOf(f.name()).value());
         }
@@ -433,8 +450,8 @@ public class MoneySchemaV12LayoutTest {
     }
 
     /**
-     * A v6 to v11 producer's frames are dropped by the jar range (floor 12), counted, never decoded. The engine is past the
-     * behaviour-4 genesis, so the control deposit under v12 applies and "nothing applied" is the version check's doing.
+     * A v6 to v13 producer's frames are dropped by the jar range (floor 14), counted, never decoded. The engine is past
+     * the genesis, so the control deposit under v14 applies and "nothing applied" is the version check's doing.
      */
     @Test
     public void v6ShapedFramesAreSchemaRejects() {
@@ -454,33 +471,26 @@ public class MoneySchemaV12LayoutTest {
         }
         final int len = HEADER + new DepositEncoder().wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder())
                 .correlationId(1).userId(1).assetId(0).amount(1).requestIdHigh(0).requestIdLow(0).encodedLength();
-        buf.putShort(6, (short) 6, ByteOrder.LITTLE_ENDIAN);
+        // the same well-formed deposit under every header below the floor
+        for (int version = 6; version <= 13; version++) {
+            buf.putShort(6, (short) version, ByteOrder.LITTLE_ENDIAN);
+            demuxer.dispatchTrusted(buf, 0, len, 1L);
+        }
+        assertEquals(4 + 8, demuxer.schemaRejectCount());
+        assertEquals(0, demuxer.aboveCeilingDropCount());
+        // and under one this build has not heard of: the recorded ceiling 14 decides before the jar range
+        buf.putShort(6, (short) 15, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        // the same well-formed deposit under a v7 to a v11 header, and a version this build has not heard of (13)
-        buf.putShort(6, (short) 7, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 8, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 9, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 10, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 11, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        buf.putShort(6, (short) 13, ByteOrder.LITTLE_ENDIAN);
-        demuxer.dispatchTrusted(buf, 0, len, 1L);
-        // v6..v11 are below the jar floor 12 (10 schema drops); v13 meets the genesis' recorded ceiling 12 first, which
-        // decides before the jar range (an above-ceiling drop)
-        assertEquals(10, demuxer.schemaRejectCount());
+        assertEquals(12, demuxer.schemaRejectCount());
         assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals("nothing of a refused frame was applied", 0, engine.accountCount());
         // and under its own version it is applied
-        buf.putShort(6, (short) 12, ByteOrder.LITTLE_ENDIAN);
+        buf.putShort(6, (short) 14, ByteOrder.LITTLE_ENDIAN);
         demuxer.dispatchTrusted(buf, 0, len, 1L);
-        assertEquals(10, demuxer.schemaRejectCount());
+        assertEquals(12, demuxer.schemaRejectCount());
         assertEquals(1, demuxer.aboveCeilingDropCount());
         assertEquals(1, engine.accountCount());
-        engine.account(1).available(0);
+        assertEquals(1L, engine.account(1).available(0));
         assertEquals(0, demuxer.decodeRejectCount());
     }
 

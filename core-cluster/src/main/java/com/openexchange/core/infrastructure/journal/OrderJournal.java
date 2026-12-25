@@ -45,6 +45,25 @@ import java.util.function.IntUnaryOperator;
  */
 public final class OrderJournal implements OrderJournalSink {
 
+    /** The journal schema version this class writes. A later version gets a writer of its own over the same ring. */
+    public static final int VERSION = 2;
+
+    static {
+        if (com.openexchange.core.infrastructure.orderjournal.generated.MessageHeaderEncoder.SCHEMA_VERSION != VERSION) {
+            throw new ExceptionInInitializerError("the journal codecs are version "
+                    + com.openexchange.core.infrastructure.orderjournal.generated.MessageHeaderEncoder.SCHEMA_VERSION
+                    + ", this writer is version " + VERSION);
+        }
+    }
+
+    /** The writer of a journal schema version; an unknown version is refused. */
+    public OrderJournalSink writer(final int version) {
+        if (version != VERSION) {
+            throw new IllegalStateException("no order journal writer for schema version " + version);
+        }
+        return this;
+    }
+
     private static final Logger log = Logger.getLogger(OrderJournal.class);
 
     /** Ring message type id (journal-internal; the SBE header inside the payload is authoritative). */

@@ -26,7 +26,7 @@ public class BalanceSnapshotCodecTest {
     private static final int N = Asset.count();
 
     /**
-     * Past the behaviour-4 genesis: a SELL 1.5 BTC (order 1) and a BUY 2 BTC at 60000 (order 2), a partial trade so a
+     * Past the behaviour-5 genesis: a SELL 1.5 BTC (order 1) and a BUY 2 BTC at 60000 (order 2), a partial trade so a
      * residual hold and a nonzero high-water both exist, plus user 300's SELL 4 ETH on ETH-USD (order 3) holding ETH.
      */
     private static CoreEngine engineWithState() {
@@ -60,7 +60,7 @@ public class BalanceSnapshotCodecTest {
         CoreEngine orig = engineWithState();
         ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         int len = serialize(orig, buf);
-        assertEquals("the v9 tag leads the payload", BalanceSnapshotCodec.LAYOUT_V9_TAG, buf.getLong(0));
+        assertEquals("the v12 tag leads the payload", BalanceSnapshotCodec.LAYOUT_V12_TAG, buf.getLong(0));
 
         CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         BalanceSnapshotCodec.Decoded d = BalanceSnapshotCodec.deserialize(buf, 0, len, restored);
@@ -75,7 +75,7 @@ public class BalanceSnapshotCodecTest {
         orig.setConsumePosition(123456789L);
         orig.setJournalSeq(4242L);
         orig.setMoneyJournalEnabled(true);
-        orig.setLastLogTime(777_000L);
+        orig.setLastLogTime(7_770_000L);
         orig.setNextOrderId(91L);
         // the event ring retains the orders' events, so eventSeq is the ring's own (an arbitrary one names no retained event)
         final long eventSeq = orig.getEventSeq();
@@ -91,7 +91,7 @@ public class BalanceSnapshotCodecTest {
         assertEquals(123456789L, restored.getConsumePosition());
         assertEquals(4242L, restored.getJournalSeq());
         assertTrue(restored.isMoneyJournalEnabled());
-        assertEquals(777_000L, restored.getLastLogTime());
+        assertEquals(7_770_000L, restored.getLastLogTime());
         assertEquals(91L, restored.getNextOrderId());
         assertEquals(eventSeq, restored.getEventSeq());
         assertEquals(93L, restored.getDispatchSeq());
@@ -181,7 +181,7 @@ public class BalanceSnapshotCodecTest {
     public void theFeedStateAndMeLinkSectionsAreWrittenIffConfiguredAndRefusedWithoutAConfig() {
         // Sections 10 (FEED_STATE), 11 (ME_LINK) and 12 (FEED_HALTS) are written iff a CoreConfig is recorded (behaviour
         // 4: the genesis) and refused in an image without one (the configured rows live in FeedStateSnapshotTest and
-        // MeLinkSnapshotTest). Under behaviour 4 only, the image without a CoreConfig is the virgin node's.
+        // MeLinkSnapshotTest). Under behaviour 5 only, the image without a CoreConfig is the virgin node's.
         assertEquals(10, BalanceSnapshotCodec.SECTION_FEED_STATE);
         assertEquals(11, BalanceSnapshotCodec.SECTION_ME_LINK);
         final java.util.Set<Short> configured = new java.util.TreeSet<>();
@@ -208,13 +208,14 @@ public class BalanceSnapshotCodecTest {
                 if (id == BalanceSnapshotCodec.SECTION_LIMITS) {
                     limitsAt = pos;
                 }
-                assertTrue("section " + id + " of an image without a CoreConfig is below 10, or the limits record or the event ring",
+                assertTrue("section " + id + " of an image without a CoreConfig is below 10, or the limits record, the event ring or the leadership term",
                         id < BalanceSnapshotCodec.SECTION_FEED_STATE || id == BalanceSnapshotCodec.SECTION_LIMITS
-                                || id == BalanceSnapshotCodec.SECTION_ORDER_EVENT_RING);
+                                || id == BalanceSnapshotCodec.SECTION_ORDER_EVENT_RING
+                                || id == BalanceSnapshotCodec.SECTION_LEADERSHIP_TERM);
                 pos += 6 + buf.getInt(pos + 2);
             }
             assertEquals("the walk covers the whole image", len, pos);
-            assertTrue("layout v9 writes the limits record", limitsAt > 0);
+            assertTrue("the layout writes the limits record", limitsAt > 0);
             // an image carrying the reserved section (ascending, well-formed length) is refused: spliced in before 13
             final int body = reserved == BalanceSnapshotCodec.SECTION_FEED_STATE ? 92 : 16; // well-formed heads: 92 and 16 bytes
             final byte[] rest = new byte[len - limitsAt];
@@ -227,9 +228,7 @@ public class BalanceSnapshotCodecTest {
             final int total = len + 6 + body;
             final IllegalStateException e = assertThrows(IllegalStateException.class,
                     () -> BalanceSnapshotCodec.deserialize(buf, 0, total, new CoreEngine(com.openexchange.core.TestClusterTime.US)));
-            assertTrue(e.getMessage(), e.getMessage().contains("section id " + reserved)
-                    || (reserved == BalanceSnapshotCodec.SECTION_FEED_STATE && e.getMessage().contains("FEED_STATE"))
-                    || (reserved == BalanceSnapshotCodec.SECTION_ME_LINK && e.getMessage().contains("ME_LINK section (11)")));
+            assertEquals("balance snapshot holds 11 sections, not 16 (or 10 before a CoreConfig)", e.getMessage());
         }
     }
 
@@ -253,12 +252,12 @@ public class BalanceSnapshotCodecTest {
                 () -> BalanceSnapshotCodec.deserialize(buf, 0, len, new CoreEngine(com.openexchange.core.TestClusterTime.US)));
     }
 
-    /** Layout v9: the limits record and the event ring are mandatory, so an image with no sections is not an image. */
+    /** The limits record and the event ring are mandatory, so an image with no sections is not an image. */
     @Test
     public void anImageWithNoSectionsIsRefused() {
         ExpandableArrayBuffer buf = new ExpandableArrayBuffer();
         int p = 0;
-        buf.putLong(p, BalanceSnapshotCodec.LAYOUT_V9_TAG); p += 8;
+        buf.putLong(p, BalanceSnapshotCodec.LAYOUT_V12_TAG); p += 8;
         for (int i = 0; i < 7; i++) { buf.putLong(p, 0L); p += 8; }
         buf.putByte(p, (byte) 0); p += 1;
         buf.putByte(p, BalanceSnapshotCodec.UNIT_MICROSECONDS); p += 1;
@@ -266,7 +265,7 @@ public class BalanceSnapshotCodecTest {
         final int length = p;
         final IllegalStateException refused = assertThrows(IllegalStateException.class,
                 () -> BalanceSnapshotCodec.deserialize(buf, 0, length, new CoreEngine(com.openexchange.core.TestClusterTime.US)));
-        assertTrue(refused.getMessage(), refused.getMessage().contains("no LIMITS section (13)"));
+        assertTrue(refused.getMessage(), refused.getMessage().contains("holds 0 sections"));
     }
 
     /** A genesis image (no account, the default limits record, an empty ring) restores to an empty ledger. */

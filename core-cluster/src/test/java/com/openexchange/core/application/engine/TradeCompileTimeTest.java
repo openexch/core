@@ -12,6 +12,7 @@ import javax.management.ObjectName;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,12 +22,14 @@ import java.util.regex.Pattern;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * The feed applies (trade, terminal, outcome) and the create apply compile in bounded time. A child JVM applies all four
  * until the JIT compiles them, then waits for the compiles still running, and no compile may run longer than
  * {@link #BOUND_SECONDS}. A compile that does not end keeps one core busy, blocks its compiler thread and leaves the
- * method in slower code, while every result stays correct: only a clock can see it.
+ * method in slower code, while every result stays correct: only a clock can see it. The four are never inlined into their
+ * callers in the child: a caller that is compiled first would take the method in, and it would get no compile of its own.
  *
  * <p>What it does not prove: the former nested form of {@code CreateOrderCommand.fingerprint()} does not hang in the
  * real create apply, so this test passes with it. It hangs only where nothing is written between the market lookup and
@@ -43,6 +46,13 @@ public class TradeCompileTimeTest {
     /** After the load: how long the compiler may take to have nothing running and nothing queued. */
     private static final int SETTLE_SECONDS = 60;
 
+    /** The applies that must get a compile of their own, as the compiler names them. */
+    private static final List<String> APPLIES = List.of(
+            CoreEngine.class.getName() + "::onMeTrade",
+            CoreEngine.class.getName() + "::onMeTerminal",
+            CoreEngine.class.getName() + "::onMeOutcome",
+            OrderEngine.class.getName() + "::createBody");
+
     @Rule
     public final TemporaryFolder tmp = new TemporaryFolder();
 
@@ -50,10 +60,15 @@ public class TradeCompileTimeTest {
     public void noCompileOfTheTradeApplyRunsLongerThanTheBound() throws Exception {
         Assume.assumeTrue("set -Dcore.compile.time=true", Boolean.getBoolean("core.compile.time"));
         final Path out = tmp.newFile("child.log").toPath();
-        final Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Xmx1g", "-XX:+PrintCompilation",
+        final List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Xmx1g", "-XX:+PrintCompilation", "-XX:CompileCommand=quiet"));
+        for (final String apply : APPLIES) {
+            command.add("-XX:CompileCommand=dontinline," + apply);
+        }
+        command.addAll(List.of(
                 "--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED", "--add-opens", "java.base/sun.nio.ch=ALL-UNNAMED",
-                "-cp", System.getProperty("java.class.path"), Child.class.getName())
+                "-cp", System.getProperty("java.class.path"), Child.class.getName()));
+        final Process p = new ProcessBuilder(command)
                 .redirectErrorStream(true).redirectOutput(out.toFile()).start();
         try {
             assertTrue("the child JVM did not end", p.waitFor(RUN_SECONDS + SETTLE_SECONDS + 30, TimeUnit.SECONDS));
@@ -65,16 +80,17 @@ public class TradeCompileTimeTest {
                 || l.startsWith("NOT SETTLED") || l.startsWith("Exception ") || l.startsWith("java.")).limit(20).toList());
         assertEquals("a compile ran longer than " + BOUND_SECONDS + " s, or the child failed:\n" + report, 0, p.exitValue());
         // the run proves something only when the optimising compiler really took every apply
-        assertCompiled(lines, CoreEngine.class, "onMeTrade");
-        assertCompiled(lines, CoreEngine.class, "onMeTerminal");
-        assertCompiled(lines, CoreEngine.class, "onMeOutcome");
-        assertCompiled(lines, OrderEngine.class, "createBody");
+        for (final String apply : APPLIES) {
+            assertCompiled(lines, apply);
+        }
     }
 
-    private static void assertCompiled(final List<String> lines, final Class<?> type, final String method) {
-        final Pattern tier4 = Pattern.compile(
-                "\\s*\\d+\\s+\\d+\\s.{5}\\s+4\\s+" + Pattern.quote(type.getName() + "::" + method) + " \\(.*");
-        assertTrue(method + " was never compiled at tier 4", lines.stream().anyMatch(l -> tier4.matcher(l).matches()));
+    private static void assertCompiled(final List<String> lines, final String apply) {
+        final Pattern tier4 = Pattern.compile("\\s*\\d+\\s+\\d+\\s.{5}\\s+4\\s+" + Pattern.quote(apply) + " \\(.*");
+        if (lines.stream().noneMatch(l -> tier4.matcher(l).matches())) {
+            fail(apply + " was never compiled at tier 4; the log lines that name it:\n"
+                    + String.join("\n", lines.stream().filter(l -> l.contains(apply)).toList()));
+        }
     }
 
     /** The workload and the clock on the compiler threads. */

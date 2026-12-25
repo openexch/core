@@ -16,6 +16,18 @@ public enum RejectReason
 
     REQUEST_ID_MISMATCH((short)5),
 
+
+    /**
+     * v14: a withdrawal while the start check runs; nothing was recorded for the requestId, send it again
+     */
+    START_CHECK((short)6),
+
+
+    /**
+     * v14: a withdrawal while the core is closed with CORE_BEHIND; nothing was recorded for the requestId. A repeat of an accepted withdrawal is still answered as its duplicate
+     */
+    CORE_BEHIND((short)7),
+
     /**
      * To be used to represent not present or null.
      */
@@ -54,6 +66,8 @@ public enum RejectReason
             case 3: return UNKNOWN_HOLD;
             case 4: return BALANCE_OVERFLOW;
             case 5: return REQUEST_ID_MISMATCH;
+            case 6: return START_CHECK;
+            case 7: return CORE_BEHIND;
             case 255: return NULL_VAL;
         }
 

@@ -13,8 +13,10 @@ import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
+import com.openexchange.core.domain.HaltedBy;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
+import com.openexchange.core.domain.StartCheckView;
 import com.openexchange.core.domain.Account;
 import com.openexchange.core.domain.CoreConfigReportView;
 import com.openexchange.core.domain.OrderEventRecords;
@@ -33,6 +35,7 @@ import com.openexchange.core.infrastructure.generated.MeDispatchEncoder;
 import com.openexchange.core.infrastructure.generated.OrderAckEncoder;
 import com.openexchange.core.infrastructure.generated.OrderEventEncoder;
 import com.openexchange.core.infrastructure.generated.AdmissionStateEncoder;
+import com.openexchange.core.infrastructure.generated.StartCheckStateEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndEncoder;
 import com.openexchange.core.infrastructure.generated.OrderRejectEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateEncoder;
@@ -51,6 +54,7 @@ import org.agrona.MutableDirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 
 import java.util.function.BooleanSupplier;
+import java.util.function.IntFunction;
 
 /**
  * Outbound adapter: implements the domain {@link CoreEventSink} port by encoding each event to SBE
@@ -119,6 +123,16 @@ public final class CoreEventPublisher implements CoreEventSink {
      */
     private static final int BUFFER_CAPACITY = 16 * 1024;
 
+    /** The money schema version this class writes. A later version gets a writer of its own; this one never moves. */
+    public static final int VERSION = 14;
+
+    static {
+        if (MessageHeaderEncoder.SCHEMA_VERSION != VERSION) {
+            throw new ExceptionInInitializerError("the money codecs are version " + MessageHeaderEncoder.SCHEMA_VERSION
+                    + ", this writer is version " + VERSION);
+        }
+    }
+
     private final Egress egress;
     /**
      * Whether a read-only query command is currently being dispatched (see the class doc): true makes
@@ -127,6 +141,17 @@ public final class CoreEventPublisher implements CoreEventSink {
      */
     private final BooleanSupplier queryReplyContext;
     private final MutableDirectBuffer buffer = new UnsafeBuffer(new byte[BUFFER_CAPACITY]);
+    /** The egress writers of this build by money schema version, over one transport. An unknown version is refused. */
+    public static IntFunction<CoreEventSink> writers(final Egress egress, final BooleanSupplier queryReplyContext) {
+        final CoreEventPublisher v14 = new CoreEventPublisher(egress, queryReplyContext);
+        return version -> {
+            if (version != VERSION) {
+                throw new IllegalStateException("no egress writer for money schema version " + version);
+            }
+            return v14;
+        };
+    }
+
     /** {@code OrderEvent.meReason} for an event that is not ME-sourced (the v6 {@code OrderReject.meReason} convention). */
     static final short NOT_ME_SOURCED = 255;
     private final MessageHeaderEncoder headerEncoder = new MessageHeaderEncoder();
@@ -142,7 +167,10 @@ public final class CoreEventPublisher implements CoreEventSink {
     private final SettleRejectedEncoder settleRejectedEncoder = new SettleRejectedEncoder();
     private final OrderRejectEncoder orderRejectEncoder = new OrderRejectEncoder();
     private final AdminAckEncoder adminAckEncoder = new AdminAckEncoder();
+    private final com.openexchange.core.infrastructure.generated.ReferencePriceAckEncoder referencePriceAckEncoder =
+            new com.openexchange.core.infrastructure.generated.ReferencePriceAckEncoder();
     private final AdmissionStateEncoder admissionStateEncoder = new AdmissionStateEncoder();
+    private final StartCheckStateEncoder startCheckStateEncoder = new StartCheckStateEncoder();
     private final OrderAckEncoder orderAckEncoder = new OrderAckEncoder();
     private final OrderEventEncoder orderEventEncoder = new OrderEventEncoder();
     private final MeDispatchEncoder meDispatchEncoder = new MeDispatchEncoder();
@@ -327,21 +355,14 @@ public final class CoreEventPublisher implements CoreEventSink {
     }
 
     @Override
-    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
-                                 long atUs, long logPosition, boolean toOrigin) {
-        // Single-reason form: OPEN -> 0, SUSPENDED -> 1 << gateReason
-        onAdmissionState(marketId, gateState, gateReason, circuitBreaker, atUs, logPosition, toOrigin,
-                gateReasonsOf(gateState, gateReason));
-    }
-
-    @Override
-    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, boolean circuitBreaker,
+    public void onAdmissionState(int marketId, GateState gateState, GateReason gateReason, HaltedBy haltedBy,
                                  long atUs, long logPosition, boolean toOrigin, int gateReasons) {
         admissionStateEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .marketId(marketId)
                 .gateState(com.openexchange.core.infrastructure.generated.GateState.get((short) gateState.code()))
                 .gateReason(com.openexchange.core.infrastructure.generated.GateReason.get((short) gateReason.code()))
-                .circuitBreaker(circuitBreaker ? BoolFlag.TRUE : BoolFlag.FALSE)
+                .circuitBreaker(haltedBy != HaltedBy.NONE ? BoolFlag.TRUE : BoolFlag.FALSE)
+                .haltedBy(toSbe(haltedBy))
                 .atUs(atUs).logPosition(logPosition);
         // v7: the D4 bitmask through the generated set encoder
         admissionStateEncoder.gateReasons().clear()
@@ -349,17 +370,36 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .bridgeHalt(bit(gateReasons, GateReason.BRIDGE_HALT)).recovery(bit(gateReasons, GateReason.RECOVERY))
                 .meCapacity(bit(gateReasons, GateReason.ME_CAPACITY)).genesis(bit(gateReasons, GateReason.GENESIS))
                 .applyFault(bit(gateReasons, GateReason.APPLY_FAULT)).meLegLive(bit(gateReasons, GateReason.ME_LEG_LIVE))
-                .meBehavior(bit(gateReasons, GateReason.ME_BEHAVIOR));
+                .meBehavior(bit(gateReasons, GateReason.ME_BEHAVIOR))
+                .startCheck(bit(gateReasons, GateReason.START_CHECK)).coreBehind(bit(gateReasons, GateReason.CORE_BEHIND))
+                .matchBehind(bit(gateReasons, GateReason.MATCH_BEHIND)).noMatching(bit(gateReasons, GateReason.NO_MATCHING));
         flush(admissionStateEncoder.encodedLength(), CH_CONTROL, toOrigin ? Routing.ORIGIN : Routing.BROADCAST);
+    }
+
+    @Override
+    public void onStartCheckState(final StartCheckView v, final long atUs, final long logPosition, final boolean toOrigin) {
+        startCheckStateEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder).atUs(atUs).logPosition(logPosition);
+        startCheckStateEncoder.openParts().clear().match((v.openParts() & StartCheckView.PART_MATCH) != 0)
+                .money((v.openParts() & StartCheckView.PART_MONEY) != 0);
+        startCheckStateEncoder.olderParts().clear().match((v.olderParts() & StartCheckView.PART_MATCH) != 0)
+                .money((v.olderParts() & StartCheckView.PART_MONEY) != 0);
+        startCheckStateEncoder.checksDropped(v.checksDropped() ? BoolFlag.TRUE : BoolFlag.FALSE)
+                .behindCause(com.openexchange.core.infrastructure.generated.CoreBehindCause.get(
+                        (short) v.behindCause().code()))
+                .behindSeq(v.behindSeq()).behindOrderId(v.behindOrderId()).behindSinceUs(v.behindSinceUs());
+        final StartCheckStateEncoder.ChecksEncoder checks = startCheckStateEncoder.checksCount(v.openChecks());
+        for (int i = 0; i < v.openChecks(); i++) {
+            checks.next().term(v.checkTerm(i)).checkTimeUs(v.checkTimeUs(i));
+        }
+        flush(startCheckStateEncoder.encodedLength(), CH_CONTROL, toOrigin ? Routing.ORIGIN : Routing.BROADCAST);
     }
 
     private static boolean bit(final int reasons, final GateReason r) {
         return (reasons & (1 << r.code())) != 0;
     }
 
-    /** {@code AdmissionState.gateReasons} for the single-reason gate: 0 when OPEN, else the reason's bit. */
-    static int gateReasonsOf(final GateState gateState, final GateReason gateReason) {
-        return gateState == GateState.OPEN ? 0 : 1 << gateReason.code();
+    private static com.openexchange.core.infrastructure.generated.HaltedBy toSbe(final HaltedBy haltedBy) {
+        return com.openexchange.core.infrastructure.generated.HaltedBy.get((short) haltedBy.code());
     }
 
     @Override
@@ -410,16 +450,16 @@ public final class CoreEventPublisher implements CoreEventSink {
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode) {
         onMeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, ReleaseScope.UP_TO, 0L);
+                sideCode, price, quantity, budget, timeInForceCode, ReleaseScope.UP_TO, 0L, 0L);
     }
 
     @Override
     public void onMeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                              long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                              long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                             long expectedOldRemaining) {
+                             long expectedOldRemaining, long executeBeforeUs) {
         encodeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining);
+                sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining, executeBeforeUs);
         flush(meDispatchEncoder.encodedLength(), CH_DISPATCH, Routing.BROADCAST);
     }
 
@@ -427,7 +467,7 @@ public final class CoreEventPublisher implements CoreEventSink {
     private void encodeDispatch(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                                 long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                 long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                                long expectedOldRemaining) {
+                                long expectedOldRemaining, long executeBeforeUs) {
         meDispatchEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
                 .dispatchSeq(dispatchSeq).commandIdHigh(commandIdHigh).commandIdLow(commandIdLow)
                 .kind(com.openexchange.core.infrastructure.generated.DispatchKind.get((short) kind.code()))
@@ -437,7 +477,7 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .releaseScope(kind == DispatchKind.RELEASE_ID && releaseScope == ReleaseScope.ORDER
                         ? com.openexchange.core.infrastructure.generated.ReleaseScope.ORDER
                         : com.openexchange.core.infrastructure.generated.ReleaseScope.UP_TO)
-                .expectedOldRemaining(expectedOldRemaining);
+                .expectedOldRemaining(expectedOldRemaining).executeBeforeUs(executeBeforeUs);
     }
 
     @Override
@@ -455,6 +495,15 @@ public final class CoreEventPublisher implements CoreEventSink {
                 .kind(com.openexchange.core.infrastructure.generated.ConfigKind.get((short) kind.code()))
                 .marketId(marketId).configVersion(configVersion).logPosition(logPosition);
         flush(configAppliedEncoder.encodedLength(), CH_CONTROL, Routing.BROADCAST);
+    }
+
+    @Override
+    public void onReferencePriceAck(long correlationId, int accepted, int refused, int firstRefusedMarketId,
+                                    com.openexchange.core.domain.ReferencePriceRefusal firstReason) {
+        referencePriceAckEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(correlationId).accepted(accepted).refused(refused).firstRefusedMarketId(firstRefusedMarketId)
+                .firstReason(com.openexchange.core.infrastructure.generated.ReferencePriceRefusal.get((short) firstReason.code()));
+        flush(referencePriceAckEncoder.encodedLength(), CH_ACKS, Routing.ORIGIN);
     }
 
     // ---- ----
@@ -512,16 +561,16 @@ public final class CoreEventPublisher implements CoreEventSink {
                                   long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                   long quantity, long budget, int timeInForceCode) {
         onMeDispatchReply(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, ReleaseScope.UP_TO, 0L);
+                sideCode, price, quantity, budget, timeInForceCode, ReleaseScope.UP_TO, 0L, 0L);
     }
 
     @Override
     public void onMeDispatchReply(long dispatchSeq, long commandIdHigh, long commandIdLow, DispatchKind kind, long userId,
                                   long omsOrderId, long oldOrderId, int marketId, int orderTypeCode, int sideCode, long price,
                                   long quantity, long budget, int timeInForceCode, ReleaseScope releaseScope,
-                                  long expectedOldRemaining) {
+                                  long expectedOldRemaining, long executeBeforeUs) {
         encodeDispatch(dispatchSeq, commandIdHigh, commandIdLow, kind, userId, omsOrderId, oldOrderId, marketId, orderTypeCode,
-                sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining);
+                sideCode, price, quantity, budget, timeInForceCode, releaseScope, expectedOldRemaining, executeBeforeUs);
         flush(meDispatchEncoder.encodedLength(), CH_DISPATCH, Routing.ORIGIN);
     }
 
@@ -598,7 +647,8 @@ public final class CoreEventPublisher implements CoreEventSink {
                     .minQuantity(r.minQuantity(i)).maxQuantity(r.maxQuantity(i)).minNotional(r.minNotional(i))
                     .maxNotional(r.maxNotional(i)).riskConfigVersion(r.riskConfigVersion(i))
                     .gateState(com.openexchange.core.infrastructure.generated.GateState.get((short) r.marketGateStateCode(i)))
-                    .circuitBreaker(r.circuitBreaker(i) ? BoolFlag.TRUE : BoolFlag.FALSE);
+                    .circuitBreaker(r.haltedBy(i) != HaltedBy.NONE ? BoolFlag.TRUE : BoolFlag.FALSE)
+                    .haltedBy(toSbe(r.haltedBy(i)));
             buffer.putInt(at + CoreConfigReportEncoder.MarketsEncoder.gateReasonsEncodingOffset(), r.marketGateReasons(i),
                     java.nio.ByteOrder.LITTLE_ENDIAN);
         }
@@ -622,6 +672,8 @@ public final class CoreEventPublisher implements CoreEventSink {
             case UNKNOWN_HOLD:       return com.openexchange.core.infrastructure.generated.RejectReason.UNKNOWN_HOLD;
             case BALANCE_OVERFLOW:   return com.openexchange.core.infrastructure.generated.RejectReason.BALANCE_OVERFLOW;
             case REQUEST_ID_MISMATCH: return com.openexchange.core.infrastructure.generated.RejectReason.REQUEST_ID_MISMATCH;
+            case START_CHECK:        return com.openexchange.core.infrastructure.generated.RejectReason.START_CHECK;
+            case CORE_BEHIND:        return com.openexchange.core.infrastructure.generated.RejectReason.CORE_BEHIND;
             // Mapped exhaustively above; a new reason without a wire value must fail loudly here, never
             // decode as "accepted" (NONE), which is the silent-wrong-value class of bug.
             default: throw new IllegalArgumentException("unmapped RejectReason " + r);

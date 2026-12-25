@@ -18,6 +18,12 @@ public enum ConfigKind
      */
     LIMITS((short)4),
 
+
+    /**
+     * v14: the reference price settings of a market (ReferencePriceConfigSet 82)
+     */
+    REFERENCE((short)5),
+
     /**
      * To be used to represent not present or null.
      */
@@ -55,6 +61,7 @@ public enum ConfigKind
             case 2: return BREAKER;
             case 3: return GATE;
             case 4: return LIMITS;
+            case 5: return REFERENCE;
             case 255: return NULL_VAL;
         }
 

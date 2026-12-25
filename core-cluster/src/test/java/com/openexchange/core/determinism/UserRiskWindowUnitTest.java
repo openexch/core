@@ -53,7 +53,7 @@ public class UserRiskWindowUnitTest {
     public void theSecondAndTheMinuteWindowsAreOneSecondAndOneMinuteOfLogTime() {
         final List<String> lines = new ArrayList<>();
         lines.add("CLOCK " + T0);
-        lines.add("V3GENESIS behavior=4");
+        lines.add("V3GENESIS behavior=5");
         lines.add("GATE market=0 open=1");
         lines.add("RISKCFG market=1 ver=1 perSec=2 perMin=4");
         lines.add("DEPOSIT u=1 asset=0 amt=100000.0");

@@ -17,7 +17,7 @@ public final class ChildFaults {
 
     /**
      * Stands the child in for a jar whose highest supported money-schema version is {@code version}: its demuxer's
-     * range and its config machine's node-local check, installed before the restore and the log replay.
+     * range and its behaviour table, installed before the restore and the log replay.
      */
     public static void wireJar(final Object service, final long version) {
         CoreSbeDemuxerAccess.standInForJar((CoreClusteredService)service, (int)version);

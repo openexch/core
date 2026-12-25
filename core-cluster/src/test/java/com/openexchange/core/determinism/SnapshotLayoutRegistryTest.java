@@ -4,7 +4,8 @@ package com.openexchange.core.determinism;
 import com.openexchange.cluster.SnapshotEnvelope;
 import com.openexchange.cluster.SnapshotLayouts;
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
+import com.openexchange.core.application.engine.config.BehaviourTable;
+import com.openexchange.core.application.engine.config.TestBuilds;
 import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
 import com.openexchange.core.infrastructure.persistence.CoreShadowIdentity;
 import com.openexchange.core.infrastructure.persistence.SnapshotLayoutTestBuilds;
@@ -22,8 +23,7 @@ import java.util.HexFormat;
 import java.util.List;
 
 import static com.openexchange.core.infrastructure.persistence.SnapshotLayoutTestBuilds.BUILD_AFTER_NEXT;
-import static com.openexchange.core.infrastructure.persistence.SnapshotLayoutTestBuilds.LAYOUT_V10_TAG;
-import static com.openexchange.core.infrastructure.persistence.SnapshotLayoutTestBuilds.NEXT_BEHAVIORS;
+import static com.openexchange.core.infrastructure.persistence.SnapshotLayoutTestBuilds.LAYOUT_V13_TAG;
 import static com.openexchange.core.infrastructure.persistence.SnapshotLayoutTestBuilds.NEXT_BUILD;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
@@ -31,7 +31,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Snapshot layouts across builds. A committed image of the current layout (v9, behaviour 4) is the fixture: it
+ * Snapshot layouts across builds. A committed image of the current layout (v12, behaviour 5) is the fixture: it
  * equals a replay of its log, it restores under this build and under a build that already knows a next layout, and
  * the restored state is the state a replay reaches. The layout a build writes follows the recorded behaviour
  * version, so two builds on one cluster write the same bytes until the switch that adopts the next layout is in the
@@ -42,13 +42,15 @@ import static org.junit.Assert.assertTrue;
  */
 public class SnapshotLayoutRegistryTest {
 
-    private static final Path GOLDEN = Path.of("src", "test", "resources", "snapshot-layouts", "core-v9-behaviour4.image");
-    private static final int[] THIS_BEHAVIORS = CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS;
+    private static final Path GOLDEN = Path.of("src", "test", "resources", "snapshot-layouts", "core-v12-behaviour5.image");
+    private static final SnapshotLayouts<BalanceSnapshotCodec.Layout> THIS_BUILD = BalanceSnapshotCodec.LAYOUTS;
+    private static final BehaviourTable THIS_TABLE = BehaviourTable.CURRENT;
+    private static final BehaviourTable NEXT_TABLE = TestBuilds.NEXT;
 
-    /** The log the fixture is the snapshot of: behaviour 4, two users, live orders, a cancelled stop, a wrapped ring. */
+    /** The log the fixture is the snapshot of: behaviour 5, two users, live orders, a cancelled stop, a wrapped ring. */
     private static final List<String> LOG = List.of(
             "CLOCK 1700000000000",
-            "V3GENESIS behavior=4",
+            "V3GENESIS behavior=5",
             "GATE market=0 open=1",
             "LIMITS ver=1 ttlMs=900000 cap=256 ring=4 corr=1",
             "DEPOSIT u=1 asset=0 amt=100000.0",
@@ -73,7 +75,7 @@ public class SnapshotLayoutRegistryTest {
 
     /** The recorded switch to the behaviour that adopts the next layout, then more log. */
     private static final List<String> SWITCH = List.of(
-            "CORECONFIG ver=5 behavior=5 corr=75",
+            "CORECONFIG ver=5 behavior=6 corr=75",
             "CONFIGREPORT corr=76");
     private static final List<String> AFTER_SWITCH = List.of(
             "CLOCK 1700000002000",
@@ -85,97 +87,97 @@ public class SnapshotLayoutRegistryTest {
 
     @Test
     public void theCommittedImageIsTheSnapshotOfItsLog() throws IOException {
-        final byte[] replayed = replay(BalanceSnapshotCodec.LAYOUTS, THIS_BEHAVIORS, LOG).snapshotBytes();
+        final byte[] replayed = replay(THIS_BUILD, THIS_TABLE, LOG).snapshotBytes();
         if (Boolean.getBoolean("snapshot.layout.golden.write")) {
             Files.createDirectories(GOLDEN.getParent());
             Files.write(GOLDEN, replayed);
         }
         final byte[] golden = golden();
-        assertSameImage("the v9 layout moved: a replay of the fixture's log no longer writes the committed image", golden,
+        assertSameImage("the v12 layout moved: a replay of the fixture's log no longer writes the committed image", golden,
                 replayed);
         assertEquals("and by SHA-256", sha256(golden), sha256(replayed));
-        assertEquals(BalanceSnapshotCodec.LAYOUT_V9_TAG, tag(golden));
+        assertEquals(BalanceSnapshotCodec.LAYOUT_V12_TAG, tag(golden));
         // the comparison can fail: one changed byte in the expected image is named
         final byte[] drifted = golden.clone();
         drifted[SnapshotEnvelope.payloadOffset() + 40] ^= 0x01;
         final AssertionError drift = assertThrows(AssertionError.class,
-                () -> assertSameImage("the v9 layout moved", drifted, replayed));
-        assertTrue(drift.getMessage(), drift.getMessage().contains("the v9 layout moved"));
+                () -> assertSameImage("the v12 layout moved", drifted, replayed));
+        assertTrue(drift.getMessage(), drift.getMessage().contains("the v12 layout moved"));
         assertTrue(drift.getMessage(), drift.getMessage().contains("first difference at byte " + (SnapshotEnvelope.payloadOffset() + 40)));
     }
 
     @Test
     public void theCommittedImageRestoresUnderTheOriginalBuild() throws IOException {
-        assertRestoresLikeAReplay(SnapshotLayoutTestBuilds.OLD_BUILD, new int[]{4});
+        assertRestoresLikeAReplay(THIS_BUILD, THIS_TABLE);
     }
 
     // ------------------------------------------------------------------- a build that knows the next layout
 
     @Test
     public void theCommittedImageRestoresUnderABuildThatKnowsTheNextLayout() throws IOException {
-        assertRestoresLikeAReplay(NEXT_BUILD, NEXT_BEHAVIORS);
+        assertRestoresLikeAReplay(NEXT_BUILD, NEXT_TABLE);
     }
 
     @Test
     public void theNextLayoutIsWrittenOnlyAfterTheRecordedSwitch() throws IOException {
-        // one engine restored from the v9 image, one that replayed the whole log; both on the next build
-        final CoreScenarioRunner restored = restoredFromGolden(NEXT_BUILD, NEXT_BEHAVIORS);
-        final CoreScenarioRunner replayed = replay(NEXT_BUILD, NEXT_BEHAVIORS, LOG);
+        // one engine restored from the v12 image, one that replayed the whole log; both on the next build
+        final CoreScenarioRunner restored = restoredFromGolden(NEXT_BUILD, NEXT_TABLE);
+        final CoreScenarioRunner replayed = replay(NEXT_BUILD, NEXT_TABLE, LOG);
         restored.execAll(TAIL);
         replayed.execAll(TAIL);
-        assertEquals("behaviour 4 still", 4L, restored.engine().coreConfig().behaviorVersion());
-        assertEquals("before the switch the next build writes v9", BalanceSnapshotCodec.LAYOUT_V9_TAG,
+        assertEquals("behaviour 5 still", 5L, restored.engine().coreConfig().behaviorVersion());
+        assertEquals("before the switch the next build writes v12", BalanceSnapshotCodec.LAYOUT_V12_TAG,
                 tag(restored.snapshotBytes()));
 
-        restored.execAll(SWITCH);
-        replayed.execAll(SWITCH);
-        assertEquals("the switch was recorded", 5L, restored.engine().coreConfig().behaviorVersion());
-        final byte[] v10 = restored.snapshotBytes();
-        assertEquals("from the switch on the image is v10", LAYOUT_V10_TAG, tag(v10));
-        assertSameImage("restored and replayed engines write the same v10 image", replayed.snapshotBytes(), v10);
-        assertEquals(sha256(replayed.snapshotBytes()), sha256(v10));
+        switchToSix(restored);
+        switchToSix(replayed);
+        assertEquals("the switch was recorded", 6L, restored.engine().coreConfig().behaviorVersion());
+        final byte[] v13 = restored.snapshotBytes();
+        assertEquals("from the switch on the image is v13", LAYOUT_V13_TAG, tag(v13));
+        assertSameImage("restored and replayed engines write the same v13 image", replayed.snapshotBytes(), v13);
+        assertEquals(sha256(replayed.snapshotBytes()), sha256(v13));
 
-        // the v10 image restores under the next build and the log continues as on the engine that never restarted
-        final CoreScenarioRunner fromV9 = replay(NEXT_BUILD, NEXT_BEHAVIORS, List.of());
-        fromV9.restoreFrom(v10);
-        assertSameImage("a v10 round trip keeps the bytes", v10, fromV9.snapshotBytes());
+        // the v13 image restores under the next build and the log continues as on the engine that never restarted
+        final CoreScenarioRunner fromV12 = replay(NEXT_BUILD, NEXT_TABLE, List.of());
+        fromV12.restoreFrom(v13);
+        assertSameImage("a v13 round trip keeps the bytes", v13, fromV12.snapshotBytes());
         final int mark = replayed.renderedEvents().size();
-        fromV9.execAll(AFTER_SWITCH);
+        fromV12.execAll(AFTER_SWITCH);
         replayed.execAll(AFTER_SWITCH);
         final List<String> continued = replayed.renderedEvents().subList(mark, replayed.renderedEvents().size());
         assertTrue("the continuation produced output", continued.size() >= 3);
-        assertEquals(continued, fromV9.renderedEvents());
-        assertSameImage("and the same image afterwards", replayed.snapshotBytes(), fromV9.snapshotBytes());
+        assertEquals(continued, fromV12.renderedEvents());
+        assertSameImage("and the same image afterwards", replayed.snapshotBytes(), fromV12.snapshotBytes());
     }
 
     // ----------------------------------------------------------------------------------- two builds, one cluster
 
     @Test
     public void twoBuildsOnOneClusterWriteEqualBytes() {
-        final CoreScenarioRunner older = replay(SnapshotLayoutTestBuilds.OLD_BUILD, new int[]{4}, LOG);
-        final CoreScenarioRunner newer = replay(NEXT_BUILD, NEXT_BEHAVIORS, LOG);
+        final CoreScenarioRunner older = replay(THIS_BUILD, THIS_TABLE, LOG);
+        final CoreScenarioRunner newer = replay(NEXT_BUILD, NEXT_TABLE, LOG);
         assertMixedBuildsWriteEqualBytes(older.snapshotBytes(), newer.snapshotBytes());
         older.execAll(TAIL);
         newer.execAll(TAIL);
         assertMixedBuildsWriteEqualBytes(older.snapshotBytes(), newer.snapshotBytes());
         assertNotEquals("the two positions are different states", sha256(golden0(older)), sha256(older.snapshotBytes()));
         // what a shadow header says about the layout follows the behaviour too
-        assertEquals(9, new CoreShadowIdentity(older.engine(), BalanceSnapshotCodec.LAYOUTS).payloadLayoutHint());
-        assertEquals(9, new CoreShadowIdentity(newer.engine(), NEXT_BUILD).payloadLayoutHint());
-        newer.execAll(SWITCH);
-        assertEquals(10, new CoreShadowIdentity(newer.engine(), NEXT_BUILD).payloadLayoutHint());
+        assertEquals(12, new CoreShadowIdentity(older.engine(), THIS_BUILD).payloadLayoutHint());
+        assertEquals(12, new CoreShadowIdentity(newer.engine(), NEXT_BUILD).payloadLayoutHint());
+        switchToSix(newer);
+        assertEquals(13, new CoreShadowIdentity(newer.engine(), NEXT_BUILD).payloadLayoutHint());
     }
 
     /** The control: a build that writes its newest layout whatever the log says breaks the mixed cluster. */
     @Test
     public void aBuildThatPicksTheLayoutByItsOwnVersionFailsTheEqualBytesCheck() {
-        final CoreScenarioRunner older = replay(SnapshotLayoutTestBuilds.OLD_BUILD, new int[]{4}, LOG);
-        final CoreScenarioRunner newer = replay(NEXT_BUILD, NEXT_BEHAVIORS, LOG);
+        final CoreScenarioRunner older = replay(THIS_BUILD, THIS_TABLE, LOG);
+        final CoreScenarioRunner newer = replay(NEXT_BUILD, NEXT_TABLE, LOG);
         final byte[] byJarVersion = sealed(NEXT_BUILD.current().codec(), newer.engine());
         final AssertionError broken = assertThrows(AssertionError.class,
                 () -> assertMixedBuildsWriteEqualBytes(older.snapshotBytes(), byJarVersion));
         assertTrue(broken.getMessage(), broken.getMessage().contains(
-                "two builds wrote different snapshot bytes at one log position: layout tag -9 against -10"));
+                "two builds wrote different snapshot bytes at one log position: layout tag -12 against -13"));
         // the same engine through the rule writes the older build's bytes
         assertMixedBuildsWriteEqualBytes(older.snapshotBytes(), newer.snapshotBytes());
     }
@@ -185,78 +187,73 @@ public class SnapshotLayoutRegistryTest {
     @Test
     public void aLayoutOlderThanThePreviousOneIsRefused() throws IOException {
         final byte[] golden = golden();
-        // two builds on, v9 is two layouts back
+        // two builds on, v12 is two layouts back
         final String twoBack = refusal(BUILD_AFTER_NEXT, golden);
-        assertTrue(twoBack, twoBack.contains("balance snapshot layout v9 (tag -9) refused: older than the previous layout;"
-                + " this build reads only v11 and v10"));
-        // this build: v8, v7, v6, v5 and v4 are the retired ones
-        for (final long old : new long[] {BalanceSnapshotCodec.LAYOUT_V8_TAG, BalanceSnapshotCodec.LAYOUT_V7_TAG,
-                BalanceSnapshotCodec.LAYOUT_V6_TAG, BalanceSnapshotCodec.LAYOUT_V5_TAG,
-                BalanceSnapshotCodec.LAYOUT_V4_TAG}) {
-            final String text = refusal(BalanceSnapshotCodec.LAYOUTS, retagged(golden, old));
-            assertTrue(text, text.contains("layout v" + -old + " (tag " + old + ") refused: older than the previous layout;"
-                    + " this build reads only v10 and v9"));
-            assertTrue(peekRefusal(retagged(golden, old)).contains("older than the previous layout"));
+        assertTrue(twoBack, twoBack.contains("balance snapshot layout v12 (tag -12) refused: older than the previous layout;"
+                + " this build reads only v14 and v13"));
+        // this build carries one layout: every other tag, the earlier layouts' included, is unknown to it
+        for (long old = -11L; old <= -4L; old++) {
+            final long tag = old;
+            final String text = refusal(THIS_BUILD, retagged(golden, old));
+            assertTrue(text, text.contains("layout tag " + old + " refused: unknown to this build, which reads only v12"));
+            assertTrue(peekRefusal(retagged(golden, old)).contains("unknown to this build"));
             final String shadow = assertThrows(IllegalStateException.class,
-                    () -> SnapshotLayoutTestBuilds.shadowPeekRequireFullImage(old)).getMessage();
-            assertTrue(shadow, shadow.contains("older than the previous layout"));
+                    () -> SnapshotLayoutTestBuilds.shadowPeekRequireFullImage(tag)).getMessage();
+            assertTrue(shadow, shadow.contains("unknown to this build"));
         }
-        // the image itself is fine: the build that carries v9 restores it
-        assertSameImage("the image is intact", golden, restoredFromGolden(NEXT_BUILD, NEXT_BEHAVIORS).snapshotBytes());
+        // the image itself is fine: the build that carries v12 restores it
+        assertSameImage("the image is intact", golden, restoredFromGolden(NEXT_BUILD, NEXT_TABLE).snapshotBytes());
     }
 
     @Test
     public void anUnknownLayoutTagIsRefused() throws IOException {
-        // a real v10 image, written by the next build after the switch, reaches a member still on this build
-        final CoreScenarioRunner next = replay(NEXT_BUILD, NEXT_BEHAVIORS, LOG);
-        next.execAll(SWITCH);
-        final byte[] v10 = next.snapshotBytes();
-        assertTrue(refusal(SnapshotLayoutTestBuilds.OLD_BUILD, v10).contains("layout tag -10 refused"));
-        final byte[] future = retagged(v10, -11L);
-        final String newer = refusal(BalanceSnapshotCodec.LAYOUTS, future);
-        assertTrue(newer, newer.contains("balance snapshot layout tag -11 refused: unknown to this build, which reads only v10 and v9"));
-        assertTrue(peekRefusal(future).contains("layout tag -11 refused: unknown to this build"));
+        // a real v13 image, written by the next build after the switch, reaches a member still on this build
+        final CoreScenarioRunner next = replay(NEXT_BUILD, NEXT_TABLE, LOG);
+        switchToSix(next);
+        final byte[] v13 = next.snapshotBytes();
+        final String newer = refusal(THIS_BUILD, v13);
+        assertTrue(newer, newer.contains("balance snapshot layout tag -13 refused: unknown to this build, which reads only v12"));
+        assertTrue(peekRefusal(v13).contains("layout tag -13 refused: unknown to this build"));
         final String shadow = assertThrows(IllegalStateException.class,
-                () -> SnapshotLayoutTestBuilds.shadowPeekRequireFullImage(-11L)).getMessage();
-        assertTrue(shadow, shadow.contains("layout tag -11 refused: unknown to this build"));
+                () -> SnapshotLayoutTestBuilds.shadowPeekRequireFullImage(-13L)).getMessage();
+        assertTrue(shadow, shadow.contains("layout tag -13 refused: unknown to this build"));
         for (final long tag : new long[] {0L, 6L, -3L, 0x4145534EL, Long.MIN_VALUE}) {
             final String text = refusal(BalanceSnapshotCodec.LAYOUTS, retagged(golden(), tag));
             assertTrue(text, text.contains("layout tag " + tag + " refused: unknown to this build"));
             final String onNext = refusal(NEXT_BUILD, retagged(golden(), tag));
-            assertTrue(onNext, onNext.contains("unknown to this build, which reads only v10 and v9"));
+            assertTrue(onNext, onNext.contains("unknown to this build, which reads only v13 and v12"));
         }
-        // and the next build reads that v10 image
-        final CoreScenarioRunner reader = replay(NEXT_BUILD, NEXT_BEHAVIORS, List.of());
-        reader.restoreFrom(v10);
-        assertSameImage("v10 round trip", v10, reader.snapshotBytes());
+        // and the next build reads that v13 image
+        final CoreScenarioRunner reader = replay(NEXT_BUILD, NEXT_TABLE, List.of());
+        reader.restoreFrom(v13);
+        assertSameImage("v13 round trip", v13, reader.snapshotBytes());
     }
 
     @Test
     public void anImageWhoseLayoutIsNotTheOneItsBehaviourWritesIsRefused() {
-        final CoreScenarioRunner atFour = replay(NEXT_BUILD, NEXT_BEHAVIORS, LOG);
-        final CoreScenarioRunner atFive = replay(NEXT_BUILD, NEXT_BEHAVIORS, LOG);
-        atFive.execAll(SWITCH);
-        // a readable v9 image that records behaviour 5, and a readable v10 image that records behaviour 4
-        final String oldLayout = refusal(NEXT_BUILD, sealed(SnapshotLayoutTestBuilds.V9, atFive.engine()));
-        assertTrue(oldLayout, oldLayout.contains("balance snapshot layout v9 does not belong to behaviour 5, which writes v10"));
-        final String newLayout = refusal(NEXT_BUILD, sealed(SnapshotLayoutTestBuilds.V10, atFour.engine()));
-        assertTrue(newLayout, newLayout.contains("balance snapshot layout v10 does not belong to behaviour 4, which writes v9"));
+        final CoreScenarioRunner atFive = replay(NEXT_BUILD, NEXT_TABLE, LOG);
+        final CoreScenarioRunner atSix = replay(NEXT_BUILD, NEXT_TABLE, LOG);
+        switchToSix(atSix);
+        // a readable v12 image that records behaviour 6, and a readable v13 image that records behaviour 5
+        final String oldLayout = refusal(NEXT_BUILD, sealed(SnapshotLayoutTestBuilds.V12, atSix.engine()));
+        assertTrue(oldLayout, oldLayout.contains("balance snapshot layout v12 does not belong to behaviour 6, which writes v13"));
+        final String newLayout = refusal(NEXT_BUILD, sealed(SnapshotLayoutTestBuilds.V13, atFive.engine()));
+        assertTrue(newLayout, newLayout.contains("balance snapshot layout v13 does not belong to behaviour 5, which writes v12"));
         // the rule is what refuses them: each engine's own image restores
-        replay(NEXT_BUILD, NEXT_BEHAVIORS, List.of()).restoreFrom(atFour.snapshotBytes());
-        replay(NEXT_BUILD, NEXT_BEHAVIORS, List.of()).restoreFrom(atFive.snapshotBytes());
+        replay(NEXT_BUILD, NEXT_TABLE, List.of()).restoreFrom(atFive.snapshotBytes());
+        replay(NEXT_BUILD, NEXT_TABLE, List.of()).restoreFrom(atSix.snapshotBytes());
     }
 
     @Test
     public void everyBehaviourThisBuildRunsHasALayoutThisBuildWrites() {
-        for (final int behavior : CoreConfigStateMachine.SUPPORTED_BEHAVIOR_VERSIONS) {
+        for (final int behavior : BehaviourTable.CURRENT.behaviours()) {
             assertTrue("behaviour " + behavior, BalanceSnapshotCodec.LAYOUTS.writes(behavior));
-            assertEquals(behavior == 4 ? BalanceSnapshotCodec.LAYOUT_V9_TAG : BalanceSnapshotCodec.LAYOUT_V10_TAG,
-                    BalanceSnapshotCodec.LAYOUTS.writtenBy(behavior).tag());
         }
+        assertEquals(BalanceSnapshotCodec.LAYOUT_V12_TAG, BalanceSnapshotCodec.LAYOUTS.writtenBy(5).tag());
         // an engine with no recorded config runs no behaviour; its image is written in the genesis behaviour's layout
         final CoreEngine none = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         assertEquals(0L, none.coreConfig().behaviorVersion());
-        assertEquals(CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION, BalanceSnapshotCodec.layoutBehavior(none));
+        assertEquals(5L, BalanceSnapshotCodec.layoutBehavior(none));
         assertTrue(BalanceSnapshotCodec.LAYOUTS.writes(BalanceSnapshotCodec.layoutBehavior(none)));
         final String below = assertThrows(IllegalStateException.class,
                 () -> BalanceSnapshotCodec.LAYOUTS.writtenBy(0L)).getMessage();
@@ -270,10 +267,10 @@ public class SnapshotLayoutRegistryTest {
      * image bytes, equal state hash, and the same output and image after more log.
      */
     private static void assertRestoresLikeAReplay(final SnapshotLayouts<BalanceSnapshotCodec.Layout> build,
-                                                  final int[] behaviors) throws IOException {
+                                                  final BehaviourTable table) throws IOException {
         final byte[] golden = golden();
-        final CoreScenarioRunner restored = restoredFromGolden(build, behaviors);
-        final CoreScenarioRunner replayed = replay(build, behaviors, LOG);
+        final CoreScenarioRunner restored = restoredFromGolden(build, table);
+        final CoreScenarioRunner replayed = replay(build, table, LOG);
         final byte[] fromRestore = restored.snapshotBytes();
         final byte[] fromReplay = replayed.snapshotBytes();
         assertSameImage("the restored engine writes the committed image again", golden, fromRestore);
@@ -291,19 +288,24 @@ public class SnapshotLayoutRegistryTest {
         assertNotEquals("the continuation changed the state", sha256(golden), sha256(restored.snapshotBytes()));
     }
 
+    /** A term led by the next build, then the recorded switch to behaviour 6. */
+    private static void switchToSix(final CoreScenarioRunner runner) {
+        TestBuilds.term(runner.engine().coreConfig(), 1);
+        runner.execAll(SWITCH);
+    }
+
     /** A runner standing for {@code build} that has applied {@code log} from genesis. */
-    private static CoreScenarioRunner replay(final SnapshotLayouts<BalanceSnapshotCodec.Layout> build, final int[] behaviors,
+    private static CoreScenarioRunner replay(final SnapshotLayouts<BalanceSnapshotCodec.Layout> build, final BehaviourTable table,
                                              final List<String> log) {
         final CoreScenarioRunner runner = CoreScenarioRunner.newRunner();
-        runner.useBuild(build, behaviors);
+        runner.useBuild(build, table);
         runner.execAll(log);
-        runner.useBuild(build, behaviors); // the genesis line resets the test seam to this build's set
         return runner;
     }
 
     private static CoreScenarioRunner restoredFromGolden(final SnapshotLayouts<BalanceSnapshotCodec.Layout> build,
-                                                        final int[] behaviors) throws IOException {
-        final CoreScenarioRunner runner = replay(build, behaviors, List.of());
+                                                        final BehaviourTable table) throws IOException {
+        final CoreScenarioRunner runner = replay(build, table, List.of());
         runner.restoreFrom(golden());
         return runner;
     }
@@ -348,7 +350,7 @@ public class SnapshotLayoutRegistryTest {
         final UnsafeBuffer buffer = new UnsafeBuffer(image);
         final int payloadLength = new SnapshotEnvelope().open(buffer, image.length); // the envelope is intact
         final CoreEngine fresh = new CoreEngine(com.openexchange.core.TestClusterTime.US);
-        fresh.coreConfig().setSupportedBehaviorVersions(NEXT_BEHAVIORS);
+        TestBuilds.install(fresh, NEXT_TABLE);
         return assertThrows(IllegalStateException.class, () -> BalanceSnapshotCodec.deserialize(build, buffer,
                 SnapshotEnvelope.payloadOffset(), payloadLength, fresh)).getMessage();
     }

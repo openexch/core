@@ -135,7 +135,7 @@ final class StubStory implements AutoCloseable {
         return rig.awaitReady(m, 120_000);
     }
 
-    /** The restored image must come to rest equal to {@code expected}. */
+    /** The restored image must come to rest equal to {@code expected}, but for the new leader's term. */
     void awaitImage(final byte[] expected, final String why) {
         final byte[][] last = new byte[1][];
         rig.await(() -> {
@@ -144,9 +144,9 @@ final class StubStory implements AutoCloseable {
             } catch (final IllegalStateException notEncoded) {
                 return false; // the restored member's service thread is not cycling yet: read again
             }
-            return Arrays.equals(expected, last[0]);
+            return Arrays.equals(ShadowClusterRig.withoutTheTerm(expected), ShadowClusterRig.withoutTheTerm(last[0]));
         }, 30_000, () -> why + ": final image differs from baseline (sizes " + expected.length + " vs "
-                + (last[0] == null ? -1 : last[0].length) + ")");
+                + (last[0] == null ? "none read)" : last[0].length + "): " + ShadowClusterRig.imageDiff(expected, last[0])));
     }
 
     /** Waits for the failFast seam and a stderr line containing {@code fragment}; returns that line. */

@@ -54,6 +54,8 @@ public class ProjectorSigtermProcessTest {
         env.put("CORE_AUTH_CREDENTIAL", "2147483647:GATEWAY:" + "ab".repeat(32));
         env.put("PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID", "10");
         env.put("PROJECTOR_CORE_GENESIS_ID", "71");
+        env.put("PROJECTOR_CORE_INGRESS_ENDPOINTS", "0=localhost:1"); // no core: a stop ends its connection attempt too
+        env.put("PROJECTOR_CORE_SESSION_CREDENTIAL", "9001:PROJECTOR:" + "cd".repeat(32));
         env.put("PROJECTOR_METRICS_PORT", String.valueOf(metricsPort));
         // No core: the agent keeps retrying its archive connect, as it does while the core is down.
         env.put("PROJECTOR_CORE_JOURNAL_ARCHIVES", "localhost:" + ProjectorProcesses.freePort());

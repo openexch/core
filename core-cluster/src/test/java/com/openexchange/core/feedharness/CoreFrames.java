@@ -68,7 +68,7 @@ public final class CoreFrames {
         final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
         for (final Market d : Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id()).quoteAssetId(d.quoteAsset().id())
-                    .tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L).lotSize(0);
+                    .tickSize(500_000L).minPrice(500_000L).maxPrice(1_000_000_000_000_000L).lotSize(1);
         }
         final CoreConfigEncoder.AssetsEncoder a = e.assetsCount(Asset.values().length);
         for (final Asset d : Asset.values()) {

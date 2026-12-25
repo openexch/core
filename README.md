@@ -77,7 +77,7 @@ v1 is six repositories:
 |---|---|---|
 | `core-common` | shared kernel: money value objects and the SBE wire codecs, generated at build time from `src/main/resources/sbe/money-schema.xml` (schema id 2, version 12; version 11 appended the fill liquidity, the cumulative quote quantity and the clientOrderId on the other side of a replace to OrderEvent, cumulative quantities to OrderAck, a new clientOrderId to AmendOrder, and cumQuoteQty and the correlationId to OrderSnapshotBatch; version 12 removes the manual Hold and Release commands with their HoldAck, HoldReject and HoldAckBatch replies, and the legacy Settle, TerminalRelease, SettleBatch and InitTradeHighWater templates; the ingress accepts version 12 only and takes each frame in exactly the layout of its header's version: the root block, every group entry and the frame's end, no byte more or less) and `money-journal-schema.xml` (schema id 3, version 2: every record carries `logPosition`, the core log position of the entry that produced it, and a deposit or withdrawal the requestId of the command that applied it) | library |
 | `core-cluster` | the engine: domain model, deterministic engine, Aeron cluster service. Entry point `com.openexchange.core.Main` | `core-cluster/target/core-cluster.jar` |
-| `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump), `set-money-journal on\|off`, `quarantine-order` / `quarantine-exit` (see Quarantined orders), and `market-halt` / `market-reopen` (see Halting a market). The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
+| `core-bridge` | core client tools: `dump` (the money check's read-only ledger dump), `set-money-journal on\|off`, `quarantine-order` / `quarantine-exit` (see Quarantined orders), `market-halt` / `market-reopen` (see Halting a market), and `reference-config` / `reference-price` (see Reference price). The settlement bridge is the C++ `ct-bridge` in cluster-tools. Entry point `com.openexchange.core.bridge.BridgeMain` | `core-bridge/target/core-bridge.jar` |
 | `core-projector` | follows the money journal (an Aeron Archive recording) and projects every money movement into PostgreSQL, resumable from the PostgreSQL high-water mark. Entry point `com.openexchange.core.projector.ProjectorMain` | `core-projector/target/core-projector.jar` |
 | `core-loadgen` | the order load generator `com.openexchange.core.loadgen.CoreOrderLoadGenerator` (see Order load generator), with latencies measured from the scheduled send time | `core-loadgen/target/core-loadgen.jar` |
 
@@ -97,9 +97,11 @@ For a fresh catalog, every member must run the same build and advertise behaviou
 
 The core sorts both tables by ID and records them in the log and snapshot. Tables are immutable for the lifetime of the ledger. Snapshot layout 10 restores the catalog before the balances, positions, risk rules and gates that depend on it. Behaviour 4 retains the original identities and layout 9.
 
+A behaviour is recorded only with a `maxWireVersion` that covers the money schema version it writes: a genesis or a switch below it is refused with `INVALID` and changes nothing. The raise may come in the same command or in one before. Within a member generation a build never drops a behaviour or a wire version that an earlier build of it had.
+
 ## Ingress refusals
 
-Every ingress frame is judged from its header before any field is read: the money schema id, a version in the jar's range and at or below the recorded ceiling, a known template, and exactly the layout of the header's version (the root block, each group entry, and the frame ending where the last field or entry ends). A frame that fails any of these is refused and never applied; the cluster keeps serving. The refusal is counted (`schemaRejectCount`, `aboveCeilingDropCount`, `unknownTemplateCount`, `decodeRejectCount` with `frameShapeRejectCount`), logged (`INGRESS REFUSED (...)` with the session, the first of each kind and then one in a thousand), and answered to a GATEWAY, ADMIN, TOOL or TREASURY session with an `OrderReject` of reason `INVALID` naming the template (`refTemplateId`), the frame's correlationId when its template carries one, and in `detail` the offending version, block length or frame length. A feed (FORWARDER, BRIDGE), a REPLICA and an unknown session get no answer.
+Every ingress frame is judged from its header before any field is read: the money schema id, a version in the jar's range and at or below the recorded ceiling (before a `CoreConfig` is recorded only 14, the lowest version of the generation, in every build), a known template, and exactly the layout of the header's version (the root block, each group entry, and the frame ending where the last field or entry ends). A frame that fails any of these is refused and never applied; the cluster keeps serving. The refusal is counted (`schemaRejectCount`, `aboveCeilingDropCount`, `unknownTemplateCount`, `decodeRejectCount` with `frameShapeRejectCount`), logged (`INGRESS REFUSED (...)` with the session, the first of each kind and then one in a thousand), and answered to a GATEWAY, ADMIN, TOOL or TREASURY session with an `OrderReject` of reason `INVALID` naming the template (`refTemplateId`), the frame's correlationId when its template carries one, and in `detail` the offending version, block length or frame length. A feed (FORWARDER, BRIDGE), a REPLICA and an unknown session get no answer.
 
 ## Build and test
 
@@ -213,7 +215,7 @@ The main engine settings:
 | `CORE_LEADER_HEARTBEAT_INTERVAL_MS` | `100` | how often the leader sends a heartbeat |
 | `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval |
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |
-| `CORE_AUTH_KEYS` | unset (a member rejects every session; the replica refuses to start) | the key table, the same on every member and on the replica: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78). Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
+| `CORE_AUTH_KEYS` | unset (a member rejects every session; the replica refuses to start) | the key table, the same on every member and on the replica: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78), and so does, on a member, a `PRICE` key whose identity (blank = the key id) another key has: the message names both key ids. Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
 | `CORE_AUTH_CREDENTIAL` | none, required on a member | this member's own credential `keyId:REPLICA:secretHex`, a key of `CORE_AUTH_KEYS`; each member has a key of its own. The member presents it to its peers' archives (see "Archive access"). Unset, malformed, another class or not in the table refuses the boot (exit 78). The replica and the client tools read the same setting for their own credential; the replica's backup queries prove it through a challenge, so members and replica must run the same release. It is read from the environment only (`secrets.env` on a deployed node): it is a secret, and a set `-Dcore.auth.credential` (any value) refuses the start, since a property would put it on the process command line |
 | `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + node id x CLUSTER_PORT_STRIDE + 6` | HTTP probe port (`/health`, `/ready`, `/metrics`): the same on every host at stride 0. Optional; a value that disagrees with the computed port refuses the boot |
 | `NODE_HTTP_CPU_SET` | none, required for the HTTP endpoint | the CPUs of `/health`, `/ready` and `/metrics` (a list such as `0-1`), on physical cores the engine does not run on (`CPU_SET` in the deploy files). Without it, or when a core is shared, a member runs, but nothing answers `/health`, `/ready` or `/metrics`; the replica does not start |
@@ -451,7 +453,7 @@ a `CancelOrder` from an ADMIN session, with the order's owner, the order id and 
 frame is still the user's own cancel. While a create or an amend of the order is in flight the cancel waits for its answer.
 The order stays quarantined until it ends, so when the engine refuses the cancel, a second exit (a new request id) is
 accepted. The core ends an order itself only when it cannot trade: a stop that never fired, or an iceberg whose slice is filled
-and whose next one was not sent. An order whose create the engine answered with CONFLICT may have a leg the core does not know:
+and whose next one was not sent; during a start check it ends after the opening. An order whose create the engine answered with CONFLICT may have a leg the core does not know:
 that exit is refused with `ME_UNKNOWN_LEG` and changes nothing.
 
 The tool prints the request and the whole answer, waits until the order left the book, and exits 5 when it did not within a
@@ -461,6 +463,47 @@ those of `order-dump` (`COREDUMP_DRIVER_MODE`, `AERON_DIR`, `BRIDGE_CORE_*`, `CO
 `core_order_quarantined` counts the live ones (alert `OrderQuarantined` after 5 minutes),
 `core_quarantine_exits_total{result="sent|waiting|ended|duplicate|refused"}` what each node answered; every exit is one
 `QUARANTINE EXIT:` log line on each member.
+
+### Start check
+
+A log entry can be lost when the whole core stops at once: what no member had on disk yet is gone. The match engine and the money database may still have them. So after a new leader took over, the core does not take orders or withdrawals until it knows that it is not older than they are.
+
+Every leader change after the genesis opens a check. When the new leader was already running through an earlier leader change it lost nothing, and it closes its check at once with an entry of its own; a leader change of a running core costs a few milliseconds. When it came from its own disk the check waits for two answers, each repeated every second:
+
+- match: the forwarder reports how far the match engine's journal goes. The part passes when the core has read that far without finding something it does not know.
+- money: the money projector reports the highest movement its database holds from before the check. The part passes when the core has written that movement too. It does not apply while the money journal is off.
+
+While a check is open, a new order, an amend and a withdrawal are refused with `START_CHECK` (try again), and stops do not trigger. Cancels, deposits, the feed and queries go on. An order that waits in the core (a stop that did not fire, an iceberg between two slices) may have been sent in the lost part, so its cancel or expiry is accepted (the answer is `PENDING_CANCEL`) but the order and its hold stay; it ends within a second of the opening, also in a quiet or halted market, and before any stop fires. After `CORE_BEHIND` it stays. The metrics `core_start_checks_open` and `core_start_check_open_parts` (1 match, 2 money) say what is missing.
+
+If a part cannot answer, an ADMIN session passes it with `StartCheckPass`, which names the check and the part. A part that answered and is older than the other side cannot be passed. If the match engine is older than the core the gate says `MATCH_BEHIND`; that ends by itself when the match engine answers with a higher head.
+
+If the core is older, the exchange closes with `CORE_BEHIND`, for good: the feed stops before the entry that proved it, withdrawals are refused, customers can still cancel, and this release has no command that leaves the state. `core_behind_cause` says what proved it: 1 an order this core does not know, 2 a command of a known order that this core has not sent (seen by its outcome, which has a higher number than the last one sent or the same number and another kind, or by a trade on a leg no command of this core can have made), 3 a money database that is ahead.
+
+At every leader change the next order id also jumps to the microseconds since the genesis, so an id given out in a lost part of the log is not given out again.
+
+### When nothing matches
+
+The core closes the global gate with `NO_MATCHING` when no FORWARDER session or no BRIDGE session has been registered for five seconds of log time, and opens it in the log entry that registers the missing one. Nobody has to act. The five seconds are part of the behaviour, not a setting.
+
+- One copy of each service is enough. A leader change, a restart of one of two copies, and a restart of the only copy within five seconds close nothing.
+- A service that stops cleanly closes its session at once, so the gate closes after five seconds. A service that is killed keeps its session until it times out, so the gate closes about 15 seconds after the kill. A service that hangs with a live session is not seen.
+- While it is closed, new orders and amends are refused with `NO_MATCHING` (try again) when that is the only reason, and with `GATE_CLOSED`, `START_CHECK` or `CORE_BEHIND` when one of those holds too. Stops do not fire. Cancels, deposits, withdrawals and queries go on.
+- An operator cannot open past it: `ADMIN OPEN` of the global gate is refused with `NO_MATCHING` and clears nothing. The other reasons of the gate stay when the services are back.
+- In a new installation the time runs from the genesis, and the first opening is still the operator's: start the forwarder and the bridge first, then open.
+- `core_order_entry_gate_reasons` shows it as bit 13 (8192).
+- The log of every member says why: `NO MATCHING` names the missing service and since when, and `SESSION OPEN`, `SESSION REGISTERED`, `SESSION REGISTRATION REFUSED` and `SESSION CLOSE` name the session, its class, its registered identity and the reason of the close. A member that replays its log after a start does not print them again.
+
+### Orders that trade now or not at all
+
+A MARKET, IOC or FOK order does not trade when it reaches the match engine more than 10 seconds after the core took it, for example because the forwarder or the match engine was away. The customer would get the price of another moment. The core writes the limit into the command (`executeBeforeUs`, microseconds of its own cluster time; 0 means no limit), and the match engine judges it with its cluster time. The 10 seconds are part of the behaviour, not a setting.
+
+- The order ends `REJECTED` with `ME_REJECTED` and `meReason` 19, nothing filled, and the whole hold is released. Words for the customer: "not executed in time, your money is back".
+- Resting orders (GTC, GTD, post-only, iceberg), amends and cancels have no limit. Neither has the order that a fired stop sends: it protects the customer and runs however late it is.
+- The two times come from two clusters. A match clock that is ahead shortens the 10 seconds, and from 10 seconds on every such order is refused; one that is behind lengthens them. No order is lost or booked twice.
+- `core_match_clock_ahead_min_seconds` and `core_match_clock_ahead_max_seconds` say how far the match clock is ahead, at least and at most, from the creates answered in the last full 10 seconds of log time. They have no sample when none was answered. The alerts are `MatchClockAhead` and `MatchClockBehind`, at one second.
+- `core_wrongly_late_orders_total` counts orders refused as too late before their 10 seconds had passed in the core, which only a clock can cause (alert `OrdersWronglyLate`). Repair the clocks of the hosts. Nothing switches the limit off.
+- These three are what one member saw while it was live, not while it replayed its log after a start, and they decide nothing.
+- `core_immediate_without_limit_total` counts the creates that trade now or not at all in the match engine and went out without a limit, which only fired stops do. The match engine counts the same as `match_immediate_without_limit_total` when it applies such a create for the first time. If the match engine's number grows faster, the limit is lost on the way. A restarted member counts its replay again, so compare the least growth of the match members with the most of the core members.
 
 ### Halting a market
 
@@ -483,6 +526,39 @@ gate of the market and the global one: while either is closed the market takes n
 Exit codes: 0 done; 1 no active external media driver; 3 no answer (repeat it, a repeat is harmless); 4 the core refused,
 for example `UNKNOWN_MARKET`; 5 the core took the command and the read-back says otherwise or did not come; 64 a wrong
 command line; 78 a refused setting. The settings are those of `order-dump`.
+
+### Reference price
+
+The core can hold an outside price per market next to the market's own last trade. It checks, stores and shows that price;
+no order, stop, limit or halt is decided by it. Every market is off after the genesis. Prices are taken during a start check
+and in `CORE_BEHIND` too, and change neither.
+
+A price sender uses a key of class `PRICE`, which may send prices and nothing else. A market follows one sender at a time,
+by the key's identity: every price key needs an identity no other key of any class has (a blank identity field is the key
+id), else a member refuses to start (exit 78). Another sender
+is refused with `NOT_FOLLOWED` until the followed sender's price is stale or it says it has none.
+
+An operator switches a market on with an ADMIN key, and a test price is sent with a PRICE key:
+
+```
+java -jar core-bridge.jar reference-config <marketId> <configVersion> record <sourceId> <maxAgeUs> <stepBps> <stepConfirm> <maxSkewUs>
+java -jar core-bridge.jar reference-config <marketId> <configVersion> off
+java -jar core-bridge.jar reference-price <marketId> <sourceId> <price>|none
+```
+
+`configVersion` rises with every change of the market. `maxAgeUs` (1 s to 300 s) is how old a price may be; an older one is
+stale. A price more than `stepBps` (1 to 10000) from the one in use is `STEP_PENDING` until `stepConfirm` (1 to 100) further
+prices in a row stay within one step of the one before; until then the old price stays in use. `maxSkewUs` (0 to 60 s) is how
+far a price time may run ahead of the cluster's time. Another source or mode ends the stored price.
+
+Exit codes: 0 the core took it; 1 no active external media driver; 3 no answer; 4 the core refused, by name; 64 a wrong
+command line; 78 a refused setting. The settings are those of `order-dump`.
+
+Each member shows, by market: `core_market_reference_state` (0 off, 1 live, 2 stale, 3 none), `_price`, `_age_ms`,
+`_valid_until_cluster_ms`, `_sources`, `_difference_bps` (against the own last trade), `_candidate_waiting` and
+`_followed_sender`, and the recorded settings as `_config_version` (0 = none), `_source_id`, `_max_age_us`, `_step_bps`,
+`_step_confirm` and `_max_skew_us`; `core_reference_price_refused_total{reason}` counts refused prices and `core_market_halted_by` says who
+holds a market halted.
 
 ### Money projector
 
@@ -538,7 +614,9 @@ Migration `V006__money_check_reader.sql` creates the money check's read role `oe
 
 A record at or below the PostgreSQL high-water is never inserted. It is compared field by field (legs and log position included) with its stored rows, and a difference or a missing row parks the projector with PAYLOAD_CONFLICT. A dense gap on one source commits everything below it, and the next epoch reads the next configured source; only a gap that every source shows at the same high-water parks the projector (GAP). While no source has filled a gap, `projector_gap_pending` is 1 and `projector_gap_high_water` is the committed high-water below it; if no other source delivers anything within `PROJECTOR_GAP_UNFILLED_PARK_MS` (default 60000) the projector parks with reason GAP. `PROJECTOR_HALT_ON_GAP` is no longer a setting: set to anything, it refuses the start with exit 78.
 
-Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas), `PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID` (the members' archive control request stream id, `10` unless they set another), `PROJECTOR_CORE_GENESIS_ID` (the positive genesis of the core journal it follows; stored in the database before the first movement and checked at every start, so a database of another genesis, or one with a history but no stored genesis, refuses the start with exit 78), `PROJECTOR_POSTGRES_URL` (no credential in it), `PROJECTOR_POSTGRES_USER`, `PROJECTOR_METRICS_PORT` (`/metrics` and `/health` on `127.0.0.1`, 0..65535, 0 for an ephemeral port) and `PROJECTOR_LOCAL_HOST` (the host the members' archives reply to); unset refuses the start, exit 78. A number that does not parse refuses as `<NAME>=<value>: not an integer`. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1. cluster-kit's lifecycle settings are required too, before any other: `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS` and `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` (unset or invalid: `[money-projector] REFUSED (exit 78): [LIFECYCLE] REFUSED ...`).
+Required, no default: `PROJECTOR_CORE_JOURNAL_ARCHIVES` (the core members' archive control endpoints, `host:port` separated by commas), `PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID` (the members' archive control request stream id, `10` unless they set another), `PROJECTOR_CORE_GENESIS_ID` (the positive genesis of the core journal it follows; stored in the database before the first movement and checked at every start, so a database of another genesis, or one with a history but no stored genesis, refuses the start with exit 78), `PROJECTOR_POSTGRES_URL` (no credential in it), `PROJECTOR_POSTGRES_USER`, `PROJECTOR_METRICS_PORT` (`/metrics` and `/health` on `127.0.0.1`, 0..65535, 0 for an ephemeral port), `PROJECTOR_LOCAL_HOST` (the host the members' archives and the core reply to), `PROJECTOR_CORE_INGRESS_ENDPOINTS` (the core members' client endpoints, `memberId=host:port` separated by commas) and `PROJECTOR_CORE_SESSION_CREDENTIAL` (below); unset refuses the start, exit 78. A number that does not parse refuses as `<NAME>=<value>: not an integer`. An invalid setting exits 78 with `[PROJECTOR] setting refused: ...`; a `PROJECTOR_POSTGRES_PASSWORD_FILE` that cannot be read is the state of the host, exit 1. cluster-kit's lifecycle settings are required too, before any other: `ENGINE_SHUTDOWN_TIMEOUT_MS`, `ENGINE_FATAL_EXIT_GRACE_MS` and `TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS` (unset or invalid: `[money-projector] REFUSED (exit 78): [LIFECYCLE] REFUSED ...`).
+
+The projector answers the core's start check (above) on a session of its own, with a key of its own: `PROJECTOR_CORE_SESSION_CREDENTIAL`, `keyId:PROJECTOR:secretHex`, a key of the members' `CORE_AUTH_KEYS` with `users=*`. It is read from the environment only (a `-Dprojector.core.session.credential` refuses the start) and never logged. It is not `CORE_AUTH_CREDENTIAL`, which reads the archives and opens no session. The core sends its answers to a port the kernel picks on `PROJECTOR_LOCAL_HOST`. The projection does not depend on this session: a core that is away is tried again every second, and a parked projector still answers. When the database cannot be read, or retention deleted movements from after the check's time, it answers nothing and the exchange stays closed. Metrics: `projector_core_session_connected`, `projector_start_checks_open`, `projector_start_check_reports_total`, `projector_start_check_unanswered_total`.
 
 Idle mode: `PROJECTOR_IDLE_MODE=busy_spin|backoff|sleep` (default `backoff`; an unknown value refuses the start, exit 78), the stack profile's idle setting as the core members read it from `TRANSPORT_IDLE_MODE`. It sets the agent's idle, the archive clients' idle and, with `PROJECTOR_DRIVER_MODE=embedded`, every idle strategy of the projector's own media driver (an external driver is not the projector's to set). `sleep` is a 1 ms sleep: up to 1 ms of wake-up latency, nothing of the process spins or yields. The start log prints the effective mode (`[PROJECTOR] idle mode ...`, and `idleMode=` in the `starting` line).
 
@@ -660,9 +738,11 @@ java -jar core-loadgen/target/core-loadgen.jar \
   --core-hosts 10.0.0.1,10.0.0.2,10.0.0.3 --core-port-base 9300 --rate 1000 --duration 60 --out results
 ```
 
+- The cluster needs a registered forwarder and a registered bridge. Without them the core closes its gate five seconds after they left, or after the genesis, and refuses every create with `NO_MATCHING` (see When nothing matches); the generator has no way around it.
 - Identity: every CreateOrder, CancelOrder and Deposit carries a fresh 128-bit requestId (the core rejects a create without one); the clientOrderId is the requestId; the correlationId is the slot number.
 - Elections: on a NewLeader event, or when an answer is older than `--reoffer-after-ms` (default 2000, the heartbeat timeout plus one election), the unanswered commands are offered once more with the same ids. The core answers a command it already applied with its stored decision (`duplicate` set) and applies nothing; such answers are counted as `replayed`. A command still unanswered when the run drains is `unanswered` and the run exits 1.
 - The user-count rule: the core keeps 256 order requestId decisions per user for 15 minutes, and the ramp's creates count against it. The generator also reserves two decisions per user for the `--prefund` deposits, which the core no longer counts, so its minimum is slightly high with `--prefund`: the run needs `--users` >= ceil((2 x rate x 900 + open orders) / (256 - deposits)), deposits 2 with `--prefund` and 0 without (7032 at 1000 slots/s with no ramp and no prefunding, 7481 with the default 100000 open orders and `--prefund`); below it the generator refuses to start rather than measure `TOO_MANY_PENDING_REQUESTS`.
+- Prices: seven levels on each side of a fixed base price per market, all multiples of 0.005, the finest tick of a catalog whose prices go up to 10 million. A catalog with a coarser tick can refuse some of them (`PRICE_OFF_TICK`).
 - Measurement: create and cancel to their OrderAck from the slot's scheduled time (a stall is never hidden), the warm-up (`--warmup`) excluded; `summary.json` (build sha, settings, counts, rejects by reason, percentiles, the leader's `core_log_position` growth when `--metrics-url` is given) and `seconds.tsv` (per-second maxima) under `--out`.
 - Optional: `--prefund` deposits to every user through a TOOL session (`CORE_TOOL_AUTH_CREDENTIAL`), `--gate-open` opens the global gate through an ADMIN session (`CORE_ADMIN_AUTH_CREDENTIAL`). `--aeron-dir` attaches to an external aeronmd, otherwise an embedded driver runs with `--idle busy_spin|backoff`. A bad setting exits 2 with one line naming the flag; `--help` lists them.
 - In a test JVM the same `CoreOrderLoadGenerator.Session` runs against a rig's sessions (`tick` on the polling thread, the session as the egress listener).
@@ -700,11 +780,11 @@ java --add-opens=java.base/jdk.internal.misc=ALL-UNNAMED \
 The input consists of two files.
 
 * `snapshot.bin` contains one complete reassembled CoreLogApplier image, including the snapshot envelope.
-* `replay.bin` starts with ASCII `OER1`, positive snapshot and strictly later target positions (each i64), time unit (u8, 1 ms, 2 µs, 3 ns, subject to engine support), callback count (positive i32), and the 32 raw SHA-256 bytes of the uninterrupted writer's sealed image at the target. All integers use big-endian byte order.
-* Each callback has a u8 kind, i64 frame-end position, i64 cluster timestamp, i64 id, i32 payload length and up to 16 MiB of payload. Kinds 1 through 3 use session id and carry an open principal, one CloseReason byte, or an SBE message, respectively. Kind 4 carries timer correlation id and kind 5 leadership term id, both without payload. Positions strictly increase from the snapshot and end exactly at the target. No trailing bytes are allowed.
+* `replay.bin` starts with ASCII `OER2`, positive snapshot and strictly later target positions (each i64), time unit (u8, 1 ms, 2 µs, 3 ns, subject to engine support), callback count (positive i32), and the 32 raw SHA-256 bytes of the uninterrupted writer's sealed image at the target. All integers use big-endian byte order.
+* Each callback has a u8 kind, i64 frame-end position, i64 cluster timestamp, i64 id, i32 payload length and up to 16 MiB of payload. Kinds 1 through 3 use session id and carry an open principal, one CloseReason byte, or an SBE message, respectively. Kind 4 carries timer correlation id without payload. Kind 5 carries leadership term id and the app version of the term event as an i32 payload; a term without it is refused. Positions strictly increase from the snapshot and end exactly at the target. No trailing bytes are allowed.
 
 Require exit zero and one JSON result on stdout. The verifier rechecks restored ledger, feed and order invariants after replay, refuses an unbound or halted feed, pending dispatch, backlog, quarantine and observed replay faults, and compares the reserialized state digest to the writer's. Compare the resulting positions and digest to independently authenticated metadata. Across Core and Match require equal genesis epoch, journal cursor, trade id, live OMS order count and SHA-256 of ascending big-endian i64 live OMS ids. Armed stops and trailing stops retain their Core holds but have no Match leg until triggered, so they are excluded from this paired count and digest. Compare the entire Core result between separately pinned current and rollback readers using the same files. Older engines need a compatible verifier adapter compiled against that engine. An unsupported format or missing adapter cannot pass.
 
 `OfflineRestoreMainTest` has a test-only main taking an existing empty directory. It generates a synthetic configured snapshot and three callbacks that open a bridge session, register it and bind the first Match journal entry. The witness comes from the uninterrupted writer. This fixture contains no trades.
 
-OER1 is a service callback export. It requires a separate exporter and integrity checks covering both files, their origin, positions and completeness. Increasing positions alone cannot prove no callback was omitted. This reader does not convert raw archive segments, establish arbitrary point-in-time recovery, or start an older cluster. Matching ids do not compare quantities, and replay diagnostics cannot rule out historical skips or settlement faults before the snapshot.
+OER2 is a service callback export. It requires a separate exporter and integrity checks covering both files, their origin, positions and completeness. Increasing positions alone cannot prove no callback was omitted. This reader does not convert raw archive segments, establish arbitrary point-in-time recovery, or start an older cluster. Matching ids do not compare quantities, and replay diagnostics cannot rule out historical skips or settlement faults before the snapshot.

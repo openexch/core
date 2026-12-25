@@ -299,7 +299,7 @@ public class OrderAdmissionTest {
         r.markNow();
         r.orders.applyCircuitBreaker(0xC1L, 1, true, r.now);
         assertEquals(com.openexchange.core.domain.AdminResult.ACCEPTED, r.first(CoreEngineEvent.AdminAck.class).result());
-        assertTrue(r.orders.market(1).breakerTripped);
+        assertTrue(r.orders.market(1).breakerTripped());
         r.markNow();
         r.create(r.limit(1, 1, 0, 100 * ONE, ONE));
         assertEquals(CoreRejectReason.CIRCUIT_BREAKER, r.reject().reason());

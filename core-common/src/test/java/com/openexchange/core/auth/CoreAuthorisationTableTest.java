@@ -90,8 +90,8 @@ public class CoreAuthorisationTableTest {
         // a session without a principal (none, or not a v1 principal) is denied
         assertEquals("no principal BackupQuery", false, table.isAuthorised(ClassAuthorisationService.CLUSTER_PROTOCOL_ID,
                 ClassAuthorisationService.BACKUP_QUERY, null, new byte[0]));
-        // six non-REPLICA classes and the empty principal were denied BackupQuery once each
-        assertEquals("BackupQuery denials counted for the metrics export", 7,
+        // eight non-REPLICA classes and the empty principal were denied BackupQuery once each
+        assertEquals("BackupQuery denials counted for the metrics export", 9,
                 table.deniedCount(ClassAuthorisationService.BACKUP_QUERY));
     }
 

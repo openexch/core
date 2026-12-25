@@ -120,6 +120,42 @@ public enum CoreRejectReason
      */
     ME_RELEASED((short)43),
 
+
+    /**
+     * named in v14, sent before: AdminAck only. A BRIDGE RegisterSession whose identity a different live session holds
+     */
+    DUPLICATE_IDENTITY((short)44),
+
+
+    /**
+     * named in v14, sent before: AdminAck only. An OPEN of GLOBAL that does not name BRIDGE_HALT while a halt holder awaits the operator
+     */
+    HALT_HOLDER_PENDING((short)45),
+
+
+    /**
+     * v14: the start check after a leader change runs. On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not end the check
+     */
+    START_CHECK((short)46),
+
+
+    /**
+     * v14: the core is behind its match engine or its money database (gate reason CORE_BEHIND). Create, amend, ADMIN OPEN and FeedLatchClear are refused; a FeedHalt is not
+     */
+    CORE_BEHIND((short)47),
+
+
+    /**
+     * v14: the match engine is older than the core (gate reason MATCH_BEHIND); also StartCheckPass for a part whose latest answer is older
+     */
+    MATCH_BEHIND((short)48),
+
+
+    /**
+     * v14: no forwarder or no bridge has been registered for 5 seconds, and nothing else closes the gate (gate reason NO_MATCHING). On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not clear it, it ends by itself
+     */
+    NO_MATCHING((short)50),
+
     /**
      * To be used to represent not present or null.
      */
@@ -194,6 +230,12 @@ public enum CoreRejectReason
             case 41: return ME_LANE_INACTIVE;
             case 42: return ME_INVALID;
             case 43: return ME_RELEASED;
+            case 44: return DUPLICATE_IDENTITY;
+            case 45: return HALT_HOLDER_PENDING;
+            case 46: return START_CHECK;
+            case 47: return CORE_BEHIND;
+            case 48: return MATCH_BEHIND;
+            case 50: return NO_MATCHING;
             case 255: return NULL_VAL;
         }
 

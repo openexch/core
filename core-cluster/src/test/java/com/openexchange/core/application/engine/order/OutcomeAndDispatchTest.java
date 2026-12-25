@@ -53,7 +53,7 @@ import static org.junit.Assert.assertTrue;
  * the only thing that resolves a pending command; a cancel is minted exactly once, at ACK when the create was
  * still unresolved; GTD rides that same single cancel, an IOC is ended by the ME; a refusal terminalizes, counts or
  * closes the gate, never retries blindly. Every resolved create mints its UP_TO release and every terminal its ORDER
- * release (behaviour 4), so dispatchSeq counts those mints too.
+ * release (behaviour 5), so dispatchSeq counts those mints too.
  */
 public class OutcomeAndDispatchTest {
 
@@ -340,7 +340,7 @@ public class OutcomeAndDispatchTest {
     @Test
     public void rC13a_iocRestingPartiallyIsEndedByTheMeAndTheResidualReleased() {
         // contract 3.3 APPLIED/CREATE with IOC and remainingQty > 0, then a 3.1 fill and a 3.2 terminal; lifecycle C13.
-        // Behaviour 4: the ME ends an IOC inside its create, so the core mints no cancel for it at ACK.
+        // Behaviour 5: the ME ends an IOC inside its create, so the core mints no cancel for it at ACK.
         final OrderRig r = OrderRig.open();
         r.deposit(1, USD, 1_000 * ONE);
         r.deposit(2, BTC, 5 * ONE);

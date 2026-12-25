@@ -95,7 +95,7 @@ public class FillAndTerminalTest {
     /** A tradeId at or below lastAppliedTradeId is a byte-level no-op: no event, no state change. */
     @Test
     public void rC5b_sameTradeIdTwiceIsRefusedAndChangesNothing() {
-        // behaviour 4 applies only the exactly-next tradeId: a replay is refused loudly (SettleRejected TRADE_GAP naming the
+        // behaviour 5 applies only the exactly-next tradeId: a replay is refused loudly (SettleRejected TRADE_GAP naming the
         // expected next id) and, like before, moves nothing
         final FeedRig f = FeedRig.pair(1_000 * ONE, 10 * ONE, 100 * ONE, 10 * ONE, 100 * ONE, 10 * ONE);
         final OrderRig r = f.r;

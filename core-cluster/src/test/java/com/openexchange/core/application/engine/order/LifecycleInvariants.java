@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.application.engine.time.DeadlineIndex;
 import com.openexchange.core.domain.Account;
 import com.openexchange.core.domain.Asset;
+import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.Market;
 
 import java.util.ArrayList;
@@ -239,6 +242,7 @@ final class LifecycleInvariants {
         final List<String> gtd = new ArrayList<>();
         final List<Long> replace = new ArrayList<>();
         final List<String> ttl = new ArrayList<>();
+        final List<String> noMatching = new ArrayList<>();
         final List<String> due = new ArrayList<>();
         r.engine.deadlines().forEach((deadlineMs, id, kind) -> {
             switch (kind) {
@@ -250,6 +254,9 @@ final class LifecycleInvariants {
                     break;
                 case DeadlineIndex.KIND_REQUEST_TTL:
                     ttl.add(deadlineMs + ":" + id);
+                    break;
+                case DeadlineIndex.KIND_NO_MATCHING:
+                    noMatching.add(deadlineMs + ":" + id);
                     break;
                 default:
                     fail(x, "I11", "deadline index holds an entry of unknown kind " + kind + " (" + deadlineMs + ", " + id + ")");
@@ -286,6 +293,14 @@ final class LifecycleInvariants {
         }
         if (!ttl.equals(expectedTtl)) {
             fail(x, "I11", "REQUEST_TTL entries (deadline:requestSeq) in the index " + ttl + " but the request table holds " + expectedTtl);
+        }
+        final boolean closedForIt = r.engine.gate().has(OrderEntryGate.GLOBAL, GateReason.NO_MATCHING);
+        final List<String> expectedNoMatching = r.engine.noMatchingSince() == 0 || closedForIt ? List.of()
+                : List.of(r.engine.clusterTime().plus(r.engine.noMatchingSince(),
+                        r.engine.clusterTime().seconds(CoreEngine.NO_MATCHING_AFTER_SECONDS)) + ":0");
+        if (!noMatching.equals(expectedNoMatching)) {
+            fail(x, "I11", "NO_MATCHING entries (deadline:0) in the index " + noMatching + " but the pair is incomplete since "
+                    + r.engine.noMatchingSince() + ", closed for it: " + closedForIt);
         }
         for (final CoreOrder o : live) {
             if (x.justSwept && o.expiresAtUs > 0 && o.expiresAtUs <= now && !o.has(CoreOrder.F_EXPIRY_REQUESTED)) {
