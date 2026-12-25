@@ -263,6 +263,7 @@ public final class ClusterConfig {
             engineService.readinessConsensus(consensusModuleContext);
             engineService.sessionAuthorisation(authorisation);
             engineService.clusterTimeUnit(timeUnit);
+            engineService.ownArchiveId(archiveContext::archiveId); // set when the archive is launched, before the service
             // the retention floor's read of the leader's log start, the shadow puller (startup and running) and the
             // leader's remote floor: built here around this member's REPLICA credential; the service gets the readers
             engineService.peerArchiveReaders(peerArchiveReaders(peerCredentials.archiveSupplier()));
