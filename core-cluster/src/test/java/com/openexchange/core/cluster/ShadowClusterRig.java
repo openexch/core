@@ -138,6 +138,12 @@ final class ShadowClusterRig implements AutoCloseable {
             return cfg.archiveContext().archiveDir();
         }
 
+        boolean electionClosed() {
+            final io.aeron.Counter state = cfg == null ? null : cfg.consensusModuleContext().electionStateCounter();
+            return state != null && !state.isClosed()
+                    && io.aeron.cluster.ElectionState.get(state) == io.aeron.cluster.ElectionState.CLOSED;
+        }
+
         Cluster.Role role() {
             if (killed) {
                 throw new IllegalStateException("member " + id + " is killed");
@@ -647,6 +653,23 @@ final class ShadowClusterRig implements AutoCloseable {
                     .append(m.killed || m.cfg == null ? "killed" : String.valueOf(m.role()));
         }
         return sb.toString();
+    }
+
+    /**
+     * Until every live member has finished its election. The leader's role is visible before that, while its followers
+     * still join its log. A leader stopped in that moment can leave a follower whose consensus module and service wait
+     * for that log without a deadline (Aeron 1.54.3, {@code awaitServicesReady} and {@code awaitImage}): it takes part
+     * in no election until it is restarted, so three members with one stopped have no quorum.
+     */
+    void awaitElectionsClosed() {
+        await(() -> {
+            for (final Member m : members) {
+                if (!m.killed && !m.electionClosed()) {
+                    return false;
+                }
+            }
+            return true;
+        }, 60_000, () -> "an election did not finish: " + roles());
     }
 
     Member awaitLeader(final Member except) {

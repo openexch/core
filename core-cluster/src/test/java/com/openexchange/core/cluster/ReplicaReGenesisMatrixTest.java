@@ -361,8 +361,13 @@ public class ReplicaReGenesisMatrixTest {
      */
     enum ExtraElection { NONE, OLD_CLUSTER, NEW_CLUSTER }
 
-    /** Kills the leader once, waits for the next one and brings the member back; returns the new leader. */
+    /**
+     * Kills the leader once its election is over on every member, waits for the next one and brings the member back;
+     * returns the new leader.
+     */
     private static Member electAgain(final ReplicaRig r) throws Exception {
+        r.rig.awaitLeader(null);
+        r.rig.awaitElectionsClosed();
         final Member first = r.rig.awaitLeader(null);
         r.rig.kill(first);
         final Member next = r.rig.awaitLeader(first);
