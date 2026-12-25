@@ -12,7 +12,6 @@ import io.aeron.Aeron;
 import io.aeron.Counter;
 import io.aeron.ExclusivePublication;
 import io.aeron.Image;
-import io.aeron.archive.client.AeronArchive;
 import io.aeron.cluster.codecs.CloseReason;
 import io.aeron.cluster.service.ClientSession;
 import io.aeron.cluster.service.Cluster;
@@ -375,6 +374,11 @@ public final class CoreClusteredService implements ClusteredService {
         }
     }
 
+    /** The id of this member's own archive, known once that archive is launched (read at each full snapshot). */
+    void ownArchiveId(final java.util.function.LongSupplier archiveId) {
+        this.ownArchiveId = java.util.Objects.requireNonNull(archiveId, "archiveId");
+    }
+
     /** The archive boot of this member (its /metrics series and loss flag); null in a rig without one. */
     private volatile CoreArchiveBoot archiveBoot;
 
@@ -703,10 +707,8 @@ public final class CoreClusteredService implements ClusteredService {
     // Aeron's duty-cycle and snapshot-duration counters as /metrics series (kit): its own daemon thread and its own
     // read-only mapping of the media driver's counters file. Null when it did not start.
     private volatile com.openexchange.cluster.StallMetrics stallMetrics;
-    // Lazily connected archive client used only to confirm the snapshot recording landed on disk
-    // before onTakeSnapshot returns (see awaitSnapshotRecorded). Cloned context: never shares lock
-    // state with the cluster's own archive client. Closed in onTerminate.
-    private AeronArchive snapshotArchive;
+    /** The id of this member's own archive, from the archive context its launcher concluded ({@link ClusterConfig}). */
+    private volatile java.util.function.LongSupplier ownArchiveId = () -> Aeron.NULL_VALUE;
     /** Bounded wait for a wedged snapshot publication (all chunks share one deadline). */
     private static final long SNAPSHOT_OFFER_DEADLINE_MS = 30_000;
     /** Bounded wait for the archive to ingest the published snapshot bytes. */
@@ -2172,33 +2174,9 @@ public final class CoreClusteredService implements ClusteredService {
         if (writtenPosition <= 0) {
             return;
         }
-        if (snapshotArchive == null) {
-            snapshotArchive = AeronArchive.connect(cluster.context().archiveContext().clone());
-        }
-        final String channel = snapshotPublication.channel();
-        final int streamId = snapshotPublication.streamId();
-        final int sessionId = snapshotPublication.sessionId();
-        final long giveUpWallMs = System.currentTimeMillis() + SNAPSHOT_RECORD_DEADLINE_MS;
-
-        long recordingId;
-        idleStrategy.reset();
-        while ((recordingId = snapshotArchive.findLastMatchingRecording(0L, channel, streamId, sessionId))
-                == Aeron.NULL_VALUE) {
-            if (System.currentTimeMillis() > giveUpWallMs) {
-                throw new IllegalStateException("core snapshot recording not registered within "
-                        + SNAPSHOT_RECORD_DEADLINE_MS + "ms (channel=" + channel + " stream=" + streamId
-                        + " session=" + sessionId + ")");
-            }
-            idleStrategy.idle();
-        }
-        long observedPosition;
-        while ((observedPosition = snapshotArchive.getRecordingPosition(recordingId)) < writtenPosition) {
-            if (System.currentTimeMillis() > giveUpWallMs) {
-                throw new IllegalStateException("core snapshot archive ingestion stalled: recordingId="
-                        + recordingId + " written=" + writtenPosition + " recorded=" + observedPosition);
-            }
-            idleStrategy.idle();
-        }
+        SnapshotRecordingWait.await(cluster.aeron().countersReader(), ownArchiveId.getAsLong(),
+                snapshotPublication.channel(), snapshotPublication.streamId(), snapshotPublication.sessionId(),
+                writtenPosition, SNAPSHOT_RECORD_DEADLINE_MS, idleStrategy);
     }
 
     @Override
@@ -2334,14 +2312,6 @@ public final class CoreClusteredService implements ClusteredService {
             configStatusWriter = null; // a later onStart starts a new writer
             statusWriter.close(); // writes what is pending (bounded wait), then stops its thread
             configStatusClosedFailures += statusWriter.failures(); // the count survives the writer
-        }
-        if (snapshotArchive != null) {
-            try {
-                snapshotArchive.close();
-            } catch (final RuntimeException ignored) {
-                // shutting down
-            }
-            snapshotArchive = null;
         }
         closeQuietly(egressPendingBytes);
         closeQuietly(egressBackPressured);

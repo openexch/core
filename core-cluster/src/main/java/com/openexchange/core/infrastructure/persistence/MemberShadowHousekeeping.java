@@ -98,6 +98,8 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
 
     private volatile MoneyJournalTail.Result journal = new MoneyJournalTail.Unknown("not read yet");
     private long lastJournalReadNs = NEVER;
+    /** How long one wake waits for a retired writer thread; a thread still busy is waited for on the next wake. */
+    private static final long RETIRE_JOIN_MS = 1_000;
     /**
      * What the periodic journal tail reads delivered so far, by recording: a later read replays only what was recorded
      * since. Touched only inside {@link #run} (the pruner thread, under {@link #lock}).
@@ -136,7 +138,16 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
     private volatile ProducerWiring producerWiring;
     private volatile java.util.function.Supplier<String> leaderArchiveEndpoint = () -> null;
     private volatile MemberShadowProducer.Armed armed;
+    /** The writer thread's client; this thread reads its responses between writes, so it has a lock of its own. */
     private AeronArchive writerArchive;
+    private ReentrantLock writerArchiveLock;
+    /** A writer whose archive session ended, until its thread has stopped; nothing is armed meanwhile. */
+    private MemberShadowProducer.Armed retired;
+    /** The image buffer, allocated once: a writer armed again takes it over. */
+    private com.openexchange.cluster.shadow.ShadowImageBuffer image;
+    /** What the last retired writer reached: the catalog scan may not show it yet. */
+    private long retiredNextSeq;
+    private long retiredLastWritten = -1;
     private com.openexchange.cluster.shadow.CrashedWriteSweep sweep;
     private volatile com.openexchange.cluster.shadow.WitnessAlarm witnessAlarm;
     private ShadowFloor.NewestImage peekedKind = ShadowFloor.NewestImage.UNKNOWN;
@@ -345,8 +356,9 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
         if (w == null || scan == null || !scan.known()) {
             return;
         }
+        tendWriterClient();
         // a one-member cluster designates nobody: no writer, no image buffer
-        if (armed == null && w.members() >= 2 && settings.mode() == SnapshotMode.SHADOW
+        if (armed == null && retired == null && w.members() >= 2 && settings.mode() == SnapshotMode.SHADOW
                 && settings.producerSettings().enabled()) {
             arm(w, scan);
         }
@@ -378,8 +390,8 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
     private void arm(final ProducerWiring w, final ShadowCatalog.Scan scan) {
         final com.openexchange.cluster.shadow.ShadowProducer producer = new com.openexchange.cluster.shadow.ShadowProducer(
                 clusterId, com.openexchange.cluster.shadow.ProducerKind.FOLLOWER, w.memberId());
-        long maxSeq = 0;
-        long maxPos = -1;
+        long maxSeq = Math.max(0, retiredNextSeq - 1);
+        long maxPos = retiredLastWritten;
         for (final com.openexchange.cluster.shadow.ShadowEntry e : scan.all()) {
             final com.openexchange.cluster.shadow.ShadowHeader h = e.header();
             if (h != null && h.producerKind() == producer.kind().code() && h.producerId() == producer.producerId()) {
@@ -393,10 +405,13 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
             }
         }
         final com.openexchange.cluster.shadow.ShadowProducerSettings ps = settings.producerSettings();
-        final com.openexchange.cluster.shadow.ShadowImageBuffer image = new com.openexchange.cluster.shadow.ShadowImageBuffer(
-                new org.agrona.concurrent.UnsafeBuffer(java.nio.ByteBuffer.allocateDirect(
-                        ps.bufferBytes() + com.openexchange.cluster.shadow.ShadowImageBuffer.OVERHEAD)));
-        writerArchive = AeronArchive.connect(archiveContext.clone());
+        if (image == null) {
+            image = new com.openexchange.cluster.shadow.ShadowImageBuffer(
+                    new org.agrona.concurrent.UnsafeBuffer(java.nio.ByteBuffer.allocateDirect(
+                            ps.bufferBytes() + com.openexchange.cluster.shadow.ShadowImageBuffer.OVERHEAD)));
+        }
+        writerArchiveLock = new ReentrantLock();
+        writerArchive = AeronArchive.connect(archiveContext.clone().lock(writerArchiveLock));
         final com.openexchange.cluster.shadow.ShadowWriter writer = (w.writerFactory() == null
                 ? WriterFactory.PRODUCTION : w.writerFactory()).create(archive.context().aeron(), writerArchive, producer,
                 new com.openexchange.core.replica.ApplierSelfCheck("[SHADOW-PRODUCER]"), ps.termLength(), clock,
@@ -411,6 +426,40 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
         armed = new MemberShadowProducer.Armed(writer, thread, image, maxSeq + 1);
         System.out.println("[SHADOW-PRODUCER] writer armed: producer=F" + w.memberId() + " nextSeq=" + (maxSeq + 1)
                 + " lastWritten=" + maxPos + " bufferMb=" + ps.bufferMb() + " termLength=" + ps.termLength());
+    }
+
+    /**
+     * Reads the writer client's responses between writes: a member that is not the designated producer writes nothing for
+     * days, and the archive ends a session whose responses stay unread. A session that ended anyway takes its writer with
+     * it and {@link #afterScan} arms a new one, so one lost session costs at most the write that found it, or the one of
+     * a snapshot that lands while the old writer is being retired (skipped as unarmed). The new writer leaves out one
+     * producer sequence: a write whose session ended on the way may have left a recording under the old writer's next
+     * one. Nothing reads a gap in the sequence, and {@link com.openexchange.cluster.shadow.CrashedWriteSweep} then
+     * removes the recording if it is torn.
+     */
+    private void tendWriterClient() {
+        final MemberShadowProducer.Armed a = armed;
+        if (a != null && a.thread().isIdle() && writerArchiveLock.tryLock()) {
+            final boolean connected;
+            try {
+                connected = com.openexchange.core.infrastructure.ArchiveResponseDrain.drain(writerArchive,
+                        error -> System.err.println("[SHADOW-PRODUCER] writer archive error: " + error));
+            } finally {
+                writerArchiveLock.unlock();
+            }
+            if (!connected) {
+                System.err.println("[SHADOW-PRODUCER] the writer's archive session ended: arming a new writer");
+                armed = null; // the service thread skips "unarmed"; one that still holds the old writer is refused
+                retired = a;
+            }
+        }
+        if (retired != null && retired.thread().close(RETIRE_JOIN_MS)) {
+            retiredNextSeq = retired.writer().nextProducerSeq() + 1;
+            retiredLastWritten = retired.writer().lastWrittenPosition();
+            CloseHelper.quietClose(writerArchive);
+            writerArchive = null;
+            retired = null;
+        }
     }
 
     /** The writer thread's errors: an {@code Error} reaches the member's halt path, anything else is one line. */
@@ -705,6 +754,9 @@ final class MemberShadowHousekeeping implements Runnable, AutoCloseable {
         final MemberShadowProducer.Armed a = armed;
         if (a != null) {
             CloseHelper.quietClose(a.thread()); // aborts a write in flight (its cleanup purges), joins
+        }
+        if (retired != null) {
+            CloseHelper.quietClose(retired.thread());
         }
         CloseHelper.quietClose(writerArchive);
         writerArchive = null;

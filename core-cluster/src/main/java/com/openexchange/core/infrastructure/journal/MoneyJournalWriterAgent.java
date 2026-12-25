@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.core.infrastructure.ArchiveResponseDrain;
 import com.openexchange.core.infrastructure.Logger;
 import io.aeron.ExclusivePublication;
 import io.aeron.Publication;
@@ -52,6 +53,8 @@ public final class MoneyJournalWriterAgent implements Agent {
     private ExclusivePublication publication;
     private long lastConnectAttemptMs;
     private long lastStatsMs;
+    private long lastResponsesNs;
+    private boolean archiveSessionLost;
     private long lastStatsEntries = -1;
 
     private volatile long writtenEntries;
@@ -83,8 +86,26 @@ public final class MoneyJournalWriterAgent implements Agent {
             return tryConnect() ? 1 : 0;
         }
         final int drained = ring.read(this::onRingMessage, DRAIN_LIMIT);
+        readArchiveResponses();
         maybeLogStats();
         return drained;
+    }
+
+    /**
+     * Reads the archive's responses about once a second: this client asks nothing after its connect, and a session whose
+     * responses stay unread is ended by the archive. A session that ended anyway is only reported: the recording belongs
+     * to the publication and goes on, and a new publication connects a new client.
+     */
+    private void readArchiveResponses() {
+        final long nowNs = System.nanoTime();
+        if (archiveSessionLost || nowNs - lastResponsesNs < ArchiveResponseDrain.INTERVAL_NS) {
+            return;
+        }
+        lastResponsesNs = nowNs;
+        if (!ArchiveResponseDrain.drain(archive, error -> log.error("Money journal archive error: %s", error))) {
+            archiveSessionLost = true;
+            log.error("Money journal archive session ended; the recording goes on");
+        }
     }
 
     /**
@@ -101,6 +122,8 @@ public final class MoneyJournalWriterAgent implements Agent {
         try {
             archive = AeronArchive.connect(archiveClientContext.get());
             publication = archive.addRecordedExclusivePublication(channel, streamId);
+            lastResponsesNs = System.nanoTime();
+            archiveSessionLost = false;
             journal.writerConnected(true);
             log.info("Money journal writer connected: channel=%s stream=%d session=%d",
                     channel, streamId, publication.sessionId());

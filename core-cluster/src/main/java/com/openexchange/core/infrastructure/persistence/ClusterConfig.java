@@ -95,6 +95,27 @@ public final class ClusterConfig {
     }
 
     /**
+     * The channel the clients inside this process use to talk to the member's own archive, one publication each way per
+     * client. A log buffer is three terms, and the archive client opens these sparse: a page of /dev/shm is allocated
+     * when a message is first written to it and stays allocated, charged to the member that wrote it. With a 16m term
+     * each of the files filled up to 48 MiB over hours of control traffic; with 256k it ends at 768 KiB. The largest
+     * message is term / 8 = 32 KiB, above any recording descriptor; a listing that is larger than the window (term / 2)
+     * waits for the reader and goes on.
+     */
+    static final String LOCAL_CONTROL_CHANNEL = "aeron:ipc?term-length=256k";
+
+    /**
+     * How often the archive pings each control session (Aeron's default is 1 s). The archive ends a session whose window
+     * is full of unread responses, and a ping is 64 bytes of it: with 256k a client that never reads lasts 2048 pings, 34
+     * minutes at the default and 85 days at an hour. A client in another process brings its own response channel; with
+     * Aeron's default 64k term it holds 512 pings, about 21 days at an hour. That is the second line; the first is that
+     * every client reads its responses or is closed. A client that is gone does not wait for a ping, the archive checks the connection on every
+     * duty cycle. A client that is alive but no longer reads (a stuck reader on another host as well) keeps its session
+     * until its window is full; a replay it started is not held by that, a replay ends with its own subscriber.
+     */
+    static final long SESSION_LIVENESS_CHECK_INTERVAL_NS = java.util.concurrent.TimeUnit.HOURS.toNanos(1);
+
+    /**
      * @param env the lookup of the member's credential ({@code CORE_AUTH_CREDENTIAL}): {@code System::getenv} in
      *            production, a map of its own for an in-process test member; a set {@code -Dcore.auth.credential} is
      *            refused either way
@@ -187,7 +208,8 @@ public final class ClusterConfig {
                 .archiveDir(new File(baseDir, ARCHIVE_SUB_DIR))
                 .controlChannel(udpChannel(memberId, hostname, portBase))
                 .archiveClientContext(replicationArchiveContext)
-                .localControlChannel("aeron:ipc?term-length=16m")
+                .localControlChannel(LOCAL_CONTROL_CHANNEL)
+                .sessionLivenessCheckIntervalNs(SESSION_LIVENESS_CHECK_INTERVAL_NS)
                 .replicationChannel("aeron:udp?endpoint=" + hostname + ":0")
                 .recordingEventsEnabled(false)
                 // Archive has no separate network mode.
@@ -263,6 +285,7 @@ public final class ClusterConfig {
             engineService.readinessConsensus(consensusModuleContext);
             engineService.sessionAuthorisation(authorisation);
             engineService.clusterTimeUnit(timeUnit);
+            engineService.ownArchiveId(archiveContext::archiveId); // set when the archive is launched, before the service
             // the retention floor's read of the leader's log start, the shadow puller (startup and running) and the
             // leader's remote floor: built here around this member's REPLICA credential; the service gets the readers
             engineService.peerArchiveReaders(peerArchiveReaders(peerCredentials.archiveSupplier()));

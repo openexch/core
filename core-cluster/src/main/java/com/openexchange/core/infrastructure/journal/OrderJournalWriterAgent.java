@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.core.infrastructure.ArchiveResponseDrain;
 import com.openexchange.core.infrastructure.Logger;
 import io.aeron.ChannelUri;
 import io.aeron.ExclusivePublication;
@@ -70,6 +71,8 @@ public final class OrderJournalWriterAgent implements Agent {
     private String lostReason;
     private long lastConnectAttemptMs;
     private long lastStatsMs;
+    private long lastResponsesNs;
+    private boolean archiveSessionLost;
     private long lastStatsSeq = -1;
     private volatile long journalPosition;
 
@@ -117,8 +120,26 @@ public final class OrderJournalWriterAgent implements Agent {
             dropPublication();
             return 1;
         }
+        readArchiveResponses();
         maybeLogStats();
         return work;
+    }
+
+    /**
+     * Reads the archive's responses about once a second: this client asks nothing after its connect, and a session whose
+     * responses stay unread is ended by the archive. A session that ended anyway is only reported: the recording belongs
+     * to the publication and goes on, and a new publication connects a new client.
+     */
+    private void readArchiveResponses() {
+        final long nowNs = System.nanoTime();
+        if (archiveSessionLost || nowNs - lastResponsesNs < ArchiveResponseDrain.INTERVAL_NS) {
+            return;
+        }
+        lastResponsesNs = nowNs;
+        if (!ArchiveResponseDrain.drain(archive, error -> log.error("Order journal archive error: %s", error))) {
+            archiveSessionLost = true;
+            log.error("Order journal archive session ended; the recording goes on");
+        }
     }
 
     private boolean tryConnect() {
@@ -130,6 +151,8 @@ public final class OrderJournalWriterAgent implements Agent {
         try {
             archive = AeronArchive.connect(archiveClientContext.get());
             publication = archive.addRecordedExclusivePublication(channel, streamId);
+            lastResponsesNs = System.nanoTime();
+            archiveSessionLost = false;
             counters = archive.context().aeron().countersReader();
             archiveId = archive.archiveId();
             recordingCounterId = CountersReader.NULL_COUNTER_ID;
