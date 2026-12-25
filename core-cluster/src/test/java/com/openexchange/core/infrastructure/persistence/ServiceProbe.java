@@ -583,6 +583,30 @@ public final class ServiceProbe {
         System.err.println("[SHADOW-PRODUCER] NC: seam " + name + "=" + value + " (test only)");
     }
 
+    /** The member's shadow writer has a write in flight. */
+    public static boolean shadowWriteInFlight(final CoreClusteredService service) {
+        final MemberShadowProducer.Armed armed = armed(service);
+        return armed != null && !armed.thread().isIdle();
+    }
+
+    /** Aborts the shadow write in flight, as a role change to LEADER does. */
+    public static void abortShadowWrite(final CoreClusteredService service) {
+        armed(service).writer().requestAbort();
+    }
+
+    private static MemberShadowProducer.Armed armed(final CoreClusteredService service) {
+        return ((MemberShadowHousekeeping)field(service, "shadowHousekeeping")).armedProducer();
+    }
+
+    /** Asks the member's archive to end the shadow writer's control session, as the archive does to an unread one. */
+    public static void endWriterArchiveSession(final CoreClusteredService service) {
+        final io.aeron.archive.client.AeronArchive archive = (io.aeron.archive.client.AeronArchive)field(
+                MemberShadowHousekeeping.class, field(service, "shadowHousekeeping"), "writerArchive");
+        if (!archive.archiveProxy().closeSession(archive.controlSessionId())) {
+            throw new AssertionError("the archive took no close request");
+        }
+    }
+
     /** A writer that holds every chunk offer for {@code holdMs} (a slow write the role tests abort). */
     public static void slowWriter(final CoreClusteredService service, final long holdMs) {
         producerFault(service, "writerFactory", (MemberShadowHousekeeping.WriterFactory)(aeron, archive, producer,
