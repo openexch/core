@@ -660,7 +660,7 @@ In `SNAPSHOT_MODE=shadow` one follower per term (the member after the leader in 
 | variable | default | meaning |
 |---|---|---|
 | `SHADOW_PRODUCER` | `designated-follower` | `none`: this member never writes an ALIGNED (CRITICAL at boot); set explicitly to `designated-follower` with `SNAPSHOT_MODE=off` logs CRITICAL and is ignored |
-| `SHADOW_PRODUCER_BUFFER_MB` | `512` | the image buffer (1..2047); an image above it is a counted skip |
+| `SHADOW_PRODUCER_BUFFER_MB` | `512` | the image buffer (1..2047); an image above it is a counted skip. `shadow_producer_serialize_bytes_last` against `shadow_producer_buffer_bytes` shows how full it was |
 | `SHADOW_TERM_LENGTH` | `4m` | the shadow IPC term (64k..16m, power of two) |
 | `SHADOW_WRITE_CONNECT_TIMEOUT_MS`, `SHADOW_WRITE_OFFER_TIMEOUT_MS`, `SHADOW_WRITE_RECORD_TIMEOUT_MS` | `10000`, `30000`, `60000` | writer timeouts (1..86400000) |
 | `SHADOW_PRODUCER_WINDOW_BUDGET_PCT` | `50` | share of the log receiver window a serialize may fill at the recent ingress rate (1..100) |

@@ -266,6 +266,8 @@ public class ShadowProducerRoleTest {
         if (Digests.of(Digests.body(e.header(), oracle)) != e.header().payloadDigest()) {
             throw new AssertionError("the producer's image differs from S(P_cm) at " + p);
         }
+        assertEquals("the image size metric", Long.toString(oracle.length),
+                ServiceProbe.seriesValue(ServiceProbe.metrics(dm.service), "shadow_producer_serialize_bytes_last"));
         for (final Member m : rig.live()) {
             if (m.id == d) {
                 rig.await(() -> ServiceProbe.producerSerialized(m.service) == ServiceProbe.producerWritten(m.service),

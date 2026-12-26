@@ -95,6 +95,7 @@ final class MemberShadowProducer {
     private final AtomicLong leaderMismatch = new AtomicLong();
     private final AtomicLong serializedOutsideCallback = new AtomicLong();
     private volatile long serializeMsLast = -1;
+    private volatile long serializeBytesLast = -1;
     private volatile long lastPosition = -1;
     private volatile int designatedGauge;
     private volatile String lastSkip = "none";
@@ -341,6 +342,7 @@ final class MemberShadowProducer {
         image.setPayloadLength(n);
         guard.serialized(tNs);
         serializeMsLast = TimeUnit.NANOSECONDS.toMillis(tNs);
+        serializeBytesLast = n;
         serialized.incrementAndGet();
         if (depth == 0) {
             serializedOutsideCallback.incrementAndGet();
@@ -477,6 +479,11 @@ final class MemberShadowProducer {
         body.counter("shadow_producer_serialize_total", "ALIGNED serializes inside onTakeSnapshot", serialized::get);
         body.gauge("shadow_producer_serialize_ms_last", "The last ALIGNED serialize on the service thread, ms (-1:"
                 + " none)", () -> serializeMsLast);
+        body.gauge("shadow_producer_serialize_bytes_last", "The engine image size of the last ALIGNED serialize, bytes"
+                + " (-1: none); an image above the buffer keeps the last value and counts a capacity skip",
+                () -> serializeBytesLast);
+        body.gauge("shadow_producer_buffer_bytes", "The room for the engine image, bytes (SHADOW_PRODUCER_BUFFER_MB)",
+                () -> host.settings().bufferBytes());
         body.gauge("shadow_producer_last_position", "P_cm of the last ALIGNED this member wrote (-1: none)",
                 () -> lastPosition);
         final Skip[] reasons = Skip.values();

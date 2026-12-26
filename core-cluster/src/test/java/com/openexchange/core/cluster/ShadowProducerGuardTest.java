@@ -111,6 +111,10 @@ public class ShadowProducerGuardTest {
             assertFalse("applicationCallbackFailed", ServiceProbe.applicationCallbackFailed(d.service));
             assertTrue("the member is alive: " + d.halts, d.halts.isEmpty());
             rig.awaitReady(d, 30_000);
+            final String metrics = ServiceProbe.metrics(d.service);
+            assertEquals("no image fitted yet", "-1",
+                    ServiceProbe.seriesValue(metrics, "shadow_producer_serialize_bytes_last"));
+            assertEquals("1048576", ServiceProbe.seriesValue(metrics, "shadow_producer_buffer_bytes"));
             assertEquals("no copy", 0, ServiceProbe.shadowWriteTotal(d.service, ShadowKind.ALIGNED));
             System.out.println("GREEN capacity: member " + d.id + " skipped capacity at " + p
                     + ", stub intact, ready, alive");
