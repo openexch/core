@@ -120,8 +120,11 @@ public class MoneyJournalTailTest {
             awaitStopped(fx.archive(), InfrastructureConstants.MONEY_JOURNAL_STREAM_ID, c.sessionId());
 
             // D: opened at 40 and still empty: from there on nothing older counts, what it lacks is lacking
-            fx.archive().addRecordedExclusivePublication(named(40), InfrastructureConstants.MONEY_JOURNAL_STREAM_ID)
-                    .close();
+            final ExclusivePublication d = fx.archive().addRecordedExclusivePublication(named(40),
+                    InfrastructureConstants.MONEY_JOURNAL_STREAM_ID);
+            final int dSession = d.sessionId();
+            d.close();
+            awaitStopped(fx.archive(), InfrastructureConstants.MONEY_JOURNAL_STREAM_ID, dSession);
             assertEquals(new MoneyJournalTail.Known(28, 2, 0), tail.read(TIMEOUT_NS));
 
             // a recording that does not say where it starts

@@ -219,12 +219,15 @@
                     </dependencies>
                     <configuration>
                         <!-- Aeron-heavy tests accumulate native + heap memory; a fresh JVM per
-                             test class (deterministic heap) keeps results runner-independent. -->
+                             test class (deterministic heap) keeps results runner-independent. The direct memory
+                             limit is above the largest shadow buffer a setting allows (2047 MB) plus what the classes
+                             of a JVM shared by the fast suite hold; without it the limit is the heap's. -->
                         <reuseForks>${surefire.reuseForks}</reuseForks>
                         <forkedProcessTimeoutInSeconds>${surefire.fork.timeout.seconds}</forkedProcessTimeoutInSeconds>
                         <argLine>
                             ${argLine}
                             -Xmx${surefire.heap}
+                            -XX:MaxDirectMemorySize=4g
                             ${surefire.diagnostics}
                             --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
                             --add-opens java.base/java.nio=ALL-UNNAMED

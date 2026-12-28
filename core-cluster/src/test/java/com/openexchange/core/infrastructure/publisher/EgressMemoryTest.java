@@ -7,10 +7,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Random;
+import java.util.concurrent.TimeUnit;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
@@ -80,36 +82,61 @@ public class EgressMemoryTest {
         assertEquals(0, memory.heldBytes());
     }
 
-    /** The process itself gets smaller again, three times over: what the C library would keep is not enough. */
+    /**
+     * The process itself gets smaller again, three times over: what the C library would keep is not enough. In a JVM of its
+     * own: one that ran other tests holds memory they freed, and the queues would use that first.
+     */
     @Test
     public void theMachineHasTheMemoryBackAfterTheQueuesDrained() throws Exception {
-        final EgressMemory memory = new EgressMemory(64 * MIB, 256 * MIB);
-        final EgressFrames[] queues = new EgressFrames[4];
-        for (int i = 0; i < queues.length; i++) {
-            queues[i] = new EgressFrames(memory);
+        final Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-ea", "-Xmx256m",
+                "--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED",
+                "-cp", System.getProperty("java.class.path"), OwnJvm.class.getName()).redirectErrorStream(true).start();
+        try {
+            final String said = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue("the child JVM did not end", p.waitFor(60, TimeUnit.SECONDS));
+            assertEquals(said, 0, p.exitValue());
+            assertTrue(said, said.contains("ROUNDS 3"));
+        } finally {
+            p.destroyForcibly();
         }
-        final UnsafeBuffer frame = frame(200, 1);
-        for (int round = 0; round < 3; round++) {
-            final long before = residentMib();
-            boolean more = true;
-            while (more) {
-                more = false;
+    }
+
+    /** Fills and drains the queues to the bound and holds the process's size to it. */
+    public static final class OwnJvm {
+
+        private OwnJvm() {
+        }
+
+        public static void main(final String[] args) throws Exception {
+            final EgressMemory memory = new EgressMemory(64 * MIB, 256 * MIB);
+            final EgressFrames[] queues = new EgressFrames[4];
+            for (int i = 0; i < queues.length; i++) {
+                queues[i] = new EgressFrames(memory);
+            }
+            final UnsafeBuffer frame = frame(200, 1);
+            for (int round = 0; round < 3; round++) {
+                final long before = residentMib();
+                boolean more = true;
+                while (more) {
+                    more = false;
+                    for (final EgressFrames q : queues) {
+                        more |= !q.full(200) && q.append(frame, 0, 200);
+                    }
+                }
+                assertEquals(256L * MIB, memory.heldBytes());
+                final long full = residentMib();
+                assertTrue("used: " + before + " -> " + full, full - before > 230);
                 for (final EgressFrames q : queues) {
-                    more |= !q.full(200) && q.append(frame, 0, 200);
+                    while (q.consume((b, offset, length) -> true, 256) > 0) {
+                        // until it is empty
+                    }
                 }
+                assertEquals(0L, memory.heldBytes());
+                assertEquals(0L, memory.touchedBytes());
+                final long after = residentMib();
+                assertTrue("given back: " + full + " -> " + after, full - after > 230);
             }
-            assertEquals(256L * MIB, memory.heldBytes());
-            final long full = residentMib();
-            assertTrue("used: " + before + " -> " + full, full - before > 230);
-            for (final EgressFrames q : queues) {
-                while (q.consume((b, offset, length) -> true, 256) > 0) {
-                    // until it is empty
-                }
-            }
-            assertEquals(0L, memory.heldBytes());
-            assertEquals(0L, memory.touchedBytes());
-            final long after = residentMib();
-            assertTrue("given back: " + full + " -> " + after, full - after > 230);
+            System.out.println("ROUNDS 3");
         }
     }
 
