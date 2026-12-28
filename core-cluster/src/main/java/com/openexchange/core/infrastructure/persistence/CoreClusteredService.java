@@ -1815,7 +1815,7 @@ public final class CoreClusteredService implements ClusteredService {
         showDeposits();
         final com.openexchange.core.domain.ExchangeHoldView v = engine.holdView();
         final com.openexchange.core.domain.ExchangeState state = v.state();
-        final int behind = engine.startCheck().behindCause().code(); // the number of core_behind_cause
+        final int behind = engine.startCheckView().behindCause().code(); // the number of core_behind_cause
         if (state == com.openexchange.core.domain.ExchangeState.OPEN) {
             if (shownState != state || shownBehind != behind) {
                 shownState = state;
