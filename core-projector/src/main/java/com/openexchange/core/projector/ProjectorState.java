@@ -20,6 +20,8 @@ public final class ProjectorState {
     /** True while a Postgres connection is usable (flips false on a flush failure / connect error). */
     public volatile boolean connectedToPg;
     public volatile String journalSource = "";
+    /** Why nothing is read from {@link #journalSource} now: its recordings do not say up to where they hold; else empty. */
+    public volatile String sourceWait = "";
     /** No stored high-water of this epoch is compared with the journal yet. */
     public static final long NOT_COMPARED = -1;
     /**
@@ -45,6 +47,11 @@ public final class ProjectorState {
     public volatile boolean gapPending;
     /** The Postgres high-water right below the pending gap (meaningful while {@link #gapPending}). */
     public volatile long gapPendingHighWater;
+    /**
+     * How many records the stored high-water is above the newest one in any member's journal, once that has lasted; 0
+     * otherwise.
+     */
+    public volatile long journalBehindRecords;
     public volatile long epochs;
     public volatile long errors;
     /** Journal-source stalls/losses detected (image lost, never connected, stopped-and-stuck). */
@@ -64,13 +71,14 @@ public final class ProjectorState {
 
     public String render() {
         return "projector{halted=" + halted + (halted ? " reason=" + haltReason : "") + " pgConnected=" + connectedToPg
-                + " source=" + journalSource
+                + " source=" + journalSource + (sourceWait.isEmpty() ? "" : " waits=[" + sourceWait + "]")
                 + " epochHwm=" + (epochHighWater == NOT_COMPARED ? "not-compared" : epochHighWater)
                 + " lastJournalSeq=" + lastJournalSeq
                 + " rowsProjected=" + rowsProjected + " duplicates=" + duplicateRecords
                 + " conflicts=" + payloadConflicts + " pruned=" + prunedRecords + " switches=" + sourceSwitches
                 + " versionRefusals=" + versionRefusals
                 + " gaps=" + gapsDetected + (gapPending ? " gapPendingAbove=" + gapPendingHighWater : "")
+                + (journalBehindRecords > 0 ? " journalBehind=" + journalBehindRecords : "")
                 + " epochs=" + epochs + " errors=" + errors
                 + " stalls=" + sourceStalls + " backlog=" + sourceBacklogBytes
                 + " pgFlushFailures=" + pgFlushFailures

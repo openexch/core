@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.SnapshotMode;
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import com.openexchange.cluster.shadow.ShadowFloor;
 import org.junit.Test;
 
@@ -340,7 +342,7 @@ public class SnapshotModeSettingsTest {
                     p -> p.recordTimeoutMs()),
             new ProducerRange(SnapshotModeSettings.Key.SHADOW_PRODUCER_WINDOW_BUDGET_PCT, 1, 100, "",
                     p -> p.windowBudgetPct()),
-            new ProducerRange(SnapshotModeSettings.Key.SHADOW_PRODUCER_SERIALIZE_ESTIMATE_MS, 1, 600_000L, " ms",
+            new ProducerRange(SnapshotModeSettings.Key.SHADOW_PRODUCER_SERIALIZE_ESTIMATE_MS, 0, 600_000L, " ms",
                     p -> p.serializeEstimateMs()),
             new ProducerRange(SnapshotModeSettings.Key.SHADOW_PRODUCER_RATE_WINDOW_MS, 1000, 3_600_000L, " ms",
                     p -> p.rateWindowMs()),
@@ -388,7 +390,7 @@ public class SnapshotModeSettingsTest {
         assertEquals(30_000, d.offerTimeoutMs());
         assertEquals(60_000, d.recordTimeoutMs());
         assertEquals(50, d.windowBudgetPct());
-        assertEquals(1_000, d.serializeEstimateMs());
+        assertEquals(0, d.serializeEstimateMs());
         assertEquals(10_000, d.rateWindowMs());
         assertEquals(7_200_000L, SnapshotModeSettings.defaults().witnessAlarmMs());
 

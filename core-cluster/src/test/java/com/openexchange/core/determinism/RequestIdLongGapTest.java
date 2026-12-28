@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.determinism;
 
-import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.config.CoreLimits;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
 import org.junit.Test;
@@ -16,10 +16,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The requestId TTL across long gaps of log time, on milliseconds and on microseconds. A retry of the same requestId
- * gets the stored decision after 2 s and after 14 min (no second order, no hold or balance change), and is a new
- * request once the TTL (15 min, named in ms on the limits record) has passed and the sweep ran. On microseconds an
- * unconverted ms TTL would expire the request after 0.9 s: the 2 s and 14 min rows would apply the retry twice.
+ * The two times of a requestId across long gaps of log time, on milliseconds and on microseconds. A retry of the same
+ * requestId gets the stored decision after 2 s and just before its time is over (no second order, no hold or balance
+ * change), and is a new request from then on: 1 min for an order, 15 min for money (named in ms on the limits record). On
+ * microseconds an unconverted time would end after 0.06 s and 0.9 s: the 2 s rows would apply the retry twice.
  */
 @RunWith(Parameterized.class)
 public class RequestIdLongGapTest {
@@ -48,10 +48,9 @@ public class RequestIdLongGapTest {
         return lines;
     }
 
-    /** The TTL in ms as the limits record holds it after the genesis. */
-    private long ttlMs() {
-        final CoreEngine e = unit.run(genesis()).engine();
-        return e.limits().requestTtlMs();
+    /** The limits record after the genesis. */
+    private CoreLimits limits() {
+        return unit.run(genesis()).engine().limits();
     }
 
     private void createRow(final long gapMs, final String row, final boolean stored) {
@@ -83,15 +82,15 @@ public class RequestIdLongGapTest {
     }
 
     @Test
-    public void aCreateRetriedAfterFourteenMinutesGetsTheStoredDecision() {
-        createRow(14 * 60_000, "14 min", true);
+    public void aCreateRetriedJustInsideItsMinuteGetsTheStoredDecision() {
+        createRow(59_999, "1 min - 1 ms", true);
     }
 
     @Test
     public void aCreateRetriedAfterTheTtlIsANewRequest() {
-        final long ttl = ttlMs();
-        assertEquals("the genesis TTL (named in ms, never scaled)", 900_000L, ttl);
-        createRow(ttl + 1, "TTL + 1 ms", false);
+        final long ttl = limits().orderRequestTtlMs();
+        assertEquals("the genesis time (named in ms, never scaled)", 60_000L, ttl);
+        createRow(ttl, "TTL", false);
     }
 
     /** Deposit then withdraw, each retried after {@code gapMs}; the balance moves once when stored, twice when new. */
@@ -130,6 +129,6 @@ public class RequestIdLongGapTest {
 
     @Test
     public void depositAndWithdrawRetriedAfterTheTtlAreNewRequests() {
-        moneyRow(ttlMs() + 1, "TTL + 1 ms", false);
+        moneyRow(limits().moneyRequestTtlMs(), "TTL", false);
     }
 }

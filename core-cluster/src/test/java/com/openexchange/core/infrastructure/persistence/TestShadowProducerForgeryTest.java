@@ -79,6 +79,7 @@ public class TestShadowProducerForgeryTest {
         long t = CoreFrameStory.T0;
         out.add(SessionedLog.open(admin, t, SessionedLog.principalOf(com.openexchange.core.infrastructure.generated.SessionClass.ADMIN)));
         out.add(SessionedLog.message(admin, t, enc.coreConfig(1, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1))); // genesis
+        out.add(SessionedLog.message(admin, t, enc.limits(2, 1, 60_000L, 900_000L, 1_024)));
         for (int i = 0; i < deposits; i++) {
             if (i % 3 == 0) {
                 t += 1 + (i % 7);

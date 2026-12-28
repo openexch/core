@@ -23,7 +23,8 @@ import java.util.List;
 public record ConfigStatus(long genesisId, long configVersion, long behaviourVersion, long maxWireVersion,
                            boolean moneyJournalEnabled, Long appliedAt, Long logPosition, List<AssetRow> assets, List<MarketRow> markets,
                            List<RiskRow> risk,
-                           long limitsVersion, long requestTtlMs, int requestPerUserCap, int orderEventRingCapacity,
+                           long limitsVersion, long orderRequestTtlMs, long moneyRequestTtlMs, int orderEventRingCapacity,
+                           int maxRememberedRequests, int maxUsers, int maxOpenOrders,
                            MeBinding meBinding) {
 
     /** The ME binding the core keeps (FeedState); null in the document while the feed is unbound. */
@@ -96,8 +97,8 @@ public record ConfigStatus(long genesisId, long configVersion, long behaviourVer
         }
         return new ConfigStatus(view.genesisId(), view.configVersion(), view.behaviorVersion(), view.maxWireVersion(),
                 view.moneyJournalEnabled(), appliedAt, logPosition, List.of(assets), List.of(markets), List.of(risk), view.limitsVersion(),
-                view.requestTtlMs(),
-                view.requestPerUserCap(), view.orderEventRingCapacity(),
+                view.orderRequestTtlMs(),
+                view.moneyRequestTtlMs(), view.orderEventRingCapacity(), view.maxRememberedRequests(), view.maxUsers(), view.maxOpenOrders(),
                 view.boundMeEpoch() == 0L ? null : new MeBinding(view.boundMeEpoch(), view.meConfigVersion(),
                         view.meBehaviorVersion(), view.meLedgerCapacity(), view.meMaxWireVersion()));
     }

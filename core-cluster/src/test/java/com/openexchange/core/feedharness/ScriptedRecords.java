@@ -9,20 +9,20 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The six committed ME journal fixtures (match {@code MeJournalFixtureDump}, verified against their pinned
+ * The seven committed ME journal fixtures (match {@code MeJournalFixtureDump}, verified against their pinned
  * SUMS first) and the named scripted cases built from them: the staging sequences, the release group sizes, the
  * raw enum vectors with the expected core outcome of each, the head extremes and the INVALID carrier.
  * A case name is what a C++ golden failure prints.
  */
 public final class ScriptedRecords {
 
-    /** sha256 of the fixtures' {@code SHA256SUMS} at match 738c837 (schema 4 version 2; pin). */
-    public static final String FIXTURE_SUMS_SHA256 = "5de0bf611f9fe14ff62e0b100a11d1b1b887f237c0cc2a71e2ae330c580d605f";
+    /** sha256 of the fixtures' {@code SHA256SUMS} at match 9b0205a (schema 4 version 3; pin). */
+    public static final String FIXTURE_SUMS_SHA256 = "d439970d4faefda6601a8e5472f4a809e2fa06be2be0f49b5f31cc4af61f0ad0";
     /** The meEpoch every fixture carries ({@code MeJournalFixtureDump.G}). */
     public static final long FIXTURE_EPOCH = 0x1234_5678_9ABC_DEF1L;
-    /** The fixtures in producer order (config FRESH seq 1 .. release seq 6). */
+    /** The fixtures in producer order (config FRESH seq 1 .. market seq 7). */
     public static final List<String> FIXTURE_ORDER = List.of("java-config.bin", "java-trade.bin", "java-terminal.bin",
-            "java-command.first.bin", "java-command.conflict.bin", "java-release.bin");
+            "java-command.first.bin", "java-command.conflict.bin", "java-release.bin", "java-market.bin");
 
     /** Input class of 5 (coherent cases come from FeedStory, not from here). */
     public enum InputClass { VALID, ARBITRARY }
@@ -43,7 +43,7 @@ public final class ScriptedRecords {
     private ScriptedRecords() {
     }
 
-    /** The six fixtures from {@code dir}, refused unless every file matches the SUMS and the SUMS matches the pin. */
+    /** The seven fixtures from {@code dir}, refused unless every file matches the SUMS and the SUMS matches the pin. */
     public static Map<String, byte[]> loadFixtures(final Path dir) throws IOException {
         final Map<String, byte[]> files = FeedFiles.verifySums(dir, FIXTURE_SUMS_SHA256);
         final Map<String, byte[]> out = new LinkedHashMap<>();
@@ -55,7 +55,7 @@ public final class ScriptedRecords {
             out.put(name, b);
         }
         if (files.size() != FIXTURE_ORDER.size()) {
-            throw new FeedFiles.Refused("the fixture SUMS names " + files.size() + " files, expected 6");
+            throw new FeedFiles.Refused("the fixture SUMS names " + files.size() + " files, expected " + FIXTURE_ORDER.size());
         }
         return out;
     }
@@ -185,7 +185,8 @@ public final class ScriptedRecords {
             head.add(FeedFiles.Entry.record(JournalRecords.withHead(fixtures.get("java-trade.bin"), v, v, v)));
             head.add(FeedFiles.Entry.FLUSH);
         }
-        for (final String f : List.of("java-terminal.bin", "java-command.first.bin", "java-release.bin", "java-config.bin")) {
+        for (final String f : List.of("java-terminal.bin", "java-command.first.bin", "java-release.bin", "java-config.bin",
+                "java-market.bin")) {
             for (final long v : new long[] {1L, Long.MAX_VALUE}) {
                 head.add(FeedFiles.Entry.record(JournalRecords.withHead(fixtures.get(f), v, v, v)));
             }

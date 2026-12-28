@@ -133,7 +133,9 @@ public final class CoreApplyRunner implements AutoCloseable {
         final CoreApplyRunner r = new CoreApplyRunner();
         r.openSession(ADMIN_SESSION, SessionClass.ADMIN, 1L, g.t0());
         r.corr += 2;
-        r.apply(ADMIN_SESSION, r.enc.coreConfig(r.corr++, 3L, 5L, g.genesisId()), g.t0());
+        final long genesisCorr = r.corr++;
+        r.apply(ADMIN_SESSION, r.enc.coreConfig(genesisCorr, 3L, 5L, g.genesisId()), g.t0());
+        r.apply(ADMIN_SESSION, r.enc.limits(genesisCorr - 1), g.t0());
         if (r.engine.coreConfig().behaviorVersion() != 5 || r.engine.coreConfig().recorded().genesisId != g.genesisId()) {
             throw new IllegalStateException("CoreApplyRunner.boot: behaviour 5 with genesisId " + g.genesisId() + " not recorded");
         }
@@ -276,7 +278,8 @@ public final class CoreApplyRunner implements AutoCloseable {
             } else if (ev instanceof CoreEngineEvent.FeedPositionReport f) {
                 out.add(new OriginEvent(17, enc.feedPositionReport(f.correlationId(), f.consumePosition(),
                         f.lastAppliedTradeId(), f.journalEnabled(), f.meEpoch(), f.lastAppliedJournalSeq(), f.feedHalted(),
-                        f.haltReason().code()), f.render()));
+                        f.haltReason().code(), f.differingDuplicates(), f.lastDifferingDuplicateSeq(),
+                        f.lastDifferingDuplicateIdentity(), f.lastComparableJournalSeq()), f.render()));
             } else if (ev instanceof CoreEngineEvent.DepositAck d && !d.duplicate()) {
                 treasuryNet[d.assetId()] += d.amount();
             } else if (ev instanceof CoreEngineEvent.WithdrawAck w && !w.duplicate()) {

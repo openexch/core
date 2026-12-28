@@ -6,7 +6,7 @@ package com.openexchange.core.domain;
  * aggregate (keyed there by {@code orderId}). Holds exactly the asset it reserves and how much of
  * the reservation is still outstanding.
  *
- * <p>Mutable and pooled by its owning {@code Account} (acquired on HOLD, recycled when
+ * <p>Mutable and pooled in the {@link HoldPool} of the engine (acquired on HOLD, recycled when
  * fully released) so repeated hold/release cycles allocate nothing on the steady-state hot path.
  * Not shared across accounts or threads.</p>
  */
@@ -15,7 +15,7 @@ public final class Hold {
     private int assetId;
     private long remaining;
 
-    /** Package-private: only the owning {@link Account} constructs/pools these. */
+    /** Package-private: only the {@link HoldPool} makes these. */
     Hold() {
     }
 

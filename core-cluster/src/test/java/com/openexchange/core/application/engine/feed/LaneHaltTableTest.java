@@ -464,7 +464,7 @@ public class LaneHaltTableTest {
         System.arraycopy(img, after, cut, s[0] - 6, img.length - after);
         final UnsafeBuffer c = new UnsafeBuffer(cut);
         c.putInt(8 + 7 * 8 + 1 + 1, c.getInt(8 + 7 * 8 + 1 + 1) - 1);
-        assertRefused(cut, "holds 15 sections, not 16");
+        assertRefused(cut, "holds 17 sections, not 18");
         final byte[] v2 = image(V3Rig.preGenesis());
         // a section 12 spliced into an image taken before the genesis CoreConfig, in id order: before the limits record
         final int at = section(v2, BalanceSnapshotCodec.SECTION_LIMITS)[0] - 6;
@@ -477,7 +477,7 @@ public class LaneHaltTableTest {
         b.putInt(at + 2, FeedState.HALT_SECTION_HEAD_BYTES);
         b.putByte(at + 6, (byte) 1);
         b.putInt(8 + 7 * 8 + 1 + 1, b.getInt(8 + 7 * 8 + 1 + 1) + 1);
-        assertRefused(longer, "holds 11 sections, not 16 (or 10 before a CoreConfig)");
+        assertRefused(longer, "holds 11 sections, not 18 (or 10 before a CoreConfig)");
     }
 
     private static void assertRefused(final byte[] img, final String text) {

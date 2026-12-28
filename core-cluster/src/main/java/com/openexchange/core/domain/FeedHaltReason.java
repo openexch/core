@@ -13,7 +13,10 @@ public enum FeedHaltReason {
     GAP(1),
     /** Exit class 3: a new genesis only. */
     EPOCH_MISMATCH(2),
-    /** Exit class 2: the reach-clear (the refused entry, or the expected one, applies), or 76 per D3b. */
+    /**
+     * Exit class 2: the reach-clear (the refused entry, or the expected one, applies), or 76 per D3b
+     * (skipping a MeMarketAdded 69 leaves that market closed for good).
+     */
     SOURCE_SCHEMA(3),
     /** Exit class 3: a new genesis only (a well-formed journalSeq 1 that is not a valid FRESH). */
     SOURCE_UNBOUND(4),

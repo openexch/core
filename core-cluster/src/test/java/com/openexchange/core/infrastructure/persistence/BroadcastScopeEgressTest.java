@@ -23,9 +23,6 @@ import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SettleFaultDecoder;
 import com.openexchange.core.infrastructure.generated.SettleFaultEncoder;
-import com.openexchange.core.infrastructure.generated.SettlementAppliedBatchDecoder;
-import com.openexchange.core.infrastructure.generated.SettlementAppliedDecoder;
-import com.openexchange.core.infrastructure.generated.SettlementAppliedEncoder;
 import com.openexchange.core.infrastructure.publisher.CoreEventPublisher;
 import com.openexchange.core.infrastructure.publisher.SessionEgressQueue;
 import io.aeron.cluster.service.Cluster;
@@ -117,13 +114,6 @@ public class BroadcastScopeEgressTest {
         broadcast(r, b, len, CoreEventPublisher.CH_DISPATCH);
     }
 
-    private static void settlement(final ServiceEgressRig r, final long buyer, final long seller) {
-        final UnsafeBuffer b = new UnsafeBuffer(new byte[256]);
-        final int len = MessageHeaderEncoder.ENCODED_LENGTH + new SettlementAppliedEncoder().wrapAndApplyHeader(b, 0, HEADER)
-                .tradeId(buyer * 100 + seller).buyerUserId(buyer).sellerUserId(seller).encodedLength();
-        broadcast(r, b, len, CoreEventPublisher.CH_SETTLEMENTS);
-    }
-
     private static void settleFault(final ServiceEgressRig r, final long user) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[256]);
         final int len = MessageHeaderEncoder.ENCODED_LENGTH + new SettleFaultEncoder().wrapAndApplyHeader(b, 0, HEADER)
@@ -145,7 +135,7 @@ public class BroadcastScopeEgressTest {
         broadcast(r, b, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), CoreEventPublisher.CH_CONTROL);
     }
 
-    /** The broadcast subjects a session received, batches flattened: B&lt;user&gt;, O, D, S&lt;buyer&gt;/&lt;seller&gt;, F, &lt;fault kind&gt;:&lt;user&gt;, A. */
+    /** The broadcast subjects a session received, batches flattened: B&lt;user&gt;, O, D, F, &lt;fault kind&gt;:&lt;user&gt;, A. */
     private static List<String> seen(final ServiceEgressRig.RecSession s) {
         final List<String> out = new ArrayList<>();
         final MessageHeaderDecoder h = new MessageHeaderDecoder();
@@ -171,16 +161,6 @@ public class BroadcastScopeEgressTest {
                         out.add("D" + d.userId());
                     }
                 }
-                case SettlementAppliedDecoder.TEMPLATE_ID -> {
-                    final SettlementAppliedDecoder d = new SettlementAppliedDecoder().wrapAndApplyHeader(b, 0, h);
-                    out.add("S" + d.buyerUserId() + "/" + d.sellerUserId());
-                }
-                case SettlementAppliedBatchDecoder.TEMPLATE_ID -> {
-                    for (final SettlementAppliedBatchDecoder.SettlementsDecoder d
-                            : new SettlementAppliedBatchDecoder().wrapAndApplyHeader(b, 0, h).settlements()) {
-                        out.add("S" + d.buyerUserId() + "/" + d.sellerUserId());
-                    }
-                }
                 case SettleFaultDecoder.TEMPLATE_ID -> out.add("F" + new SettleFaultDecoder().wrapAndApplyHeader(b, 0, h).userId());
                 case OrderFaultDecoder.TEMPLATE_ID -> {
                     final OrderFaultDecoder d = new OrderFaultDecoder().wrapAndApplyHeader(b, 0, h);
@@ -193,7 +173,7 @@ public class BroadcastScopeEgressTest {
         return out;
     }
 
-    /** Every broadcast template once per party: users 1 and 2, a settlement inside user 1 / 3 and one across 1 / 2. */
+    /** Every broadcast template once per party: users 1 and 2. */
     private static void everyBroadcast(final ServiceEgressRig r) {
         balance(r, 1);
         balance(r, 2);
@@ -201,8 +181,6 @@ public class BroadcastScopeEgressTest {
         order(r, 2);
         dispatch(r, 1);
         dispatch(r, 2);
-        settlement(r, 1, 3);
-        settlement(r, 1, 2);
         settleFault(r, 1);
         settleFault(r, 2);
         admission(r);
@@ -221,8 +199,8 @@ public class BroadcastScopeEgressTest {
         r.send(scoped, register(r.nextCorr(), SessionClass.GATEWAY, ALL_CHANNELS));
         scoped.delivered.clear();
         everyBroadcast(r);
-        assertEquals("only users 1 and 3: the settlement against user 2 names a foreign party and is withheld",
-                List.of("B1", "O1", "S1/3", "F1", "A"), seen(scoped));
+        assertEquals("only users 1 and 3",
+                List.of("B1", "O1", "F1", "A"), seen(scoped));
     }
 
     @Test
@@ -233,7 +211,7 @@ public class BroadcastScopeEgressTest {
         any.delivered.clear();
         everyBroadcast(r);
         assertEquals("every frame its mask and class select",
-                List.of("B1", "B2", "O1", "O2", "S1/3", "S1/2", "F1", "F2", "A"), seen(any));
+                List.of("B1", "B2", "O1", "O2", "F1", "F2", "A"), seen(any));
     }
 
     /** The feed halt (and its clear) names no order and no user: a control status for every session on the channel. */
@@ -348,7 +326,7 @@ public class BroadcastScopeEgressTest {
         any.delivered.clear();
         everyBroadcast(r);
         assertEquals("re-registered: still only user 1", List.of("B1", "O1", "F1", "A"), seen(scoped));
-        assertEquals("re-registered any-user: everything", List.of("B1", "B2", "O1", "O2", "S1/3", "S1/2", "F1", "F2", "A"),
+        assertEquals("re-registered any-user: everything", List.of("B1", "B2", "O1", "O2", "F1", "F2", "A"),
                 seen(any));
     }
 }

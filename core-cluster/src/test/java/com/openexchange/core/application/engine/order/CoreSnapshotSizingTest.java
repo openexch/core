@@ -98,7 +98,7 @@ public class CoreSnapshotSizingTest {
 
     /** The pinned literals must equal the code's constants, or the arithmetic below checks a layout nobody writes. */
     /**
-     * Under behaviour 3 the image gains section 10 FEED_STATE (92 bytes); adds section 11 ME_LINK
+     * Under behaviour 3 the image gains section 10 FEED_STATE (116 bytes); adds section 11 ME_LINK
      * (16-byte head, no backlog entry here); adds section 12 FEED_HALTS (24-byte head): 11 sections.
      */
     @Test
@@ -107,16 +107,16 @@ public class CoreSnapshotSizingTest {
         final ExpandableArrayBuffer out = new ExpandableArrayBuffer();
         final int length = BalanceSnapshotCodec.serialize(r.engine, out, 0);
         final long v2Shape = expectedImageBytes(0, 0, 0, 0, Market.ALL.length, Asset.count(), 0);
-        // section 10 layout v2 (3.8): 92-byte head + freshDigest 8 + digestCount 4 + one digest per entry (cursor 1)
+        // section 10 layout v2 (3.8): 116-byte head + freshDigest 8 + digestCount 4 + one digest per entry (cursor 1)
         // Section 12 FEED_HALTS (24-byte head, no record here)
-        assertEquals("v3 = the v1/v2 layout + section 10 (92 + 12 + 8 bytes) + section 11 (16-byte head) + section 12 (24-byte head)",
-                v2Shape + SECTION_HEADER_BYTES + 92 + 12 + 8 + SECTION_HEADER_BYTES + 16 + SECTION_HEADER_BYTES + 24, length);
+        assertEquals("v3 = the v1/v2 layout + section 10 (116 + 12 + 8 bytes) + section 11 (16-byte head) + section 12 (24-byte head)",
+                v2Shape + SECTION_HEADER_BYTES + 116 + 12 + 8 + SECTION_HEADER_BYTES + 16 + SECTION_HEADER_BYTES + 24, length);
         final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         restored.setEventSink(new QuietSink());
         final BalanceSnapshotCodec.Decoded decoded = BalanceSnapshotCodec.deserialize(new UnsafeBuffer(out.byteArray(), 0, length),
                 0, length, restored);
         assertEquals("sections (1..6, 0 CORE_CONFIG, 9 SESSIONS, 10 FEED_STATE, 11 ME_LINK, 12 FEED_HALTS, 13 LIMITS, "
-                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK, 17 NO_MATCHING)", 16, decoded.sectionCount);
+                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK, 17 NO_MATCHING, 18 EXCHANGE_HOLD, 19 ACCOUNT_LOCKS)", 18, decoded.sectionCount);
     }
 
     @Test
@@ -188,7 +188,7 @@ public class CoreSnapshotSizingTest {
         final long d1 = System.nanoTime();
         assertEquals("deserialize consumes exactly the payload", length, decoded.bytesConsumed);
         assertEquals("sections (1..6, 0 CORE_CONFIG, 9 SESSIONS, 10 FEED_STATE, 11 ME_LINK, 12 FEED_HALTS, 13 LIMITS, "
-                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK, 17 NO_MATCHING)", 16, decoded.sectionCount);
+                + "14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK, 17 NO_MATCHING, 18 EXCHANGE_HOLD, 19 ACCOUNT_LOCKS)", 18, decoded.sectionCount);
         assertEquals("restored accounts", users, decoded.accountCount);
         assertEquals("restored holds", holds, decoded.holdCount);
 
@@ -240,11 +240,11 @@ public class CoreSnapshotSizingTest {
     }
 
     /**
-     * The sections a recorded CoreConfig adds: 10 FEED_STATE (92-byte head, freshDigest 8 + digestCount 4, one 8-byte digest:
+     * The sections a recorded CoreConfig adds: 10 FEED_STATE (116-byte head, freshDigest 8 + digestCount 4, one 8-byte digest:
      * the bind), 11 ME_LINK (16-byte head + 60 bytes per release backlog entry), 12 FEED_HALTS (24-byte head, no record).
      */
     static long feedSectionsBytes(final int backlogEntries) {
-        return SECTION_HEADER_BYTES + 92 + 12 + 8
+        return SECTION_HEADER_BYTES + 116 + 12 + 8
                 + SECTION_HEADER_BYTES + BalanceSnapshotCodec.ME_LINK_HEAD_BYTES + (long) backlogEntries * BalanceSnapshotCodec.ME_LINK_ENTRY_BYTES
                 + SECTION_HEADER_BYTES + 24;
     }
@@ -253,12 +253,14 @@ public class CoreSnapshotSizingTest {
     static long expectedImageBytes(final int users, final int orders, final int holds, final int requestRows,
                                    final int configMarkets, final int configAssets, final int ringEvents) {
         // 1 ACCOUNTS, 2 ORDERS, 3 USER_RISK, 4 MARKET_STATE, 5 GATES, 6 REQUEST_IDS, 0 CORE_CONFIG, 9 SESSIONS, 13 LIMITS,
-        // 14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK, 17 NO_MATCHING
-        final int sections = 13;
+        // 14 ORDER_EVENT_RING, 15 LEADERSHIP_TERM, 16 START_CHECK, 17 NO_MATCHING, 18 EXCHANGE_HOLD, 19 ACCOUNT_LOCKS
+        final int sections = 15;
+        final long accountLocks = 4;                             // the count: nobody was ever locked
         final long noMatching = 8;                               // since when
-        final long startCheck = 72;                              // the head: no skipped range, no open check
+        final long startCheck = 96;                              // the head: no skipped range, no open check
+        final long exchangeHold = 64 + 3 * 64;                   // the head, then three ids of 64 bytes
         final long term = 8 + 4;                                 // log position, app version of the newest term event
-        final long limits = 8 + 8 + 4 + 4;                       // version, requestTtlMs, requestPerUserCap, ring capacity
+        final long limits = 8 + 8 + 8 + 4 + 4 + 4 + 4;           // version, the two request times, ring capacity, the three bounds
         final long eventRing = 4 + 8 + 4 + (long) ringEvents * 192; // capacity, firstSeq, count, then 192 bytes per event
         final long accounts = 4 + (long) users * ACCOUNT_ROW_BYTES + (long) holds * HOLD_ROW_BYTES;
         final long orderSection = 4 + (long) orders * ORDER_BYTES;
@@ -270,7 +272,8 @@ public class CoreSnapshotSizingTest {
         final long config = 8 + 8 + 8 + 8 + 4 + (long) configMarkets * CONFIG_MARKET_BYTES + 4 + (long) configAssets * CONFIG_ASSET_BYTES;
         final long sessions = 4 + 2 * 44; // the forwarder and the bridge of the rig
         return HEADER_BYTES + (long) sections * SECTION_HEADER_BYTES
-                + accounts + orderSection + userRisk + marketState + gates + requests + config + sessions + limits + eventRing + term + startCheck + noMatching;
+                + accounts + orderSection + userRisk + marketState + gates + requests + config + sessions + limits + eventRing + term + startCheck
+                + noMatching + exchangeHold + accountLocks;
     }
 
     // ---------------------------------------------------------------- the build
@@ -291,6 +294,8 @@ public class CoreSnapshotSizingTest {
                 (1L << 31) - 1, com.openexchange.core.determinism.V3Genesis.ME_MAX_WIRE, com.openexchange.core.domain.ConfigDecision.FRESH,
                 now, id -> { }));
 
+        com.openexchange.core.determinism.V3Genesis.boundRequests(e, com.openexchange.core.determinism.V3Genesis.REMEMBERED);
+        com.openexchange.core.determinism.V3Genesis.boundUsersAndOrders(e, com.openexchange.core.determinism.V3Genesis.USERS, orders);
         for (long u = 1; u <= users; u++) {
             deposit(e, u, Asset.USD.id(), 1_000_000 * ONE, now);
             for (final Market m : Market.ALL) {
@@ -440,9 +445,8 @@ public class CoreSnapshotSizingTest {
         public void onBalanceUpdate(long u, int a, long av, long lk) { }
         public void onSettlementApplied(long t, long b, long s) { }
         public void onWithdrawReject(long c, long u, int a, long amt, RejectReason r) { }
-        public void onBalanceSnapshotEnd(long c, int n) { }
-        public void onHoldSnapshotEntry(long o, long u, int a, long r) { }
-        public void onHoldSnapshotEnd(long c, int n) { }
+        public void onLedgerUser(long c, com.openexchange.core.domain.Account a, int b, int h) { }
+        public void onLedgerPageEnd(long c, int u, int b, int h, long n, long at, long ch, long p, long t, long j) { }
         public void onFeedPositionReport(long c, long p, long t, boolean j) { }
         public void onSettleFault(long t, long o, long u, int a, long d, long un) { }
         public void onSettleRejected(long t, int m, long p, com.openexchange.core.domain.SettleRejectReason r, long d) { }

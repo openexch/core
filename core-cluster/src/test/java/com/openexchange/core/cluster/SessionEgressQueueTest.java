@@ -5,10 +5,8 @@ import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateEncoder;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositAckEncoder;
-import com.openexchange.core.infrastructure.generated.HoldSnapshotBatchDecoder;
-import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryEncoder;
-import com.openexchange.core.infrastructure.generated.SettlementAppliedBatchDecoder;
-import com.openexchange.core.infrastructure.generated.SettlementAppliedEncoder;
+import com.openexchange.core.infrastructure.generated.OrderEventBatchDecoder;
+import com.openexchange.core.infrastructure.generated.OrderEventEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.publisher.CoreEventPublisher;
@@ -96,7 +94,7 @@ public class SessionEgressQueueTest {
 
         @Override
         public boolean isClosing() {
-            return false;
+            return closes > 0;
         }
 
         @Override
@@ -126,7 +124,7 @@ public class SessionEgressQueueTest {
         }
     }
 
-    private final UnsafeBuffer frame = new UnsafeBuffer(new byte[64]);
+    private final UnsafeBuffer frame = new UnsafeBuffer(new byte[256]);
 
     private void append(final SessionEgressQueue queue, final int marker) {
         frame.putInt(0, marker);
@@ -244,7 +242,7 @@ public class SessionEgressQueueTest {
             refused = !queue.append(frame, 0, 64);
         }
         assertTrue("the queue must refuse rather than grow without bound", refused);
-        assertTrue("it grew to its ceiling first", queue.pendingBytes() > 8 * 1024 * 1024);
+        assertTrue("it grew to its ceiling first", queue.pendingBytes() > 60 * 1024 * 1024);
 
         // Freeing space is what the caller does instead of dropping: once the consumer moves, the
         // refused frame fits.
@@ -402,7 +400,7 @@ public class SessionEgressQueueTest {
 
     private final MessageHeaderEncoder sbeHeader = new MessageHeaderEncoder();
     private final BalanceUpdateEncoder balanceEnc = new BalanceUpdateEncoder();
-    private final SettlementAppliedEncoder settledEnc = new SettlementAppliedEncoder();
+    private final OrderEventEncoder orderEventEnc = new OrderEventEncoder();
     private final DepositAckEncoder depositAckEnc = new DepositAckEncoder();
     private final MessageHeaderDecoder sbeHeaderDec = new MessageHeaderDecoder();
     private final BalanceUpdateBatchDecoder balanceBatchDec = new BalanceUpdateBatchDecoder();
@@ -415,10 +413,10 @@ public class SessionEgressQueueTest {
                 MessageHeaderEncoder.ENCODED_LENGTH + balanceEnc.encodedLength()));
     }
 
-    private void appendSettlementApplied(final SessionEgressQueue queue, final long tradeId) {
-        settledEnc.wrapAndApplyHeader(frame, 0, sbeHeader).tradeId(tradeId).buyerUserId(1).sellerUserId(2);
+    private void appendOrderEvent(final SessionEgressQueue queue, final long orderId) {
+        orderEventEnc.wrapAndApplyHeader(frame, 0, sbeHeader).orderId(orderId).userId(1);
         assertTrue(queue.append(frame, 0,
-                MessageHeaderEncoder.ENCODED_LENGTH + settledEnc.encodedLength()));
+                MessageHeaderEncoder.ENCODED_LENGTH + orderEventEnc.encodedLength()));
     }
 
     private void appendDepositAck(final SessionEgressQueue queue, final long correlationId) {
@@ -444,43 +442,6 @@ public class SessionEgressQueueTest {
             entries.add(new long[] {u.userId(), u.available()});
         }
         return entries.toArray(new long[0][]);
-    }
-
-    /**
-     * HoldSnapshotEntry is a four-field staged type (orderId, userId, assetId, remaining): a run of entries leaves as one
-     * HoldSnapshotBatch with every field of every entry in order, the widest staging the queue does since HoldAck went.
-     */
-    @Test
-    public void holdSnapshotEntriesCoalesceIntoOneBatchWithEveryField() {
-        final ScriptedSession session = new ScriptedSession(7);
-        final SessionEgressQueue queue = new SessionEgressQueue(session);
-        final HoldSnapshotEntryEncoder enc = new HoldSnapshotEntryEncoder();
-        final int n = 5;
-        for (int i = 1; i <= n; i++) {
-            enc.wrapAndApplyHeader(frame, 0, sbeHeader).orderId(1_000L + i).userId(70_000L + i).assetId(i % 6)
-                    .remaining(Long.MAX_VALUE - i);
-            assertTrue(queue.append(frame, 0, MessageHeaderEncoder.ENCODED_LENGTH + enc.encodedLength()));
-        }
-
-        queue.drainAll();
-
-        assertEquals("five entries leave as ONE batch frame", 1, session.deliveredFrames.size());
-        final UnsafeBuffer buf = new UnsafeBuffer(session.deliveredFrames.get(0));
-        sbeHeaderDec.wrap(buf, 0);
-        assertEquals(HoldSnapshotBatchDecoder.TEMPLATE_ID, sbeHeaderDec.templateId());
-        final HoldSnapshotBatchDecoder batch = new HoldSnapshotBatchDecoder().wrapAndApplyHeader(buf, 0, sbeHeaderDec);
-        final HoldSnapshotBatchDecoder.HoldsDecoder holds = batch.holds();
-        assertEquals(n, holds.count());
-        int i = 0;
-        for (final HoldSnapshotBatchDecoder.HoldsDecoder h : holds) {
-            i++;
-            assertEquals("orderId " + i, 1_000L + i, h.orderId());
-            assertEquals("userId " + i, 70_000L + i, h.userId());
-            assertEquals("assetId " + i, i % 6, h.assetId());
-            assertEquals("remaining " + i, Long.MAX_VALUE - i, h.remaining());
-        }
-        assertEquals(n, i);
-        assertTrue(queue.isEmpty());
     }
 
     @Test
@@ -509,7 +470,7 @@ public class SessionEgressQueueTest {
         final SessionEgressQueue queue = new SessionEgressQueue(session);
         appendBalanceUpdate(queue, 1, 100);
         appendBalanceUpdate(queue, 2, 200);
-        appendSettlementApplied(queue, 77);
+        appendOrderEvent(queue, 77);
         appendBalanceUpdate(queue, 3, 300);
 
         queue.drainAll();
@@ -517,7 +478,7 @@ public class SessionEgressQueueTest {
         assertEquals(3, session.deliveredFrames.size());
         assertEquals(BalanceUpdateBatchDecoder.TEMPLATE_ID, templateIdOf(session.deliveredFrames.get(0)));
         assertEquals(2, decodeBalanceBatch(session.deliveredFrames.get(0)).length);
-        assertEquals(SettlementAppliedBatchDecoder.TEMPLATE_ID, templateIdOf(session.deliveredFrames.get(1)));
+        assertEquals(OrderEventBatchDecoder.TEMPLATE_ID, templateIdOf(session.deliveredFrames.get(1)));
         assertEquals(BalanceUpdateBatchDecoder.TEMPLATE_ID, templateIdOf(session.deliveredFrames.get(2)));
         assertEquals(1, decodeBalanceBatch(session.deliveredFrames.get(2)).length);
         assertTrue(queue.isEmpty());
@@ -568,7 +529,7 @@ public class SessionEgressQueueTest {
         session.backPressureAfter(0);
         appendBalanceUpdate(queue, 1, 100);
         appendBalanceUpdate(queue, 2, 200);
-        appendSettlementApplied(queue, 88);
+        appendOrderEvent(queue, 88);
 
         queue.drainAll();
         assertEquals("nothing was deliverable", 0, session.deliveredFrames.size());
@@ -583,8 +544,8 @@ public class SessionEgressQueueTest {
         assertEquals("the parked batch leaves first, intact", 2, balances.length);
         assertEquals(1, balances[0][0]);
         assertEquals(2, balances[1][0]);
-        assertEquals("the settlement staged behind it follows, in order",
-                SettlementAppliedBatchDecoder.TEMPLATE_ID, templateIdOf(session.deliveredFrames.get(1)));
+        assertEquals("the order event staged behind it follows, in order",
+                OrderEventBatchDecoder.TEMPLATE_ID, templateIdOf(session.deliveredFrames.get(1)));
         assertTrue(queue.isEmpty());
     }
 

@@ -11,6 +11,7 @@ import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CancelOrderEncoder;
 import com.openexchange.core.infrastructure.generated.CoreRejectReason;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
+import com.openexchange.core.infrastructure.generated.DepositRejectDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderAckDecoder;
@@ -18,6 +19,7 @@ import com.openexchange.core.infrastructure.generated.OrderRejectDecoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder;
 import com.openexchange.core.infrastructure.generated.StartCheckPart;
+import com.openexchange.core.infrastructure.generated.StartCheckPassEncoder;
 import com.openexchange.core.infrastructure.generated.StartCheckReportEncoder;
 import com.openexchange.core.infrastructure.generated.StartCheckStateDecoder;
 import com.openexchange.core.infrastructure.generated.TimeInForce;
@@ -56,6 +58,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -113,7 +116,7 @@ public class StartCheckProcessTest {
     // ------------------------------------------------------------------------------------------------ the stories
 
     @Test(timeout = 600_000)
-    public void theWholeCoreStopsAndOpensByItselfWhenBothPartsAnswer() throws Exception {
+    public void theWholeCoreStopsAndOpensWhenBothPartsAnsweredAndTheOperatorPassed() throws Exception {
         final long[] before = trade();
         final long money = metric("core_journal_seq");
         killAll();
@@ -122,18 +125,25 @@ public class StartCheckProcessTest {
         connectAll();
         final State check = awaitState("a check with both parts", s -> s.parts.equals("MATCH MONEY") && s.checks.size() == 1);
         final long sinceStart = System.nanoTime() - startNs;
-        closedToOrdersAndWithdrawals(before[0]);
+        closedToAllButCancels(before[0]);
+        assertTrue(get(leader(), "/health"), get(leader(), "/health").contains(" deposits wait: START_CHECK of term "));
 
         report(StartCheckPart.MATCH, check.checks, 1);
         awaitState("money is missing", s -> s.parts.equals("MONEY"));
         assertEquals("REJECT START_CHECK", order());
+        final long request = ++corr;
+        assertEquals("REJECT START_CHECK", deposit(request));
         report(StartCheckPart.MONEY, check.checks, money);
-        awaitState("no check", s -> s.checks.isEmpty());
+        operatorPasses();
         final String accepted = order();
         final long openNs = System.nanoTime() - startNs;
         assertTrue(accepted, accepted.startsWith("ACK "));
         assertTrue("an id far above every one given out before", id(accepted) > before[1] + 1_000_000);
         assertEquals("WITHDRAWN", withdraw());
+        final long seq = metric("core_journal_seq");
+        assertEquals("the same request again", "DEPOSITED", deposit(request));
+        await("booked once", () -> metric("core_journal_seq") == seq + 1);
+        assertFalse(get(leader(), "/health").contains("deposits wait"));
         System.out.printf("[START-CHECK] whole core killed: start to check announced %d ms, start to first order %d ms%n",
                 sinceStart / 1_000_000, openNs / 1_000_000);
     }
@@ -156,7 +166,7 @@ public class StartCheckProcessTest {
         assertEquals("the older one is still there", first.checks.get(0)[0], second.checks.get(0)[0]);
         report(StartCheckPart.MATCH, first.checks, 1);
         report(StartCheckPart.MONEY, first.checks, 1);
-        closedToOrdersAndWithdrawals(before[0]);
+        closedToAllButCancels(before[0]);
         assertEquals("answers for the older check close nothing", "MATCH MONEY", latest().parts);
 
         // the leader dies; the next one was there in this election, so it lost nothing in its own term
@@ -166,10 +176,10 @@ public class StartCheckProcessTest {
         connectAll();
         awaitState("only the new leader's own check is gone", s -> s.checks.size() == 2
                 && s.checks.get(1)[0] == second.checks.get(1)[0] && s.parts.equals("MATCH MONEY"));
-        closedToOrdersAndWithdrawals(before[0]);
+        closedToAllButCancels(before[0]);
         report(StartCheckPart.MATCH, second.checks, 1);
         report(StartCheckPart.MONEY, second.checks, 1);
-        awaitState("no check", s -> s.checks.isEmpty());
+        operatorPasses();
         assertTrue(order().startsWith("ACK "));
     }
 
@@ -184,7 +194,7 @@ public class StartCheckProcessTest {
         connectAll();
         final State open = awaitState("the leader's own entry never came", s -> s.checks.size() == 1);
         assertTrue("held", Files.readString(log(second, starts)).contains("own start check entry held back"));
-        closedToOrdersAndWithdrawals(before[0]);
+        closedToAllButCancels(before[0]);
 
         Thread.sleep(DEAD_MS);
         start(first);
@@ -200,7 +210,7 @@ public class StartCheckProcessTest {
         assertEquals("REJECT START_CHECK", order());
         report(StartCheckPart.MATCH, left.checks, 1);
         report(StartCheckPart.MONEY, left.checks, 1);
-        awaitState("no check", s -> s.checks.isEmpty());
+        operatorPasses();
         assertTrue(order().startsWith("ACK "));
     }
 
@@ -218,7 +228,7 @@ public class StartCheckProcessTest {
         final State check = awaitState("a check", s -> !s.checks.isEmpty());
         report(StartCheckPart.MATCH, check.checks, 1);
         report(StartCheckPart.MONEY, check.checks, 1);
-        awaitState("no check", s -> s.checks.isEmpty());
+        operatorPasses();
         final String lostOrder = order();
         assertTrue(lostOrder, lostOrder.startsWith("ACK "));
         assertEquals("DEPOSITED", deposit());
@@ -234,6 +244,8 @@ public class StartCheckProcessTest {
         final State behind = awaitState("closed", s -> s.cause.equals("MONEY_AHEAD"));
         assertEquals("REJECT CORE_BEHIND", order());
         assertEquals("REJECT CORE_BEHIND", withdraw());
+        assertEquals("its number is taken in the database", "REJECT CORE_BEHIND", deposit());
+        assertEquals(2, metric("core_deposits_wait"));
         killAll();
 
         // the match engine applied an order the core lost
@@ -290,6 +302,13 @@ public class StartCheckProcessTest {
         assertEquals("the sessions outlive the leader", 0, metric("core_order_entry_gate_reasons"));
         assertTrue(order().startsWith("ACK "));
         final String text = Files.readString(log(second, starts));
+        final var waited = java.util.regex.Pattern.compile("taken again: they waited (\\d+) ms").matcher(text);
+        long last = -1;
+        while (waited.find()) {
+            last = Long.parseLong(waited.group(1));
+        }
+        assertTrue("deposits waited " + last + " ms", last >= 0 && last < 2_000);
+        System.out.printf("[DEPOSITS] an ordinary leader change: they waited %d ms of log time%n", last);
         assertEquals("closed once: " + text, 2, text.split("NO MATCHING: ", -1).length);
         // that member followed when it happened: every member says who left, and which one was missing
         for (final String cls : new String[] {"FORWARDER", "BRIDGE"}) {
@@ -343,6 +362,11 @@ public class StartCheckProcessTest {
 
     private void open(final boolean withMoney) throws Exception {
         startAll();
+        // A member whose first election is still open replays what happened meanwhile and logs no session line for it,
+        // so the sessions open once all three take part. Any of them can be the leader whose log is read later.
+        for (int i = 0; i < 3; i++) {
+            awaitReady(i);
+        }
         connectAll();
         final Client admin = clients.get(SessionClass.ADMIN);
         final Client bridge = clients.get(SessionClass.BRIDGE);
@@ -350,7 +374,7 @@ public class StartCheckProcessTest {
         admin.offer(big, ShadowClusterRig.encodeAdopt(big));
         await("adopted", () -> admin.acks.containsKey(70));
         assertEquals(AdminResult.ADOPTED, admin.acks.get(70));
-        admin.offer(enc.buf, enc.limits(0x77, 1, 600_000L, 100_000, 1_024));
+        admin.offer(enc.buf, enc.limits(0x77, 1, 600_000L, 900_000L, 1_024));
         final SetMoneyJournalEncoder journal = new SetMoneyJournalEncoder()
                 .wrapAndApplyHeader(enc.buf, 0, new MessageHeaderEncoder()).correlationId(1).enabled(BoolFlag.TRUE);
         admin.offer(enc.buf, MessageHeaderEncoder.ENCODED_LENGTH + journal.encodedLength());
@@ -367,10 +391,14 @@ public class StartCheckProcessTest {
         assertEquals(AdminResult.ACCEPTED, admin.acks.get(73));
     }
 
-    private void closedToOrdersAndWithdrawals(final long knownOrder) {
+    /** The money part is open too, so deposits wait with the others. */
+    private void closedToAllButCancels(final long knownOrder) {
         assertEquals("REJECT START_CHECK", order());
         assertEquals("REJECT START_CHECK", withdraw());
-        assertEquals("deposits go on", "DEPOSITED", deposit());
+        final long seq = metric("core_journal_seq");
+        assertEquals("REJECT START_CHECK", deposit());
+        assertEquals("no number is taken", seq, metric("core_journal_seq"));
+        assertEquals(1, metric("core_deposits_wait"));
         assertTrue("cancels go on", cancel(knownOrder).startsWith("ACK "));
     }
 
@@ -395,8 +423,12 @@ public class StartCheckProcessTest {
     }
 
     private String deposit() {
+        return deposit(++corr);
+    }
+
+    private String deposit(final long request) {
         final long c = ++corr;
-        return ask(SessionClass.TOOL, c, () -> enc.deposit(c, USER, CoreRestoreRig.usd(), 1_000 * ONE, 0x200, c));
+        return ask(SessionClass.TOOL, c, () -> enc.deposit(c, USER, CoreRestoreRig.usd(), 1_000 * ONE, 0x200, request));
     }
 
     private String withdraw() {
@@ -424,9 +456,23 @@ public class StartCheckProcessTest {
                 .offer(enc.buf, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
     }
 
+    /** Both answers are there and the exchange stays closed until the operator's pass of the newest check. */
+    private void operatorPasses() {
+        final State left = awaitState("only the operator is left", s -> s.operator && s.parts.isEmpty());
+        assertEquals("REJECT START_CHECK", order());
+        assertEquals("REJECT START_CHECK", withdraw());
+        assertEquals("deposits wait for the money part only", 0, metric("core_deposits_wait"));
+        final long[] newest = left.checks.get(left.checks.size() - 1);
+        final int bytes = new StartCheckPassEncoder().wrapAndApplyHeader(enc.buf, 0, new MessageHeaderEncoder())
+                .correlationId(++corr).term(newest[0]).checkTimeUs(newest[1]).part(StartCheckPart.OPERATOR).neverReadHead(0L)
+                .encodedLength();
+        clients.get(SessionClass.ADMIN).offer(enc.buf, MessageHeaderEncoder.ENCODED_LENGTH + bytes);
+        awaitState("no check", s -> s.checks.isEmpty() && !s.operator);
+    }
+
     // ------------------------------------------------------------------------------------------------ what 120 says
 
-    private record State(String parts, String cause, long behindOrderId, List<long[]> checks) { }
+    private record State(String parts, boolean operator, String cause, long behindOrderId, List<long[]> checks) { }
 
     private State latest() {
         return clients.get(SessionClass.PROJECTOR).state;
@@ -702,6 +748,10 @@ public class StartCheckProcessTest {
                 }
                 case DepositAckDecoder.TEMPLATE_ID -> answers.put(new DepositAckDecoder()
                         .wrapAndApplyHeader(in, offset, header).correlationId(), "DEPOSITED");
+                case DepositRejectDecoder.TEMPLATE_ID -> {
+                    final DepositRejectDecoder d = new DepositRejectDecoder().wrapAndApplyHeader(in, offset, header);
+                    answers.put(d.correlationId(), "REJECT " + d.reason());
+                }
                 case WithdrawAckDecoder.TEMPLATE_ID -> answers.put(new WithdrawAckDecoder()
                         .wrapAndApplyHeader(in, offset, header).correlationId(), "WITHDRAWN");
                 case WithdrawRejectDecoder.TEMPLATE_ID -> {
@@ -713,13 +763,14 @@ public class StartCheckProcessTest {
                     final String parts = (d.openParts().match() ? "MATCH" : "")
                             + (d.openParts().match() && d.openParts().money() ? " " : "")
                             + (d.openParts().money() ? "MONEY" : "");
+                    final boolean operator = d.openParts().operatorPass();
                     final String cause = d.behindCause().name();
                     final long order = d.behindOrderId();
                     final List<long[]> checks = new ArrayList<>();
                     for (final StartCheckStateDecoder.ChecksDecoder c : d.checks()) {
                         checks.add(new long[] {c.term(), c.checkTimeUs()});
                     }
-                    state = new State(parts, cause, order, checks);
+                    state = new State(parts, operator, cause, order, checks);
                 }
                 default -> { }
             }

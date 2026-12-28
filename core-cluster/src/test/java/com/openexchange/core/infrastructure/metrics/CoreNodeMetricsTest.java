@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.metrics;
 
+import java.io.InputStream;
+import java.util.TreeSet;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -40,7 +45,7 @@ public class CoreNodeMetricsTest {
     }
 
     @Test
-    public void perTemplateCostAndOutOfRangeTemplatesShareTheLastSlot() {
+    public void perTemplateCostAndOutOfRangeTemplatesShareTheOtherSlot() {
         final CoreNodeMetrics m = new CoreNodeMetrics(0);
         m.recordMessage(1, 1_000L, 10L, 1L);
         m.recordMessage(1, 3_000L, 10L, 2L);
@@ -51,8 +56,8 @@ public class CoreNodeMetricsTest {
         assertEquals(4_000L, m.templateSumNanos(1));
         assertEquals(3_000L, m.templateMaxNanos(1));
         assertEquals(1, m.templateCount(5));
-        assertEquals(2, m.templateCount(CoreNodeMetrics.TEMPLATE_SLOTS - 1));
-        assertEquals(11_000L, m.templateMaxNanos(CoreNodeMetrics.TEMPLATE_SLOTS - 1));
+        assertEquals(2, m.templateCount(CoreNodeMetrics.OTHER_SLOT));
+        assertEquals(11_000L, m.templateMaxNanos(CoreNodeMetrics.OTHER_SLOT));
         assertEquals(5L, m.lastLogPosition());
         assertEquals(5, m.dispatch().count());
         assertEquals(5, m.drain().count());
@@ -122,6 +127,44 @@ public class CoreNodeMetricsTest {
         assertEquals(before + 2, m.acquire());
     }
 
+    /** Every message of the schema file is counted under its own id, and an id above them under "other". */
+    @Test
+    public void everyMessageOfTheSchemaHasItsOwnLabel() throws Exception {
+        final TreeSet<Integer> ids = new TreeSet<>();
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("sbe/money-schema.xml")) {
+            final DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+            f.setNamespaceAware(true);
+            final NodeList messages = f.newDocumentBuilder().parse(in).getElementsByTagNameNS("*", "message");
+            for (int i = 0; i < messages.getLength(); i++) {
+                ids.add(Integer.parseInt(((Element) messages.item(i)).getAttribute("id")));
+            }
+        }
+        assertTrue("messages of the schema: " + ids.size(), ids.size() > 70);
+        assertEquals("the table ends at the highest message", (int) ids.last(), CoreNodeMetrics.HIGHEST_TEMPLATE_ID);
+        final CoreNodeMetrics m = new CoreNodeMetrics(0);
+        for (final int id : ids) {
+            m.recordMessage(id, 1_000L * id, 0L, id);
+        }
+        final String own = new CoreMetricsBody(m).render();
+        for (final int id : ids) {
+            final String label = "{template=\"" + id + "\"} ";
+            assertTrue("count of " + id, own.contains("core_apply_template_dispatch_count" + label + "1\n"));
+            assertTrue("sum of " + id, own.contains("core_apply_template_dispatch_seconds_sum" + label));
+            assertTrue("worst of " + id, own.contains("core_apply_template_dispatch_max_seconds" + label));
+            assertEquals("cost of " + id, 1_000L * id, m.templateSumNanos(id));
+        }
+        assertFalse(own, own.contains("template=\"other\""));
+        for (final int id : new int[] {-1, ids.last() + 1, 65_535}) {
+            m.recordMessage(id, 7L, 0L, 1L);
+        }
+        final String all = new CoreMetricsBody(m).render();
+        assertTrue(all, all.contains("core_apply_template_dispatch_count{template=\"other\"} 3\n"));
+        assertFalse(all, all.contains("template=\"" + (ids.last() + 1) + "\""));
+        for (final int id : ids) {
+            assertEquals("count of " + id, 1L, m.templateCount(id));
+        }
+    }
+
     @Test
     public void rendersPrometheusTextWithHistogramsTemplatesAndSnapshotSeries() {
         final CoreNodeMetrics m = new CoreNodeMetrics(0);
@@ -156,9 +199,12 @@ public class CoreNodeMetricsTest {
         assertTrue(out, out.contains("core_snapshot_age_seconds -1\n"));
         assertTrue(out, out.contains("core_snapshot_last_bytes -1\n"));
         assertTrue(out, out.contains("core_snapshot_last_record_seconds -1\n"));
+        assertTrue(out, out.contains("core_snapshot_max_journal_wait_seconds -1\n"));
         assertTrue(out, out.contains("core_snapshot_feed_cursor -1\n"));
         assertTrue(out, out.contains("core_snapshot_feed_epoch -1\n"));
 
+        m.stampSnapshotJournalWait(4_000_000L);
+        m.stampSnapshotJournalWait(500_000L);
         m.stampSnapshot(System.currentTimeMillis(), 178_537L, 22L, 8_000_000L, 1_000_000L, 17_000_000L, 261_856L,
                 3_613_310_092L, 4_711L, 0x5EEDL);
         out = body.render();
@@ -168,6 +214,9 @@ public class CoreNodeMetricsTest {
         assertTrue(out, out.contains("core_snapshot_last_log_position 261856\n"));
         assertTrue(out, out.contains("core_snapshot_last_serialize_seconds 0.008\n"));
         assertTrue(out, out.contains("core_snapshot_last_record_seconds 0.017\n"));
+        assertTrue(out, out.contains("# TYPE core_snapshot_last_journal_wait_seconds gauge\n"));
+        assertTrue(out, out.contains("core_snapshot_last_journal_wait_seconds 5.0E-4\n"));
+        assertTrue(out, out.contains("core_snapshot_max_journal_wait_seconds 0.004\n"));
         assertTrue(out, out.contains("# TYPE core_snapshot_state_hash gauge\ncore_snapshot_state_hash 3613310092\n"));
         assertTrue(out, out.contains("# TYPE core_snapshot_feed_cursor gauge\ncore_snapshot_feed_cursor 4711\n"));
         assertTrue(out, out.contains("# TYPE core_snapshot_feed_epoch gauge\ncore_snapshot_feed_epoch 24301\n"));

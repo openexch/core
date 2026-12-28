@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.cluster.journal.TailReadBudget;
 import com.openexchange.core.infrastructure.InfrastructureConstants;
+import com.openexchange.core.infrastructure.archive.ArchiveJournalSource;
+import com.openexchange.core.infrastructure.archive.JournalRecordings;
 import com.openexchange.cluster.shadow.ShadowReplay;
 import io.aeron.Aeron;
 import io.aeron.archive.client.AeronArchive;
@@ -57,7 +60,13 @@ public final class OrderJournalTail {
         }
     }
 
-    private record Rec(long id, long start, long stop, int termLength) {
+    /** A recording and the first number it no longer speaks for ({@link JournalRecordings}). */
+    private record Rec(long id, long start, long stop, int termLength, long endSeq) {
+        static Rec of(final JournalRecordings.Part part) {
+            final ArchiveJournalSource.Recording r = part.recording();
+            return new Rec(r.recordingId(), r.startPosition(), r.stopPosition(), r.incarnation().termBufferLength(),
+                    part.endSeq());
+        }
     }
 
     private final Aeron aeron;
@@ -115,29 +124,27 @@ public final class OrderJournalTail {
     public Result read(final long timeoutNs) {
         final long deadlineNs = clock.nanoTime() + timeoutNs;
         answered = 0;
-        final List<Rec> recs = new ArrayList<>();
+        final List<ArchiveJournalSource.Recording> listed;
         try {
-            long from = 0;
-            while (true) {
-                final int before = recs.size();
-                final int n = archive.listRecordingsForUri(from, 100, channelFragment, streamId,
-                        (controlSessionId, correlationId, recordingId, startTimestamp, stopTimestamp, startPosition,
-                         stopPosition, initialTermId, segmentFileLength, termBufferLength, mtuLength, sessionId,
-                         stream, strippedChannel, originalChannel, sourceIdentity) -> recs.add(
-                                 new Rec(recordingId, startPosition, stopPosition, termBufferLength)));
-                if (n == 0 || recs.size() == before) {
-                    break;
-                }
-                from = recs.get(recs.size() - 1).id() + 1;
-            }
+            listed = JournalRecordings.list(archive, channelFragment, streamId);
         } catch (final RuntimeException listFailed) {
             return new Unknown("listing journal recordings failed: " + listFailed);
+        }
+        // a recording that names another genesis is no part of this journal, whatever it holds
+        final List<ArchiveJournalSource.Recording> own = new ArrayList<>(listed);
+        if (!epochFilterOff) {
+            own.removeIf(r -> namesAnotherGenesis(r, expectedEpoch));
+        }
+        final JournalRecordings.Chain chain = JournalRecordings.held(own, JournalRecordings.ORDER);
+        if (chain.refused() != null) {
+            return new Unknown(chain.refused());
         }
         long max = -1;
         int read = 0;
         int active = 0;
-        int foreign = 0;
-        for (final Rec r : recs) {
+        int foreign = listed.size() - own.size();
+        for (final JournalRecordings.Part part : chain.parts()) {
+            final Rec r = Rec.of(part);
             long stop = r.stop();
             if (stop == AeronArchive.NULL_POSITION) {
                 try {
@@ -178,12 +185,21 @@ public final class OrderJournalTail {
                 continue;
             }
             read++;
-            max = Math.max(max, seq);
+            max = Math.max(max, Math.min(seq, r.endSeq() - 1)); // what it holds from endSeq on never happened
         }
         if (read == 0) {
-            return new NoJournal(recs.size(), foreign);
+            return new NoJournal(listed.size(), foreign);
         }
         return new Known(max, read, active, foreign);
+    }
+
+    static boolean namesAnotherGenesis(final ArchiveJournalSource.Recording r, final long expectedEpoch) {
+        try {
+            final long genesisId = JournalRecordings.name(JournalRecordings.ORDER, r.originalChannel()).genesisId();
+            return genesisId != 0 && genesisId != expectedEpoch;
+        } catch (final IllegalArgumentException unnamed) {
+            return false; // stays, and is refused with its reason
+        }
     }
 
     /**

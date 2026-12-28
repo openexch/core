@@ -53,7 +53,7 @@ public class ShadowProducerRoleTest {
     }
 
     /** Shadow mode with the real producer and a small image buffer (several members share one JVM). */
-    static com.openexchange.core.infrastructure.persistence.SnapshotModeSettings producerSettings(final String... extra) {
+    static com.openexchange.cluster.member.SnapshotModeSettings producerSettings(final String... extra) {
         final String[] base = {"SHADOW_PRODUCER", "designated-follower", "SHADOW_PRODUCER_BUFFER_MB", "16",
                 "SHADOW_SCAN_PERIOD_MS", "500", "SHADOW_DEEP_READ_PACE_MS", "0"};
         final String[] all = Arrays.copyOf(base, base.length + extra.length);
@@ -266,6 +266,8 @@ public class ShadowProducerRoleTest {
         if (Digests.of(Digests.body(e.header(), oracle)) != e.header().payloadDigest()) {
             throw new AssertionError("the producer's image differs from S(P_cm) at " + p);
         }
+        assertEquals("the image size metric", Long.toString(oracle.length),
+                ServiceProbe.seriesValue(ServiceProbe.metrics(dm.service), "shadow_producer_serialize_bytes_last"));
         for (final Member m : rig.live()) {
             if (m.id == d) {
                 rig.await(() -> ServiceProbe.producerSerialized(m.service) == ServiceProbe.producerWritten(m.service),

@@ -3,6 +3,7 @@ package com.openexchange.core.loadgen;
 
 import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
+import com.openexchange.core.infrastructure.generated.CoreConfigReportDecoder;
 import com.openexchange.core.infrastructure.generated.CoreRejectReason;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositRejectDecoder;
@@ -60,57 +61,41 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>Two uses: the command line (its own driver or {@code --aeron-dir}, its own sessions) and {@link Session} inside a
  * test JVM against a rig's sessions. It sends only frames a GATEWAY, TOOL or ADMIN client may send ({@link OrderWire}).
- * The requestId table of the core keeps {@value #REQUESTS_PER_USER_CAP} decisions per user for
- * {@value #REQUEST_TTL_MS} ms, so the run needs
- * {@code users >= ceil((2 x rate x ttl + openOrders) / (cap - deposits))}, deposits being 2 per user with prefunding
- * and 0 without; below that it is refused,
- * because the run would measure the cap ({@code TOO_MANY_PENDING_REQUESTS}), not the system.</p>
+ * The core counts a user's creates against {@value #MAX_ORDERS_PER_SEC} per second and {@value #MAX_ORDERS_PER_MIN} per
+ * minute unless a risk record says otherwise, so the run needs {@link #minUsers} users; below that it is refused, because
+ * the run would measure the rate limit ({@code RATE_LIMIT}), not the system.</p>
  */
 public final class CoreOrderLoadGenerator {
 
-    /** The core's requestId table TTL (equal to {@code RequestTable.DEFAULT_TTL_MS}; a core test asserts it). */
-    public static final long REQUEST_TTL_MS = 15 * 60_000L;
-    /** The core's per-user requestId cap (equal to {@code RequestTable.DEFAULT_PER_USER_CAP}; a core test asserts it). */
-    public static final int REQUESTS_PER_USER_CAP = 256;
+    /** A user's creates per second in a market with no risk record (equal to the core's; a core test asserts it). */
+    public static final int MAX_ORDERS_PER_SEC = 100;
+    /** A user's creates per minute in a market with no risk record (equal to the core's; a core test asserts it). */
+    public static final int MAX_ORDERS_PER_MIN = 1_000;
     /** Fixed-point scale of prices and quantities (8 decimals). */
     public static final long ONE = 100_000_000L;
-    /** The default base price per market id 1..5 (the rigs' table); a resting order never crosses it. */
+    /** The default base price per market id 1..5 (the rigs' table), taken down to the market's price step; a resting order never
+     * crosses it. */
     public static final long[] DEFAULT_BASE_PRICE = {0, 50_000 * ONE, 3_000 * ONE, 150 * ONE, 2 * ONE, ONE};
-    /**
-     * The finest tick of a catalog whose band ends at 10^15 raw: a smaller one has more price levels than the matching
-     * engine holds. Every price sent is a multiple of it.
-     */
-    public static final long PRICE_TICK = 500_000L;
     /** The price levels on each side of the base price. */
     public static final int PRICE_LEVELS = 7;
     /** Base asset per market id 1..5 (BTC, ETH, SOL, XRP, DOGE); USD is asset 0. */
     static final int[] DEFAULT_BASE_ASSET = {-1, 1, 2, 3, 4, 5};
 
-    /** A resting price: a buy {@code 1 + level} steps below the base price of the market, a sell above it. */
-    public static long priceOf(final int market, final boolean buy, final int level) {
-        final long base = DEFAULT_BASE_PRICE[market];
-        final long step = Math.max(1, base / 1000 / PRICE_TICK) * PRICE_TICK;
+    /** A resting price, a multiple of {@code tick}: a buy {@code 1 + level} steps below the base price, a sell above it. */
+    public static long priceOf(final int market, final boolean buy, final int level, final long tick) {
+        final long base = DEFAULT_BASE_PRICE[market] / tick * tick;
+        final long step = Math.ceilDiv(base / 1000, tick) * tick; // a thousandth of the price, up to the price step
         return buy ? base - (1 + level) * step : base + (1 + level) * step;
     }
     static final int USD = 0;
 
-    /** Deposits per user when prefunding (one USD, one base asset); each takes a requestId out of the user's cap. */
-    public static final int PREFUND_DEPOSITS_PER_USER = 2;
-
-    /** The minimum user count for {@code rate} slots per second, two requests per slot, no ramp, no prefunding. */
-    public static long minUsers(final long rate) {
-        return minUsers(rate, 0, false);
-    }
-
     /**
-     * The minimum user count for {@code rate} slots per second: two requests per slot over the TTL plus the ramp's
-     * {@code openOrders} creates, spread over the users, each user's cap less the two prefund deposits when
-     * {@code prefund} (the core counts a Deposit's requestId against the same cap).
+     * The minimum user count for {@code rate} slots per second after a ramp of {@code openOrders} creates, one create per
+     * slot, spread over the users in turn. The ramp runs as fast as the window lets it, so it may fall into one second.
      */
-    public static long minUsers(final long rate, final long openOrders, final boolean prefund) {
-        final long requests = 2L * rate * (REQUEST_TTL_MS / 1000) + openOrders;
-        final long perUser = REQUESTS_PER_USER_CAP - (prefund ? PREFUND_DEPOSITS_PER_USER : 0);
-        return (requests + perUser - 1) / perUser;
+    public static long minUsers(final long rate, final long openOrders) {
+        return Math.max(Math.ceilDiv(openOrders + rate, (long)MAX_ORDERS_PER_SEC),
+                Math.ceilDiv(openOrders + 60 * rate, (long)MAX_ORDERS_PER_MIN));
     }
 
     /** A refused setting: exit 2 with the message as the one line. */
@@ -194,14 +179,9 @@ public final class CoreOrderLoadGenerator {
             }
             final long min = minUsers();
             if (users < min) {
-                final long budget = (long)(REQUESTS_PER_USER_CAP - (prefund ? PREFUND_DEPOSITS_PER_USER : 0)) * users
-                        - openOrders;
-                throw new Refused("--users " + users + " below the minimum " + min + " for --rate " + rate
-                        + ": the core keeps " + REQUESTS_PER_USER_CAP + " requests per user for "
-                        + REQUEST_TTL_MS / 60_000 + " min (two per slot, " + openOrders + " ramp creates"
-                        + (prefund ? ", " + PREFUND_DEPOSITS_PER_USER + " prefund deposits per user" : "")
-                        + "), so TOO_MANY_PENDING_REQUESTS would appear within " + Math.max(0, budget / (2 * rate))
-                        + " s");
+                throw new Refused("--users " + users + " below the minimum " + min + " for --rate " + rate + " and "
+                        + openOrders + " ramp creates: the core takes " + MAX_ORDERS_PER_SEC + " creates per second and "
+                        + MAX_ORDERS_PER_MIN + " per minute from a user, so RATE_LIMIT would appear");
             }
             if ((long)openOrders > (long)users * ordersPerUserMax) {
                 throw new Refused("--open-orders " + openOrders + " above --users x --orders-per-user-max ("
@@ -213,9 +193,9 @@ public final class CoreOrderLoadGenerator {
             return this;
         }
 
-        /** The user-count rule for these settings: the rate, the ramp and the prefund deposits. */
+        /** The user-count rule for these settings: the rate and the ramp. */
         public long minUsers() {
-            return CoreOrderLoadGenerator.minUsers(rate, openOrders, prefund);
+            return CoreOrderLoadGenerator.minUsers(rate, openOrders);
         }
 
         /** The settings as name to value, written with every run. */
@@ -342,17 +322,18 @@ public final class CoreOrderLoadGenerator {
     /**
      * The generator's state machine, driven by {@link #tick(long)} on the thread that polls the sessions' egress.
      * Register the session as the egress listener (or a tap) of the GATEWAY client and, with prefunding, of the TOOL
-     * client. Phases: register, prefund, ramp (creates only up to the open count), steady (the timed slots), drain
+     * client. Phases: register, markets (the price step of each market, read from the core's recorded config), prefund, ramp (creates only up to the open count), steady (the timed slots), drain
      * (answers of the last slots), done.
      */
     public static final class Session implements EgressListener {
 
-        enum Phase { REGISTER, PREFUND, RAMP, STEADY, DRAIN, DONE }
+        enum Phase { REGISTER, MARKETS, PREFUND, RAMP, STEADY, DRAIN, DONE }
 
         private static final int CREATE = 1;
         private static final int CANCEL = 2;
         private static final int DEPOSIT = 3;
         private static final long REGISTER_CORR = 0x8E6L;
+        private static final long MARKETS_CORR = 0x8E7L;
         /** Deposit correlation ids: this bit plus the requestId low word (a DepositAck carries no requestId). */
         private static final long DEPOSIT_CORR = 1L << 62;
 
@@ -383,6 +364,7 @@ public final class CoreOrderLoadGenerator {
         private final DepositAckDecoder depositAck = new DepositAckDecoder();
         private final DepositRejectDecoder depositReject = new DepositRejectDecoder();
         private final AdminAckDecoder adminAck = new AdminAckDecoder();
+        private final CoreConfigReportDecoder config = new CoreConfigReportDecoder();
         private final PrintStream log;
 
         private Phase phase;
@@ -400,6 +382,11 @@ public final class CoreOrderLoadGenerator {
         private long prefundSent;
         private long prefundAcked;
         private boolean registerSent;
+        private boolean marketsAsked;
+        private long marketsAskedNs;
+        private boolean marketsAnswered;
+        /** Per market id: the price step of the recorded config, 0 for a market it does not have. */
+        private final long[] tickSize = new long[DEFAULT_BASE_PRICE.length];
         private volatile boolean registered;
         private long creates;
         private long cancels;
@@ -430,7 +417,7 @@ public final class CoreOrderLoadGenerator {
             if (s.prefund && tool == null) {
                 throw new Refused("--prefund needs a TOOL session");
             }
-            this.phase = s.register ? Phase.REGISTER : s.prefund ? Phase.PREFUND : Phase.RAMP;
+            this.phase = s.register ? Phase.REGISTER : Phase.MARKETS;
         }
 
         public boolean done() {
@@ -467,9 +454,6 @@ public final class CoreOrderLoadGenerator {
 
         /** One step: re-offers by age, then sends what is due. Returns the frames offered. */
         public int tick(final long nowNs) {
-            if (phase == Phase.RAMP && schedule == null) {
-                enter(Phase.RAMP, nowNs);
-            }
             int work = flushOutbound(nowNs);
             if (!outbound.isEmpty()) {
                 return work;
@@ -483,9 +467,10 @@ public final class CoreOrderLoadGenerator {
                             work++;
                         }
                     } else if (registered) {
-                        enter(s.prefund ? Phase.PREFUND : Phase.RAMP, nowNs);
+                        enter(Phase.MARKETS, nowNs);
                     }
                 }
+                case MARKETS -> work += markets(nowNs);
                 case PREFUND -> work += prefund(nowNs);
                 case RAMP -> work += ramp(nowNs);
                 case STEADY -> work += steady(nowNs);
@@ -519,6 +504,32 @@ public final class CoreOrderLoadGenerator {
                 log.printf(Locale.ROOT, "[loadgen] phase %s (open %d, in flight %d, issued %d)%n", next, open.size(),
                         pending.size(), creates + cancels);
             }
+        }
+
+        /** Reads the price steps; asked again after the re-offer time, because an election can lose the answer. */
+        private int markets(final long nowNs) {
+            if (marketsAnswered) {
+                for (int m = 1; m <= s.markets; m++) {
+                    if (tickSize[m] <= 0) {
+                        throw new Refused("--markets " + s.markets + ": the core's recorded config has no market " + m);
+                    }
+                    if (priceOf(m, true, PRICE_LEVELS - 1) <= 0) {
+                        throw new Refused("market " + m + ": the price step " + tickSize[m]
+                                + " leaves no room for " + PRICE_LEVELS + " prices below " + DEFAULT_BASE_PRICE[m]);
+                    }
+                }
+                enter(s.prefund ? Phase.PREFUND : Phase.RAMP, nowNs);
+                return 0;
+            }
+            if (marketsAsked && nowNs - marketsAskedNs <= TimeUnit.MILLISECONDS.toNanos(s.reofferAfterMs)) {
+                return 0;
+            }
+            if (gateway.offer(buf, 0, wire.requestCoreConfig(buf, MARKETS_CORR)) <= 0) {
+                return 0;
+            }
+            marketsAsked = true;
+            marketsAskedNs = nowNs;
+            return 1;
         }
 
         private int prefund(final long nowNs) {
@@ -623,6 +634,10 @@ public final class CoreOrderLoadGenerator {
 
         private int marketOf(final long user) {
             return 1 + (int)(user % s.markets);
+        }
+
+        private long priceOf(final int market, final boolean buy, final int level) {
+            return CoreOrderLoadGenerator.priceOf(market, buy, level, tickSize[market]);
         }
 
         private Pending newPending(final int kind, final long slot, final long scheduledNs) {
@@ -772,6 +787,18 @@ public final class CoreOrderLoadGenerator {
                         prefundAcked++;
                     }
                 }
+                case CoreConfigReportDecoder.TEMPLATE_ID -> {
+                    config.wrapAndApplyHeader(buffer, offset, header);
+                    if (config.correlationId() != MARKETS_CORR || marketsAnswered) {
+                        return;
+                    }
+                    for (final CoreConfigReportDecoder.MarketsDecoder m : config.markets()) {
+                        if (m.marketId() > 0 && m.marketId() < tickSize.length) {
+                            tickSize[m.marketId()] = m.tickSize();
+                        }
+                    }
+                    marketsAnswered = true;
+                }
                 case AdminAckDecoder.TEMPLATE_ID -> {
                     adminAck.wrapAndApplyHeader(buffer, offset, header);
                     if (adminAck.refTemplateId() == 80 && adminAck.correlationId() == REGISTER_CORR) {
@@ -866,7 +893,8 @@ public final class CoreOrderLoadGenerator {
               --warmup S              seconds of the steady phase excluded from the histograms (default 10)
               --open-orders N         resting orders placed by the ramp before the steady phase (default 100000)
               --users N               user ids first-user..first-user+N-1 (default 10000; at least
-                                      ceil(2 x rate x 900 / 256), the core's requestId cap)
+                                      ceil((open orders + rate) / 100) and ceil((open orders + 60 x rate) / 1000),
+                                      the core's rate limits per user)
               --markets N             market ids 1..N (default 5)
               --window N              commands in flight at most (default 4096)
               --mix M                 create-cancel (default) or create-only

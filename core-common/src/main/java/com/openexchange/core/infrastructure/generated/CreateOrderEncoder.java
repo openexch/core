@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * Place an order in the core (replaces the OMS REST create). budget: MARKET BUY quote cap, 0 = core default from the last MarketTick; must be 0 otherwise. expiresAtUs: GTD deadline, epoch microseconds of the core cluster time.
+ * Place an order in the core. budget: MARKET BUY quote cap, 0 = core default from the last MarketTick; must be 0 otherwise. expiresAtUs: GTD deadline, epoch microseconds of the core cluster time.
  */
 @SuppressWarnings("all")
 public final class CreateOrderEncoder
@@ -13,8 +13,8 @@ public final class CreateOrderEncoder
     public static final int BLOCK_LENGTH = 115;
     public static final int TEMPLATE_ID = 50;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final CreateOrderEncoder parentMessage = this;

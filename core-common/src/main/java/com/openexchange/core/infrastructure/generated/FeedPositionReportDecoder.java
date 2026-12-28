@@ -10,11 +10,11 @@ import org.agrona.DirectBuffer;
 @SuppressWarnings("all")
 public final class FeedPositionReportDecoder
 {
-    public static final int BLOCK_LENGTH = 43;
+    public static final int BLOCK_LENGTH = 75;
     public static final int TEMPLATE_ID = 17;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final FeedPositionReportDecoder parentMessage = this;
@@ -550,6 +550,230 @@ public final class FeedPositionReportDecoder
     }
 
 
+    public static int differingDuplicatesId()
+    {
+        return 9;
+    }
+
+    public static int differingDuplicatesSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int differingDuplicatesEncodingOffset()
+    {
+        return 43;
+    }
+
+    public static int differingDuplicatesEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String differingDuplicatesMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long differingDuplicatesNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long differingDuplicatesMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long differingDuplicatesMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long differingDuplicates()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 43, BYTE_ORDER);
+    }
+
+
+    public static int lastDifferingDuplicateSeqId()
+    {
+        return 10;
+    }
+
+    public static int lastDifferingDuplicateSeqSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int lastDifferingDuplicateSeqEncodingOffset()
+    {
+        return 51;
+    }
+
+    public static int lastDifferingDuplicateSeqEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String lastDifferingDuplicateSeqMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long lastDifferingDuplicateSeqNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long lastDifferingDuplicateSeqMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long lastDifferingDuplicateSeqMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long lastDifferingDuplicateSeq()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 51, BYTE_ORDER);
+    }
+
+
+    public static int lastDifferingDuplicateIdentityId()
+    {
+        return 11;
+    }
+
+    public static int lastDifferingDuplicateIdentitySinceVersion()
+    {
+        return 15;
+    }
+
+    public static int lastDifferingDuplicateIdentityEncodingOffset()
+    {
+        return 59;
+    }
+
+    public static int lastDifferingDuplicateIdentityEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String lastDifferingDuplicateIdentityMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long lastDifferingDuplicateIdentityNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long lastDifferingDuplicateIdentityMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long lastDifferingDuplicateIdentityMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long lastDifferingDuplicateIdentity()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 59, BYTE_ORDER);
+    }
+
+
+    public static int lastComparableJournalSeqId()
+    {
+        return 12;
+    }
+
+    public static int lastComparableJournalSeqSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int lastComparableJournalSeqEncodingOffset()
+    {
+        return 67;
+    }
+
+    public static int lastComparableJournalSeqEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String lastComparableJournalSeqMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long lastComparableJournalSeqNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long lastComparableJournalSeqMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long lastComparableJournalSeqMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public long lastComparableJournalSeq()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return -9223372036854775808L;
+        }
+
+        return buffer.getLong(offset + 67, BYTE_ORDER);
+    }
+
+
     public String toString()
     {
         if (null == buffer)
@@ -614,6 +838,18 @@ public final class FeedPositionReportDecoder
         builder.append('|');
         builder.append("haltReason=");
         builder.append(this.haltReason());
+        builder.append('|');
+        builder.append("differingDuplicates=");
+        builder.append(this.differingDuplicates());
+        builder.append('|');
+        builder.append("lastDifferingDuplicateSeq=");
+        builder.append(this.lastDifferingDuplicateSeq());
+        builder.append('|');
+        builder.append("lastDifferingDuplicateIdentity=");
+        builder.append(this.lastDifferingDuplicateIdentity());
+        builder.append('|');
+        builder.append("lastComparableJournalSeq=");
+        builder.append(this.lastComparableJournalSeq());
 
         limit(originalLimit);
 

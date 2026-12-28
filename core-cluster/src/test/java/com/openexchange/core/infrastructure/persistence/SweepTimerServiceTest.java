@@ -134,6 +134,51 @@ public class SweepTimerServiceTest {
         assertEquals(3, service.sweepTimerFires());
     }
 
+    /** More due than one sweep takes: the next sweep is asked for at once, and at the usual period again after the last. */
+    @Test
+    public void aSweepThatLeavesDueEntriesBehindReArmsAtOnce() throws Exception {
+        final StubCluster cluster = new StubCluster(Cluster.Role.LEADER);
+        final CoreClusteredService service = leaderService(cluster);
+        final DeadlineIndex idx = service.engine().deadlines();
+        for (int i = 0; i < 2 * DeadlineIndex.MOST_REQUESTS + 1; i++) {
+            idx.add(cluster.time - 1, i, DeadlineIndex.KIND_REQUEST_TTL);
+        }
+        idx.add(Long.MAX_VALUE, 1, DeadlineIndex.KIND_GTD);
+        service.onSessionOpen(null, cluster.time);
+        for (int left = DeadlineIndex.MOST_REQUESTS + 2; left > 0; left -= DeadlineIndex.MOST_REQUESTS) {
+            service.onTimerEvent(CoreClusteredService.SWEEP_TIMER_ID, cluster.time);
+            assertEquals(left, idx.size());
+            assertEquals("behind: no delay", cluster.time, cluster.lastSweepDeadline());
+        }
+        service.onTimerEvent(CoreClusteredService.SWEEP_TIMER_ID, cluster.time);
+        assertEquals("only the entry that is not due", 1, idx.size());
+        assertEquals(cluster.time + CoreClusteredService.SWEEP_PERIOD_MS * 1_000L, cluster.lastSweepDeadline());
+    }
+
+    /** An idle cluster: the only entries are the sweeps the service asked for itself, each at the deadline it asked for. */
+    @Test
+    public void aBacklogDrainsOnItsOwnTimersAlone() throws Exception {
+        final StubCluster cluster = new StubCluster(Cluster.Role.LEADER);
+        final CoreClusteredService service = leaderService(cluster);
+        final DeadlineIndex idx = service.engine().deadlines();
+        final int passes = 50;
+        for (int i = 0; i < passes * DeadlineIndex.MOST_REQUESTS; i++) {
+            idx.add(cluster.time - 1, i, DeadlineIndex.KIND_REQUEST_TTL);
+        }
+        service.onSessionOpen(null, cluster.time); // arms the first one; from here on nothing comes in
+        final long start = cluster.time;
+        int fired = 0;
+        while (cluster.sweepArms() > fired) {
+            fired++;
+            cluster.time = Math.max(cluster.time, cluster.lastSweepDeadline());
+            service.onTimerEvent(CoreClusteredService.SWEEP_TIMER_ID, cluster.time);
+        }
+        assertTrue(idx.isEmpty());
+        assertEquals(passes, fired);
+        assertEquals("one period to the first, no wait between them", CoreClusteredService.SWEEP_PERIOD_MS * 1_000L,
+                cluster.time - start);
+    }
+
     @Test
     public void aFollowerSweepsTheLogEntryButNeverArms() throws Exception {
         final StubCluster cluster = new StubCluster(Cluster.Role.FOLLOWER);

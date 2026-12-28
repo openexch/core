@@ -59,6 +59,11 @@ final class ReplicaLoadRig implements AutoCloseable {
 
     static final long RATE = Long.getLong("core.lag.rate", 500);
     static final int OPEN = Integer.getInteger("core.lag.open", 2_000);
+    /**
+     * No matching engine runs here, so a cancelled order stays open: the creates of the longest row (about 110,000) must
+     * stay far below 500 for each user.
+     */
+    static final int USERS = 4_000;
     static final int HZ = Integer.getInteger("core.lag.hz", 10);
     static final int SECONDS = Integer.getInteger("core.lag.seconds", 60);
     static final long CATALOG_BOUND_S = Long.getLong("core.lag.catalog.bound.s", 5);
@@ -69,10 +74,11 @@ final class ReplicaLoadRig implements AutoCloseable {
     static final int MEMBERS = Integer.getInteger("core.lag.members", 3);
     /**
      * The shadow image buffers of the members' producer and the replica (MB): the core's requestId table keeps every
-     * request for 15 minutes, so under the load the image grows by the load's requests (measured: about 15 MB after
-     * three minutes at 500 slots/s), past the unloaded rows' 16.
+     * request for 15 minutes, so under the load the image grows with every request (measured on the nightly runner:
+     * about 0.3 MB a second at 500 slots/s, 62 MB after 3.4 minutes) and with every second a slower host adds to a row.
+     * 256 holds about 14 minutes at 500 slots/s and the longest row takes four: a longer or faster row needs more.
      */
-    static final int BUFFER_MB = Integer.getInteger("core.lag.buffer.mb", 64);
+    static final int BUFFER_MB = Integer.getInteger("core.lag.buffer.mb", 256);
 
     static {
         refuse(RATE >= 1 && RATE <= 100_000, "core.lag.rate must be 1..100000: " + RATE);
@@ -99,7 +105,7 @@ final class ReplicaLoadRig implements AutoCloseable {
         final Map<String, Object> m = new LinkedHashMap<>();
         m.put("rate_slots_per_s", RATE);
         m.put("open_orders", OPEN);
-        m.put("users", CoreOrderLoadGenerator.minUsers(RATE, OPEN, true));
+        m.put("users", USERS);
         m.put("sample_hz", HZ);
         m.put("seconds", SECONDS);
         m.put("catalog_bound_s", CATALOG_BOUND_S);
@@ -210,7 +216,7 @@ final class ReplicaLoadRig implements AutoCloseable {
         load.warmupSec = 2;
         load.openOrders = OPEN;
         load.prefund = true;
-        load.users = (int)load.minUsers();
+        load.users = USERS;
         load.reofferAfterMs = ShadowClusterRig.DEFAULT_LEADER_HEARTBEAT_TIMEOUT_MS
                 + ShadowClusterRig.ELECTION_TIMEOUT_MS;
         final CoreOrderLoadGenerator.Session[] holder = new CoreOrderLoadGenerator.Session[1];

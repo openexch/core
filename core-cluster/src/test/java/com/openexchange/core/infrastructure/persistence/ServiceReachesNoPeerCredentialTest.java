@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.ShadowRestore;
+import com.openexchange.cluster.member.MemberShadowHousekeeping;
 import com.openexchange.cluster.shadow.ShadowPullSettings;
 import io.aeron.security.CredentialsSupplier;
 import org.junit.Test;

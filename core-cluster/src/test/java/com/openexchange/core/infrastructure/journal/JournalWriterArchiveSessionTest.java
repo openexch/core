@@ -30,6 +30,7 @@ import java.util.function.Supplier;
 import java.util.stream.LongStream;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -46,15 +47,17 @@ public class JournalWriterArchiveSessionTest {
     public final TemporaryFolder dir = new TemporaryFolder();
 
     @Test(timeout = 60_000)
-    public void theMoneyJournalWriterKeepsItsSession() {
+    public void theMoneyJournalWriterKeepsItsSession() throws Exception {
         final MoneyJournal journal = new MoneyJournal(1 << 16);
+        journal.startsAt(1, 0); // a writer connects once this is known
         journal.onDeposit(1L, 300L, 0, 10L, 10L, 1L, 64L, 1L, 1L);
         idles(archive -> new MoneyJournalWriterAgent(journal, archive, "aeron:ipc?term-length=64k", 7_001));
     }
 
     @Test(timeout = 60_000)
-    public void theOrderJournalWriterKeepsItsSession() {
+    public void theOrderJournalWriterKeepsItsSession() throws Exception {
         final OrderJournal journal = new OrderJournal(OrderJournalSettings.with(Map.of()));
+        journal.startsAt(1, 0); // a writer connects once this is known
         OrderJournalWriterTest.emit(journal, 1);
         idles(archive -> new OrderJournalWriterAgent(journal, archive, "aeron:ipc?term-length=64k",
                 InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, 0L));
@@ -64,6 +67,7 @@ public class JournalWriterArchiveSessionTest {
     @Test(timeout = 60_000)
     public void theMoneyJournalIsRecordedOnAfterItsSessionEnded() throws Exception {
         final MoneyJournal journal = new MoneyJournal(1 << 16);
+        journal.startsAt(1, 0); // a writer connects once this is known
         recordsOn(context -> new MoneyJournalWriterAgent(journal, context, "aeron:ipc?term-length=64k", 7_001), 7_001,
                 seq -> journal.onDeposit(seq, 300L, 0, 10L, 10L, 1L, 64L, 1L, 1L));
     }
@@ -71,6 +75,7 @@ public class JournalWriterArchiveSessionTest {
     @Test(timeout = 60_000)
     public void theOrderJournalIsRecordedOnAfterItsSessionEnded() throws Exception {
         final OrderJournal journal = new OrderJournal(OrderJournalSettings.with(Map.of()));
+        journal.startsAt(1, 0); // a writer connects once this is known
         recordsOn(context -> new OrderJournalWriterAgent(journal, context, "aeron:ipc?term-length=64k",
                 InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, 0L), InfrastructureConstants.ORDER_JOURNAL_STREAM_ID,
                 seq -> OrderJournalWriterTest.emit(journal, seq));
@@ -84,15 +89,11 @@ public class JournalWriterArchiveSessionTest {
             try {
                 append(append, 1, 50);
                 work(agent, 500);
-                final Field field = agent.getClass().getDeclaredField("archive");
-                field.setAccessible(true);
-                final AeronArchive session = (AeronArchive)field.get(agent);
+                final AeronArchive session = archiveOf(agent);
                 assertTrue("close request sent", session.archiveProxy().closeSession(session.controlSessionId()));
                 append(append, 51, 100);
                 work(agent, 2_500); // the writer reads its responses once a second and finds the session gone
-                final Field lost = agent.getClass().getDeclaredField("archiveSessionLost");
-                lost.setAccessible(true);
-                assertTrue("the test needs a session that ended", lost.getBoolean(agent));
+                assertNull("the test needs a session that ended", archiveOf(agent));
                 append(append, 101, 150);
                 work(agent, 500);
                 assertEquals(LongStream.rangeClosed(1, 150).boxed().toList(), recorded(fx, streamId));
@@ -100,6 +101,12 @@ public class JournalWriterArchiveSessionTest {
                 agent.onClose();
             }
         }
+    }
+
+    private static AeronArchive archiveOf(final Agent agent) throws Exception {
+        final Field field = JournalWriterAgent.class.getDeclaredField("archive");
+        field.setAccessible(true);
+        return (AeronArchive)field.get(agent);
     }
 
     private static void append(final LongConsumer append, final long from, final long to) {
@@ -133,7 +140,7 @@ public class JournalWriterArchiveSessionTest {
         return seqs;
     }
 
-    private void idles(final Function<Supplier<AeronArchive.Context>, Agent> writer) {
+    private void idles(final Function<Supplier<AeronArchive.Context>, Agent> writer) throws Exception {
         final String driverDir = new File(dir.getRoot(), "driver").getAbsolutePath();
         final ConcurrentLinkedQueue<Throwable> errors = new ConcurrentLinkedQueue<>();
         try (MediaDriver driver = MediaDriver.launch(new MediaDriver.Context().aeronDirectoryName(driverDir)
@@ -160,6 +167,7 @@ public class JournalWriterArchiveSessionTest {
                         throw new AssertionError("the writer failed", e);
                     }
                 }
+                assertTrue("the test needs a writer that is connected", archiveOf(agent) != null);
                 assertTrue("the archive reported " + errors, errors.isEmpty());
             } finally {
                 agent.onClose();

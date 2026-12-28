@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * The two cluster time units the unit-time rows run on: milliseconds with every scenario time as written, and
  * microseconds (the production unit) with every scenario time times 1000: clock values and a client's GTD instant,
- * which a client sends in cluster units. Durations ({@code LIMITS ttlMs=}) stay as written. A row passes on both or
+ * which a client sends in cluster units. Durations ({@code LIMITS orderTtlMs=}) stay as written. A row passes on both or
  * names its unit.
  */
 enum UnitRows {

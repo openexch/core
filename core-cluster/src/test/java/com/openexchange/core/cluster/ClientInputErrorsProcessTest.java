@@ -461,7 +461,7 @@ public class ClientInputErrorsProcessTest {
         }
         assertTrue("still up: " + tail(node.log()), node.engine.waitFor(30, TimeUnit.SECONDS));
         assertEquals(tail(node.log()), 1, node.engine.exitValue());
-        assertTrue(node.log(), node.log().contains("agent archive-conductor ended while the member runs"));
+        assertTrue(node.log(), node.log().contains("agent archive-conductor ended while the process runs"));
     }
 
     private String repeated(final String kind, final int times, final int expectedExit) throws Exception {
@@ -517,7 +517,7 @@ public class ClientInputErrorsProcessTest {
         assertTrue(repeated("memory", 1, AGENT_ERROR).contains(line + "main ended by java.lang.OutOfMemoryError: Java heap"));
         assertTrue(repeated("no-heap", 1, AGENT_ERROR).contains(line + "main ended by java.lang.OutOfMemoryError"));
         assertTrue(repeated("agent-report-fails", 1, AGENT_ERROR).contains(line + "test-agent ended by "));
-        assertTrue(repeated("agent-ends", 1, 1).contains("agent test-agent ended while the member runs"));
+        assertTrue(repeated("agent-ends", 1, 1).contains("agent test-agent ended while the process runs"));
         repeated("agent-closed", 1, 0);
     }
 
@@ -536,6 +536,6 @@ public class ClientInputErrorsProcessTest {
     @Test(timeout = 300_000)
     public void aClosedAgentIsNeverTakenForOneThatEnded() throws Exception {
         repeated("agent-closed-at-once", 20_000, 0);
-        assertTrue(repeated("agent-ends-in-a-close", 1, 1).contains("agent test-agent ended while the member runs"));
+        assertTrue(repeated("agent-ends-in-a-close", 1, 1).contains("agent test-agent ended while the process runs"));
     }
 }

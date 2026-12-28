@@ -69,6 +69,16 @@ public class FeedHostileDeliveryVerifierTest {
         final V3Rig rig;
         CoreEngine engine;
         CoreSbeDemuxer demuxer;
+        /** Poisoned copies of applied entries that were delivered, and the journalSeq of the last one. */
+        long corruptCopies;
+        long lastCorruptCopy;
+
+        void corruptCopy(final Entry e) {
+            if (e.jseq <= cursor()) {
+                corruptCopies++;
+                lastCorruptCopy = e.jseq;
+            }
+        }
 
         Core(final V3Rig rig) {
             this.rig = rig;
@@ -233,6 +243,9 @@ public class FeedHostileDeliveryVerifierTest {
                     }
                     final int poison = rnd.nextInt(100) < 8 ? rnd.nextInt(run.size()) : -1;
                     if (!lost) {
+                        if (poison >= 0) {
+                            c.corruptCopy(run.get(poison));
+                        }
                         c.deliverBatch(run, poison);
                     }
                     lane[l] += run.size();
@@ -241,6 +254,9 @@ public class FeedHostileDeliveryVerifierTest {
                 } else {
                     final boolean poison = e.kind == K_TRADE && rnd.nextInt(100) < 10;
                     if (!lost) {
+                        if (poison) {
+                            c.corruptCopy(e);
+                        }
                         c.deliver(e, true, poison ? 9 : 0);
                     }
                     lane[l]++;
@@ -322,7 +338,7 @@ public class FeedHostileDeliveryVerifierTest {
             System.out.println("[feed-verify] seed " + seed + " " + stats + " finalLatched=" + c.engine.feed().latched());
         }
         firstTrades(c);
-        return new Object[] {renders, image(c.engine), c.engine.feed().latched()};
+        return new Object[] {renders, image(c.engine), c.engine.feed().latched(), c.corruptCopies, c.lastCorruptCopy};
     }
 
     /**
@@ -343,8 +359,9 @@ public class FeedHostileDeliveryVerifierTest {
         assertTrue(where + ": cursor " + cur + " inside the journal", k >= 0 && k < oracle.length);
         assertArrayEquals(where + ": money == oracle after exactly the entries up to the cursor " + cur, oracle[k], money(c));
         c.engine.verifyRestoredInvariants(); // locked == sum of holds, gate and feed invariants
-        // belt (implementer edit): every lane resends verbatim, so the 3.8 belt must never trip
-        assertEquals(where + ": no duplicate-belt mismatch on verbatim resends", 0L, c.engine.feed().duplicateMismatchCount());
+        // every lane resends verbatim: only the poisoned copies of applied entries differ
+        assertEquals(where + ": differing duplicates", c.corruptCopies, c.engine.feed().duplicateMismatchCount());
+        assertEquals(where + ": the last one", c.lastCorruptCopy, c.engine.feed().lastDuplicateMismatchSeq());
         if (c.engine.feed().latched()) {
             assertTrue(where + ": a latch keeps BRIDGE_HALT on GLOBAL",
                     (c.engine.gate().reasons(OrderEntryGate.GLOBAL) & (1 << GateReason.BRIDGE_HALT.code())) != 0);
@@ -374,15 +391,15 @@ public class FeedHostileDeliveryVerifierTest {
             }
             ref.engine.applyOrderEntryGate(9L, OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN, ref.rig.now);
             firstTrades(ref);
-            final byte[] clean = image(ref.engine);
             final Object[] withLeaderChanges = run(seed, true, j, oracle);
             final Object[] without = run(seed, false, j, oracle);
             assertEquals("seed " + seed + ": leader changes are invisible (same egress, event by event)", without[0], withLeaderChanges[0]);
             assertArrayEquals("seed " + seed + ": leader changes are invisible (same final image)", (byte[]) without[1],
                     (byte[]) withLeaderChanges[1]);
             if (!(Boolean) without[2]) {
-                assertArrayEquals("seed " + seed + ": after the drain and ADMIN OPEN the hostile run equals the clean run byte for byte",
-                        clean, (byte[]) without[1]);
+                ref.engine.feed().restoreDuplicateMismatch((Long) without[3], (Long) without[4], 0L);
+                assertArrayEquals("seed " + seed + ": after the drain and ADMIN OPEN the hostile run equals the clean run byte for byte"
+                        + " but for the count of poisoned copies", image(ref.engine), (byte[]) without[1]);
             }
         }
     }

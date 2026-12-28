@@ -9,22 +9,22 @@ import com.openexchange.core.application.engine.order.TestDispatchRules;
 public final class TestBuilds {
 
     /** The release after this one: it brings behaviour 6, with the wire of 5. */
-    public static final BehaviourTable NEXT = new BehaviourTable(1, row(5, 0, 14), row(6, 1, 14));
-    /** The release after this one, when it also brings money wire 15. */
-    public static final BehaviourTable NEXT_WIRE = new BehaviourTable(1, row(5, 0, 14), row(6, 1, 15));
+    public static final BehaviourTable NEXT = new BehaviourTable(1, row(5, 0, 15), row(6, 1, 15));
+    /** The release after this one, when it also brings money wire 16. */
+    public static final BehaviourTable NEXT_WIRE = new BehaviourTable(1, row(5, 0, 15), row(6, 1, 16));
 
     private TestBuilds() {
     }
 
     public static BehaviourTable.Row row(final int behaviour, final int sinceLevel, final int wire) {
-        return new BehaviourTable.Row(behaviour, sinceLevel, wire, 2, 2);
+        return new BehaviourTable.Row(behaviour, sinceLevel, wire, 2, 3);
     }
 
-    /** The build whose newest money wire version is {@code wire}: this one's 14, or the next one's 15. */
+    /** The build whose newest money wire version is {@code wire}: this one's 15, or the next one's 16. */
     public static BehaviourTable ofWire(final int wire) {
         return switch (wire) {
-            case 14 -> BehaviourTable.CURRENT;
-            case 15 -> NEXT_WIRE;
+            case 15 -> BehaviourTable.CURRENT;
+            case 16 -> NEXT_WIRE;
             default -> throw new IllegalArgumentException("no stand-in build of money wire " + wire);
         };
     }

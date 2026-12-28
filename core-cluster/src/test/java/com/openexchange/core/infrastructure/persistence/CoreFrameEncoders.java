@@ -23,6 +23,8 @@ import com.openexchange.core.infrastructure.generated.OrderEntryGateEncoder;
 import com.openexchange.core.infrastructure.generated.OrderStatus;
 import com.openexchange.core.infrastructure.generated.OrderType;
 import com.openexchange.core.infrastructure.generated.QuarantineOrderEncoder;
+import com.openexchange.core.infrastructure.generated.AdminCancelOrderEncoder;
+import com.openexchange.core.infrastructure.generated.SetAccountLockEncoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
 import com.openexchange.core.infrastructure.generated.RequestOrderSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.RequestPendingDispatchEncoder;
@@ -92,6 +94,13 @@ final class CoreFrameEncoders {
         return out(e.encodedLength());
     }
 
+    /** The pass of one part of the check {term, time}. */
+    byte[] startCheckPass(final com.openexchange.core.infrastructure.generated.StartCheckPart part, final long... check) {
+        zero();
+        return out(new com.openexchange.core.infrastructure.generated.StartCheckPassEncoder().wrapAndApplyHeader(buf, 0, header)
+                .correlationId(8_401).term(check[0]).checkTimeUs(check[1]).part(part).neverReadHead(0L).encodedLength());
+    }
+
     byte[] deposit(long corr, long user, int asset, long amount, long rh, long rl) {
         zero();
         return out(new DepositEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr).userId(user).assetId(asset)
@@ -144,16 +153,10 @@ final class CoreFrameEncoders {
         return out(e.encodedLength());
     }
 
-    byte[] balanceSnapshot(long corr) {
+    byte[] ledgerPage(long corr, long changedSince, long afterUserId, int maxRows) {
         zero();
-        return out(new com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder()
-                .wrapAndApplyHeader(buf, 0, header).correlationId(corr).encodedLength());
-    }
-
-    byte[] holdSnapshot(long corr) {
-        zero();
-        return out(new com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder()
-                .wrapAndApplyHeader(buf, 0, header).correlationId(corr).encodedLength());
+        return out(new com.openexchange.core.infrastructure.generated.RequestLedgerPageEncoder().wrapAndApplyHeader(buf, 0, header)
+                .correlationId(corr).changedSince(changedSince).afterUserId(afterUserId).maxRows(maxRows).encodedLength());
     }
 
     byte[] userBalances(long corr, long user) {
@@ -172,12 +175,18 @@ final class CoreFrameEncoders {
         return out(e.encodedLength());
     }
 
-    byte[] limits(long corr, long version, long ttlMs, int perUserCap, int ringCapacity) {
+    byte[] limits(long corr, long version, long orderTtlMs, long moneyTtlMs, int ringCapacity) {
+        return limits(corr, version, orderTtlMs, moneyTtlMs, ringCapacity, com.openexchange.core.determinism.V3Genesis.REMEMBERED);
+    }
+
+    byte[] limits(long corr, long version, long orderTtlMs, long moneyTtlMs, int ringCapacity, int maxRemembered) {
         zero();
         final com.openexchange.core.infrastructure.generated.CoreLimitsSetEncoder e =
                 new com.openexchange.core.infrastructure.generated.CoreLimitsSetEncoder().wrapAndApplyHeader(buf, 0, header)
-                        .correlationId(corr).configVersion(version).requestTtlMs(ttlMs).requestPerUserCap(perUserCap)
-                        .orderEventRingCapacity(ringCapacity);
+                        .correlationId(corr).configVersion(version).orderRequestTtlMs(orderTtlMs).moneyRequestTtlMs(moneyTtlMs)
+                        .orderEventRingCapacity(ringCapacity).maxRememberedRequests(maxRemembered)
+                        .maxUsers(com.openexchange.core.determinism.V3Genesis.USERS)
+                        .maxOpenOrders(com.openexchange.core.determinism.V3Genesis.OPEN_ORDERS);
         return out(e.encodedLength());
     }
 
@@ -307,6 +316,24 @@ final class CoreFrameEncoders {
         zero();
         return out(new QuarantineOrderEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr).orderId(orderId)
                 .encodedLength());
+    }
+
+    byte[] adminCancel(long corr, long userId, long orderId, long rh, long rl) {
+        zero();
+        return out(new AdminCancelOrderEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr).userId(userId).orderId(orderId)
+                .requestIdHigh(rh).requestIdLow(rl).encodedLength());
+    }
+
+    /** The flags and the reason as raw bytes, so that a value outside the enum can be sent. */
+    byte[] accountLock(long corr, long rh, long rl, long userId, long expectedVersion, int withdrawals, int orders, int reason) {
+        zero();
+        final SetAccountLockEncoder e = new SetAccountLockEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr)
+                .requestIdHigh(rh).requestIdLow(rl).userId(userId).expectedLockVersion(expectedVersion);
+        final int body = MessageHeaderEncoder.ENCODED_LENGTH;
+        buf.putByte(body + SetAccountLockEncoder.blockWithdrawalsEncodingOffset(), (byte) withdrawals);
+        buf.putByte(body + SetAccountLockEncoder.blockNewOrdersEncodingOffset(), (byte) orders);
+        buf.putByte(body + SetAccountLockEncoder.reasonEncodingOffset(), (byte) reason);
+        return out(e.encodedLength());
     }
 
     byte[] register(long corr, SessionClass cls) {

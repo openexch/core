@@ -135,7 +135,7 @@ public class MemberPullInteropTest {
         }
     }
 
-    private static com.openexchange.core.infrastructure.persistence.SnapshotModeSettings settings(
+    private static com.openexchange.cluster.member.SnapshotModeSettings settings(
             final ReplicaRig r, final Member m, final String replicaEndpoint, final String rule) {
         final List<Member> peers = new ArrayList<>(r.rig.members);
         peers.remove(m);

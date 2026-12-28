@@ -152,7 +152,7 @@ final class RetentionStory implements AutoCloseable {
             m.beforeLaunch = svc -> {
                 order.accept(svc);
                 ring[0] = new MoneyJournal(16 * 1024 * 1024);
-                svc.setMoneyJournalSink(ring[0]);
+                svc.setMoneyJournal(ring[0]);
             };
             final java.util.function.Consumer<ShadowClusterRig.Member> orderWriter = m.beforeContainer;
             m.beforeContainer = mm -> {
@@ -219,7 +219,15 @@ final class RetentionStory implements AutoCloseable {
             }
             offered += batch;
             final long last = depositCorr;
-            rig.await(() -> load.tool.in.lastDepositAckCorr >= last, 300_000, "deposit ack " + last);
+            rig.await(() -> !load.tool.in.depositsWait(corr -> CoreRestoreRig.offer(load.tool.session, enc.buf,
+                    enc.deposit(corr, 1 + (corr % users), CoreRestoreRig.usd(), ShadowClusterRig.ONE), rig.sessions()),
+                    () -> {
+                        try {
+                            rig.passStartCheck(rig.awaitLeader(null));
+                        } catch (final InterruptedException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    }) && load.tool.in.lastDepositAckCorr >= last, 300_000, "deposit ack " + last);
         }
     }
 

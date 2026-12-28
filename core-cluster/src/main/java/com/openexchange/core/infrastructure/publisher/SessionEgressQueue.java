@@ -3,21 +3,16 @@ package com.openexchange.core.infrastructure.publisher;
 
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
-import com.openexchange.core.infrastructure.generated.HoldSnapshotBatchEncoder;
-import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MeDispatchBatchEncoder;
 import com.openexchange.core.infrastructure.generated.MeDispatchDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderEventBatchEncoder;
 import com.openexchange.core.infrastructure.generated.OrderEventDecoder;
-import com.openexchange.core.infrastructure.generated.SettlementAppliedBatchEncoder;
-import com.openexchange.core.infrastructure.generated.SettlementAppliedDecoder;
 import com.openexchange.cluster.auth.ClusterPrincipal;
 import io.aeron.Publication;
 import io.aeron.cluster.service.ClientSession;
 import org.agrona.DirectBuffer;
-import org.agrona.ExpandableRingBuffer;
 import org.agrona.MutableDirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 
@@ -34,16 +29,15 @@ import org.agrona.concurrent.UnsafeBuffer;
  * queue would either head-of-line block every consumer behind the slowest one, or re-deliver frames to
  * sessions that already took them. Per-session queues are also where subscription filtering plugs in.</p>
  *
- * <p><b>Why {@link ExpandableRingBuffer}.</b> Its {@code consume} contract is exactly what reliable
- * money egress needs: the consumer returns false and that frame, plus every frame after it, stays in
- * place and in order for the next drain. Back-pressure becomes "retry next cycle" instead of a spin,
- * with nothing dropped. It is the same primitive Aeron uses for its own pending cluster messages, and
- * it copies on {@code append}, which matters because {@link CoreEventPublisher} hands out a buffer it
- * immediately reuses for the next event.</p>
+ * <p><b>Where the frames wait.</b> In {@link EgressFrames}: the consumer returns false and that frame, plus every
+ * frame after it, stays in place and in order for the next drain. Back-pressure becomes "retry next cycle"
+ * instead of a spin, with nothing dropped. It copies on {@code append}, which matters because
+ * {@link CoreEventPublisher} hands out a buffer it immediately reuses for the next event. The memory is
+ * {@link EgressMemory}: bounded for one session and for all of them together, and given back as the queue drains.</p>
  *
  * <p><b>v5 batch coalescing.</b> The drain no longer offers every queued frame as-is: a run of
- * consecutive same-type frames of the three high-rate money egress types (BalanceUpdate,
- * SettlementApplied, HoldSnapshotEntry) leaves as ONE batch frame (BalanceUpdateBatch and friends),
+ * consecutive same-type frames of a high-rate egress type (BalanceUpdate, OrderEvent, MeDispatch)
+ * leaves as ONE batch frame (BalanceUpdateBatch and friends),
  * capped at {@link #BATCH_CAP} entries. A batch flushes when the type changes, the cap is hit, or the
  * drain cycle ends — so cross-type ORDER is exactly the queue order, and latency is never held waiting
  * for a batch to fill. Framing was ~40B per 28-69B message; a settle burst that used to be hundreds of
@@ -57,35 +51,24 @@ import org.agrona.concurrent.UnsafeBuffer;
  */
 public final class SessionEgressQueue {
 
-    /**
-     * Pre-sized well past the steady state (one command's events are a few hundred bytes), but small
-     * enough that a session reconnect storm cannot pile up direct memory. Growth only happens once a
-     * consumer is already falling behind, which is exactly when the capacity is worth paying for.
-     */
-    static final int INITIAL_CAPACITY = 1 << 16;   // 64 KB
-    /** Growth ceiling per session. Past this the caller must decide rather than shed money events. */
-    // Property-overridable as transport-level tuning (and so tests can reach the ceiling without 16MB
-    // of traffic): per-node, never replicated state, so a system property is legitimate here.
-    static final int MAX_CAPACITY = Integer.getInteger("core.egress.max.capacity.bytes", 1 << 24);
     /** Frames offered per session per drain, so one session cannot monopolise a duty cycle. */
     static final int DRAIN_LIMIT = 256;
     /** Max entries coalesced into one egress batch frame. */
     public static final int BATCH_CAP = 128;
-    /** Widest staged batch entry is 28B (BalanceUpdate, HoldSnapshotEntry); header 8 + group dimension 4 + slack. */
+    /** Widest staged batch entry is 28B (BalanceUpdate); header 8 + group dimension 4 + slack. */
     static final int BATCH_SCRATCH_CAPACITY = 8192;
-    /** Max fields any staged batch entry carries (BalanceUpdate, HoldSnapshotEntry: four). */
+    /** The fields of a BalanceUpdate. */
     private static final int MAX_ENTRY_FIELDS = 4;
 
     private final ClientSession session;
-    private final ExpandableRingBuffer pending =
-            new ExpandableRingBuffer(INITIAL_CAPACITY, MAX_CAPACITY, true);
+    private final EgressFrames pending;
     // Bound once: consume() is called on the money path, and a fresh lambda there would allocate.
-    private final ExpandableRingBuffer.MessageConsumer offerConsumer = this::onQueuedFrame;
+    private final EgressFrames.Consumer offerConsumer = this::onQueuedFrame;
 
     // ---- batch coalescing state (service thread only, like everything else here) ----
     // Staged entries of the currently-open batch, decoded from their single frames: column-major,
-    // stagedFields[f][i] = field f of entry i. One generic staging block serves all three staged
-    // types because none has more than MAX_ENTRY_FIELDS fields; assetId (int32) rides in a long.
+    // stagedFields[f][i] = field f of entry i. Only a BalanceUpdate is staged by field;
+    // assetId (int32) rides in a long. OrderEvent and MeDispatch are staged as bytes (rawStage).
     private final long[][] stagedFields = new long[MAX_ENTRY_FIELDS][BATCH_CAP];
     /** Single-form templateId of the open batch; 0 = no batch open. */
     private int openBatchTemplateId;
@@ -108,18 +91,14 @@ public final class SessionEgressQueue {
 
     private final MessageHeaderDecoder frameHeaderDecoder = new MessageHeaderDecoder();
     private final BalanceUpdateDecoder balanceUpdateDecoder = new BalanceUpdateDecoder();
-    private final SettlementAppliedDecoder settlementAppliedDecoder = new SettlementAppliedDecoder();
-    private final HoldSnapshotEntryDecoder holdSnapshotEntryDecoder = new HoldSnapshotEntryDecoder();
     private final MessageHeaderEncoder batchHeaderEncoder = new MessageHeaderEncoder();
     private final BalanceUpdateBatchEncoder balanceUpdateBatchEncoder = new BalanceUpdateBatchEncoder();
-    private final SettlementAppliedBatchEncoder settlementAppliedBatchEncoder = new SettlementAppliedBatchEncoder();
-    private final HoldSnapshotBatchEncoder holdSnapshotBatchEncoder = new HoldSnapshotBatchEncoder();
 
     private long backPressureCount;
     private long oversizeDrops;
     private int peakPendingBytes;
     /**
-     * Which BROADCAST egress channels this session asked for (RegisterSession or Subscribe) — replies to its own
+     * Which BROADCAST egress channels this session asked for (RegisterSession) — replies to its own
      * commands bypass this mask entirely. Empty until the session asks: a session that never registers receives no
      * broadcast. Transport state, never snapshotted: a new leader's queue starts empty until the
      * session registers again.
@@ -146,19 +125,20 @@ public final class SessionEgressQueue {
     private boolean resumable;
     /** At least one offer to this session was delivered (positive result). Transport state. */
     private boolean delivered;
-    /** The session was closed on a discard; everything later is discarded, never delivered. */
-    private boolean discardClosed;
+    /** This queue asked for the close of its session (a discard, or no room); everything later is discarded, never delivered. */
+    private boolean closed;
     private long discardCloseCount;
     /** Told at each discard close, so the service-level total outlives this queue's retirement. */
     private final Runnable onDiscardClose;
 
     public SessionEgressQueue(final ClientSession session) {
-        this(session, () -> { });
+        this(session, EgressMemory.fromSettings(), () -> { });
     }
 
     /** {@code onDiscardClose} runs on the service thread at each close (the monotone total). */
-    public SessionEgressQueue(final ClientSession session, final Runnable onDiscardClose) {
+    public SessionEgressQueue(final ClientSession session, final EgressMemory memory, final Runnable onDiscardClose) {
         this.session = session;
+        this.pending = new EgressFrames(memory);
         this.onDiscardClose = onDiscardClose;
     }
 
@@ -175,7 +155,17 @@ public final class SessionEgressQueue {
     }
 
     public int pendingBytes() {
-        return pending.size() + parkedBatchLength;
+        return (int) pending.size() + parkedBatchLength;
+    }
+
+    /** The memory this queue holds, in whole segments of {@link EgressMemory}. */
+    public long heldBytes() {
+        return pending.held();
+    }
+
+    /** Whether a frame of {@code length} is refused because of the bound of this session, not of all of them. */
+    public boolean isFull(final int length) {
+        return pending.full(length);
     }
 
     public long backPressureCount() {
@@ -198,7 +188,30 @@ public final class SessionEgressQueue {
 
     /** True once the session was closed on a discard (nothing is delivered after it). */
     public boolean isDiscardClosed() {
-        return discardClosed;
+        return discardCloseCount != 0;
+    }
+
+    /** True once this queue asked for the close of its session, whatever the cause. */
+    public boolean isClosed() {
+        return closed;
+    }
+
+    /**
+     * There is no room for this session: give all its memory back, ask for its close and discard everything later. A frame
+     * delivered after the lost ones would be a hole the consumer cannot see.
+     */
+    public void closeForRoom() {
+        closed = true;
+        reset();
+        requestClose();
+    }
+
+    private void requestClose() {
+        try {
+            session.close();
+        } catch (final RuntimeException ignored) {
+            // already closing, or the request was not taken: the next drain asks again while the session is open
+        }
     }
 
     public int channelMask() {
@@ -243,12 +256,7 @@ public final class SessionEgressQueue {
      * ({@link #bindScope}); a channel outside the entitlement is never delivered, whatever the session asked.
      * It narrows BROADCAST streams only, because request-scoped
      * replies are routed to their origin unconditionally (see
-     * {@code CoreClusteredService#enqueueToOrigin}). SNAPSHOTS used to imply BALANCES here; a
-     * snapshot reply streams its entries as ordinary BalanceUpdate frames, and a mask that could
-     * silence them would turn the terminator's entry COUNT into a silently wrong answer — with a note
-     * that a cleaner fix belonged later. Origin-unconditional replies are that cleaner fix: the
-     * entries reach the asker regardless of its mask, so the coupling is gone with the hazard it
-     * guarded.
+     * {@code CoreClusteredService#enqueueToOrigin}).
      */
     public void subscribe(final int channels) {
         this.requestedMask = channels;
@@ -258,14 +266,17 @@ public final class SessionEgressQueue {
     /**
      * Copy an encoded frame into this session's queue.
      *
-     * @return false only when {@link #MAX_CAPACITY} is reached, which the caller must resolve by
-     *         draining rather than by dropping the frame.
+     * @return false only when a bound of {@link EgressMemory} is reached, of this session ({@link #isFull}) or of all of
+     *         them, which the caller must resolve rather than drop the frame. A closed session takes and discards it.
      */
     public boolean append(final DirectBuffer buffer, final int offset, final int length) {
-        if (!pending.append(buffer, offset, length)) {
+        if (closed) {
+            return true;
+        }
+        if (pending.full(length) || !pending.append(buffer, offset, length)) {
             return false;
         }
-        final int size = pending.size();
+        final int size = (int) pending.size();
         if (size > peakPendingBytes) {
             peakPendingBytes = size;
         }
@@ -285,14 +296,13 @@ public final class SessionEgressQueue {
         }
         final int consumed = pending.consume(offerConsumer, DRAIN_LIMIT);
         flushOpenBatch(); // the drain cycle is over for this pass; a batch never waits for more events
-        resetIfDiscardClosed();
+        resetIfClosed();
         return consumed;
     }
 
     /**
      * Drain until the queue is empty or the session back-pressures. {@link #DRAIN_LIMIT} bounds a single
-     * {@code consume} pass, not the drain: a command that emits thousands of frames (a balance snapshot
-     * reply) must not need thousands of duty cycles to leave.
+     * {@code consume} pass, not the drain: a command that emits thousands of frames (a page of the ledger) must not need thousands of duty cycles to leave.
      *
      * @return ring-buffer bytes consumed across all passes.
      */
@@ -307,7 +317,7 @@ public final class SessionEgressQueue {
         }
         // End of the drain cycle: whatever is still coalescing goes out now (or parks on back-pressure).
         flushOpenBatch();
-        resetIfDiscardClosed();
+        resetIfClosed();
         return total;
     }
 
@@ -316,7 +326,7 @@ public final class SessionEgressQueue {
      * survives deliberately: it describes the consumer on this session, not the queued frames.
      */
     public void reset() {
-        pending.reset(INITIAL_CAPACITY);
+        pending.clear();
         openBatchTemplateId = 0;
         openBatchCount = 0;
         parkedBatchLength = 0;
@@ -327,8 +337,7 @@ public final class SessionEgressQueue {
      * one batch frame; everything else must first flush the open batch (order!) and then goes out as
      * the original single frame. Returning false keeps THIS frame and everything after it queued.
      */
-    private boolean onQueuedFrame(final MutableDirectBuffer buffer, final int offset, final int length,
-                                  final int headOffset) {
+    private boolean onQueuedFrame(final MutableDirectBuffer buffer, final int offset, final int length) {
         final int batchable = batchableTemplateId(buffer, offset, length);
         if (batchable != 0) {
             if (openBatchTemplateId != 0 && openBatchTemplateId != batchable && !flushOpenBatch()) {
@@ -366,8 +375,6 @@ public final class SessionEgressQueue {
         final int templateId = frameHeaderDecoder.templateId();
         switch (templateId) {
             case BalanceUpdateDecoder.TEMPLATE_ID:
-            case SettlementAppliedDecoder.TEMPLATE_ID:
-            case HoldSnapshotEntryDecoder.TEMPLATE_ID:
                 return templateId;
             case OrderEventDecoder.TEMPLATE_ID:
                 return length == MessageHeaderDecoder.ENCODED_LENGTH + OrderEventDecoder.BLOCK_LENGTH ? templateId : 0;
@@ -397,19 +404,6 @@ public final class SessionEgressQueue {
                 stagedFields[1][i] = balanceUpdateDecoder.assetId();
                 stagedFields[2][i] = balanceUpdateDecoder.available();
                 stagedFields[3][i] = balanceUpdateDecoder.locked();
-            }
-            case SettlementAppliedDecoder.TEMPLATE_ID -> {
-                settlementAppliedDecoder.wrapAndApplyHeader(buffer, offset, frameHeaderDecoder);
-                stagedFields[0][i] = settlementAppliedDecoder.tradeId();
-                stagedFields[1][i] = settlementAppliedDecoder.buyerUserId();
-                stagedFields[2][i] = settlementAppliedDecoder.sellerUserId();
-            }
-            case HoldSnapshotEntryDecoder.TEMPLATE_ID -> {
-                holdSnapshotEntryDecoder.wrapAndApplyHeader(buffer, offset, frameHeaderDecoder);
-                stagedFields[0][i] = holdSnapshotEntryDecoder.orderId();
-                stagedFields[1][i] = holdSnapshotEntryDecoder.userId();
-                stagedFields[2][i] = holdSnapshotEntryDecoder.assetId();
-                stagedFields[3][i] = holdSnapshotEntryDecoder.remaining();
             }
             case OrderEventDecoder.TEMPLATE_ID -> rawStage.putBytes(i * OrderEventDecoder.BLOCK_LENGTH, buffer,
                     offset + MessageHeaderDecoder.ENCODED_LENGTH, OrderEventDecoder.BLOCK_LENGTH);
@@ -455,31 +449,6 @@ public final class SessionEgressQueue {
                 }
                 return MessageHeaderEncoder.ENCODED_LENGTH + balanceUpdateBatchEncoder.encodedLength();
             }
-            case SettlementAppliedDecoder.TEMPLATE_ID -> {
-                final SettlementAppliedBatchEncoder.SettlementsEncoder g = settlementAppliedBatchEncoder
-                        .wrapAndApplyHeader(batchScratch, 0, batchHeaderEncoder)
-                        .settlementsCount(count);
-                for (int i = 0; i < count; i++) {
-                    g.next()
-                            .tradeId(stagedFields[0][i])
-                            .buyerUserId(stagedFields[1][i])
-                            .sellerUserId(stagedFields[2][i]);
-                }
-                return MessageHeaderEncoder.ENCODED_LENGTH + settlementAppliedBatchEncoder.encodedLength();
-            }
-            case HoldSnapshotEntryDecoder.TEMPLATE_ID -> {
-                final HoldSnapshotBatchEncoder.HoldsEncoder g = holdSnapshotBatchEncoder
-                        .wrapAndApplyHeader(batchScratch, 0, batchHeaderEncoder)
-                        .holdsCount(count);
-                for (int i = 0; i < count; i++) {
-                    g.next()
-                            .orderId(stagedFields[0][i])
-                            .userId(stagedFields[1][i])
-                            .assetId((int) stagedFields[2][i])
-                            .remaining(stagedFields[3][i]);
-                }
-                return MessageHeaderEncoder.ENCODED_LENGTH + holdSnapshotBatchEncoder.encodedLength();
-            }
             case OrderEventDecoder.TEMPLATE_ID -> {
                 // Group header via the encoder (block length + count), entry bytes copied verbatim.
                 orderEventBatchEncoder.wrapAndApplyHeader(batchScratch, 0, batchHeaderEncoder).eventsCount(count);
@@ -511,15 +480,18 @@ public final class SessionEgressQueue {
     }
 
     /** The reset of the ceiling path, done outside the ring buffer's consume callback. */
-    private void resetIfDiscardClosed() {
-        if (discardClosed && !isEmpty()) {
+    private void resetIfClosed() {
+        if (closed) {
             reset();
+            if (!session.isClosing()) {
+                requestClose();
+            }
         }
     }
 
     private boolean offerFrame(final DirectBuffer buffer, final int offset, final int length) {
-        if (discardClosed) {
-            return true; // Closed on a discard; nothing later is delivered on this session
+        if (closed) {
+            return true; // Closed; nothing later is delivered on this session
         }
         final long result;
         try {
@@ -550,7 +522,7 @@ public final class SessionEgressQueue {
         if (resumable && delivered && (result == Publication.NOT_CONNECTED || result == Publication.MAX_POSITION_EXCEEDED)) {
             // A frame on a resumable session is either delivered in order or the session is closed
             // and the consumer resyncs: reset and close exactly as the ceiling path, never a silent hole
-            discardClosed = true;
+            closed = true;
             discardCloseCount++;
             onDiscardClose.run();
             System.err.println("CRITICAL: core egress offer " + result + " on resumable session=" + session.id()

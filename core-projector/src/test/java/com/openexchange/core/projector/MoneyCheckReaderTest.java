@@ -23,7 +23,7 @@ import static org.junit.Assume.assumeTrue;
 public class MoneyCheckReaderTest {
 
     private static final List<String> READ = List.of("money_catalog", "money_journal", "money_journal_pruned",
-            "money_journal_pruned_totals");
+            "money_journal_pruned_totals", "money_market_asset");
 
     private ProjectorProcesses procs;
 
@@ -50,7 +50,7 @@ public class MoneyCheckReaderTest {
             for (final String table : READ) {
                 c.createStatement().executeQuery("SELECT count(*) FROM " + table).close();
             }
-            for (final String other : List.of("money_journal_leg", "money_market_asset", "money_journal_leg_asset",
+            for (final String other : List.of("money_journal_leg", "money_journal_leg_asset",
                     "gateway_balance_movements_v2")) {
                 assertRefused(c, "SELECT 1 FROM " + other + " LIMIT 1");
             }
@@ -68,7 +68,7 @@ public class MoneyCheckReaderTest {
                 grants.add(rs.getString(1) + ":" + rs.getString(2));
             }
             assertEquals(List.of("money_catalog:SELECT", "money_journal:SELECT", "money_journal_pruned:SELECT",
-                    "money_journal_pruned_totals:SELECT"), grants);
+                    "money_journal_pruned_totals:SELECT", "money_market_asset:SELECT"), grants);
         }
     }
 

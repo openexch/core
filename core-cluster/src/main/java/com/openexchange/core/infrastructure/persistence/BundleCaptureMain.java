@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
-import com.openexchange.core.infrastructure.generated.SettlementAppliedEncoder;
+import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.cluster.BundleCapture;
 
 /**
@@ -26,7 +26,7 @@ public final class BundleCaptureMain {
         // the staging archive presents CORE_AUTH_CREDENTIAL (class REPLICA, required: exit 78 otherwise) to the
         // member's archive it replicates from
         BundleCapture.run(args, new BundleCapture.EngineSchema(
-                SettlementAppliedEncoder.SCHEMA_ID,
-                SettlementAppliedEncoder.SCHEMA_VERSION), com.openexchange.core.auth.CoreAuth.POLICY);
+                MessageHeaderEncoder.SCHEMA_ID,
+                MessageHeaderEncoder.SCHEMA_VERSION), com.openexchange.core.auth.CoreAuth.POLICY);
     }
 }

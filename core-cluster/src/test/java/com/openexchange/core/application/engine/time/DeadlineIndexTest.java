@@ -12,7 +12,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The ONE sorted deadline index behind the single sweep timer. Pops are ordered by
- * (deadline, id, kind), one-shot, and the listing is a pure function of the entries, not of the order
+ * (deadline, id, kind) with the replace windows last, one-shot, and the listing is a pure function of the entries, not of the order
  * they were inserted in (the property the restore rebuild relies on).
  */
 public class DeadlineIndexTest {
@@ -33,7 +33,7 @@ public class DeadlineIndexTest {
         idx.add(500, 1, DeadlineIndex.KIND_REQUEST_TTL);
         assertEquals(5, idx.size());
         assertEquals(100, idx.firstDeadline());
-        assertEquals("100:3:1,100:3:2,100:9:1,300:7:1", pop(idx, 300));
+        assertEquals("100:3:1,100:9:1,300:7:1,100:3:2", pop(idx, 300));
         assertEquals("a second sweep at the same time pops nothing", "", pop(idx, 300));
         assertEquals(1, idx.size());
         assertEquals(500, idx.firstDeadline());

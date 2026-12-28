@@ -168,6 +168,20 @@ public class MembershipRefusalProcessTest {
                 "RETENTION_FLOOR", "RETENTION_MEMBER_WAIT_MS", "RETENTION_OFFBOX", "RETENTION_OFFBOX_STALE_MS")) {
             assertRefused(run(with(key, null)), "[Core node] REFUSED (exit 78): [LIFECYCLE] REFUSED " + key);
         }
+        assertRefused(run(dir -> {
+            final Map<String, String> e = member(dir);
+            e.put("RETENTION_OFFBOX", "required"); // a hold without an end is not a mode
+            e.remove("RETENTION_OFFBOX_MAX_HOLD_BYTES");
+            return e;
+        }), "[Core node] REFUSED (exit 78): [LIFECYCLE] REFUSED RETENTION_OFFBOX_MAX_HOLD_BYTES");
+    }
+
+    /** Before the consensus module exists: the kit's own check of the pair comes after its launch. */
+    @Test
+    public void aHeartbeatTimeoutNotBelowThePeerWindowExits78() throws Exception {
+        assertRefused(run(with("CORE_LEADER_HEARTBEAT_TIMEOUT_MS", "10000")),
+                "[CORE] setting refused: CORE_LEADER_HEARTBEAT_TIMEOUT_MS=10000 must be below"
+                        + " ENGINE_REJOIN_PEER_WINDOW_MS (10000)");
     }
 
     /** The journal retention settings have no default: each unset one exits 78 naming it. */
@@ -230,6 +244,16 @@ public class MembershipRefusalProcessTest {
     public void anUnsetIdleModeExits78() throws Exception {
         assertRefused(run(with("TRANSPORT_IDLE_MODE", null)),
                 "[CORE] setting refused: TRANSPORT_IDLE_MODE is required (busy_spin|backoff|sleep)");
+    }
+
+    @Test
+    public void aClientSessionLimitThatIsUnsetOrOutOfRangeExits78() throws Exception {
+        assertRefused(run(with("CORE_MAX_CLIENT_SESSIONS", null)),
+                "[CORE] setting refused: CORE_MAX_CLIENT_SESSIONS is required (16..1024)");
+        assertRefused(run(with("CORE_MAX_CLIENT_SESSIONS", "15")),
+                "[CORE] setting refused: CORE_MAX_CLIENT_SESSIONS=15: out of range (16..1024)");
+        assertRefused(run(with("CORE_MAX_CLIENT_SESSIONS", "many")),
+                "[CORE] setting refused: CORE_MAX_CLIENT_SESSIONS=many: not an integer");
     }
 
     @Test

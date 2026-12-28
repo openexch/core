@@ -30,6 +30,7 @@ public class DigestVectorTest {
         CoreEngine.outcomeDigest(new EntryDigest(), outcome()),
         CoreEngine.releaseDigest(release()),
         CoreEngine.configDigest(1_005, 1, 0x5EED, 1, 2, 4096, 12, ConfigDecision.FRESH),
+        CoreEngine.marketDigest(1_006, 12, 0x5EED, 3, 4, "A3-A0", 1_00000000L, 100_00000000L, 50_000000L),
     };
 
     /** The fields of the 64 vector, then the widened tail. */
@@ -78,8 +79,8 @@ public class DigestVectorTest {
     public void theEntryDigestIsPinned() {
         // The 64 and 67 vectors are the widened digests (61/62, 63 and 68 unchanged)
         final long[] pinned = {0xbc05d65633b98254L, 0x1f40ada882cb334eL, 0x2082e936a5c78687L, 0x59db45e54210c93aL,
-            0x4f666ef4f9e72c64L};
-        final String[] names = {"61/62 trade", "63 terminal", "64 outcome", "67 release", "68 engine config"};
+            0x4f666ef4f9e72c64L, 0xd4602c715b44fea4L};
+        final String[] names = {"61/62 trade", "63 terminal", "64 outcome", "67 release", "68 engine config", "69 market added"};
         final StringBuilder all = new StringBuilder();
         for (final long v : VECTORS) {
             all.append(String.format("0x%xL ", v));
@@ -94,6 +95,6 @@ public class DigestVectorTest {
     public void theSection10ImageIsPinned() throws Exception {
         // Regenerated with the widened 64 digest (the fixture's two acks are 64s); pinned a0269ed1...
         assertEquals("section 10 bytes (layout v2 with the digest window) changed (contract 3.8, 14)",
-                "7515e9f7f21898e1436b4ba478f9f2ceaee3380c87a21240109fef91a40c3c62", section10Sha256());
+                "4b2512cd5feff32616466138b93bc169591d6ad9d4c326381a79bf0316da4958", section10Sha256());
     }
 }

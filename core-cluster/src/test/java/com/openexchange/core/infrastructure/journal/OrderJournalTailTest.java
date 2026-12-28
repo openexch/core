@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.core.infrastructure.archive.JournalRecordings;
 import com.openexchange.cluster.testkit.RecordedLogFixture;
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import com.openexchange.core.infrastructure.orderjournal.generated.MessageHeaderEncoder;
@@ -19,7 +20,6 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
 
 /**
  * The order journal's tail reader against a real archive: the maximum journalSeq over the recordings of ONE genesis
@@ -44,7 +44,8 @@ public class OrderJournalTailTest {
     }
 
     private static void recordAndStop(final AeronArchive archive, final long from, final long to, final long epoch) {
-        final ExclusivePublication p = archive.addRecordedExclusivePublication(CHANNEL, STREAM);
+        final ExclusivePublication p = archive.addRecordedExclusivePublication(JournalRecordings.channel(CHANNEL,
+                JournalRecordings.ORDER, new JournalRecordings.Name(from, epoch)), STREAM);
         for (long s = from; s <= to; s++) {
             write(p, s, epoch);
         }
@@ -78,6 +79,13 @@ public class OrderJournalTailTest {
             assertTrue("no recording yet", empty.read(TIMEOUT_NS) instanceof OrderJournalTail.NoJournal);
 
             recordAndStop(fx.archive(), 1, 100, previous); // the previous genesis, seq up to 100
+
+            // control: the epoch filter off counts the previous genesis's 100 and passes a SKIP to 50
+            assertTrue("nothing of the new genesis", new OrderJournalTail(fx.aeron(), fx.archive(),
+                    SystemNanoClock.INSTANCE, current).read(TIMEOUT_NS) instanceof OrderJournalTail.NoJournal);
+            assertEquals(new OrderJournalTail.Known(100, 1, 0, 0), new OrderJournalTail(fx.aeron(), fx.archive(),
+                    SystemNanoClock.INSTANCE, current).epochFilterOff().read(TIMEOUT_NS));
+
             recordAndStop(fx.archive(), 1, 10, current);   // the new genesis, seq up to 10
 
             final OrderJournalTail.Result tail =
@@ -104,18 +112,6 @@ public class OrderJournalTailTest {
             assertFalse("no hole when the journal holds the image",
                     declaring.afterRestore(fx.aeron(), fx.archive(), current, 10, "test").behind());
             assertEquals(1, holes.size());
-
-            // control: the epoch filter off counts the previous genesis's 100 and passes the SKIP
-            final OrderJournalTail.Result unfiltered = new OrderJournalTail(fx.aeron(), fx.archive(), SystemNanoClock.INSTANCE,
-                    current).epochFilterOff().read(TIMEOUT_NS);
-            final boolean safeWithoutFilter = unfiltered instanceof OrderJournalTail.Known k && k.seq() >= imageSeq;
-            try {
-                assertSkipRefused(safeWithoutFilter, imageSeq, unfiltered);
-            } catch (final AssertionError expected) {
-                assertTrue(expected.getMessage(), expected.getMessage().startsWith("skip-safe passed on a previous genesis"));
-                return;
-            }
-            fail("the control passed: the unfiltered tail did not see the previous genesis");
         }
     }
 }

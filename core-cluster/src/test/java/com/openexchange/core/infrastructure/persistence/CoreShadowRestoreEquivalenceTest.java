@@ -479,7 +479,7 @@ public class CoreShadowRestoreEquivalenceTest {
         assertTrue("the corpus records its genesis CoreConfig from the ADMIN session", genesis >= 0);
         final CoreFrameEncoders enc = new CoreFrameEncoders();
         steps.add(genesis + 1, SessionedLog.message(admin, steps.get(genesis).timestamp(),
-                enc.limits(77_001L, 1, 600_000L, 200, RING)));
+                enc.limits(77_001L, 1, 600_000L, 900_000L, RING)));
         // one pass to learn the head of the event sequence, so the last queries can name it
         final RecordedLog first = CoreShadowRig.write(fixture, steps, -1, 0, 0).frames();
         final Engines engines = new Engines();
@@ -591,8 +591,8 @@ public class CoreShadowRestoreEquivalenceTest {
         assertTrue("the overrun names the first available event: " + replies,
                 replies.stream().anyMatch(r -> r.startsWith("OrderEventsEnd[correlationId=54003, count=0,")));
         assertTrue("the config report carries the limits record: " + replies, replies.stream().anyMatch(r ->
-                r.startsWith("CoreConfigReport[") && r.contains("limitsVersion=1, requestTtlMs=600000, requestPerUserCap=200, "
-                        + "orderEventRingCapacity=" + RING)));
+                r.startsWith("CoreConfigReport[") && r.contains("limitsVersion=1, orderRequestTtlMs=600000, moneyRequestTtlMs=900000, "
+                        + "orderEventRingCapacity=" + RING + ", maxRememberedRequests=")));
         assertTrue(replies.stream().anyMatch(r -> r.startsWith("UserBalances[correlationId=55001, userId=1")));
 
         final Engines engines = new Engines();

@@ -33,12 +33,15 @@ public final class CoreSettingNames {
         final TreeSet<String> names = new TreeSet<>(List.of(
                 Main.ROLE_ENV, Main.ROLE_PROPERTY,
                 com.openexchange.core.infrastructure.persistence.ClusterConfig.NODE_PORT_SETTING, "core.node.port",
+                com.openexchange.core.infrastructure.persistence.ClusterConfig.MAX_CLIENT_SESSIONS_SETTING,
+                "core.max.client.sessions",
                 // the key table (members) and the REPLICA credential, both read from the environment only: the
                 // properties are listed so a set one reaches its own named refusal (exit 78), not this list's
                 "CORE_ARCHIVE_READER_KEY_IDS", "CORE_AUTH_KEYS", "core.auth.keys", "CORE_AUTH_CREDENTIAL", "core.auth.credential",
                 "CORE_APPLY_SAMPLE_SHIFT", "core.apply.sample.shift",
                 com.openexchange.core.infrastructure.TransportConfig.DRIVER_DIR_ACTIVE_MS,
-                "core.egress.max.capacity.bytes"));
+                com.openexchange.core.infrastructure.publisher.EgressMemory.SESSION_SETTING,
+                com.openexchange.core.infrastructure.publisher.EgressMemory.TOTAL_SETTING));
         for (final ElectionTimingSettings.Key k : ElectionTimingSettings.Key.values()) {
             names.add(k.name());
             names.add(k.property());

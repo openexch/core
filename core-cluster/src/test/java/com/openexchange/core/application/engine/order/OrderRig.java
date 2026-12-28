@@ -50,12 +50,15 @@ final class OrderRig {
         orders = engine.orders();
         com.openexchange.core.determinism.V3Genesis.services(engine);
         engine.applyCoreConfig(genesis, now);
+        com.openexchange.core.determinism.V3Genesis.boundRequests(engine, com.openexchange.core.determinism.V3Genesis.REMEMBERED);
         if (!engine.onMeEngineConfig(1L, 1L, com.openexchange.core.determinism.V3Genesis.GENESIS_ID,
                 com.openexchange.core.determinism.V3Genesis.ME_CONFIG_VERSION, com.openexchange.core.determinism.V3Genesis.ME_BEHAVIOR,
                 meCapacity, com.openexchange.core.determinism.V3Genesis.ME_MAX_WIRE,
                 com.openexchange.core.domain.ConfigDecision.FRESH, now, id -> { })) {
             throw new IllegalStateException("OrderRig: the FRESH EngineConfig did not bind the feed");
         }
+        com.openexchange.core.determinism.V3Genesis.boundUsersAndOrders(engine, com.openexchange.core.determinism.V3Genesis.USERS,
+                com.openexchange.core.determinism.V3Genesis.openOrders(meCapacity));
         mark = sink.events().size(); // the genesis events are not the test's
     }
 

@@ -4,9 +4,7 @@ package com.openexchange.core.domain;
 /**
  * Assets the ledger holds balances in, with dense integer ids for array indexing.
  *
- * <p>Ids and ordering mirror the OMS ({@code com.openexchange.oms.common.enums.Asset}) so a
- * {@code marketId} maps to the same base/quote pair on both sides of the trade feed. The core keeps
- * its own copy (single-substrate ownership: no cross-context dependency).</p>
+ * <p>The ids are recorded in the ledger, so an id never changes its asset.</p>
  */
 public enum Asset {
     USD(0),

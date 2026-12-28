@@ -52,7 +52,7 @@ public class SnapshotLayoutRegistryTest {
             "CLOCK 1700000000000",
             "V3GENESIS behavior=5",
             "GATE market=0 open=1",
-            "LIMITS ver=1 ttlMs=900000 cap=256 ring=4 corr=1",
+            "LIMITS ver=1 orderTtlMs=60000 moneyTtlMs=900000 ring=4 remembered=1000000 users=1000000 openOrders=3276 corr=1",
             "DEPOSIT u=1 asset=0 amt=100000.0",
             "DEPOSIT u=2 asset=1 amt=10.0",
             "DEPOSIT u=7 asset=0 amt=2500.0",

@@ -94,7 +94,7 @@ public class OrderSnapshotSectionsTest {
         assertEquals(42, ob.market(1).bookVersion);
         assertEquals(100 * ONE, ob.market(1).lastTradePrice);
         assertEquals("two creates consumed rate; the cancel is free", 2, ob.user(1).secCount);
-        assertEquals(3, ob.requests().countFor(1));
+        assertEquals("three creates and a cancel", 4, ob.requests().size());
         assertEquals(r.orders.requests().nextRequestSeq(), ob.requests().nextRequestSeq());
         assertEquals("GTD + 4 request TTLs rebuilt in order", deadlines(r.engine), deadlines(b));
         assertEquals(b.getNextOrderId(), r.engine.getNextOrderId());

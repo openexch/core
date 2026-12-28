@@ -238,6 +238,72 @@ public class ShadowRestoreClusterTest {
     }
 
     /**
+     * The whole core stops and comes back, and the match part has passed: only the operator is missing. A member that then
+     * restores from a shadow, with a tail and without one, waits for him like the others, and his pass opens every member.
+     */
+    @Test
+    public void aMemberRestoredFromAShadowStillWaitsForTheOperator() throws Exception {
+        try (ShadowClusterRig rig = new ShadowClusterRig(21900, "operator-part-restore-paths")) {
+            allShadow(rig);
+            rig.bootAll();
+            Member leader = rig.awaitLeader(null);
+            final Client first = rig.connect(SessionClass.ADMIN, leader);
+            rig.adopt(first);
+            rig.connect(SessionClass.TOOL, leader).deposits(40);
+            rig.forgetAll();
+            for (final Member m : rig.members) {
+                rig.kill(m);
+            }
+            for (final Member m : rig.members) {
+                rig.restart(m);
+            }
+            leader = rig.awaitLeader(null);
+            for (final Member m : rig.members) {
+                rig.awaitReady(m, 120_000);
+            }
+            final Member f = rig.followerOtherThan(leader, null);
+            final Member g = rig.followerOtherThan(leader, f);
+            awaitOpenParts(rig, "a check of match and the operator", "5");
+            rig.passStartCheck(g, com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH);
+            awaitOpenParts(rig, "only the operator is left", "4");
+
+            final Client tool = rig.connect(SessionClass.TOOL, g);
+            tool.deposits(40);
+            final long pCm = rig.snapshotAll();
+            tool.deposits(80);
+            rig.awaitImagesEqual(f, leader, 60_000);
+            final RecordedLog log = rig.captureCommitted(f);
+            final long[] pos = log.positions();
+            final int cm = Arrays.binarySearch(pos, pCm);
+            assertTrue("P_cm is a frame end with frames on both sides", cm >= 6 && cm + 6 < pos.length);
+            for (final String path : new String[] {"TAIL", "EQUAL"}) {
+                final long at = path.equals("TAIL") ? pos[cm - 6] : pCm;
+                produce(rig, f, log, at, path);
+                rig.tee.clear();
+                rig.errTee.clear();
+                rig.kill(f);
+                tool.deposits(40);
+                rig.restart(f);
+                rig.awaitReady(f, 120_000);
+                rig.awaitImagesEqual(f, leader, 60_000);
+                pathLineOrHalt(rig, f, path + " P_s=" + at);
+                awaitOpenParts(rig, path + ": the restored member waits too", "4");
+            }
+            rig.passStartCheck(g, com.openexchange.core.infrastructure.generated.StartCheckPart.OPERATOR);
+            awaitOpenParts(rig, "his pass opened every member", "0");
+            rig.awaitImagesEqual(f, leader, 60_000);
+        }
+    }
+
+    /** What {@code core_start_check_open_parts} says on every member: 1 match, 2 money, 4 the operator. */
+    private static void awaitOpenParts(final ShadowClusterRig rig, final String what, final String parts) {
+        for (final Member m : rig.live()) {
+            rig.await(() -> parts.equals(ServiceProbe.seriesValue(ServiceProbe.metricsText(m.service),
+                    "core_start_check_open_parts")), 30_000, what + ", member " + m.id);
+        }
+    }
+
+    /**
      * The same story with full snapshots (no stub mode): the follower restarts from the full image in its own
      * snapshot and replays the log above it. The path every member takes when shadows are off.
      */
@@ -382,11 +448,11 @@ public class ShadowRestoreClusterTest {
             tool.deposits(deposits);
             final long pCm = rig.snapshotAll();
             rig.awaitImagesEqual(f, leader, 60_000);
-            final com.openexchange.core.infrastructure.persistence.SnapshotModeSettings settings =
-                    com.openexchange.core.infrastructure.persistence.SnapshotModeSettings.with(java.util.Map.of(
-                            com.openexchange.core.infrastructure.persistence.SnapshotModeSettings.Key.SNAPSHOT_MODE, "shadow",
-                            com.openexchange.core.infrastructure.persistence.SnapshotModeSettings.Key.SHADOW_PRODUCER, "none",
-                            com.openexchange.core.infrastructure.persistence.SnapshotModeSettings.Key.SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS,
+            final com.openexchange.cluster.member.SnapshotModeSettings settings =
+                    com.openexchange.cluster.member.SnapshotModeSettings.with(java.util.Map.of(
+                            com.openexchange.cluster.member.SnapshotModeSettings.Key.SNAPSHOT_MODE, "shadow",
+                            com.openexchange.cluster.member.SnapshotModeSettings.Key.SHADOW_PRODUCER, "none",
+                            com.openexchange.cluster.member.SnapshotModeSettings.Key.SNAPSHOT_TAIL_REPLAY_TIMEOUT_MS,
                             "3000"));
             final com.openexchange.core.infrastructure.journal.MoneyJournal small =
                     new com.openexchange.core.infrastructure.journal.MoneyJournal(SMALL_RING);
@@ -394,7 +460,7 @@ public class ShadowRestoreClusterTest {
             rig.kill(f);
             f.settings = settings;
             f.beforeLaunch = svc -> {
-                svc.setMoneyJournalSink(small);
+                svc.setMoneyJournal(small);
                 if (stopWriter) {
                     // the Faults hook of 6.4 (review F8): the writer agent stops after the first tail frame
                     ServiceProbe.afterTailFrames(svc, 1, () -> {

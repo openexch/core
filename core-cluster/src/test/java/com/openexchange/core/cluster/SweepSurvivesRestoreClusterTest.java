@@ -381,6 +381,9 @@ public class SweepSurvivesRestoreClusterTest {
             offer(admin, encodeAdopt());
             assertTrue(adminCap.await(admin, f -> f.startsWith("ADMINACK ref=70"), System.currentTimeMillis() + TIMEOUT_MS,
                     "the genesis CoreConfig must be acked").contains("result=ADOPTED"));
+            offer(admin, CoreRestoreRig.limits(ingress, 0x77L));
+            assertTrue(adminCap.await(admin, f -> f.startsWith("ADMINACK ref=77"), System.currentTimeMillis() + TIMEOUT_MS,
+                    "the limits record must be acked").contains("result=ACCEPTED"));
             final Capture toolCap = new Capture();
             tool = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.TOOL), toolCap);
             offer(tool, encodeDeposit(USER, 1_000 * ONE));

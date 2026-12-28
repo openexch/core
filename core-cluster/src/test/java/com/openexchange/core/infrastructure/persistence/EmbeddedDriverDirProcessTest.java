@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import io.aeron.CommonContext;
 import io.aeron.cluster.ClusteredMediaDriver;
 import io.aeron.driver.MediaDriver;

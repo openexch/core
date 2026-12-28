@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.core.infrastructure.archive.JournalRecordings;
 import io.aeron.Aeron;
 import io.aeron.ExclusivePublication;
 import io.aeron.archive.Archive;
@@ -89,9 +90,16 @@ public final class JournalTailRig implements AutoCloseable {
         return archive;
     }
 
-    /** A new recording on {@code streamId}: one process run's journal recording. */
-    public Writer writer(final int streamId) {
-        return new Writer(streamId, CHANNEL);
+    /** A new recording on {@code streamId}: one process run's journal recording, named from {@code firstSeq}. */
+    public Writer writer(final int streamId, final String namePrefix, final long firstSeq, final long genesisId) {
+        return writer(streamId, CHANNEL, namePrefix, firstSeq, genesisId);
+    }
+
+    /** As above over {@code channel} (its own term length). */
+    public Writer writer(final int streamId, final String channel, final String namePrefix, final long firstSeq,
+                         final long genesisId) {
+        return writer(streamId, JournalRecordings.channel(channel, namePrefix,
+                new JournalRecordings.Name(firstSeq, genesisId)));
     }
 
     /** A new recording on {@code streamId} over {@code channel} (its own term length). */

@@ -246,7 +246,6 @@ com.openexchange.core.infrastructure.journal.OrderJournalStreamSchemaTest	0.06
 com.openexchange.core.infrastructure.journal.OrderJournalTailTest	0.65
 com.openexchange.core.infrastructure.journal.OrderJournalWriterTest	2.70
 com.openexchange.core.infrastructure.journal.TailReadBudgetTest	11.27
-com.openexchange.core.infrastructure.metrics.AlertsFileTest	0.07
 com.openexchange.core.infrastructure.metrics.CoreNodeMetricsTest	0.06
 com.openexchange.core.infrastructure.metrics.OrderEngineMetricsTest	0.11
 com.openexchange.core.infrastructure.persistence.AdversarialFrameFuzzTest	1.71
@@ -254,7 +253,6 @@ com.openexchange.core.infrastructure.persistence.AeronClusterPathTest	0.02
 com.openexchange.core.infrastructure.persistence.ApplierFrameEndStampTest	0.05
 com.openexchange.core.infrastructure.persistence.ApplierOwnershipGuardTest	0.07
 com.openexchange.core.infrastructure.persistence.ApplierParityRigPositionTest	0.19
-com.openexchange.core.infrastructure.persistence.ApplierSubscribeNoStateTest	0.16
 com.openexchange.core.infrastructure.persistence.ArchiveLaunchSitesTest	0.18
 com.openexchange.core.infrastructure.persistence.ClusterConfigAuthorisationTest	0.13
 com.openexchange.core.infrastructure.persistence.ClusterTimeHaltTest	0.13

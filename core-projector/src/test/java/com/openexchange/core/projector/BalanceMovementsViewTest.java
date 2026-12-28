@@ -121,9 +121,14 @@ public class BalanceMovementsViewTest {
 
     @Test
     public void aSettleOfAMarketTheTableLacksHasNoAssetAndNoDelta() throws Exception {
-        try (PostgresMoneyJournalStore store = new PostgresMoneyJournalStore(core)) {
-            store.project(List.of(
-                    MoneyJournalRecord.settle(6, 78L, 99, 100L, 1L, A, B, true, 8L, 700L, 2L, 300L, 1_400L, 600L)));
+        // the projector refuses such a settle; the view still never guesses
+        try (Connection c = core.getConnection(); var s = c.createStatement()) {
+            s.execute("INSERT INTO money_journal (journal_seq, log_position, movement_type, cluster_time_us, trade_id, "
+                    + "market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy) "
+                    + "VALUES (6, 600, 4, 1400, 78, 99, 100, 1, " + A + ", " + B + ", TRUE)");
+            s.execute("INSERT INTO money_journal_leg (journal_seq, leg_no, user_id, asset_role, balance_after) VALUES "
+                    + "(6, 0, " + A + ", 0, 8), (6, 1, " + A + ", 1, 700), (6, 2, " + B + ", 0, 2), (6, 3, " + B
+                    + ", 1, 300)");
         }
         try (Connection reader = DriverManager.getConnection(procs.jdbcUrl("core"), "gw_money_login", "");
              PreparedStatement ps = reader.prepareStatement(

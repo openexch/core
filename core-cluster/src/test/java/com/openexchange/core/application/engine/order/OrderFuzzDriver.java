@@ -107,9 +107,8 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         c.expiresAtUs = exp;
         opText = "CREATE u=" + u + " " + (side == 0 ? "BUY" : "SELL") + " px=" + price + " qty=" + qty + " tif=" + tif
                 + (exp > 0 ? " exp=" + exp : "");
-        final CoreRejectReason expectedReject = r.orders.requests().countFor(u) >= RequestTable.DEFAULT_PER_USER_CAP
-                ? CoreRejectReason.TOO_MANY_PENDING_REQUESTS
-                : r.engine.account(u).available(holdAsset) < holdAmount ? CoreRejectReason.INSUFFICIENT_FUNDS : null;
+        final CoreRejectReason expectedReject =
+                r.engine.account(u).available(holdAsset) < holdAmount ? CoreRejectReason.INSUFFICIENT_FUNDS : null;
         r.create(c);
         if (expectedReject != null) {
             expectReject(expectedReject, T_CREATE);
@@ -421,9 +420,8 @@ final class OrderFuzzDriver extends OrderFuzzHarness {
         c.requestIdLow = nextAmendRequest++;
         c.newPrice = newPrice;
         c.newQuantity = newQty;
-        final CoreRejectReason expectedReject = r.orders.requests().countFor(o.user) >= RequestTable.DEFAULT_PER_USER_CAP
-                ? CoreRejectReason.TOO_MANY_PENDING_REQUESTS
-                : delta > 0 && r.engine.account(o.user).available(o.holdAsset) < delta ? CoreRejectReason.INSUFFICIENT_FUNDS : null;
+        final CoreRejectReason expectedReject =
+                delta > 0 && r.engine.account(o.user).available(o.holdAsset) < delta ? CoreRejectReason.INSUFFICIENT_FUNDS : null;
         opText = "AMEND order=" + o.id + " newPx=" + newPrice + " newQty=" + newQty + " delta=" + delta;
         r.orders.applyAmend(c, r.now);
         if (expectedReject != null) {

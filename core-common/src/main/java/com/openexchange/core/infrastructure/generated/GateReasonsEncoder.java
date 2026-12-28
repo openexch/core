@@ -7,8 +7,8 @@ import org.agrona.MutableDirectBuffer;
 public final class GateReasonsEncoder
 {
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final int ENCODED_LENGTH = 4;
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
@@ -213,6 +213,19 @@ public final class GateReasonsEncoder
         return value ? bits | (1 << 11) : bits & ~(1 << 11);
     }
 
+    public GateReasonsEncoder bookPending(final boolean value)
+    {
+        int bits = buffer.getInt(offset, BYTE_ORDER);
+        bits = value ? bits | (1 << 12) : bits & ~(1 << 12);
+        buffer.putInt(offset, bits, BYTE_ORDER);
+        return this;
+    }
+
+    public static int bookPending(final int bits, final boolean value)
+    {
+        return value ? bits | (1 << 12) : bits & ~(1 << 12);
+    }
+
     public GateReasonsEncoder noMatching(final boolean value)
     {
         int bits = buffer.getInt(offset, BYTE_ORDER);
@@ -224,5 +237,44 @@ public final class GateReasonsEncoder
     public static int noMatching(final int bits, final boolean value)
     {
         return value ? bits | (1 << 13) : bits & ~(1 << 13);
+    }
+
+    public GateReasonsEncoder exchangeHeld(final boolean value)
+    {
+        int bits = buffer.getInt(offset, BYTE_ORDER);
+        bits = value ? bits | (1 << 14) : bits & ~(1 << 14);
+        buffer.putInt(offset, bits, BYTE_ORDER);
+        return this;
+    }
+
+    public static int exchangeHeld(final int bits, final boolean value)
+    {
+        return value ? bits | (1 << 14) : bits & ~(1 << 14);
+    }
+
+    public GateReasonsEncoder exchangeSealed(final boolean value)
+    {
+        int bits = buffer.getInt(offset, BYTE_ORDER);
+        bits = value ? bits | (1 << 15) : bits & ~(1 << 15);
+        buffer.putInt(offset, bits, BYTE_ORDER);
+        return this;
+    }
+
+    public static int exchangeSealed(final int bits, final boolean value)
+    {
+        return value ? bits | (1 << 15) : bits & ~(1 << 15);
+    }
+
+    public GateReasonsEncoder cancelsOnly(final boolean value)
+    {
+        int bits = buffer.getInt(offset, BYTE_ORDER);
+        bits = value ? bits | (1 << 16) : bits & ~(1 << 16);
+        buffer.putInt(offset, bits, BYTE_ORDER);
+        return this;
+    }
+
+    public static int cancelsOnly(final int bits, final boolean value)
+    {
+        return value ? bits | (1 << 16) : bits & ~(1 << 16);
     }
 }

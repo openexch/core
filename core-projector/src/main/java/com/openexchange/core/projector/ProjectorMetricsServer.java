@@ -134,6 +134,11 @@ public final class ProjectorMetricsServer {
         gauge(sb, "projector_gap_high_water",
                 "Postgres high-water right below the pending gap (meaningful while projector_gap_pending is 1)",
                 state.gapPendingHighWater);
+        gauge(sb, "projector_journal_behind_records",
+                "Records of the money journal the database holds above the newest one in any reachable member's journal, "
+                        + "after this lasted PROJECTOR_GAP_UNFILLED_PARK_MS; else 0. The members lost the end of their "
+                        + "log: new movements can get numbers the database already holds",
+                state.journalBehindRecords);
         counter(sb, "projector_source_stalls_total",
                 "Journal-source stalls/losses detected and recovered by epoch restart - investigate if climbing",
                 state.sourceStalls);

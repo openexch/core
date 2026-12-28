@@ -49,7 +49,7 @@ import java.util.Map;
  *   ORDEREVENTS [from=] [max=] [corr=] ; USERBALANCES u= [corr=] ; CONFIGREPORT [corr=]
  *   SERVICES                               a registered forwarder and bridge, no events (V3GENESIS has them)
  *   REGISTER sid= class= [epoch=]          open a session and register it ; CLOSE sid=   the session ends
- *   LIMITS ver= ttlMs= cap= ring= [corr=]   the limits record (ADMIN); V3GENESIS the genesis CoreConfig (behaviour 5)
+ *   LIMITS ver= orderTtlMs= moneyTtlMs= ring= remembered= users= openOrders= [corr=]   the limits record (ADMIN); V3GENESIS the genesis CoreConfig (behaviour 5)
  * (the ME feed; seq= stays the egressSeq): METRADE/METERMINAL/MEOUTCOME [jseq=] [epoch=],
  *   METERMINAL [meReason=], MEOUTCOME [oldCancelled=], MARKETTICK [epoch=], GATE [reason=] [corr=],
  *   V3GENESIS [bind=0], MECONFIG jseq= epoch= cfg= behavior= cap= maxWire= decision=, MERELEASE jseq= epoch=,
@@ -96,7 +96,7 @@ public final class CoreScenarioRunner {
     /**
      * A runner whose engine runs at {@code time}, with every scenario time multiplied by {@code clockScale}: the
      * {@code CLOCK} and {@code TICK} values, the default start time and a client's GTD instant ({@code CREATE exp=},
-     * sent in the cluster time unit). Durations ({@code LIMITS ttlMs=}) are named in ms on the wire and stay as
+     * sent in the cluster time unit). Durations ({@code LIMITS orderTtlMs= moneyTtlMs=}) are named in ms on the wire and stay as
      * written. The corpus runs at MICROSECONDS with 1000; the scaling-invariance test runs it again at MILLISECONDS
      * with 1.
      */
@@ -265,6 +265,9 @@ public final class CoreScenarioRunner {
                         kv.containsKey("tick") ? reqAmount(kv, "tick") : V3Genesis.TICK, kv.containsKey("min") ? reqAmount(kv, "min") : V3Genesis.TICK,
                         kv.containsKey("max") ? reqAmount(kv, "max") : 1_000_000_000_000_000L, kv.containsKey("lot") ? reqAmount(kv, "lot") : 1L,
                         kv.containsKey("corr") ? reqLong(kv, "corr") : 0L), clock.now());
+                if (engine.limits().maxRememberedRequests() == 0) {
+                    V3Genesis.boundRequests(engine, V3Genesis.REMEMBERED);
+                }
                 break;
             // ---- ME feed events (bridge class), amend, quarantine, queries ----
             case "METRADE": {
@@ -429,8 +432,9 @@ public final class CoreScenarioRunner {
                 engine.requestCoreConfig(optLong(kv, "corr", 0L));
                 break;
             case "LIMITS":
-                engine.applyCoreLimitsSet(optLong(kv, "corr", 0L), reqLong(kv, "ver"), reqLong(kv, "ttlMs"), reqInt(kv, "cap"),
-                        reqInt(kv, "ring"), clock.now());
+                engine.applyCoreLimitsSet(optLong(kv, "corr", 0L), reqLong(kv, "ver"), reqLong(kv, "orderTtlMs"),
+                        reqLong(kv, "moneyTtlMs"),
+                        reqInt(kv, "ring"), reqInt(kv, "remembered"), reqInt(kv, "users"), reqInt(kv, "openOrders"), clock.now());
                 break;
             case "PENDINGDISPATCH":
                 engine.orders().applyRequestPendingDispatch(kv.containsKey("corr") ? reqLong(kv, "corr") : 0L,

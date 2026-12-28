@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * RESERVED (K5 item 7): deterministic neutralisation of a poisoned order after a fix. Fields are fixed in RC1 S5; this build drops the frame as unhandled.
+ * ADMIN: takes a poisoned order out of the matching path on every member; the hold stays locked until an operator exits it (CancelOrder from an ADMIN session).
  */
 @SuppressWarnings("all")
 public final class QuarantineOrderEncoder
@@ -13,8 +13,8 @@ public final class QuarantineOrderEncoder
     public static final int BLOCK_LENGTH = 16;
     public static final int TEMPLATE_ID = 74;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final QuarantineOrderEncoder parentMessage = this;

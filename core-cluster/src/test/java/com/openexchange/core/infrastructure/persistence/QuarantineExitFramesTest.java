@@ -54,6 +54,7 @@ public class QuarantineExitFramesTest {
         enc.genesisId = CoreFrameStory.GENESIS;
         frame(enc.coreConfig(1, 1, 5, ONE, ONE, 1_000L * ONE, 1));
         frame(enc.meEngineConfig(1, 1, CoreFrameStory.GENESIS, 1, 0));
+        frame(enc.limits(5, 1, 60_000L, 900_000L, 65_536, com.openexchange.core.determinism.V3Genesis.REMEMBERED));
         frame(enc.gate(2, 0, true));
         open(ADMIN, SessionClass.ADMIN, false);
         open(GATEWAY, SessionClass.GATEWAY, true);

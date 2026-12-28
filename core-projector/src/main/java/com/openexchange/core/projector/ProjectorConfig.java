@@ -198,7 +198,7 @@ public final class ProjectorConfig {
         return v == null || v.isBlank() ? fallback : v;
     }
 
-    /** Like envOr, but also accepts KEY_FILE pointing at a secret file (mirrors OMS OMS_*_FILE). */
+    /** Like envOr, but also accepts KEY_FILE pointing at a secret file. */
     private static String secretOr(final String key, final String fallback) {
         final String direct = System.getenv(key);
         if (direct != null && !direct.isBlank()) {

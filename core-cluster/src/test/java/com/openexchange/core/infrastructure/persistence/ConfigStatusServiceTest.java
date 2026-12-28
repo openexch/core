@@ -69,13 +69,13 @@ public class ConfigStatusServiceTest {
      * the CoreConfig rows at {@link #TICK}/{@link #MIN}/{@link #MAX}/{@link #LOT}, the risk rows and the limits.
      */
     static String expected(final int member, final long configVersion, final Long appliedAt, final Long logPosition,
-                           final String[][] risk, final long limitsVersion, final long ttl, final int cap, final int ring) {
-        return expected(member, configVersion, false, appliedAt, logPosition, risk, limitsVersion, ttl, cap, ring);
+                           final String[][] risk, final long limitsVersion, final long orderTtl, final long moneyTtl, final int ring) {
+        return expected(member, configVersion, false, appliedAt, logPosition, risk, limitsVersion, orderTtl, moneyTtl, ring);
     }
 
     static String expected(final int member, final long configVersion, final boolean journal, final Long appliedAt,
-                           final Long logPosition, final String[][] risk, final long limitsVersion, final long ttl,
-                           final int cap, final int ring) {
+                           final Long logPosition, final String[][] risk, final long limitsVersion, final long orderTtl,
+                           final long moneyTtl, final int ring) {
         final StringBuilder b = new StringBuilder();
         b.append("{\"format\":\"oe-config-status/1\",\"engine\":\"core\",\"member\":").append(member)
                 .append(",\"build\":\"").append(BUILD).append("\",\"genesisId\":").append(CoreFrameStory.GENESIS)
@@ -106,8 +106,11 @@ public class ConfigStatusServiceTest {
             }
             b.append('}');
         }
-        b.append("],\"limits\":{\"limitsVersion\":").append(limitsVersion).append(",\"requestTtlMs\":").append(ttl)
-                .append(",\"requestPerUserCap\":").append(cap).append(",\"orderEventRingCapacity\":").append(ring).append("},\"meBinding\":null}");
+        b.append("],\"limits\":{\"limitsVersion\":").append(limitsVersion).append(",\"orderRequestTtlMs\":").append(orderTtl)
+                .append(",\"moneyRequestTtlMs\":").append(moneyTtl).append(",\"orderEventRingCapacity\":").append(ring)
+                .append(",\"maxRememberedRequests\":").append(limitsVersion == 0 ? 0 : com.openexchange.core.determinism.V3Genesis.REMEMBERED)
+                .append(",\"maxUsers\":").append(limitsVersion == 0 ? 0 : com.openexchange.core.determinism.V3Genesis.USERS)
+                .append(",\"maxOpenOrders\":").append(limitsVersion == 0 ? 0 : com.openexchange.core.determinism.V3Genesis.OPEN_ORDERS).append("},\"meBinding\":null}");
         return b.toString();
     }
 
@@ -175,7 +178,7 @@ public class ConfigStatusServiceTest {
                 new ConfigStatus.RiskRow(1, 1, 100_000, MAX, 0, Long.MAX_VALUE, 5_000, 1_000, 30_000, 5_000, Long.MAX_VALUE, 100),
                 new ConfigStatus.RiskRow(2, 1, 100, MAX, 0, Long.MAX_VALUE, 5_000, 1_000, 30_000, 5_000, Long.MAX_VALUE, 100));
         final var config = new ConfigStatus(7_301_000_000_000_002L, 1, 5, 12, true, null, null, List.of(), List.of(),
-                rows, 1, 900_000, 2048, 65_536, null);
+                rows, 1, 60_000, 900_000, 65_536, 1_000_000, 1_000_000, 1_000_000, null);
         assertEquals("cfdc435ad43f3491d1bc801e92690ec0403c251af613a73bd999c9d34e35e8d4", config.riskDigest());
     }
 
@@ -207,7 +210,7 @@ public class ConfigStatusServiceTest {
             assertEquals("a virgin member hands nothing over", 0, f.writer.submitted());
             final long p = f.adopt();
             assertEquals(1, f.writer.submitted());
-            assertEquals(expected(-1, 1, f.rig.now, p, allGenesisRisk(), 0, 900_000, 256, 65_536), f.file());
+            assertEquals(expected(-1, 1, f.rig.now, p, allGenesisRisk(), 0, 60_000, 900_000, 65_536), f.file());
             assertEquals("the file holds what the engine recorded",
                     1, f.rig.engine().coreConfig().recorded().configVersion);
         } finally {
@@ -223,13 +226,13 @@ public class ConfigStatusServiceTest {
             long submitted = f.writer.submitted();
 
             f.rig.now += 1_000;
-            final long pLimits = f.admin(f.rig.enc.limits(f.rig.nextCorr(), 1, 60_000, 32, 1_024));
+            final long pLimits = f.admin(f.rig.enc.limits(f.rig.nextCorr(), 1, 60_000, 120_000, 1_024));
             assertEquals("CoreLimitsSet ACCEPT", ++submitted, f.writer.submitted());
-            assertEquals(expected(-1, 1, f.rig.now, pLimits, allGenesisRisk(), 1, 60_000, 32, 1_024), f.file());
+            assertEquals(expected(-1, 1, f.rig.now, pLimits, allGenesisRisk(), 1, 60_000, 120_000, 1_024), f.file());
 
-            f.admin(f.rig.enc.limits(f.rig.nextCorr(), 1, 60_000, 32, 1_024)); // DUPLICATE
-            f.admin(f.rig.enc.limits(f.rig.nextCorr(), 1, 70_000, 32, 1_024)); // STALE
-            f.admin(f.rig.enc.limits(f.rig.nextCorr(), 2, 0, 32, 1_024));      // INVALID
+            f.admin(f.rig.enc.limits(f.rig.nextCorr(), 1, 60_000, 120_000, 1_024)); // DUPLICATE
+            f.admin(f.rig.enc.limits(f.rig.nextCorr(), 1, 70_000, 120_000, 1_024)); // STALE
+            f.admin(f.rig.enc.limits(f.rig.nextCorr(), 2, 0, 120_000, 1_024));      // INVALID
             assertEquals("a duplicate, stale or invalid CoreLimitsSet writes nothing", submitted, f.writer.submitted());
 
             f.rig.now += 1_000;
@@ -237,7 +240,7 @@ public class ConfigStatusServiceTest {
             assertEquals("RiskConfigSet ACCEPT", ++submitted, f.writer.submitted());
             final String[][] risk = allGenesisRisk();
             risk[1] = riskSet(3);
-            assertEquals(expected(-1, 1, f.rig.now, pRisk, risk, 1, 60_000, 32, 1_024), f.file());
+            assertEquals(expected(-1, 1, f.rig.now, pRisk, risk, 1, 60_000, 120_000, 1_024), f.file());
 
             f.admin(f.rig.enc.riskConfig(f.rig.nextCorr(), 3, 2, 50, 100, 1_000)); // DUPLICATE
             f.admin(f.rig.enc.riskConfig(f.rig.nextCorr(), 2, 2, 60, 100, 1_000)); // STALE
@@ -247,13 +250,13 @@ public class ConfigStatusServiceTest {
             f.rig.now += 1_000;
             final long pConfig = f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 2, 5, TICK, MIN, MAX, LOT));
             assertEquals("CoreConfig ACCEPT", ++submitted, f.writer.submitted());
-            assertEquals(expected(-1, 2, f.rig.now, pConfig, risk, 1, 60_000, 32, 1_024), f.file());
+            assertEquals(expected(-1, 2, f.rig.now, pConfig, risk, 1, 60_000, 120_000, 1_024), f.file());
 
             f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 2, 5, TICK, MIN, MAX, LOT)); // DUPLICATE
             f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 1, 5, TICK, MIN, MAX, LOT)); // STALE
             f.admin(f.rig.enc.coreConfig(f.rig.nextCorr(), 3, 5, TICK * 2, MIN * 2, MAX, LOT)); // INVALID: tables changed
             assertEquals("a refused CoreConfig writes nothing", submitted, f.writer.submitted());
-            assertEquals(expected(-1, 2, f.rig.now, pConfig, risk, 1, 60_000, 32, 1_024), f.file());
+            assertEquals(expected(-1, 2, f.rig.now, pConfig, risk, 1, 60_000, 120_000, 1_024), f.file());
             assertEquals(0, f.writer.failures());
         } finally {
             f.close();
@@ -297,7 +300,7 @@ public class ConfigStatusServiceTest {
         try {
             a.adopt();
             a.rig.now += 5_000;
-            a.admin(a.rig.enc.limits(a.rig.nextCorr(), 4, 61_000, 33, 2_048));
+            a.admin(a.rig.enc.limits(a.rig.nextCorr(), 4, 61_000, 130_000, 2_048));
             a.admin(a.rig.enc.riskConfig(a.rig.nextCorr(), 7, 5, 50, 100, 1_000));
             written = a.file();
             length = CoreClusteredService.encodeSnapshot(a.rig.engine(), image, new SnapshotEnvelope());
@@ -324,7 +327,7 @@ public class ConfigStatusServiceTest {
             risk[4] = riskSet(7);
             // the config is the one the writer member recorded; the entry that applied it is not in the image, so its
             // time and position are null (unknown)
-            assertEquals(expected(-1, 1, null, null, risk, 4, 61_000, 33, 2_048), restored);
+            assertEquals(expected(-1, 1, null, null, risk, 4, 61_000, 130_000, 2_048), restored);
             assertEquals("the same recorded config as the member that took the image",
                     configPart(written), configPart(restored));
         } finally {
@@ -360,7 +363,7 @@ public class ConfigStatusServiceTest {
     private static void story(final Fixture f) {
         f.adopt();
         f.rig.now += 100;
-        f.admin(f.rig.enc.limits(f.rig.nextCorr(), 1, 60_000, 32, 1_024));
+        f.admin(f.rig.enc.limits(f.rig.nextCorr(), 1, 60_000, 120_000, 1_024));
         f.admin(f.rig.enc.riskConfig(f.rig.nextCorr(), 3, 2, 50, 100, 1_000));
         f.rig.deposit(1);
         f.admin(f.rig.enc.coreConfigRequest(f.rig.nextCorr()));
@@ -466,13 +469,13 @@ public class ConfigStatusServiceTest {
             final long pOn = f.admin(setMoneyJournal(f.rig.nextCorr(), true));
             assertTrue("the switch is on", f.rig.engine().isMoneyJournalEnabled());
             assertEquals("SetMoneyJournal on", ++submitted, f.writer.submitted());
-            assertEquals(expected(-1, 1, true, f.rig.now, pOn, allGenesisRisk(), 0, 900_000, 256, 65_536), f.file());
+            assertEquals(expected(-1, 1, true, f.rig.now, pOn, allGenesisRisk(), 0, 60_000, 900_000, 65_536), f.file());
             f.admin(setMoneyJournal(f.rig.nextCorr(), true)); // no change
             assertEquals("a SetMoneyJournal that changes nothing writes nothing", submitted, f.writer.submitted());
             f.rig.now += 1_000;
             final long pOff = f.admin(setMoneyJournal(f.rig.nextCorr(), false));
             assertEquals(++submitted, f.writer.submitted());
-            assertEquals(expected(-1, 1, false, f.rig.now, pOff, allGenesisRisk(), 0, 900_000, 256, 65_536), f.file());
+            assertEquals(expected(-1, 1, false, f.rig.now, pOff, allGenesisRisk(), 0, 60_000, 900_000, 65_536), f.file());
         } finally {
             f.close();
         }
@@ -492,7 +495,7 @@ public class ConfigStatusServiceTest {
             f.rig.now += 1_000;
             final long p = f.adopt();
             assertEquals(1, f.writer.submitted());
-            assertEquals(expected(-1, 1, true, f.rig.now, p, allGenesisRisk(), 0, 900_000, 256, 65_536), f.file());
+            assertEquals(expected(-1, 1, true, f.rig.now, p, allGenesisRisk(), 0, 60_000, 900_000, 65_536), f.file());
         } finally {
             f.close();
         }
@@ -530,14 +533,14 @@ public class ConfigStatusServiceTest {
             assertEquals("the bind", CoreFrameStory.GENESIS, f.rig.engine().feed().boundMeEpoch());
             assertEquals(++submitted, f.writer.submitted());
             final String bound = f.file();
-            assertEquals(expected(-1, 1, f.rig.now, pBind, allGenesisRisk(), 0, 900_000, 256, 65_536)
+            assertEquals(expected(-1, 1, f.rig.now, pBind, allGenesisRisk(), 0, 60_000, 900_000, 65_536)
                     .replace("\"meBinding\":null}", meBinding(1)), bound);
 
             f.rig.now += 1_000;
             f.rig.send(bridge, f.rig.enc.meEngineConfig(++f.rig.egress, 2, CoreFrameStory.GENESIS, 2, 3)); // BUMP
             final long pBump = f.rig.position;
             assertEquals(++submitted, f.writer.submitted());
-            assertEquals(expected(-1, 1, f.rig.now, pBump, allGenesisRisk(), 0, 900_000, 256, 65_536)
+            assertEquals(expected(-1, 1, f.rig.now, pBump, allGenesisRisk(), 0, 60_000, 900_000, 65_536)
                     .replace("\"meBinding\":null}", meBinding(2)), f.file());
 
             f.rig.send(bridge, f.rig.enc.meEngineConfig(++f.rig.egress, 3, CoreFrameStory.GENESIS, 2, 3)); // stale BUMP
@@ -545,5 +548,62 @@ public class ConfigStatusServiceTest {
         } finally {
             f.close();
         }
+    }
+
+    /**
+     * An added market is recorded config: the member's metric of the asset count, its config file and its risk digest have
+     * it at once, and a member restored from its snapshot says the same.
+     */
+    @Test
+    public void anAddedMarketRaisesTheAssetCountOnTheRunningAndOnTheRestoredMember() throws Exception {
+        final Fixture f = new Fixture();
+        try {
+            f.adopt();
+            f.admin(f.rig.enc.limits(f.rig.nextCorr(), 1, 60_000, 900_000, 1_024));
+            f.rig.send(f.rig.registered(53, SessionClass.BRIDGE),
+                    f.rig.enc.meEngineConfig(++f.rig.egress, 1, CoreFrameStory.GENESIS, 1, 0));
+            f.rig.engine().setMoneyJournalEnabled(true);
+            f.admin(f.rig.enc.gate(f.rig.nextCorr(), 0, true));
+            final int assets = Asset.values().length;
+            final int markets = Market.ALL.length;
+            assertAssets(assets, f.rig.service);
+            final long submitted = f.writer.submitted();
+            final String risk = riskToken(f.rig.service);
+
+            final var row = new com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef(markets + 1, "NEW-USD", assets, 0,
+                    TICK, MIN, MAX, LOT);
+            final var asset = new com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef(assets, "NEW", 8);
+            final var limits = new com.openexchange.core.domain.commands.RiskConfigSetCommand();
+            limits.minQuantity = LOT;
+            limits.maxQuantity = limits.maxNotional = limits.maxPositionPerMarket = MAX;
+            limits.priceCollarBps = limits.maxOrdersPerSec = limits.maxOrdersPerMin = limits.maxOpenOrders = 1_000;
+            limits.marketBuySlippageBps = 100;
+            f.admin(com.openexchange.core.application.engine.order.AddMarketTest.frame(
+                    new com.openexchange.core.domain.commands.AddMarketCommand(f.rig.nextCorr(), CoreFrameStory.GENESIS, 1, row,
+                            new com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef[] {asset}, limits,
+                            100_00000000L, 100_000000L)));
+            assertEquals("the config version", 2, f.rig.engine().coreConfig().recorded().configVersion);
+            assertAssets(assets + 1, f.rig.service);
+            assertNotEquals(risk, riskToken(f.rig.service));
+            assertEquals("the file is written with the command", submitted + 1, f.writer.submitted());
+            assertTrue(f.file(), f.file().contains("\"symbol\":\"NEW-USD\""));
+
+            final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
+            final int length = CoreClusteredService.encodeSnapshot(f.rig.engine(), image, new SnapshotEnvelope());
+            final CoreClusteredService b = ApplierParityRig.bound(new CoreClusteredService());
+            b.failFast = () -> { throw new AssertionError("restore refused"); };
+            assertAssets(0, b);
+            b.restoreFromImage(image, length);
+            assertAssets(assets + 1, b);
+            assertEquals(riskToken(f.rig.service), riskToken(b));
+        } finally {
+            f.close();
+        }
+    }
+
+    private static void assertAssets(final int count, final CoreClusteredService service) {
+        final String line = ServiceProbe.metrics(service).lines().filter(l -> l.startsWith("core_catalog_assets")).findFirst()
+                .orElseThrow();
+        assertEquals(line, count, (int) Double.parseDouble(line.substring(line.lastIndexOf(' ') + 1)));
     }
 }

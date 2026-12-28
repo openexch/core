@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import com.openexchange.core.infrastructure.Logger;
 import com.openexchange.core.infrastructure.TransportConfig;
@@ -9,7 +10,9 @@ import io.aeron.archive.Archive;
 import io.aeron.cluster.ClusteredMediaDriver;
 import io.aeron.cluster.ConsensusModule;
 import io.aeron.cluster.service.ClusteredServiceContainer;
+import com.openexchange.cluster.AgentExit;
 import com.openexchange.cluster.EngineLifecycle;
+import com.openexchange.cluster.RepeatedErrorLog;
 import com.openexchange.core.config.SettingRefused;
 import org.agrona.ErrorHandler;
 
@@ -89,20 +92,16 @@ public final class AeronCluster {
         lifecycle.finish();
     }
 
-    /** The line of the member's {@code count}th Aeron error: at WARN when Aeron itself calls it a warning. */
-    static void logAeronError(final long count, final Throwable t) {
-        final String line = "Aeron error #" + count + ": " + ClientInputErrors.trace(t);
-        if (t instanceof io.aeron.exceptions.AeronException e
-                && e.category() == io.aeron.exceptions.AeronException.Category.WARN) {
-            log.warn("%s", line);
-        } else {
-            log.error("%s", line);
-        }
+    /** The lines of the member's Aeron errors: at WARN when Aeron itself calls it a warning. */
+    static RepeatedErrorLog errorLog() {
+        return new RepeatedErrorLog(line -> log.error("%s", line), line -> log.warn("%s", line));
     }
 
     /** What every Aeron component of this member reports its errors to. */
     static ErrorHandler errorHandler(final EngineLifecycle lifecycle, final DriverMode driverMode,
                                      final AgentExit agentExit) {
+        final RepeatedErrorLog errors = errorLog();
+        lifecycle.beforeLastLine(errors::printOpenCounts);
         return (Throwable t) -> {
             // before anything that needs heap: the agent that threw it is gone, whatever caused it
             if (t instanceof Error error) {
@@ -113,7 +112,7 @@ public final class AeronCluster {
             if (CLIENT_INPUT_ERRORS.onError(t)) {
                 return;
             }
-            logAeronError(AERON_ERROR_COUNT.incrementAndGet(), t);
+            errors.onError(AERON_ERROR_COUNT.incrementAndGet(), t);
             // Hot-loop fail-fast: a deterministic apply fault or a broken replay throws the IDENTICAL
             // error on every poll. Exit loudly (the lifecycle closes, then halts with 2) instead of
             // spinning with /ready 503 forever; local state likely needs restore + replay.
@@ -143,6 +142,8 @@ public final class AeronCluster {
         // IllegalArgumentException from one is a refused setting (SettingRefused, exit 78); the state of the host is
         // checked after it (boot guards, member compat, the archive boot) and stays exit 1 unless it says otherwise.
         final ElectionTimingSettings electionTiming = SettingRefused.read(ElectionTimingSettings::fromEnv);
+        // the kit checks this pair only once the consensus module runs, as a startup failure (exit 1, restarted)
+        SettingRefused.check(() -> electionTiming.requireWithinPeerWindow(EngineLifecycle.rejoinPeerWindowMs()));
         final DriverMode driverMode = SettingRefused.read(TransportConfig::driverMode);
         final TransportConfig.IdleMode idleMode = SettingRefused.read(TransportConfig::idleMode);
         final java.util.function.Supplier<org.agrona.concurrent.IdleStrategy> idleStrategies =
@@ -160,6 +161,9 @@ public final class AeronCluster {
         final com.openexchange.core.infrastructure.journal.MoneyJournalRuntime journalRuntime =
                 com.openexchange.core.infrastructure.journal.MoneyJournalRuntime.create(nodeId);
         coreService.setMoneyJournal(journalRuntime.journal());
+        coreService.acceptMoneyJournalHole(SettingRefused.read(() ->
+                MoneyJournalRestoreRule.parseAccepted(System.getenv(MoneyJournalRestoreRule.ACCEPT_HOLE_ENV))));
+        journalRuntime.journal().onStuck(reason -> lifecycle.fatal(EngineLifecycle.EXIT_FATAL, reason));
 
         // Order journal: on from genesis on every member (no arming command), wired before launch like the money journal;
         // a bad setting refuses boot here, before any Aeron component exists
@@ -167,6 +171,7 @@ public final class AeronCluster {
                 com.openexchange.core.infrastructure.journal.OrderJournalRuntime.create(nodeId,
                         SettingRefused.read(com.openexchange.core.infrastructure.journal.OrderJournalSettings::fromEnv));
         coreService.setOrderJournal(orderJournalRuntime.journal(), orderJournalRuntime.settings());
+        orderJournalRuntime.journal().onStuck(reason -> lifecycle.fatal(EngineLifecycle.EXIT_FATAL, reason));
 
         // the layout from the settings: CORE_NODE_PORT, TRANSPORT_CONSENSUS_TERM_LENGTH, TRANSPORT_SNAPSHOT_TERM_LENGTH,
         // ARCHIVE_SEGMENT_LENGTH, CLUSTER_TIME_UNIT, the CORE_AUTH_KEYS table and the member's CORE_AUTH_CREDENTIAL
@@ -192,8 +197,8 @@ public final class AeronCluster {
         }
 
         // Aeron writes each distinct error to a buffer of its own before it calls the handler below, and prints what no
-        // longer fits, with its stack trace: a client that varies its text could fill the log. The handler logs every
-        // error of the member itself, so what Aeron would print is said already.
+        // longer fits, with its stack trace: a client that varies its text could fill the log. The handler logs or
+        // counts every error of the member itself, so what Aeron would print is said already.
         System.setProperty(io.aeron.CommonContext.FALLBACK_LOGGER_PROP_NAME, "no_op");
         final AgentExit agentExit = new AgentExit("Core node", lifecycle);
         clusterConfig.errorHandler(errorHandler(lifecycle, driverMode, agentExit));
@@ -219,8 +224,10 @@ public final class AeronCluster {
         // directory exits 1, the accept-standby-snapshots property (a setting) exits 78.
         clusterConfig.enforceBootGuards();
         // RETENTION_OFFBOX=off with an off-box watermark file in the cluster directory refuses the same way: a
-        // setting that was lost must not turn a bounded purge into an unbounded one.
-        com.openexchange.cluster.OffBoxWatermark.checkBoot(clusterConfig.consensusModuleContext().clusterDir());
+        // setting that was lost must not turn a bounded purge into an unbounded one. So does a limit of the hold below
+        // one segment of this archive.
+        com.openexchange.cluster.OffBoxWatermark.checkBoot(clusterConfig.consensusModuleContext().clusterDir(),
+                clusterConfig.archiveContext().segmentFileLength());
         // S4: the member version on every context with the lifecycle's refusal (exit 78 for this member's own log or
         // snapshot, exit 1 for what another member sends), then the check before the election (Aeron checks only once a
         // leader exists): a build two levels from the level this member last saw stops here, before it can canvass
@@ -252,10 +259,10 @@ public final class AeronCluster {
 
         try {
             if (driverMode == DriverMode.EXTERNAL) {
-                launchWithExternalDriver(clusterConfig, aeronDir, lifecycle, journalRuntime, orderJournalRuntime,
+                launchWithExternalDriver(clusterConfig, coreService, aeronDir, lifecycle, journalRuntime, orderJournalRuntime,
                         archiveBoot, agentExit);
             } else {
-                launchWithEmbeddedDriver(clusterConfig, lifecycle, journalRuntime, orderJournalRuntime,
+                launchWithEmbeddedDriver(clusterConfig, coreService, lifecycle, journalRuntime, orderJournalRuntime,
                         transport.driverDirActiveMs(), transport.driverTimeouts(), archiveBoot, agentExit);
             }
         } finally {
@@ -265,11 +272,12 @@ public final class AeronCluster {
     }
 
     /**
-     * A line of the archive boot: a refusal or a host-restart cut at ERROR (the cut may have removed log this member
-     * had acknowledged), everything else as information.
+     * A line of the archive boot: a refusal or a cut after a host restart at ERROR (the cut may have removed log this
+     * member had acknowledged, or the end of a journal), everything else as information.
      */
     private static void archiveLine(final String line) {
-        if (line.contains(" REFUSED ") || line.contains("[ARCHIVE-HOST-RESTART] CUT ")) {
+        if (line.contains(" REFUSED ") || line.contains("[ARCHIVE-HOST-RESTART] CUT ")
+                || line.contains(JournalCut.LOG + " CUT ")) {
             log.error("%s", line);
         } else {
             log.info("%s", line);
@@ -277,7 +285,8 @@ public final class AeronCluster {
     }
 
     private static void launchWithExternalDriver(
-            final ClusterConfig clusterConfig, final String aeronDir, final EngineLifecycle lifecycle,
+            final ClusterConfig clusterConfig, final CoreClusteredService coreService, final String aeronDir,
+            final EngineLifecycle lifecycle,
             final com.openexchange.core.infrastructure.journal.MoneyJournalRuntime journalRuntime,
             final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime,
             final CoreArchiveBoot archiveBoot, final AgentExit agentExit) {
@@ -302,7 +311,8 @@ public final class AeronCluster {
                         ConsensusModule.launch(clusterConfig.consensusModuleContext()
                                 .terminationHook(lifecycle::onClusterTermination))), archiveBoot, clusterConfig);
                 ClusteredServiceContainer ignored2 = ClusteredServiceContainer.launch(
-                        clusterConfig.clusteredServiceContext().terminationHook(lifecycle::onClusterTermination))) {
+                        clusterConfig.clusteredServiceContext().terminationHook(lifecycle::onClusterTermination));
+                LogRecordingWatchdog ignoredWatchdog = watchLogRecording(lifecycle, clusterConfig, coreService)) {
             lifecycle.awaitStop();
         }
     }
@@ -330,7 +340,7 @@ public final class AeronCluster {
     }
 
     private static void launchWithEmbeddedDriver(
-            final ClusterConfig clusterConfig, final EngineLifecycle lifecycle,
+            final ClusterConfig clusterConfig, final CoreClusteredService coreService, final EngineLifecycle lifecycle,
             final com.openexchange.core.infrastructure.journal.MoneyJournalRuntime journalRuntime,
             final com.openexchange.core.infrastructure.journal.OrderJournalRuntime orderJournalRuntime,
             final long driverDirActiveMs,
@@ -363,7 +373,8 @@ public final class AeronCluster {
                         orderJournalRuntime.start(clusterConfig.aeronArchiveContext().clone(),
                                 clusterConfig.archiveContext().errorHandler(), agentExit);
                 ClusteredServiceContainer ignored1 = ClusteredServiceContainer.launch(
-                        clusterConfig.clusteredServiceContext().terminationHook(lifecycle::onClusterTermination))) {
+                        clusterConfig.clusteredServiceContext().terminationHook(lifecycle::onClusterTermination));
+                LogRecordingWatchdog ignoredWatchdog = watchLogRecording(lifecycle, clusterConfig, coreService)) {
             lifecycle.awaitStop();
         }
     }
@@ -401,6 +412,18 @@ public final class AeronCluster {
         lifecycle.watchQuorum(driver.consensusModule().context(), archiveBoot.archiveDir(),
                 clusterConfig.peerCredentials().archiveSupplier());
         return driver;
+    }
+
+    /** Started last, so it is closed before anything it reads about. */
+    private static LogRecordingWatchdog watchLogRecording(final EngineLifecycle lifecycle,
+                                                          final ClusterConfig clusterConfig,
+                                                          final CoreClusteredService coreService) {
+        final LogRecordingWatchdog watchdog = LogRecordingWatchdog.start(clusterConfig.archiveContext().aeronDirectoryName(),
+                clusterConfig.consensusModuleContext().logStreamId(), clusterConfig.archiveContext().archiveId(),
+                coreService::leaderCommitPosition,
+                reason -> lifecycle.fatal(EngineLifecycle.EXIT_FATAL, reason));
+        coreService.logRecording(watchdog);
+        return watchdog;
     }
 
     /**

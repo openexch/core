@@ -5,6 +5,7 @@ import com.openexchange.cluster.NodeReadiness;
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.TimeInForce;
+import com.openexchange.core.infrastructure.journal.JournalDrill;
 import com.openexchange.core.infrastructure.journal.OrderJournal;
 import com.openexchange.core.infrastructure.journal.OrderJournalSettings;
 import com.openexchange.core.infrastructure.journal.OrderJournalWriterAgent;
@@ -61,13 +62,21 @@ public class OrderJournalStallClusterTest {
             }
         }
 
+        /** Members whose writer takes nothing from its ring. */
+        final java.util.Set<Integer> held = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
         void start(final int id) {
             final ShadowClusterRig.Member m = members.get(id);
-            final AgentRunner w = new AgentRunner(new BackoffIdleStrategy(), Throwable::printStackTrace, null,
-                    new OrderJournalWriterAgent(journal.get(id), m.cfg.aeronArchiveContext().clone()::clone,
-                            settings.channel(), InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, 1_000_000L));
-            writer.put(id, w);
-            AgentRunner.startOnThread(w);
+            JournalDrill.gate(() -> !held.contains(id));
+            try {
+                final AgentRunner w = new AgentRunner(new BackoffIdleStrategy(), Throwable::printStackTrace, null,
+                        new OrderJournalWriterAgent(journal.get(id), m.cfg.aeronArchiveContext().clone()::clone,
+                                settings.channel(), InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, 1_000_000L));
+                writer.put(id, w);
+                AgentRunner.startOnThread(w);
+            } finally {
+                JournalDrill.gate(null);
+            }
         }
 
         void stop(final int id) {
@@ -88,9 +97,8 @@ public class OrderJournalStallClusterTest {
         Flow(final ShadowClusterRig rig, final ShadowClusterRig.Member via) throws InterruptedException {
             this.rig = rig;
             final ShadowClusterRig.Client admin = rig.connect(SessionClass.ADMIN, via);
-            rig.adopt(admin);
+            rig.adopt(admin, 1_024);
             rig.connect(SessionClass.TOOL, via).deposits(500);
-            admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024));
             rig.bindMe(via);
             admin.offer(enc.buf, enc.gateOpen(0x73L));
             rig.await(() -> admin.in.count(x -> x.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 30_000,
@@ -125,7 +133,7 @@ public class OrderJournalStallClusterTest {
                                         final ShadowClusterRig.Member m, final long holdMs, final int offers,
                                         final int fillBytes, final String what) {
         final OrderJournal j = w.journal.get(m.id);
-        w.stop(m.id);
+        w.held.add(m.id);
         final long ackBefore = flow.gateway.in.acks;
         final long t0 = System.nanoTime();
         // 200 records fill the 64 KiB ring above half without blocking the service thread (the alarm alone decides);
@@ -160,7 +168,7 @@ public class OrderJournalStallClusterTest {
                 + " ms (alarm bound " + ALARM_MS + " ms + fill); held " + holdMs + " ms; acks during the stall "
                 + acksDuring + "; roles " + roles + "; ring used " + j.ringUsedBytes() + " B, recorded "
                 + j.recordedSeq());
-        w.start(m.id);
+        w.held.remove(m.id);
         final long head = flow.request - 1;
         rig.await(() -> flow.gateway.in.acks >= head, 120_000, () -> what + ": acks " + flow.gateway.in.acks + " of " + head);
         rig.await(() -> ServiceProbe.probe(m.service).ready(), 60_000,

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.LongWork;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.feed.FeedState;
 import com.openexchange.core.domain.FeedHaltReason;
 import com.openexchange.core.domain.Account;
+import com.openexchange.core.domain.AccountLock;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.application.engine.order.CoreOrder;
 import com.openexchange.core.application.engine.order.MarketRisk;
@@ -55,7 +57,7 @@ import org.agrona.MutableDirectBuffer;
  * </pre>
  * Section 1 ACCOUNTS: {@code [numAccounts:int]} then per account {@code userId:long, numAssets:int,
  * (available:long, locked:long) x numAssets, numHolds:int, (orderId:long, assetId:int, remaining:long) x numHolds}. Sections 0, 10 to 12,
- * 16 and 17 are written once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has
+ * 16 to 19 are written once a CoreConfig is recorded and are mandatory then (an image taken before the genesis CoreConfig has
  * none of them); every other section is on every image.
  *
  * <p>The engine scalars are written first, so the consume position and the journal sequence are restored
@@ -108,8 +110,8 @@ public final class BalanceSnapshotCodec {
      */
     public static final short SECTION_FEED_HALTS = 12;
     /**
-     * The limits record ({@code CoreLimits}): version, requestTtlMs, requestPerUserCap, orderEventRingCapacity;
-     * exactly {@link #LIMITS_BYTES} bytes. Mandatory, every behaviour.
+     * The limits record ({@code CoreLimits}): version, orderRequestTtlMs, moneyRequestTtlMs, orderEventRingCapacity,
+     * maxRememberedRequests, maxUsers, maxOpenOrders; exactly {@link #LIMITS_BYTES} bytes. Mandatory, every behaviour.
      */
     public static final short SECTION_LIMITS = 13;
     /**
@@ -135,7 +137,19 @@ public final class BalanceSnapshotCodec {
      */
     public static final short SECTION_NO_MATCHING = 17;
     public static final int NO_MATCHING_BYTES = 8;
-    public static final int LIMITS_BYTES = 8 + 8 + 4 + 4;
+    /**
+     * The hold and the seal of the exchange ({@code ExchangeHold#write}), a fixed length. Written iff a CoreConfig is
+     * recorded and mandatory then, refused without one.
+     */
+    public static final short SECTION_EXCHANGE_HOLD = 18;
+    /**
+     * The locks of accounts: {@code count:int}, then per account that ever had one, ascending by user, {@code userId:long,
+     * version:int (uint32), requestIdHigh:long, requestIdLow:long, withdrawals:byte, newOrders:byte, reason:byte}. Written iff a
+     * CoreConfig is recorded and mandatory then, refused without one.
+     */
+    public static final short SECTION_ACCOUNT_LOCKS = 19;
+    public static final int ACCOUNT_LOCK_BYTES = 8 + 4 + 8 + 8 + 1 + 1 + 1;
+    public static final int LIMITS_BYTES = 8 + 8 + 8 + 4 + 4 + 4 + 4;
     public static final int ORDER_EVENT_RING_HEAD_BYTES = 4 + 8 + 4;
     /** Section 11 head and entry sizes. */
     public static final int ME_LINK_HEAD_BYTES = 16;
@@ -247,6 +261,11 @@ public final class BalanceSnapshotCodec {
                         engine.startCheck().read(src, start, length))),
         new Section(SECTION_NO_MATCHING, "NO_MATCHING", true,
                 BalanceSnapshotCodec::writeNoMatchingSection, wholeBody(BalanceSnapshotCodec::readNoMatchingSection)),
+        new Section(SECTION_EXCHANGE_HOLD, "EXCHANGE_HOLD", true,
+                BalanceSnapshotCodec::writeExchangeHoldSection, wholeBody((src, start, length, engine) ->
+                        engine.hold().read(src, start, length))),
+        new Section(SECTION_ACCOUNT_LOCKS, "ACCOUNT_LOCKS", true,
+                BalanceSnapshotCodec::writeAccountLocksSection, wholeBody(BalanceSnapshotCodec::readAccountLocksSection)),
     };
 
     @FunctionalInterface
@@ -438,6 +457,58 @@ public final class BalanceSnapshotCodec {
         engine.coreConfig().restoreLeadershipTerm(src.getLong(start), src.getInt(start + 8));
     }
 
+    /** Section 18: the hold and the seal of the exchange. */
+    private static int writeExchangeHoldSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
+        dst.putShort(start, SECTION_EXCHANGE_HOLD);
+        dst.putInt(start + 2, com.openexchange.core.application.engine.hold.ExchangeHold.IMAGE_BYTES);
+        return engine.hold().write(dst, start + SECTION_HEADER);
+    }
+
+    /** Section 19: the locks of accounts. */
+    private static int writeAccountLocksSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
+        dst.putShort(start, SECTION_ACCOUNT_LOCKS);
+        dst.putInt(start + 2, 4 + engine.accountLockCount() * ACCOUNT_LOCK_BYTES);
+        dst.putInt(start + SECTION_HEADER, engine.accountLockCount());
+        final int[] pos = {start + SECTION_HEADER + 4};
+        engine.forEachAccountLock(account -> {
+            LongWork.step();
+            final AccountLock lock = account.lock();
+            dst.putLong(pos[0], account.userId());
+            dst.putInt(pos[0] + 8, (int) lock.version());
+            dst.putLong(pos[0] + 12, lock.requestIdHigh());
+            dst.putLong(pos[0] + 20, lock.requestIdLow());
+            dst.putByte(pos[0] + 28, (byte) (lock.withdrawals() ? 1 : 0));
+            dst.putByte(pos[0] + 29, (byte) (lock.newOrders() ? 1 : 0));
+            dst.putByte(pos[0] + 30, (byte) lock.reason());
+            pos[0] += ACCOUNT_LOCK_BYTES;
+        });
+        return pos[0];
+    }
+
+    private static void readAccountLocksSection(DirectBuffer src, int start, int length, CoreEngine engine) {
+        final int count = length < 4 ? -1 : src.getInt(start);
+        if (count < 0 || length != 4L + (long) count * ACCOUNT_LOCK_BYTES) {
+            throw new IllegalStateException("balance snapshot ACCOUNT_LOCKS section is " + length + " bytes with count " + count);
+        }
+        long last = 0L;
+        for (int i = 0, pos = start + 4; i < count; i++, pos += ACCOUNT_LOCK_BYTES) {
+            LongWork.step();
+            final long userId = src.getLong(pos);
+            final Account account = engine.account(userId);
+            final long version = src.getInt(pos + 8) & 0xFFFF_FFFFL;
+            final long high = src.getLong(pos + 12), low = src.getLong(pos + 20);
+            final int withdrawals = src.getByte(pos + 28), newOrders = src.getByte(pos + 29), reason = src.getByte(pos + 30);
+            if (account == null || (i > 0 && userId <= last) || version == 0
+                    || !AccountLock.valid(high, low, withdrawals, newOrders, reason)) {
+                throw new IllegalStateException("balance snapshot ACCOUNT_LOCKS section: entry " + i + " is no lock (user " + userId
+                        + (account == null ? " without an account" : "") + ", version " + version + ", withdrawals " + withdrawals
+                        + ", newOrders " + newOrders + ", reason " + reason + ")");
+            }
+            engine.putAccountLock(account, new AccountLock(version, high, low, withdrawals == 1, newOrders == 1, reason));
+            last = userId;
+        }
+    }
+
     /** Section 16: the start check. */
     private static int writeStartCheckSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
         dst.putShort(start, SECTION_START_CHECK);
@@ -467,9 +538,12 @@ public final class BalanceSnapshotCodec {
         dst.putShort(p, SECTION_LIMITS); p += 2;
         dst.putInt(p, LIMITS_BYTES); p += 4;
         dst.putLong(p, engine.limits().version()); p += 8;
-        dst.putLong(p, engine.limits().requestTtlMs()); p += 8;
-        dst.putInt(p, engine.limits().requestPerUserCap()); p += 4;
+        dst.putLong(p, engine.limits().orderRequestTtlMs()); p += 8;
+        dst.putLong(p, engine.limits().moneyRequestTtlMs()); p += 8;
         dst.putInt(p, engine.limits().orderEventRingCapacity()); p += 4;
+        dst.putInt(p, engine.limits().maxRememberedRequests()); p += 4;
+        dst.putInt(p, engine.limits().maxUsers()); p += 4;
+        dst.putInt(p, engine.limits().maxOpenOrders()); p += 4;
         return p;
     }
 
@@ -478,14 +552,19 @@ public final class BalanceSnapshotCodec {
             throw new IllegalStateException("balance snapshot LIMITS section is " + length + " bytes, not " + LIMITS_BYTES);
         }
         final long version = src.getLong(start);
-        final long ttl = src.getLong(start + 8);
-        final int cap = src.getInt(start + 16);
-        final int ring = src.getInt(start + 20);
-        if (version < 0 || !com.openexchange.core.application.engine.config.CoreLimits.valid(ttl, cap, ring)) {
-            throw new IllegalStateException("balance snapshot LIMITS section: version " + version + " requestTtlMs " + ttl
-                    + " requestPerUserCap " + cap + " orderEventRingCapacity " + ring);
+        final long orderTtl = src.getLong(start + 8);
+        final long moneyTtl = src.getLong(start + 16);
+        final int ring = src.getInt(start + 24);
+        final int remembered = src.getInt(start + 28);
+        final int users = src.getInt(start + 32);
+        final int openOrders = src.getInt(start + 36);
+        if (!com.openexchange.core.application.engine.config.CoreLimits.restorable(version, orderTtl, moneyTtl, ring, remembered,
+                users, openOrders)) {
+            throw new IllegalStateException("balance snapshot LIMITS section: version " + version + " orderRequestTtlMs " + orderTtl
+                    + " moneyRequestTtlMs " + moneyTtl + " orderEventRingCapacity " + ring
+                    + " maxRememberedRequests " + remembered + " maxUsers " + users + " maxOpenOrders " + openOrders);
         }
-        engine.restoreLimits(version, ttl, cap, ring);
+        engine.restoreLimits(version, orderTtl, moneyTtl, ring, remembered, users, openOrders);
     }
 
     /** Section 14: the replay ring, oldest record first. */
@@ -549,6 +628,7 @@ public final class BalanceSnapshotCodec {
         pos[0] += 4;
         // Accounts ascending by userId, holds ascending by orderId: see CANONICAL ORDER above.
         engine.forEachAccountByUserId(account -> {
+            LongWork.step();
             dst.putLong(pos[0], account.userId());
             pos[0] += 8;
             dst.putInt(pos[0], assets);
@@ -584,7 +664,10 @@ public final class BalanceSnapshotCodec {
         final int bodyStart = pos[0];
         dst.putInt(pos[0], engine.orders().orders().size());
         pos[0] += 4;
-        engine.orders().orders().forEachByOrderId(o -> pos[0] = writeOrder(dst, pos[0], o));
+        engine.orders().orders().forEachByOrderId(o -> {
+            LongWork.step();
+            pos[0] = writeOrder(dst, pos[0], o);
+        });
         dst.putInt(lengthSlot, pos[0] - bodyStart);
         return pos[0];
     }
@@ -662,13 +745,14 @@ public final class BalanceSnapshotCodec {
         dst.putInt(pos[0], engine.orders().userCount());
         pos[0] += 4;
         engine.orders().forEachUserByUserId(u -> {
+            LongWork.step();
             dst.putLong(pos[0], u.userId); pos[0] += 8;
             dst.putLong(pos[0], u.secBucket); pos[0] += 8;
             dst.putInt(pos[0], u.secCount); pos[0] += 4;
             dst.putLong(pos[0], u.minBucket); pos[0] += 8;
             dst.putInt(pos[0], u.minCount); pos[0] += 4;
             for (int m = 0; m < engine.coreConfig().marketSlots(); m++) {
-                dst.putLong(pos[0], u.position[m]); pos[0] += 8;
+                dst.putLong(pos[0], u.position(m)); pos[0] += 8;
             }
         });
         dst.putInt(lengthSlot, pos[0] - bodyStart);
@@ -723,6 +807,7 @@ public final class BalanceSnapshotCodec {
         dst.putLong(pos[0], t.nextRequestSeq()); pos[0] += 8;
         dst.putInt(pos[0], t.size()); pos[0] += 4;
         t.forEachOrdered(e -> {
+            LongWork.step();
             dst.putLong(pos[0], e.userId); pos[0] += 8;
             dst.putLong(pos[0], e.high); pos[0] += 8;
             dst.putLong(pos[0], e.low); pos[0] += 8;
@@ -746,6 +831,7 @@ public final class BalanceSnapshotCodec {
         }
         final OrderEngine oe = engine.orders();
         for (int i = 0; i < count; i++) {
+            LongWork.step();
             final CoreOrder o = oe.orders().acquire();
             pos = readOrder(src, pos, o);
             if (o.marketId < 1 || o.marketId >= engine.coreConfig().marketSlots()) {
@@ -768,6 +854,7 @@ public final class BalanceSnapshotCodec {
         }
         long previousUser = 0;
         for (int i = 0; i < count; i++) {
+            LongWork.step();
             final long userId = src.getLong(pos); pos += 8;
             if (userId <= previousUser) {
                 throw new IllegalStateException("balance snapshot USER_RISK: expected unique, ascending positive user IDs");
@@ -779,7 +866,7 @@ public final class BalanceSnapshotCodec {
             u.minBucket = src.getLong(pos); pos += 8;
             u.minCount = src.getInt(pos); pos += 4;
             for (int m = 0; m < engine.coreConfig().marketSlots(); m++) {
-                u.position[m] = src.getLong(pos); pos += 8;
+                u.setPosition(m, src.getLong(pos)); pos += 8;
             }
         }
         return pos;
@@ -859,6 +946,7 @@ public final class BalanceSnapshotCodec {
             throw new IllegalStateException("balance snapshot REQUEST_IDS section declares " + count + " rows");
         }
         for (int i = 0; i < count; i++) {
+            LongWork.step();
             final RequestTable.Entry e = new RequestTable.Entry();
             e.userId = src.getLong(pos); pos += 8;
             e.high = src.getLong(pos); pos += 8;
@@ -903,8 +991,10 @@ public final class BalanceSnapshotCodec {
     }
 
     /**
-     * Section 10 FEED_STATE: the 92-byte head, native order, reserved bytes zero; then
-     * {@code freshDigest i64 @92}, {@code digestCount u32 @100} ({@code = min(cursor, DIGEST_WINDOW)}) and the digests of
+     * Section 10 FEED_STATE: the 116-byte head, native order, reserved bytes zero, its last fields
+     * {@code duplicateMismatchCount i64 @92}, {@code lastDuplicateMismatchSeq i64 @100} and
+     * {@code lastDuplicateMismatchIdentity i64 @108}; then
+     * {@code freshDigest i64 @116}, {@code digestCount u32 @124} ({@code = min(cursor, DIGEST_WINDOW)}) and the digests of
      * journalSeq {@code (cursor - digestCount, cursor]} in order, 8 bytes each.
      */
     private static int writeFeedStateSection(CoreEngine engine, MutableDirectBuffer dst, int start) {
@@ -931,8 +1021,11 @@ public final class BalanceSnapshotCodec {
         dst.putInt(body + 84, (int) f.meLedgerCapacity());
         dst.putShort(body + 88, (short) f.meMaxWireVersion());
         dst.putShort(body + 90, (short) 0);
-        dst.putLong(body + 92, f.freshDigest());
-        dst.putInt(body + 100, count);
+        dst.putLong(body + 92, f.duplicateMismatchCount());
+        dst.putLong(body + 100, f.lastDuplicateMismatchSeq());
+        dst.putLong(body + 108, f.lastDuplicateMismatchIdentity());
+        dst.putLong(body + FeedState.SNAPSHOT_BYTES, f.freshDigest());
+        dst.putInt(body + FeedState.SNAPSHOT_BYTES + 8, count);
         final long c = f.lastAppliedJournalSeq();
         int q = body + FeedState.DIGEST_HEAD_BYTES;
         for (long seq = c - count + 1; seq <= c; seq++) {
@@ -948,7 +1041,7 @@ public final class BalanceSnapshotCodec {
                     + FeedState.DIGEST_HEAD_BYTES + "-byte head");
         }
         final long cursor = src.getLong(start + 8);
-        final int count = src.getInt(start + 100);
+        final int count = src.getInt(start + FeedState.SNAPSHOT_BYTES + 8);
         if (cursor < 0 || count != Math.min(cursor, FeedState.DIGEST_WINDOW)
                 || length != FeedState.DIGEST_HEAD_BYTES + 8L * count) {
             throw new IllegalStateException("balance snapshot FEED_STATE section: " + count + " digests for cursor " + cursor
@@ -968,7 +1061,9 @@ public final class BalanceSnapshotCodec {
         for (int i = 0; i < count; i++) {
             window[i] = src.getLong(start + FeedState.DIGEST_HEAD_BYTES + 8 * i);
         }
-        engine.feed().restoreDigests(src.getLong(start + 92), window);
+        engine.feed().restoreDigests(src.getLong(start + FeedState.SNAPSHOT_BYTES), window);
+        engine.feed().restoreDuplicateMismatch(src.getLong(start + 92), src.getLong(start + 100),
+                src.getLong(start + 108));
     }
 
     /** Section 12 FEED_HALTS: the payload is the feed package's versioned layout. */
@@ -994,6 +1089,7 @@ public final class BalanceSnapshotCodec {
         dst.putShort(p + 14, (short) 0);
         final int[] q = {p + ME_LINK_HEAD_BYTES};
         oe.backlog().forEachByOrderId(e -> {
+            LongWork.step();
             final int b = q[0];
             dst.putLong(b, e.orderId);
             dst.putLong(b + 8, e.floor);
@@ -1038,6 +1134,7 @@ public final class BalanceSnapshotCodec {
                 new com.openexchange.core.application.engine.order.ReleaseBacklog.Entry();
         long previous = 0L;
         for (int i = 0; i < count; i++) {
+            LongWork.step();
             final int b = start + ME_LINK_HEAD_BYTES + i * ME_LINK_ENTRY_BYTES;
             e.orderId = src.getLong(b);
             if (e.orderId <= previous) {
@@ -1201,7 +1298,7 @@ public final class BalanceSnapshotCodec {
             pos[0] += 1;
             dst.putByte(pos[0], (byte) a.readerKind());
             pos[0] += 1;
-            dst.putByte(pos[0], (byte) 0);
+            dst.putByte(pos[0], (byte) (a.differs() ? 1 : 0));
             pos[0] += 1;
             dst.putInt(pos[0], a.channelMask());
             pos[0] += 4;
@@ -1220,6 +1317,8 @@ public final class BalanceSnapshotCodec {
         return pos[0];
     }
 
+    /** Offset of {@code journalSeq} in the payload: after the tag and two scalars (layout above). */
+    public static final int JOURNAL_SEQ_OFFSET = 3 * 8;
     /** Offset of {@code eventSeq} in the payload: after the tag and five scalars (layout above). */
     public static final int EVENT_SEQ_OFFSET = 6 * 8;
 
@@ -1347,7 +1446,9 @@ public final class BalanceSnapshotCodec {
         }
         final int accounts = engine.accountCount();
         final int[] holds = {0};
+        LongWork.serve();
         engine.forEachAccountByUserId(account -> holds[0] += account.holdCount());
+        LongWork.serve();
         engine.orders().rebuildDerived(); // The derived index and gauges, every behaviour
         return new Decoded(lastAppliedTradeId, consumePosition, journalSeq, lastLogTime, accounts, holds[0],
                 sectionCount, pos - offset);
@@ -1387,6 +1488,7 @@ public final class BalanceSnapshotCodec {
             throw new IllegalStateException("balance snapshot SESSIONS section declares " + count + " sessions");
         }
         for (int i = 0; i < count; i++) {
+            LongWork.step();
             if (limit - pos < 8 + 4 + 4 + 8 + 8 + 2) {
                 throw new IllegalStateException("balance snapshot SESSIONS section truncated at session " + i);
             }
@@ -1398,7 +1500,11 @@ public final class BalanceSnapshotCodec {
             pos += 1;
             final int readerKind = src.getByte(pos) & 0xFF;
             pos += 1;
-            pos += 1; // reserved
+            final int differs = src.getByte(pos) & 0xFF;
+            pos += 1;
+            if (differs > 1) {
+                throw new IllegalStateException("balance snapshot SESSIONS section: differs byte " + differs + " at session " + i);
+            }
             final int channelMask = src.getInt(pos);
             pos += 4;
             final long identity = src.getLong(pos);
@@ -1413,7 +1519,8 @@ public final class BalanceSnapshotCodec {
             final byte[] principal = new byte[principalLength];
             src.getBytes(pos, principal);
             pos += principalLength;
-            engine.sessions().restore(sessionId, principal, registered, channelMask, resumable, readerKind, identity, sourceEpoch);
+            engine.sessions().restore(sessionId, principal, registered, channelMask, resumable, readerKind, identity, sourceEpoch,
+                    differs == 1);
         }
         return pos;
     }
@@ -1423,6 +1530,7 @@ public final class BalanceSnapshotCodec {
         final int numAccounts = src.getInt(pos);
         pos += 4;
         for (int i = 0; i < numAccounts; i++) {
+            LongWork.step();
             if (limit - pos < 8 + 4) {
                 throw new IllegalStateException("balance snapshot ACCOUNTS section truncated at account " + i);
             }

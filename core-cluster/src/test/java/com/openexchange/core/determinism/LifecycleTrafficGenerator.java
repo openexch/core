@@ -56,13 +56,17 @@ public final class LifecycleTrafficGenerator {
 
     public record Generated(List<String> lines, Stats stats) { }
 
-    private record CreateLine(String line, int market, long quantity) { }
+    private record CreateLine(String line, int market, long quantity, long at) { }
+
+    /** The core forgets a create {@code orderRequestTtlMs} after it: a repeat from then on is a new order. */
+    private static final long REMEMBERED_MS = 60_000L;
 
     private final Random rnd;
     private final int target;
     private final List<String> out = new ArrayList<>();
     private final LifecycleFeed feed;
     private final List<CreateLine> acceptedCreates = new ArrayList<>();
+    private int firstRemembered;
     private final List<Long> users = new ArrayList<>();
     private final Map<Long, boolean[]> deposited = new HashMap<>();
     private final int[] collarBps = {2_000, 2_000, 2_000, 2_000, 2_000, 2_000};
@@ -367,7 +371,7 @@ public final class LifecycleTrafficGenerator {
             feed.freeCids.getOrDefault(user, new ArrayList<>()).remove(Long.valueOf(cid));
         }
         if (rid > 0) {
-            acceptedCreates.add(new CreateLine(line, m, qty));
+            acceptedCreates.add(new CreateLine(line, m, qty, now));
         }
         if (type == LifecycleModelOrder.STOP_LOSS || type == LifecycleModelOrder.STOP_LIMIT
                 || type == LifecycleModelOrder.TRAILING) {
@@ -398,13 +402,16 @@ public final class LifecycleTrafficGenerator {
         feed.publish(m);
     }
 
-    /** 2% exact requestId replays and 1% same requestId with another payload: never a new order. */
+    /** 2% exact requestId replays and 1% same requestId with another payload, of a create the core remembers: never a new order. */
     private void replay(final boolean exact) {
-        if (acceptedCreates.isEmpty()) {
+        while (firstRemembered < acceptedCreates.size() && acceptedCreates.get(firstRemembered).at() + REMEMBERED_MS <= now) {
+            firstRemembered++;
+        }
+        if (firstRemembered == acceptedCreates.size()) {
             create();
             return;
         }
-        final CreateLine c = acceptedCreates.get(rnd.nextInt(acceptedCreates.size()));
+        final CreateLine c = acceptedCreates.get(firstRemembered + rnd.nextInt(acceptedCreates.size() - firstRemembered));
         if (exact) {
             replays++;
             emit(c.line());

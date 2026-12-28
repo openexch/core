@@ -50,14 +50,18 @@ public class ApplierOwnershipGuardTest {
             "recordedMaxWireVersion", // the wire ceiling gauge
             "recordedBehaviorVersion", // the capability tokens of /ready (S4)
             "getSettleFaultCount", "getExhaustedHoldsReaped", "getSettleRejectCount",
-            "unconfiguredRefusedCount", "adoptOnNonVirginRefusedCount", // refusal counters
+            "unconfiguredRefusedCount", "adoptOnNonVirginRefusedCount", "moneyJournalOffRefused", // refusal counters
             "getLastLogTime", "sessions().size",
             // The leader's broadcast scope reads a session's principal and class. SessionAuthority has no public
             // mutator (register, revoke and restore are package-private), so the service cannot change it.
             "sessions().get",
             "gate().state", "deadlines().size", "deadlines().isEmpty",
             "forEachAccountByUserId", "orders().orders", "metricsView", // The read-only metrics view
+            "holdView", "deadlinesStandStill", // the hold and the seal, read-only, and whether a sweep has work
+            "sweepIsBehind", // whether the last sweep left due entries: the timer is armed for now
+            "startCheckView", // the start check, read-only: why deposits wait (/health)
             "openStartChecks", // whether the leader has a check of its own term to close
+            "missingMatchEntries", // the match journal entries the core waits for, in words (/health)
             "configReport", "configAppliedListenerFailures"); // config-status.json (reads)
     /** Engine members that are sub-component accessors: the access is judged one call deeper. */
     static final Set<String> ENGINE_COMPONENTS = Set.of("sessions", "gate", "deadlines", "orders");

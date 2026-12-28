@@ -7,6 +7,7 @@ import com.openexchange.core.domain.Market;
 import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.AdminResult;
 import com.openexchange.core.infrastructure.generated.CoreConfigEncoder;
+import com.openexchange.core.infrastructure.generated.CoreLimitsSetEncoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
 import com.openexchange.core.infrastructure.generated.ConfigDecision;
@@ -146,6 +147,8 @@ public class CoreDumpDriverModeTest {
         try (FundingClient admin = new FundingClient(clusterDriverDir, SessionClass.ADMIN, 1, ADMIN_SECRET)) {
             admin.genesis();
             admin.awaitAtLeast(admin.adopted, 1, "the genesis CoreConfig ADOPTED");
+            admin.limits();
+            admin.awaitAtLeast(admin.limitsAccepted, 1, "the limits record accepted (no deposit is taken before it)");
         }
         try (FundingClient funding = new FundingClient(clusterDriverDir, SessionClass.TOOL, 2, TOOL_SECRET)) {
             // The live BalanceUpdate is a broadcast: a session receives it only once registered for it.
@@ -240,7 +243,13 @@ public class CoreDumpDriverModeTest {
         assertTrue(embedded, embedded.contains("{\"userId\":" + USER_B + ",\"assetId\":" + Asset.USD.id()));
         assertTrue("USER_B's order holds 400 USD: " + embedded, embedded.contains("{\"orderId\":1,\"userId\":" + USER_B
                 + ",\"assetId\":" + Asset.USD.id() + ",\"remaining\":" + FixedPoint.fromDouble(400.0) + "}"));
-        assertEquals("the same snapshot in both driver modes", embedded, external);
+        assertTrue(embedded, embedded.contains("\"asOfLogPosition\":"));
+        assertEquals("the same snapshot in both driver modes", withoutPosition(embedded), withoutPosition(external));
+    }
+
+    /** The log goes on between the two dumps (sessions, sweeps); the position of the last change of the ledger stays in. */
+    private static String withoutPosition(final String dump) {
+        return dump.replaceAll("\"asOfLogPosition\":\\d+", "\"asOfLogPosition\":0");
     }
 
     /** A key the core refuses ends the dump with the core's reason at once, not at the 30 s deadline. */
@@ -261,7 +270,7 @@ public class CoreDumpDriverModeTest {
         }
         final String text = err.toString(StandardCharsets.UTF_8);
         assertEquals(text, 4, exit);
-        assertTrue(text, text.contains("CoreDump: the core refused the balance snapshot: reason NOT_OWNER"));
+        assertTrue(text, text.contains("CoreDump: the core refused the ledger page: reason NOT_OWNER"));
         assertEquals("nothing on stdout", "", out.toString(StandardCharsets.UTF_8));
     }
 
@@ -316,6 +325,7 @@ public class CoreDumpDriverModeTest {
     private static final class FundingClient implements AutoCloseable {
         final AtomicInteger balanceUpdates = new AtomicInteger();
         final AtomicInteger adopted = new AtomicInteger();
+        final AtomicInteger limitsAccepted = new AtomicInteger();
         final AtomicInteger registered = new AtomicInteger();
         final AtomicInteger gateAccepted = new AtomicInteger();
         final AtomicInteger boundReports = new AtomicInteger();
@@ -356,6 +366,9 @@ public class CoreDumpDriverModeTest {
                     if (adminAck.refTemplateId() == CoreConfigEncoder.TEMPLATE_ID && adminAck.result() == AdminResult.ADOPTED) {
                         adopted.incrementAndGet();
                     }
+                    if (adminAck.refTemplateId() == CoreLimitsSetEncoder.TEMPLATE_ID && adminAck.result() == AdminResult.ACCEPTED) {
+                        limitsAccepted.incrementAndGet();
+                    }
                     if (adminAck.refTemplateId() == RegisterSessionEncoder.TEMPLATE_ID && adminAck.result() != AdminResult.REJECTED) {
                         registered.incrementAndGet();
                     }
@@ -391,6 +404,14 @@ public class CoreDumpDriverModeTest {
             for (final Asset d : Asset.values()) {
                 a.next().assetId(d.id()).code(d.name()).scale((short) 8);
             }
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
+        }
+
+        /** ADMIN: the limits record. */
+        void limits() {
+            final CoreLimitsSetEncoder e = new CoreLimitsSetEncoder().wrapAndApplyHeader(buf, 0, headerEnc)
+                    .correlationId(0x77).configVersion(1).orderRequestTtlMs(60_000).moneyRequestTtlMs(900_000)
+                    .orderEventRingCapacity(1_024).maxRememberedRequests(1_000).maxUsers(100).maxOpenOrders(100);
             offer(MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength());
         }
 

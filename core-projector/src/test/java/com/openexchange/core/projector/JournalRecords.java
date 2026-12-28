@@ -3,6 +3,7 @@ package com.openexchange.core.projector;
 
 import com.openexchange.core.infrastructure.journal.generated.BoolFlag;
 import com.openexchange.core.infrastructure.journal.generated.JournalDepositEncoder;
+import com.openexchange.core.infrastructure.journal.generated.JournalMarketAddedEncoder;
 import com.openexchange.core.infrastructure.journal.generated.JournalOpeningBalanceEncoder;
 import com.openexchange.core.infrastructure.journal.generated.JournalSettleEncoder;
 import com.openexchange.core.infrastructure.journal.generated.JournalWithdrawEncoder;
@@ -59,6 +60,30 @@ final class JournalRecords {
         return Arrays.copyOf(b.byteArray(), H + e.encodedLength());
     }
 
+    static byte[] marketAdded(final long seq, final int marketId, final int base, final int quote, final int assetCount,
+                              final long clusterTimeUs, final long logPosition) {
+        final UnsafeBuffer b = new UnsafeBuffer(new byte[128]);
+        final JournalMarketAddedEncoder e = new JournalMarketAddedEncoder()
+                .wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
+                .journalSeq(seq).clusterTimeUs(clusterTimeUs).logPosition(logPosition).marketId(marketId)
+                .baseAssetId(base).quoteAssetId(quote).assetCount(assetCount);
+        return Arrays.copyOf(b.byteArray(), H + e.encodedLength());
+    }
+
+    /** {@code settle}, a settle record, of market {@code marketId}. */
+    static byte[] ofMarket(final byte[] settle, final int marketId) {
+        final byte[] out = settle.clone();
+        new UnsafeBuffer(out).putInt(H + JournalSettleEncoder.marketIdEncodingOffset(), marketId, ByteOrder.LITTLE_ENDIAN);
+        return out;
+    }
+
+    /** {@code record} as a version 2 writer wrote it: version 3 changed only the header of the records it had. */
+    static byte[] asVersion2(final byte[] record) {
+        final byte[] v2 = record.clone();
+        new UnsafeBuffer(v2).putShort(6, (short) 2, ByteOrder.LITTLE_ENDIAN);
+        return v2;
+    }
+
     /**
      * {@code record}, an opening or a settle, as a version 1 writer wrote it: the header says version 1 and the version
      * 1 block length, and the block ends before the log position (the last field of those messages).
@@ -73,12 +98,13 @@ final class JournalRecords {
 
     /**
      * {@code record}, a deposit or a withdrawal, as a version 2 writer wrote it before the journal carried the
-     * requestId: the header still says version 2, the block (and the header's block length) ends after the log position.
+     * requestId: the header says version 2, the block (and the header's block length) ends after the log position.
      */
     static byte[] withoutRequestId(final byte[] record) {
         final byte[] old = Arrays.copyOf(record, record.length - 2 * Long.BYTES);
         final UnsafeBuffer b = new UnsafeBuffer(old);
         b.putShort(0, (short) (b.getShort(0, ByteOrder.LITTLE_ENDIAN) - 2 * Long.BYTES), ByteOrder.LITTLE_ENDIAN);
+        b.putShort(6, (short) 2, ByteOrder.LITTLE_ENDIAN);
         return old;
     }
 

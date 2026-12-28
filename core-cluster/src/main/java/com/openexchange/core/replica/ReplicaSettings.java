@@ -4,7 +4,7 @@ package com.openexchange.core.replica;
 import com.openexchange.core.auth.CoreAuth;
 import com.openexchange.core.infrastructure.persistence.ClusterMembership;
 import com.openexchange.core.infrastructure.persistence.CoreLogApplier;
-import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.persistence.StatePaths;
 import com.openexchange.cluster.ClusterPorts;
 import com.openexchange.cluster.EngineLifecycle;

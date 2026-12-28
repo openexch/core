@@ -26,8 +26,7 @@ import com.openexchange.core.infrastructure.generated.OrderEntryGateEncoder;
 import com.openexchange.core.infrastructure.generated.OrderType;
 import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
 import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
-import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
-import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder;
+import com.openexchange.core.infrastructure.generated.RequestLedgerPageEncoder;
 import com.openexchange.core.infrastructure.generated.RequestOrderSnapshotEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SettleRejectedEncoder;
@@ -75,6 +74,14 @@ public final class CoreFrames {
             a.next().assetId(d.id()).code(d.name()).scale((short) 8);
         }
         return out(e.encodedLength());
+    }
+
+    /** The limits record a genesis needs before the global gate opens. */
+    public byte[] limits(long corr) {
+        zero();
+        return out(new com.openexchange.core.infrastructure.generated.CoreLimitsSetEncoder().wrapAndApplyHeader(buf, 0, header)
+                .correlationId(corr).configVersion(1).orderRequestTtlMs(60_000L).moneyRequestTtlMs(900_000L)
+                .orderEventRingCapacity(65_536).maxRememberedRequests(1_000_000).maxUsers(1_000_000).maxOpenOrders(3_276).encodedLength());
     }
 
     public byte[] deposit(long corr, long user, int asset, long amount, long rh, long rl) {
@@ -144,18 +151,19 @@ public final class CoreFrames {
     }
 
     public byte[] query(long corr) {
-        zero();
-        return out(new QueryFeedPositionEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr).encodedLength());
+        return query(corr, -1L);
     }
 
-    public byte[] balanceSnapshot(long corr) {
+    public byte[] query(long corr, long differingDuplicatesSeen) {
         zero();
-        return out(new RequestBalanceSnapshotEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr).encodedLength());
+        return out(new QueryFeedPositionEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr)
+                .differingDuplicatesSeen(differingDuplicatesSeen).encodedLength());
     }
 
-    public byte[] holdSnapshot(long corr) {
+    public byte[] ledgerPage(long corr, long changedSince, long afterUserId, int maxRows) {
         zero();
-        return out(new RequestHoldSnapshotEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(corr).encodedLength());
+        return out(new RequestLedgerPageEncoder().wrapAndApplyHeader(buf, 0, header)
+                .correlationId(corr).changedSince(changedSince).afterUserId(afterUserId).maxRows(maxRows).encodedLength());
     }
 
     public byte[] orderSnapshot(long corr, long user, long fromOrderId) {
@@ -261,12 +269,17 @@ public final class CoreFrames {
     }
 
     public byte[] feedPositionReport(long corr, long consumePosition, long lastAppliedTradeId, boolean journalEnabled,
-                                     long meEpoch, long lastAppliedJournalSeq, boolean feedHalted, int haltReason) {
+                                     long meEpoch, long lastAppliedJournalSeq, boolean feedHalted, int haltReason,
+                                     long differingDuplicates, long lastDifferingDuplicateSeq,
+                                     long lastDifferingDuplicateIdentity, long lastComparableJournalSeq) {
         zero();
         final FeedPositionReportEncoder e = new FeedPositionReportEncoder().wrapAndApplyHeader(buf, 0, header)
                 .correlationId(corr).consumePosition(consumePosition).lastAppliedTradeId(lastAppliedTradeId)
                 .journalEnabled(journalEnabled ? BoolFlag.TRUE : BoolFlag.FALSE).meEpoch(meEpoch)
-                .lastAppliedJournalSeq(lastAppliedJournalSeq).feedHalted(feedHalted ? BoolFlag.TRUE : BoolFlag.FALSE);
+                .lastAppliedJournalSeq(lastAppliedJournalSeq).feedHalted(feedHalted ? BoolFlag.TRUE : BoolFlag.FALSE)
+                .differingDuplicates(differingDuplicates).lastDifferingDuplicateSeq(lastDifferingDuplicateSeq)
+                .lastDifferingDuplicateIdentity(lastDifferingDuplicateIdentity)
+                .lastComparableJournalSeq(lastComparableJournalSeq);
         buf.putByte(HEADER + FeedPositionReportEncoder.haltReasonEncodingOffset(), (byte) haltReason);
         return out(e.encodedLength());
     }

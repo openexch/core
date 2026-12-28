@@ -22,11 +22,11 @@ spec.loader.exec_module(package)
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 SCHEMA = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
-          b'<sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe" id="2" version="14"/>\n')
-CLUSTER = {"provides": {"money-wire": 14, "order-journal": 2, "core-behaviour": 5, "aeron-protocol": 1},
+          b'<sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe" id="2" version="15"/>\n')
+CLUSTER = {"provides": {"money-wire": 15, "order-journal": 2, "core-behaviour": 5, "aeron-protocol": 1},
            "settings": ["CORE_ROLE", "CORE_AUTH_KEYS"]}
 PROJECTOR = {"provides": {"money-read-db": 2}, "settings": []}
-BRIDGE = {"provides": {"bridge-cli": 1}, "settings": []}
+BRIDGE = {"provides": {"bridge-cli": 2}, "settings": []}
 
 
 class Package:
@@ -68,12 +68,12 @@ def fake_describe(outputs):
     return run
 
 
-def manifest(pkg, outputs=None):
+def manifest(pkg, outputs=None, short_sha=SHA[:7]):
     outputs = outputs or {package.CLUSTER_JAR: CLUSTER, package.PROJECTOR_JAR: PROJECTOR, package.BRIDGE_JAR: BRIDGE}
     saved, saved_argv = package.run_describe, sys.argv
     package.run_describe = fake_describe(outputs)
     sys.argv = ["package.py", "manifest", "--pkg", pkg.dir, "--arch", "all", "--repo", "core", "--sha", SHA,
-                "--short-sha", SHA[:7], "--ref", "refs/heads/main", "--channel", "edge",
+                "--short-sha", short_sha, "--ref", "refs/heads/main", "--channel", "edge",
                 "--built-at", "2026-12-21T10:00:00Z", "--run-id", "42", "--interfaces", pkg.interfaces]
     try:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -90,10 +90,10 @@ class ManifestContract2Test(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def refused(self, pkg, outputs=None):
+    def refused(self, pkg, outputs=None, short_sha=SHA[:7]):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
-            manifest(pkg, outputs)
+            manifest(pkg, outputs, short_sha)
         self.assertFalse(os.path.exists(os.path.join(pkg.dir, "files", "manifest.json")))
         return err.getvalue()
 
@@ -102,8 +102,8 @@ class ManifestContract2Test(unittest.TestCase):
         self.assertEqual(["contract", "repo", "sha", "shortSha", "ref", "tag", "channel", "version", "builtAt",
                           "runId", "provides", "requires", "moneySchemaSha256", "settings", "artifacts"], list(m))
         self.assertEqual(2, m["contract"])
-        self.assertEqual({"aeron-protocol": 1, "bridge-cli": 1, "core-behaviour": 5, "market-catalog": 1,
-                          "money-read-db": 2, "money-wire": 14, "order-journal": 2, "reserved-position-limit": 1},
+        self.assertEqual({"aeron-protocol": 1, "bridge-cli": 2, "core-behaviour": 5, "market-catalog": 1,
+                          "money-read-db": 2, "money-wire": 15, "order-journal": 2, "reserved-position-limit": 1},
                          m["provides"])
         self.assertEqual({"aeron-protocol": [1, 1], "core-behaviour": [5, 5]}, m["requires"])
         self.assertEqual(hashlib.sha256(SCHEMA).hexdigest(), m["moneySchemaSha256"])
@@ -113,11 +113,19 @@ class ManifestContract2Test(unittest.TestCase):
     def test_the_repository_interfaces_json_is_accepted(self):
         with open(os.path.join(ROOT, "interfaces.json")) as f:
             text = f.read()
-        cluster = dict(CLUSTER, provides=dict(CLUSTER["provides"], **{"market-worst-price-sent": 1}))
+        cluster = dict(CLUSTER, provides=dict(CLUSTER["provides"], **{"egress-total-bound": 1, "market-worst-price-sent": 1}))
         m = manifest(Package(self.tmp.name, text), {package.CLUSTER_JAR: cluster, package.PROJECTOR_JAR: PROJECTOR,
                                                     package.BRIDGE_JAR: BRIDGE})
         self.assertEqual(json.loads(text)["requires"], m["requires"])
         self.assertEqual(1, m["provides"]["market-worst-price-sent"])
+        self.assertEqual(1, m["provides"]["egress-total-bound"])
+
+    def test_refuses_a_short_sha_that_is_not_the_first_seven_characters(self):
+        pkg = Package(self.tmp.name)
+        other = ("0" if SHA[0] != "0" else "1") + SHA[1:7]
+        for short in ("", SHA[:6], SHA[:8], SHA, other):
+            with self.subTest(short=short):
+                self.assertIn("is not the first 7 characters", self.refused(pkg, short_sha=short))
 
     def test_markers_absent_provide_nothing(self):
         m = manifest(Package(self.tmp.name, markers=False))
@@ -145,20 +153,20 @@ class ManifestContract2Test(unittest.TestCase):
             Package(tmp, '{"requires": {"core-behaviour": [5, 5], "core-behaviour": [4, 4]}}')))
 
     def test_refuses_an_unknown_interface_a_jar_provides(self):
-        cluster = dict(CLUSTER, provides=dict(CLUSTER["provides"], **{"money-wires": 14}))
+        cluster = dict(CLUSTER, provides=dict(CLUSTER["provides"], **{"money-wires": 15}))
         self.assertIn("unknown interface 'money-wires'", self.refused(
             Package(self.tmp.name),
             {package.CLUSTER_JAR: cluster, package.PROJECTOR_JAR: PROJECTOR, package.BRIDGE_JAR: BRIDGE}))
 
     def test_refuses_two_jars_disagreeing(self):
-        projector = {"provides": {"money-read-db": 2, "money-wire": 13}, "settings": []}
-        self.assertIn("money-wire is provided as 14 and as 13", self.refused(
+        projector = {"provides": {"money-read-db": 2, "money-wire": 14}, "settings": []}
+        self.assertIn("money-wire is provided as 15 and as 14", self.refused(
             Package(self.tmp.name),
             {package.CLUSTER_JAR: CLUSTER, package.PROJECTOR_JAR: projector, package.BRIDGE_JAR: BRIDGE}))
 
     def test_refuses_a_money_schema_of_another_version_than_the_codecs(self):
-        self.assertIn("the codecs speak money-wire 14",
-                      self.refused(Package(self.tmp.name, schema=SCHEMA.replace(b'version="14"', b'version="15"'))))
+        self.assertIn("the codecs speak money-wire 15",
+                      self.refused(Package(self.tmp.name, schema=SCHEMA.replace(b'version="15"', b'version="16"'))))
 
     def test_refuses_a_description_that_is_not_one_strict_line(self):
         for bad in ('{"provides": {}}\n', '{"provides": {}, "settings": [], "features": []}\n',

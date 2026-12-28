@@ -29,7 +29,7 @@
         </dependency>
 
         <!-- Aeron (client to the core cluster) -->
-        <!-- The cluster port arithmetic: one copy, shared with the engines and OMS. -->
+        <!-- The cluster port arithmetic: one copy, shared with the engines. -->
         <dependency>
             <groupId>com.openexchange</groupId>
             <artifactId>cluster-kit</artifactId>

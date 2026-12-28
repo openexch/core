@@ -37,6 +37,7 @@ public class CoreLogApplierEntryContractTest {
         final CoreFrameEncoders enc = new CoreFrameEncoders();
         final List<LogStep> log = new ArrayList<>(SessionedLog.from(List.of()));
         log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0, enc.coreConfig(9, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1))); // genesis
+        log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0, enc.limits(10, 1, 60_000L, 900_000L, 1_024)));
         log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0, enc.deposit(1, 7, 0, 1_000 * CoreFrameStory.ONE, 0xD0L, 1)));
         log.add(SessionedLog.message(ADMIN, CoreFrameStory.T0 + 1, enc.withdraw(2, 7, 0, 400 * CoreFrameStory.ONE, 0xD0L, 2)));
         return SessionedLog.renumber(log);

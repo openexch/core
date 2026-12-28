@@ -201,6 +201,8 @@ public final class T1Core {
             final long k = corr++;
             admin.offer(enc.coreConfig(k, 3L, 5L, genesisId));
             c.out.println("CoreConfig 3 (behaviour 5): " + ack(admin.reply(k, 110)));
+            admin.offer(enc.limits(k - 1));
+            c.out.println("CoreLimitsSet 1: " + ack(admin.reply(k - 1, 110)));
         }
         if (story != null) {
             final T1Session treasury = c.session(SessionClass.TREASURY);

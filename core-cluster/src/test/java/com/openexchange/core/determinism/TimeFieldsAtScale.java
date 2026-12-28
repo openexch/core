@@ -301,7 +301,7 @@ final class TimeFieldsAtScale {
                         Map.of("createdAtUs", OrderEventDecoder.createdAtUsEncodingOffset(),
                                 "updatedAtUs", OrderEventDecoder.updatedAtUsEncodingOffset()), kind, label);
                 case BalanceSnapshotCodec.SECTION_FEED_STATE -> {
-                    mark(kind, label, body + 92, 8, Kind.DIGEST, "feedState.freshDigest");
+                    mark(kind, label, body + FeedState.SNAPSHOT_BYTES, 8, Kind.DIGEST, "feedState.freshDigest");
                     mark(kind, label, body + FeedState.DIGEST_HEAD_BYTES, end - body - FeedState.DIGEST_HEAD_BYTES,
                             Kind.DIGEST, "feedState.digestWindow");
                 }

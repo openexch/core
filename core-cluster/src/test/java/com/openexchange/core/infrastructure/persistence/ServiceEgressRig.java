@@ -24,7 +24,6 @@ import org.agrona.concurrent.IdleStrategy;
 import org.agrona.concurrent.NoOpIdleStrategy;
 import org.agrona.concurrent.UnsafeBuffer;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -155,7 +154,15 @@ final class ServiceEgressRig {
         public Role role() { return role; }
         public long logPosition() { return position; }
         public int memberId() { return 0; }
-        public Aeron aeron() { throw new UnsupportedOperationException(); }
+        /** The service's client, for a test in which the service serves it. */
+        Aeron aeron;
+
+        public Aeron aeron() {
+            if (aeron == null) {
+                throw new UnsupportedOperationException();
+            }
+            return aeron;
+        }
         public ClusteredServiceContainer.Context context() { throw new UnsupportedOperationException(); }
         public ClientSession getClientSession(final long id) { return sessions.get(id); }
         @SuppressWarnings({"unchecked", "rawtypes"})
@@ -204,18 +211,10 @@ final class ServiceEgressRig {
             final Method enqueue = CoreClusteredService.class.getDeclaredMethod("enqueueEgress", MutableDirectBuffer.class, int.class,
                     int.class, int.class, CoreEventPublisher.Routing.class);
             enqueue.setAccessible(true);
-            final Field query = CoreClusteredService.class.getDeclaredField("originIsQuery");
-            query.setAccessible(true);
             applier.setEventSink(new CoreEventPublisher((buffer, offset, length, channel, routing) -> {
                 try {
                     enqueue.invoke(service, buffer, offset, length, channel, routing);
                 } catch (final ReflectiveOperationException e) {
-                    throw new AssertionError(e);
-                }
-            }, () -> {
-                try {
-                    return query.getBoolean(service);
-                } catch (final IllegalAccessException e) {
                     throw new AssertionError(e);
                 }
             }));

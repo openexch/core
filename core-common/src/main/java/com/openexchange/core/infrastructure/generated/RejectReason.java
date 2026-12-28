@@ -28,6 +28,42 @@ public enum RejectReason
      */
     CORE_BEHIND((short)7),
 
+
+    /**
+     * v15: a deposit or a withdrawal while the exchange is held (gate reason EXCHANGE_HELD); nothing was recorded for the requestId, send it again after the hold. A repeat of an accepted one is still answered as its duplicate
+     */
+    EXCHANGE_HELD((short)9),
+
+
+    /**
+     * v15: a deposit or a withdrawal of a sealed exchange; nothing was recorded for the requestId and nothing ever will be. FINAL: do not send it here again. A repeat of an accepted one is still answered as its duplicate
+     */
+    EXCHANGE_SEALED((short)10),
+
+
+    /**
+     * v15: a deposit or a withdrawal with a requestId while the engine remembers as many requests as the limits record allows, the reserve included; nothing was recorded, send it again later
+     */
+    TOO_MANY_PENDING_REQUESTS((short)8),
+
+
+    /**
+     * v15: the first deposit of a new user while the engine holds as many users as the limits record allows (maxUsers). Nothing was booked and nothing was recorded: the money stays with the sender of the request (treasury or custody), which must hold it and send the same request again once the limit is raised. No request of an existing user gets it
+     */
+    TOO_MANY_USERS((short)11),
+
+
+    /**
+     * v15: any deposit before a CoreLimitsSet named maxRememberedRequests, maxUsers and maxOpenOrders. Nothing was booked and nothing was recorded: record the limits, then send the same request again
+     */
+    LIMITS_MISSING((short)12),
+
+
+    /**
+     * v15: a withdrawal of an account whose withdrawals are blocked (SetAccountLock 79). Nothing was booked and nothing was recorded for the requestId; the same request works once the lock is gone. A repeat of an accepted withdrawal is still answered as its duplicate
+     */
+    ACCOUNT_LOCKED((short)13),
+
     /**
      * To be used to represent not present or null.
      */
@@ -68,6 +104,12 @@ public enum RejectReason
             case 5: return REQUEST_ID_MISMATCH;
             case 6: return START_CHECK;
             case 7: return CORE_BEHIND;
+            case 9: return EXCHANGE_HELD;
+            case 10: return EXCHANGE_SEALED;
+            case 8: return TOO_MANY_PENDING_REQUESTS;
+            case 11: return TOO_MANY_USERS;
+            case 12: return LIMITS_MISSING;
+            case 13: return ACCOUNT_LOCKED;
             case 255: return NULL_VAL;
         }
 

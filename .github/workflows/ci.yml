@@ -629,7 +629,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Dependency CVEs + committed secrets, mirroring the match/oms security gate.
+  # Dependency CVEs + committed secrets, as in the match repo.
   # Trivy covers both on a private repo without GitHub Advanced Security;
   # triaged findings go in .trivyignore.
   security:
@@ -670,8 +670,20 @@ jobs:
     env:
       # The engine jar, as <name>/target/<name>.jar: on a tag the image job wraps it.
       JARS: core-cluster
+    outputs:
+      build-sha: ${{ steps.sha.outputs.build-sha }}
     steps:
       - uses: actions/checkout@v7
+
+      # The first 7 characters of the full sha. `git rev-parse --short` gives more in a full clone than in a shallow one,
+      # and the name is compared exactly.
+      - name: Name the build
+        id: sha
+        run: |
+          set -euo pipefail
+          SHA=$(git rev-parse HEAD)
+          echo "build-sha=${SHA:0:7}" >> "$GITHUB_OUTPUT"
+          echo "BUILD_SHA=${SHA:0:7}" >> "$GITHUB_ENV"
 
       - name: Set up Java 21
         uses: actions/setup-java@v6
@@ -698,7 +710,7 @@ jobs:
           # Only the modules this job publishes, and their in-reactor dependencies;
           # cross-repo deps (match-common, cluster-kit) resolve pinned from Packages.
           mvn -B -s .mvn-settings.xml clean package -pl "${JARS// /,}" -am -DskipTests \
-            -DbuildSha=$(git rev-parse --short HEAD)
+            -DbuildSha="${BUILD_SHA}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -710,7 +722,7 @@ jobs:
             [ -f "$JAR" ] || { echo "::error::${JARS} lists $m but $JAR was not built"; exit 1; }
             unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep "^Build-Sha:" | sed "s/^/$m /"
             unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' \
-              | grep -q "^Build-Sha: $(git rev-parse --short HEAD)$" || {
+              | grep -q "^Build-Sha: ${BUILD_SHA}$" || {
               echo "::error::$m's Build-Sha does not match this commit"
               exit 1
             }
@@ -752,7 +764,7 @@ jobs:
               echo "::error::the release version did not land in $m's manifest"
               exit 1
             }
-            echo "$MF" | grep -q "^Build-Sha: $(git rev-parse --short HEAD)$" || {
+            echo "$MF" | grep -q "^Build-Sha: ${BUILD_SHA}$" || {
               echo "::error::stamping the version dropped Build-Sha from $m's manifest"
               exit 1
             }
@@ -771,8 +783,7 @@ jobs:
       # com.openexchange.core:core-common and core-cluster for the consumers that
       # build against the core wire. Same discipline as match-common: every main push
       # deploys an IMMUTABLE 0.1.0.<utcstamp>.g<sha> to GitHub Packages. No consumer
-      # bump PR is opened from here: oms is frozen legacy and keeps its pinned
-      # com.openexchange.assets artifact. A failure fails the job loudly.
+      # bump PR is opened from here. A failure fails the job loudly.
       - name: Deploy core wire modules to GitHub Packages
         if: github.ref == 'refs/heads/main'
         id: wire
@@ -870,6 +881,7 @@ jobs:
       attestations: write # stores the build provenance attestation
     env:
       IMAGE: ghcr.io/openexch/core
+      BUILD_SHA: ${{ needs.publish.outputs.build-sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -885,7 +897,7 @@ jobs:
         run: |
           set -euo pipefail
           unzip -p image-context/core-cluster.jar META-INF/MANIFEST.MF | tr -d '\r' \
-            | grep -q "^Build-Sha: $(git rev-parse --short HEAD)$" || {
+            | grep -q "^Build-Sha: ${BUILD_SHA}$" || {
             echo "::error::core-cluster.jar's Build-Sha does not match this commit"
             exit 1
           }

@@ -49,6 +49,7 @@ public final class KitTestSettings {
             "RETENTION_OFFBOX", "off",
             "RETENTION_OFFBOX_ALARM_BYTES", "2147483648",
             "RETENTION_OFFBOX_STALE_MS", "3600000",
+            "RETENTION_OFFBOX_MAX_HOLD_BYTES", "4294967296",
             "JOURNAL_RETENTION_MONEY", "off",
             "JOURNAL_RETENTION_ORDER", "off",
             "JOURNAL_RETENTION_REQUIRED_READERS_MONEY", "money-projector",
@@ -57,6 +58,8 @@ public final class KitTestSettings {
             "JOURNAL_RETENTION_PASS_TIMEOUT_MS", "10000",
             "JOURNAL_RETENTION_ALARM_BYTES", "2147483648",
             "JOURNAL_RETENTION_STALE_MS", "3600000",
+            // the core's own required setting
+            "CORE_MAX_CLIENT_SESSIONS", "100",
             // not kit settings: the member's key table and its own REPLICA credential, which a member requires
             // (ClusterConfig); in-JVM members read both from TestAuth.memberEnv(), never from a system property
             "CORE_AUTH_KEYS", com.openexchange.core.cluster.TestAuth.KEYS,

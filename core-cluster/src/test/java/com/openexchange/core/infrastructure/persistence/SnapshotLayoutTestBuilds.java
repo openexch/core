@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.ShadowRestore;
 import com.openexchange.cluster.SnapshotLayouts;
 import com.openexchange.core.application.engine.CoreEngine;
 import org.agrona.DirectBuffer;

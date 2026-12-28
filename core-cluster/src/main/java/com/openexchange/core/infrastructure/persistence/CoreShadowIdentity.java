@@ -27,9 +27,6 @@ import java.util.Objects;
  */
 public final class CoreShadowIdentity implements ShadowIdentitySource {
 
-    /** The v6 snapshot layout's number. */
-    public static final int PAYLOAD_LAYOUT_V6 = 6;
-
     private final CoreEngine engine;
     private final SnapshotLayouts<BalanceSnapshotCodec.Layout> layouts;
 

@@ -33,15 +33,12 @@ final class NoopCoreEventSink implements CoreEventSink {
 
     public void onBalanceUpdate(long userId, int assetId, long available, long locked) { }
 
-    public void onSettlementApplied(long tradeId, long buyerUserId, long sellerUserId) { }
-
     public void onWithdrawReject(long correlationId, long userId, int assetId, long amount, RejectReason reason) { }
 
-    public void onBalanceSnapshotEnd(long correlationId, int entryCount) { }
+    public void onLedgerUser(long correlationId, com.openexchange.core.domain.Account account, int balances, int holds) { }
 
-    public void onHoldSnapshotEntry(long orderId, long userId, int assetId, long remaining) { }
-
-    public void onHoldSnapshotEnd(long correlationId, int entryCount) { }
+    public void onLedgerPageEnd(long correlationId, int users, int balances, int holds, long nextUserId, long asOfLogPosition,
+                                long ledgerChangedAt, long consumePosition, long lastAppliedTradeId, long journalSeq) { }
 
     public void onFeedPositionReport(long correlationId, long consumePosition, long lastAppliedTradeId,
                                      boolean journalEnabled) { }

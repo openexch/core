@@ -168,7 +168,8 @@ jobs:
           fi
           {
             echo "sha=${SHA}"
-            echo "short_sha=$(git rev-parse --short "${SHA}")"
+            # always 7 characters: `git rev-parse --short` gives more in a full clone, and the name is compared exactly
+            echo "short_sha=${SHA:0:7}"
             echo "ref=${REF}"
             echo "tag=${TAG}"
             echo "version=${VERSION}"
@@ -193,6 +194,7 @@ jobs:
     env:
       JARS: core-cluster core-projector core-bridge core-loadgen
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+      SHORT_SHA: ${{ needs.resolve.outputs.short_sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -226,7 +228,7 @@ jobs:
           set -euo pipefail
           [ "$(git rev-parse HEAD)" = "${SOURCE_SHA}" ] || { echo "::error::checked out $(git rev-parse HEAD), not ${SOURCE_SHA}"; exit 1; }
           mvn -B -s .mvn-settings.xml clean package -pl "${JARS// /,}" -am -DskipTests \
-            -DbuildSha=$(git rev-parse --short HEAD)
+            -DbuildSha="${SHORT_SHA}"
 
       - name: Verify every jar carries its sha
         run: |
@@ -236,7 +238,7 @@ jobs:
             [ -f "$JAR" ] || { echo "::error::${JARS} lists $m but $JAR was not built"; exit 1; }
             unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' | grep "^Build-Sha:" | sed "s/^/$m /"
             unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r' \
-              | grep -q "^Build-Sha: $(git rev-parse --short HEAD)$" || {
+              | grep -q "^Build-Sha: ${SHORT_SHA}$" || {
               echo "::error::$m's Build-Sha does not match this commit"
               exit 1
             }
@@ -257,7 +259,7 @@ jobs:
             MF=$(unzip -p "$JAR" META-INF/MANIFEST.MF | tr -d '\r')
             echo "$MF" | grep -E '^(Implementation-Version|Build-Sha):' | sed "s/^/$m /"
             echo "$MF" | grep -q "^Implementation-Version: ${TAG}$" || { echo "::error::the release version did not land in $m"; exit 1; }
-            echo "$MF" | grep -q "^Build-Sha: $(git rev-parse --short HEAD)$" || { echo "::error::stamping dropped Build-Sha from $m"; exit 1; }
+            echo "$MF" | grep -q "^Build-Sha: ${SHORT_SHA}$" || { echo "::error::stamping dropped Build-Sha from $m"; exit 1; }
           done
 
       # Named <jar>-linux-all: one architecture-neutral copy serves every box.

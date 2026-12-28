@@ -49,6 +49,23 @@ public final class RecordingCoreSink implements CoreEventSink {
                 .append(s.behindOrderId()).append(' ').append(s.behindSinceUs()).toString());
     }
 
+    /** What ExchangeHoldState (124) showed, one line per message; beside {@link #events} like the start checks. */
+    private final List<String> holds = new ArrayList<>();
+
+    public List<String> holds() {
+        return Collections.unmodifiableList(holds);
+    }
+
+    @Override
+    public void onExchangeHoldState(final long correlationId, final com.openexchange.core.domain.ExchangeHoldView v,
+                                    final long logPosition, final boolean toOrigin) {
+        holds.add((toOrigin ? "ORIGIN " : "ALL ") + correlationId + ' ' + v.state() + " id=" + v.restoreId() + " lifted="
+                + v.lastLiftedRestoreId() + " branch=" + v.successorBranch() + " held=" + v.heldAtUs() + ',' + v.heldLogPosition()
+                + ',' + v.heldMoneySeq() + " sealed=" + v.sealedAtUs() + ',' + v.sealedLogPosition() + ',' + v.sealedMoneySeq()
+                + " money=" + v.moneySeq() + " feed=" + v.feedCursor() + " commands=" + v.pendingCommands() + " releases="
+                + v.pendingReleases() + " missing=" + v.missing() + " accepted=" + v.acceptedMissing() + " at=" + logPosition);
+    }
+
     @Override
     public void onDepositAck(long correlationId, long userId, int assetId, long amount, long newAvailable, boolean duplicate) {
         events.add(new CoreEngineEvent.DepositAck(correlationId, userId, assetId, amount, newAvailable, duplicate));
@@ -75,18 +92,26 @@ public final class RecordingCoreSink implements CoreEventSink {
     }
 
     @Override
-    public void onBalanceSnapshotEnd(long correlationId, int entryCount) {
-        events.add(new CoreEngineEvent.BalanceSnapshotEnd(correlationId, entryCount));
+    public void onLedgerUser(long correlationId, com.openexchange.core.domain.Account account, int balances, int holds) {
+        final long userId = account.userId();
+        events.add(new CoreEngineEvent.LedgerUser(correlationId, userId, balances, holds));
+        account.forEachNonZeroBalance((assetId, available, locked) ->
+                events.add(new CoreEngineEvent.LedgerBalance(userId, assetId, available, locked)));
+        account.forEachHoldByOrderId((orderId, assetId, remaining) ->
+                events.add(new CoreEngineEvent.LedgerHold(orderId, userId, assetId, remaining)));
     }
 
     @Override
-    public void onHoldSnapshotEntry(long orderId, long userId, int assetId, long remaining) {
-        events.add(new CoreEngineEvent.HoldSnapshotEntry(orderId, userId, assetId, remaining));
+    public void onHaltState(final long correlationId, final com.openexchange.core.domain.HaltState state,
+                            final long asOfLogPosition) {
+        events.add(new CoreEngineEvent.HaltStateReply(correlationId, state, asOfLogPosition));
     }
 
     @Override
-    public void onHoldSnapshotEnd(long correlationId, int entryCount) {
-        events.add(new CoreEngineEvent.HoldSnapshotEnd(correlationId, entryCount));
+    public void onLedgerPageEnd(long correlationId, int users, int balances, int holds, long nextUserId, long asOfLogPosition,
+                                long ledgerChangedAt, long consumePosition, long lastAppliedTradeId, long journalSeq) {
+        events.add(new CoreEngineEvent.LedgerPageEnd(correlationId, users, balances, holds, nextUserId, asOfLogPosition,
+                ledgerChangedAt, consumePosition, lastAppliedTradeId, journalSeq));
     }
 
     @Override
@@ -98,9 +123,12 @@ public final class RecordingCoreSink implements CoreEventSink {
 
     @Override
     public void onFeedPositionReport(long correlationId, long consumePosition, long lastAppliedTradeId, boolean journalEnabled,
-                                     long meEpoch, long lastAppliedJournalSeq, boolean feedHalted, FeedHaltReason haltReason) {
+                                     long meEpoch, long lastAppliedJournalSeq, boolean feedHalted, FeedHaltReason haltReason,
+                                     long differingDuplicates, long lastDifferingDuplicateSeq,
+                                     long lastDifferingDuplicateIdentity, long lastComparableJournalSeq) {
         events.add(new CoreEngineEvent.FeedPositionReport(correlationId, consumePosition, lastAppliedTradeId, journalEnabled,
-                meEpoch, lastAppliedJournalSeq, feedHalted, haltReason));
+                meEpoch, lastAppliedJournalSeq, feedHalted, haltReason, differingDuplicates, lastDifferingDuplicateSeq,
+                lastDifferingDuplicateIdentity, lastComparableJournalSeq));
     }
 
     @Override
@@ -356,7 +384,7 @@ public final class RecordingCoreSink implements CoreEventSink {
             assets.add(r.assetId(i) + ":" + r.assetCode(i) + "/" + r.assetScale(i));
         }
         events.add(new CoreEngineEvent.CoreConfigReport(correlationId, r.configVersion(), r.behaviorVersion(), r.limitsVersion(),
-                r.requestTtlMs(), r.requestPerUserCap(), r.orderEventRingCapacity(), r.gateStateCode(), r.gateReasons(), markets,
-                assets));
+                r.orderRequestTtlMs(), r.moneyRequestTtlMs(), r.orderEventRingCapacity(), r.maxRememberedRequests(), r.maxUsers(), r.maxOpenOrders(),
+                r.gateStateCode(), r.gateReasons(), markets, assets));
     }
 }

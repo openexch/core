@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * BROADCAST control on every change of a start check or of CORE_BEHIND; ORIGIN on RegisterSession of a session with the control channel, and of every PROJECTOR session. No entry in checks = no check is open. openParts: the parts that have not passed for the newest check; olderParts: those of them whose latest answer is older than this core, which StartCheckPass cannot pass.
+ * BROADCAST control on every change of a start check or of CORE_BEHIND; ORIGIN on RegisterSession of a session with the control channel, and of every PROJECTOR session. No entry in checks = no check is open. openParts: the parts that have not passed for the newest check; olderParts: those of them whose latest answer is older than this core, which StartCheckPass cannot pass. operatorPass is set as long as a check is open.
  */
 @SuppressWarnings("all")
 public final class StartCheckStateEncoder
@@ -13,8 +13,8 @@ public final class StartCheckStateEncoder
     public static final int BLOCK_LENGTH = 44;
     public static final int TEMPLATE_ID = 120;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final StartCheckStateEncoder parentMessage = this;

@@ -3,17 +3,19 @@ package com.openexchange.core.cluster;
 
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
+import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.WithdrawAckDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
-import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndDecoder;
+import com.openexchange.core.infrastructure.generated.LedgerPageDecoder;
+import com.openexchange.core.infrastructure.generated.LedgerPageEndDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
-import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
-import com.openexchange.core.infrastructure.generated.SubscribeEncoder;
+import com.openexchange.core.infrastructure.generated.RequestLedgerPageEncoder;
+import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
 import io.aeron.cluster.ClusteredMediaDriver;
@@ -50,11 +52,9 @@ import static org.junit.Assert.assertTrue;
  * broadcast); C subscribes to only acks + settlements:</p>
  * <ol>
  *   <li>A's Deposit: the DepositAck reaches A alone; the live BalanceUpdate reaches both.</li>
- *   <li>B's balance-snapshot query: entries + terminator reach B alone (the entries are ordinary
- *       BalanceUpdate frames — the query-reply context is what separates them from the live stream);
- *       a subsequent deposit's live update still reaches both, proving live vs reply separation.</li>
+ *   <li>B's ledger page: rows + end reach B alone; a subsequent deposit's live update still reaches both.</li>
  *   <li>A's Withdraw: the WithdrawAck reaches A alone; the withdrawal's BalanceUpdate reaches both.</li>
- *   <li>C's balance-snapshot query: the full reply (entries + terminator) reaches C even though its
+ *   <li>C's ledger page: the full reply (rows + end) reaches C even though its
  *       mask holds neither BALANCES nor SNAPSHOTS — replies to a session's own commands bypass the
  *       subscription gate, which narrows BROADCAST alone. Meanwhile no reply frame reaches the
  *       full-subscribed pair, and live BalanceUpdates keep reaching A and B but never C: the mask
@@ -78,9 +78,11 @@ public class RequestOriginEgressClusterTest {
         final AtomicInteger balanceUpdateEntries = new AtomicInteger(); // singles + batch entries
         final AtomicLong lastAvailable = new AtomicLong(-1);
         final AtomicLong lastLocked = new AtomicLong(-1);
-        final AtomicInteger snapshotEnds = new AtomicInteger();
-        final AtomicLong lastSnapshotEndCorrelation = new AtomicLong(-1);
-        final AtomicInteger lastSnapshotEndEntryCount = new AtomicInteger(-1);
+        final AtomicInteger pageBalances = new AtomicInteger();
+        final AtomicLong lastPageAvailable = new AtomicLong(-1);
+        final AtomicInteger pageEnds = new AtomicInteger();
+        final AtomicLong lastPageEndCorrelation = new AtomicLong(-1);
+        final AtomicInteger lastPageEndBalances = new AtomicInteger(-1);
         final AtomicInteger withdrawAcks = new AtomicInteger();
         final AtomicLong lastWithdrawAckCorrelation = new AtomicLong(-1);
 
@@ -88,7 +90,8 @@ public class RequestOriginEgressClusterTest {
         private final DepositAckDecoder depositAck = new DepositAckDecoder();
         private final BalanceUpdateDecoder balance = new BalanceUpdateDecoder();
         private final BalanceUpdateBatchDecoder balanceBatch = new BalanceUpdateBatchDecoder();
-        private final BalanceSnapshotEndDecoder snapshotEnd = new BalanceSnapshotEndDecoder();
+        private final LedgerPageDecoder ledgerPage = new LedgerPageDecoder();
+        private final LedgerPageEndDecoder pageEnd = new LedgerPageEndDecoder();
         private final WithdrawAckDecoder withdrawAck = new WithdrawAckDecoder();
 
         @Override
@@ -118,11 +121,19 @@ public class RequestOriginEgressClusterTest {
                         balanceUpdateEntries.incrementAndGet();
                     }
                     break;
-                case BalanceSnapshotEndDecoder.TEMPLATE_ID:
-                    snapshotEnd.wrapAndApplyHeader(buffer, offset, header);
-                    lastSnapshotEndCorrelation.set(snapshotEnd.correlationId());
-                    lastSnapshotEndEntryCount.set(snapshotEnd.entryCount());
-                    snapshotEnds.incrementAndGet();
+                case LedgerPageDecoder.TEMPLATE_ID:
+                    ledgerPage.wrapAndApplyHeader(buffer, offset, header);
+                    ledgerPage.users().forEach(u -> { });
+                    for (final LedgerPageDecoder.BalancesDecoder b : ledgerPage.balances()) {
+                        lastPageAvailable.set(b.available());
+                        pageBalances.incrementAndGet();
+                    }
+                    break;
+                case LedgerPageEndDecoder.TEMPLATE_ID:
+                    pageEnd.wrapAndApplyHeader(buffer, offset, header);
+                    lastPageEndCorrelation.set(pageEnd.correlationId());
+                    lastPageEndBalances.set(pageEnd.balances());
+                    pageEnds.incrementAndGet();
                     break;
                 case WithdrawAckDecoder.TEMPLATE_ID:
                     withdrawAck.wrapAndApplyHeader(buffer, offset, header);
@@ -181,13 +192,13 @@ public class RequestOriginEgressClusterTest {
             clientB = connect(egressB, aeronDir, hosts);
             final AeronCluster a = clientA;
             final AeronCluster b = clientB;
-            // Ingress is ordered per session: A's Subscribe is applied before A's deposit. B's must be applied before
-            // A's deposit too, across sessions: B's own (empty) snapshot query answering proves it.
-            offer(a, encodeSubscribeMoneyChannels());
-            offer(b, encodeSubscribeMoneyChannels());
-            offer(b, encodeRequestBalanceSnapshot(0xB0L));
-            pumpUntil(() -> egressB.lastSnapshotEndCorrelation.get() == 0xB0L, "B subscribed", a, b);
-            egressB.snapshotEnds.set(0); // the warm-up reply is not one of the steps below
+            // Ingress is ordered per session: A's registration is applied before A's deposit. B's must be applied before
+            // A's deposit too, across sessions: B's own (empty) ledger page answering proves it.
+            offer(a, encodeRegisterMoneyChannels());
+            offer(b, encodeRegisterMoneyChannels());
+            offer(b, encodeRequestLedgerPage(0xB0L));
+            pumpUntil(() -> egressB.lastPageEndCorrelation.get() == 0xB0L, "B subscribed", a, b);
+            egressB.pageEnds.set(0); // the warm-up reply is not one of the steps below
 
             // ---- (a) A's deposit: ack to A only, live BalanceUpdate to both ----
             offer(a, encodeDeposit(0xA1L, USER_A, Asset.USD.id(), FixedPoint.fromDouble(100.0)));
@@ -203,14 +214,14 @@ public class RequestOriginEgressClusterTest {
             assertEquals(1, egressB.balanceUpdateEntries.get());
             assertEquals(FixedPoint.fromDouble(100.0), egressB.lastAvailable.get());
 
-            // ---- (b) B's balance-snapshot query: entries + terminator to B only ----
-            offer(b, encodeRequestBalanceSnapshot(0xB1L));
-            pumpUntil(() -> egressB.snapshotEnds.get() >= 1, "snapshot reply to B", a, b);
-            assertEquals(0xB1L, egressB.lastSnapshotEndCorrelation.get());
-            assertEquals("one non-zero (user,asset) exists", 1, egressB.lastSnapshotEndEntryCount.get());
-            assertEquals("B: live update + snapshot entry", 2, egressB.balanceUpdateEntries.get());
-            assertEquals("snapshot terminator must not reach A", 0, egressA.snapshotEnds.get());
-            assertEquals("snapshot entries must not reach A", 1, egressA.balanceUpdateEntries.get());
+            // ---- (b) B's ledger page: rows + end to B only ----
+            offer(b, encodeRequestLedgerPage(0xB1L));
+            pumpUntil(() -> egressB.pageEnds.get() >= 1, "ledger page to B", a, b);
+            assertEquals(0xB1L, egressB.lastPageEndCorrelation.get());
+            assertEquals("one non-zero (user,asset) exists", 1, egressB.lastPageEndBalances.get());
+            assertEquals("B: the page's balance", 1, egressB.pageBalances.get());
+            assertEquals("the end of the page must not reach A", 0, egressA.pageEnds.get());
+            assertEquals("the page must not reach A", 0, egressA.pageBalances.get());
 
             // ...and live updates after the query still broadcast: A deposits again, BOTH see it.
             offer(a, encodeDeposit(0xA2L, USER_A, Asset.USD.id(), FixedPoint.fromDouble(50.0)));
@@ -220,18 +231,19 @@ public class RequestOriginEgressClusterTest {
                             && egressB.lastAvailable.get() == avail150,
                     "post-query live update to both", a, b);
             assertEquals(0xA2L, egressA.lastDepositAckCorrelation.get());
-            // A's ordered stream has advanced past the query window with no snapshot frames: the
-            // reply was never queued for A. B got exactly the snapshot entry more than A did.
+            // A's ordered stream has advanced past the query window with no page frame: the
+            // reply was never queued for A.
             assertEquals(2, egressA.balanceUpdateEntries.get());
-            assertEquals(3, egressB.balanceUpdateEntries.get());
-            assertEquals(0, egressA.snapshotEnds.get());
+            assertEquals(2, egressB.balanceUpdateEntries.get());
+            assertEquals(0, egressA.pageBalances.get());
+            assertEquals(0, egressA.pageEnds.get());
             assertEquals(0, egressB.depositAcks.get());
 
             // ---- (c) A's withdrawal: WithdrawAck to A only, the withdrawal's BalanceUpdate to both ----
             offer(a, encodeWithdraw(7777L, USER_A, Asset.USD.id(), FixedPoint.fromDouble(25.0)));
             pumpUntil(() -> egressA.withdrawAcks.get() >= 1
                             && egressA.balanceUpdateEntries.get() >= 3
-                            && egressB.balanceUpdateEntries.get() >= 4,
+                            && egressB.balanceUpdateEntries.get() >= 3,
                     "withdraw ack to A + balance update to both", a, b);
             assertEquals(7777L, egressA.lastWithdrawAckCorrelation.get());
             assertEquals("foreign WithdrawAck must not reach B", 0, egressB.withdrawAcks.get());
@@ -245,17 +257,16 @@ public class RequestOriginEgressClusterTest {
             // ---- (d) narrow subscription: replies bypass the mask, the mask still narrows broadcast ----
             clientC = connect(egressC, aeronDir, hosts);
             final AeronCluster c = clientC;
-            // Ingress is ordered per session: the Subscribe is applied before the query below lands.
-            offer(c, encodeSubscribeAcksAndSettlements());
-            offer(c, encodeRequestBalanceSnapshot(0xC1L));
-            pumpUntil(() -> egressC.snapshotEnds.get() >= 1,
-                    "snapshot reply to narrow-subscribed C", a, b, c);
-            assertEquals(0xC1L, egressC.lastSnapshotEndCorrelation.get());
-            assertEquals("one non-zero (user,asset) exists", 1, egressC.lastSnapshotEndEntryCount.get());
+            // Ingress is ordered per session: the registration is applied before the query below lands.
+            offer(c, encodeRegisterAcksAndSettlements());
+            offer(c, encodeRequestLedgerPage(0xC1L));
+            pumpUntil(() -> egressC.pageEnds.get() >= 1,
+                    "ledger page to narrow-subscribed C", a, b, c);
+            assertEquals(0xC1L, egressC.lastPageEndCorrelation.get());
+            assertEquals("one non-zero (user,asset) exists", 1, egressC.lastPageEndBalances.get());
             assertEquals("reply entries reach the asker despite its mask",
-                    1, egressC.balanceUpdateEntries.get());
-            assertEquals(avail125, egressC.lastAvailable.get());
-            assertEquals(0L, egressC.lastLocked.get());
+                    1, egressC.pageBalances.get());
+            assertEquals(avail125, egressC.lastPageAvailable.get());
 
             // C's own deposit: the ack (origin-routed) reaches C; the live update broadcasts to the
             // full-subscribed pair and must NOT reach C. Then A deposits: same shape from the other side.
@@ -273,21 +284,21 @@ public class RequestOriginEgressClusterTest {
                             && egressB.lastAvailable.get() == avail140,
                     "post-subscription live update to the full-subscribed pair", a, b, c);
             assertEquals(0xA3L, egressA.lastDepositAckCorrelation.get());
-            // A's and B's ordered streams have advanced past C's query window with no snapshot
+            // A's and B's ordered streams have advanced past C's query window with no page
             // frames and exact broadcast counts: C's reply was never queued for them.
-            assertEquals(0, egressA.snapshotEnds.get());
-            assertEquals(1, egressB.snapshotEnds.get());
+            assertEquals(0, egressA.pageEnds.get());
+            assertEquals(1, egressB.pageEnds.get());
             assertEquals(5, egressA.balanceUpdateEntries.get());
-            assertEquals(6, egressB.balanceUpdateEntries.get());
+            assertEquals(5, egressB.balanceUpdateEntries.get());
 
             // C's negative rides its own ordered queue: a second query fences everything before it.
             // Had either live update above been (wrongly) queued for C, it would precede this reply.
-            offer(c, encodeRequestBalanceSnapshot(0xC3L));
-            pumpUntil(() -> egressC.snapshotEnds.get() >= 2, "second snapshot reply to C", a, b, c);
-            assertEquals(0xC3L, egressC.lastSnapshotEndCorrelation.get());
-            assertEquals("C: two reply entries and NO broadcast — its mask still narrows the firehose",
-                    2, egressC.balanceUpdateEntries.get());
-            assertEquals(avail140, egressC.lastAvailable.get());
+            offer(c, encodeRequestLedgerPage(0xC3L));
+            pumpUntil(() -> egressC.pageEnds.get() >= 2, "second ledger page to C", a, b, c);
+            assertEquals(0xC3L, egressC.lastPageEndCorrelation.get());
+            assertEquals("C: two pages of one balance", 2, egressC.pageBalances.get());
+            assertEquals("and NO broadcast: its mask still narrows the firehose", 0, egressC.balanceUpdateEntries.get());
+            assertEquals(avail140, egressC.lastPageAvailable.get());
             assertEquals("no foreign ack reached C", 1, egressC.depositAcks.get());
             assertEquals(0, egressC.withdrawAcks.get());
         } finally {
@@ -333,8 +344,8 @@ public class RequestOriginEgressClusterTest {
     private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
     private final DepositEncoder depositEnc = new DepositEncoder();
     private final WithdrawEncoder withdrawEnc = new WithdrawEncoder();
-    private final RequestBalanceSnapshotEncoder balanceSnapshotEnc = new RequestBalanceSnapshotEncoder();
-    private final SubscribeEncoder subscribeEnc = new SubscribeEncoder();
+    private final RequestLedgerPageEncoder ledgerPageEnc = new RequestLedgerPageEncoder();
+    private final RegisterSessionEncoder registerEnc = new RegisterSessionEncoder();
 
     private int encodeDeposit(long correlationId, long userId, int assetId, long amount) {
         depositEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
@@ -349,24 +360,29 @@ public class RequestOriginEgressClusterTest {
         return MessageHeaderEncoder.ENCODED_LENGTH + withdrawEnc.encodedLength();
     }
 
-    private int encodeRequestBalanceSnapshot(long correlationId) {
-        balanceSnapshotEnc.wrapAndApplyHeader(ingress, 0, headerEnc).correlationId(correlationId);
-        return MessageHeaderEncoder.ENCODED_LENGTH + balanceSnapshotEnc.encodedLength();
+    private int encodeRequestLedgerPage(long correlationId) {
+        ledgerPageEnc.wrapAndApplyHeader(ingress, 0, headerEnc).correlationId(correlationId).changedSince(0L)
+                .afterUserId(0L).maxRows(4_096);
+        return MessageHeaderEncoder.ENCODED_LENGTH + ledgerPageEnc.encodedLength();
+    }
+
+    private int encodeRegisterMoneyChannels() {
+        final int length = encodeRegister();
+        registerEnc.channels().clear().acks(true).balances(true).settlements(true).snapshots(true);
+        return length;
     }
 
     /** The bridge's real-world mask: acks + settlements, neither BALANCES nor SNAPSHOTS. */
-    private int encodeSubscribeMoneyChannels() {
-        subscribeEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
-                .correlationId(0L)
-                .channels().clear().acks(true).balances(true).settlements(true).snapshots(true);
-        return MessageHeaderEncoder.ENCODED_LENGTH + subscribeEnc.encodedLength();
+    private int encodeRegisterAcksAndSettlements() {
+        final int length = encodeRegister();
+        registerEnc.channels().clear().acks(true).settlements(true);
+        return length;
     }
 
-    private int encodeSubscribeAcksAndSettlements() {
-        subscribeEnc.wrapAndApplyHeader(ingress, 0, headerEnc)
-                .correlationId(0L)
-                .channels().clear().acks(true).settlements(true);
-        return MessageHeaderEncoder.ENCODED_LENGTH + subscribeEnc.encodedLength();
+    private int encodeRegister() {
+        registerEnc.wrapAndApplyHeader(ingress, 0, headerEnc).correlationId(0L).sessionClass(SessionClass.TOOL)
+                .readerKind((short) 0).resumable(BoolFlag.TRUE).identity(0L).sourceEpoch(0L);
+        return MessageHeaderEncoder.ENCODED_LENGTH + registerEnc.encodedLength();
     }
 
     private void offer(AeronCluster client, int length) {

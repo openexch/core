@@ -169,7 +169,7 @@ public class ReleaseBacklogRestoreClusterTest {
 
     private int engineConfig(final long js, final long cfg, final ConfigDecision decision) {
         final MeEngineConfigEncoder e = new MeEngineConfigEncoder().wrapAndApplyHeader(ingress, 0, headerEnc)
-                .egressSeq(100 + js).journalSeq(js).meEpoch(GENESIS).configVersion(cfg).behaviorVersion(2).ledgerCapacity(4096)
+                .egressSeq(100 + js).journalSeq(js).meEpoch(GENESIS).configVersion(cfg).behaviorVersion(2).ledgerCapacity(CoreRestoreRig.ME_CAPACITY)
                 .maxWireVersion(12).decision(decision);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
@@ -276,13 +276,13 @@ public class ReleaseBacklogRestoreClusterTest {
                 .commandIdHigh(h).commandIdLow(0).userId(user).omsOrderId(h).oldOrderId(0).price(100 * ONE).quantity(ONE).budget(0)
                 .marketId(1).commandKind((short) 0).orderType((short) 0).orderSide((short) 0).appliedPosition(100 + js).meTimestampUs(1)
                 .orderId(leg).status(0).reason(0).oldCancelled((short) 0).result(0).meEpoch(GENESIS).journalSeq(js)
-                .timeInForce((short) 0).expectedOldRemaining(0).ledgerSize(1).ledgerCapacity(4096).behaviorVersion(2);
+                .timeInForce((short) 0).expectedOldRemaining(0).ledgerSize(1).ledgerCapacity(CoreRestoreRig.ME_CAPACITY).behaviorVersion(2);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
 
     private int confirm(final long js, final long h, final long floor) {
         final MeCommandReleaseEncoder e = new MeCommandReleaseEncoder().wrapAndApplyHeader(ingress, 0, headerEnc).egressSeq(100 + js)
-                .journalSeq(js).meEpoch(GENESIS).releaseSeq(js).ledgerSize(0).ledgerCapacity(4096).tombstoneRanges(0);
+                .journalSeq(js).meEpoch(GENESIS).releaseSeq(js).ledgerSize(0).ledgerCapacity(CoreRestoreRig.ME_CAPACITY).tombstoneRanges(0);
         e.releasesCount(1).next().commandIdHigh(h).idLowFloor(floor).scope(ReleaseScope.UP_TO).result(ReleaseResult.APPLIED).removed(1);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
@@ -323,6 +323,7 @@ public class ReleaseBacklogRestoreClusterTest {
             register(fwd, SessionClass.FORWARDER);
             fwdCap0.await(fwd, f -> f.startsWith("ADMINACK ref=80"), "the first FORWARDER RegisterSession must be acked");
             // the FRESH bind and the ADMIN OPEN come from different sessions: retry the OPEN until the bind is in the log
+            offer(admin, CoreRestoreRig.limits(ingress, 0x77L));
             boolean opened = false;
             for (long corr = 0xAD1L; !opened && corr < 0xAD1L + 50; corr++) {
                 offer(admin, gateOpen(corr));

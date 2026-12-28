@@ -179,15 +179,15 @@ public class IngressFenceTest {
 
     @Test
     public void versionOutsideTheJarRangeIsDropped() {
-        // This jar speaks [14, 14]; a v7 to v13 producer is not half-understood, it is dropped and counted, and so is
-        // a v15 one: the genesis records the ceiling 14, which decides first (an above-ceiling drop).
+        // This jar speaks [15, 15]; a v7 to v14 producer is not half-understood, it is dropped and counted, and so is
+        // a v16 one: the genesis records the ceiling 15, which decides first (an above-ceiling drop).
         final Rig r = new Rig();
-        for (final int version : new int[] {0, 7, 11, 12, 13, 15}) {
+        for (final int version : new int[] {0, 7, 11, 12, 13, 14, 16}) {
             final int len = r.deposit(1, 0, 100);
             r.buf.putShort(6, (short) version, ByteOrder.LITTLE_ENDIAN);
             r.dispatch(len);
         }
-        assertEquals(5, r.demuxer.schemaRejectCount());
+        assertEquals(6, r.demuxer.schemaRejectCount());
         assertEquals(1, r.demuxer.aboveCeilingDropCount());
         assertEquals(0, r.engine.accountCount());
         r.dispatch(r.deposit(1, 0, 100)); // this jar's version applies
@@ -195,8 +195,8 @@ public class IngressFenceTest {
     }
 
     /**
-     * The jar floor is this jar's version (money schema 14, the only genesis schema): a well-formed frame of the previous
-     * version (v13, the same deposit block) is below the floor, a schema drop that changes nothing.
+     * The jar floor is this jar's version (money schema 15, the only genesis schema): a well-formed frame of the previous
+     * version (v14, the same deposit block) is below the floor, a schema drop that changes nothing.
      */
     @Test
     public void aFrameOfThePreviousVersionIsBelowTheFloor() {
@@ -284,6 +284,118 @@ public class IngressFenceTest {
         assertEquals(1, r.demuxer.unknownTemplateCount());
         assertEquals(0, r.demuxer.decodeRejectCount());
         assertEquals(0, r.engine.accountCount());
+    }
+
+    /** An exactly shaped frame of a template that the money schema defines, at this build's version. */
+    private static int marketListingFrame(final UnsafeBuffer buf, final int templateId) {
+        buf.setMemory(0, buf.capacity(), (byte) 0);
+        final MessageHeaderEncoder h = new MessageHeaderEncoder();
+        if (templateId == com.openexchange.core.infrastructure.generated.MeMarketAddedEncoder.TEMPLATE_ID) {
+            return HEADER + new com.openexchange.core.infrastructure.generated.MeMarketAddedEncoder()
+                    .wrapAndApplyHeader(buf, 0, h).egressSeq(2).journalSeq(2).meEpoch(V3Genesis.GENESIS_ID).configVersion(2)
+                    .marketId(6).symbol("AAA-USD").minPrice(1).maxPrice(1_000).tickSize(1).encodedLength();
+        }
+        final com.openexchange.core.infrastructure.generated.AddMarketEncoder e =
+                new com.openexchange.core.infrastructure.generated.AddMarketEncoder().wrapAndApplyHeader(buf, 0, h)
+                        .correlationId(5).genesisId(V3Genesis.GENESIS_ID)
+                        .expectedConfigVersion(V3Genesis.GENESIS_CONFIG_VERSION).marketId(6).symbol("AAA-USD");
+        e.newAssetsCount(1).next().assetId(4).code("AAA").scale((short) 8);
+        return HEADER + e.encodedLength();
+    }
+
+    /**
+     * AddMarket 78 is an ADMIN command and MeMarketAdded 69 a feed frame of a registered BRIDGE; every other class is
+     * refused by name. Before the genesis the command is answered GATE_CLOSED, the feed frame is dropped, and both change nothing.
+     */
+    @Test
+    public void theMarketListingTemplatesHaveOneClassEach() {
+        final UnsafeBuffer buf = new UnsafeBuffer(new byte[512]);
+        for (final SessionClass cls : new SessionClass[] {null, SessionClass.BRIDGE, SessionClass.ADMIN, SessionClass.GATEWAY,
+                SessionClass.FORWARDER, SessionClass.TOOL, SessionClass.TREASURY}) {
+            for (final boolean genesis : new boolean[] {false, true}) {
+                for (final int templateId : new int[] {69, 78}) {
+                    final String where = cls + " sends " + templateId + (genesis ? " after" : " before") + " the genesis";
+                    final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
+                    final RecordingCoreSink sink = new RecordingCoreSink();
+                    engine.setEventSink(sink);
+                    final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
+                    if (genesis) {
+                        V3Genesis.boot(engine, TS);
+                    }
+                    if (cls != null) {
+                        engine.sessions().open(90L, com.openexchange.cluster.auth.ClusterPrincipal.anyUser(
+                                com.openexchange.core.auth.CoreSessionClasses.toKit(cls), 9).encode());
+                    }
+                    final int len = marketListingFrame(buf, templateId);
+                    if (cls == SessionClass.BRIDGE || cls == SessionClass.GATEWAY || cls == SessionClass.FORWARDER) {
+                        demuxer.dispatch(90L, buf, 0, len, TS);
+                        final var last = (CoreEngineEvent.OrderReject) sink.events().get(sink.events().size() - 1);
+                        assertEquals(where, com.openexchange.core.domain.CoreRejectReason.UNREGISTERED_SESSION, last.reason());
+                        engine.applyRegisterSession(90L, 1, cls, 1, true, 0, 7, genesis ? V3Genesis.GENESIS_ID : 0, TS);
+                    }
+                    final byte[] before = image(engine);
+                    final int events = sink.events().size();
+                    if (cls == null) {
+                        demuxer.dispatchTrusted(buf, 0, len, TS);
+                    } else {
+                        demuxer.dispatch(90L, buf, 0, len, TS);
+                    }
+                    final java.util.List<CoreEngineEvent> answers = sink.events().subList(events, sink.events().size());
+                    final boolean allowed = cls == null || cls == (templateId == 69 ? SessionClass.BRIDGE : SessionClass.ADMIN);
+                    if (allowed && genesis && templateId == 69) {
+                        assertEquals(where, 2, engine.feed().lastAppliedJournalSeq());
+                        continue;
+                    }
+                    org.junit.Assert.assertArrayEquals(where + ": nothing applied", before, image(engine));
+                    if (allowed && !genesis && templateId == 69) {
+                        assertEquals(where, java.util.List.of(), answers);
+                    } else if (allowed && genesis) {
+                        assertEquals(where, com.openexchange.core.domain.CoreRejectReason.GATE_CLOSED.code(),
+                                ((CoreEngineEvent.AdminAck) answers.get(0)).reason()); // never opened: the catalog is the genesis
+                    } else {
+                        final CoreEngineEvent.OrderReject reject = (CoreEngineEvent.OrderReject) answers.get(0);
+                        assertEquals(where, templateId, reject.refTemplateId());
+                        assertEquals(where, allowed ? com.openexchange.core.domain.CoreRejectReason.GATE_CLOSED
+                                : com.openexchange.core.domain.CoreRejectReason.UNAUTHORIZED_CLASS, reject.reason());
+                    }
+                    assertEquals(where, 0, demuxer.unknownTemplateCount() + demuxer.unhandledTemplateCount()
+                            + demuxer.decodeRejectCount() + demuxer.applyErrorCount());
+                }
+            }
+        }
+    }
+
+    @Test
+    public void aMarketListingFrameIsExactlyItsLayout() {
+        for (final int templateId : new int[] {69, 78}) {
+            final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
+            engine.setEventSink(new RecordingCoreSink());
+            final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
+            V3Genesis.boot(engine, TS);
+            final byte[] before = image(engine);
+            final UnsafeBuffer buf = new UnsafeBuffer(new byte[512]);
+            final int len = marketListingFrame(buf, templateId);
+            demuxer.dispatchTrusted(buf, 0, len - 1, TS);
+            demuxer.dispatchTrusted(buf, 0, len + 1, TS);
+            assertEquals(2, demuxer.frameShapeRejectCount());
+            if (templateId == 78) {
+                // an unprintable byte in the symbol, then in the code of the new asset (the first byte after its id)
+                buf.putByte(HEADER + com.openexchange.core.infrastructure.generated.AddMarketEncoder.symbolEncodingOffset(), (byte) 7);
+                demuxer.dispatchTrusted(buf, 0, len, TS);
+                marketListingFrame(buf, templateId);
+                buf.putByte(len - 9, (byte) 7);
+                demuxer.dispatchTrusted(buf, 0, len, TS);
+                assertEquals(4, demuxer.decodeRejectCount());
+            }
+            org.junit.Assert.assertArrayEquals(before, image(engine));
+        }
+    }
+
+    private static byte[] image(final CoreEngine engine) {
+        final org.agrona.ExpandableArrayBuffer b = new org.agrona.ExpandableArrayBuffer();
+        final byte[] out = new byte[BalanceSnapshotCodec.serialize(engine, b, 0)];
+        b.getBytes(0, out);
+        return out;
     }
 
     /**
@@ -410,9 +522,8 @@ public class IngressFenceTest {
             public void onBalanceUpdate(long u, int a, long av, long l) { fail(); }
             public void onSettlementApplied(long t, long b, long s) { }
             public void onWithdrawReject(long c, long u, int a, long amt, RejectReason r) { }
-            public void onBalanceSnapshotEnd(long c, int n) { }
-            public void onHoldSnapshotEntry(long o, long u, int a, long rem) { }
-            public void onHoldSnapshotEnd(long c, int n) { }
+            public void onLedgerUser(long c, com.openexchange.core.domain.Account a, int b, int h) { }
+            public void onLedgerPageEnd(long c, int u, int b, int h, long n, long at, long ch, long p, long t, long j) { }
             public void onFeedPositionReport(long c, long p, long t, boolean j) { }
             public void onSettleFault(long t, long o, long u, int a, long d, long un) { }
             public void onSettleRejected(long t, int m, long p, SettleRejectReason r, long d) { }
@@ -466,7 +577,6 @@ public class IngressFenceTest {
     public void queryClassificationCoversTheV6Queries() {
         assertTrue(CoreSbeDemuxer.isQuery(com.openexchange.core.infrastructure.generated.RequestOrderSnapshotDecoder.TEMPLATE_ID));
         assertTrue(CoreSbeDemuxer.isQuery(com.openexchange.core.infrastructure.generated.RequestPendingDispatchDecoder.TEMPLATE_ID));
-        assertTrue(CoreSbeDemuxer.isQuery(com.openexchange.core.infrastructure.generated.RequestRiskConfigDecoder.TEMPLATE_ID));
         assertFalse(CoreSbeDemuxer.isQuery(CreateOrderEncoder.TEMPLATE_ID));
         assertFalse(CoreSbeDemuxer.isQuery(com.openexchange.core.infrastructure.generated.RegisterSessionDecoder.TEMPLATE_ID));
     }

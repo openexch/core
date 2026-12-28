@@ -247,6 +247,7 @@ public class OrderJournalWriterTest {
     }
 
     private static OrderJournalWriterAgent agent(final RecordedLogFixture fx, final OrderJournal j) {
+        j.startsAt(1, 0);
         return new OrderJournalWriterAgent(j, () -> context(fx), "aeron:ipc?term-length=64k", STREAM, 1_000_000L);
     }
 
@@ -260,7 +261,10 @@ public class OrderJournalWriterTest {
         final TreeSet<Long> seqs = new TreeSet<>();
         final ShadowReplay replay = new ShadowReplay(fx.aeron(), archive, SystemNanoClock.INSTANCE);
         for (final long[] r : recs) {
-            final long stop = r[2] == AeronArchive.NULL_POSITION ? archive.getRecordingPosition(r[0]) : r[2];
+            long stop = r[2];
+            if (stop == AeronArchive.NULL_POSITION && (stop = archive.getRecordingPosition(r[0])) == AeronArchive.NULL_POSITION) {
+                stop = archive.getStopPosition(r[0]); // it stopped after it was listed
+            }
             if (stop > r[1]) {
                 replay.readAll(r[0], r[1], stop, (buffer, offset, length, h) ->
                         seqs.add(buffer.getLong(offset + 8, ByteOrder.LITTLE_ENDIAN)), System.nanoTime() + TIMEOUT_NS);
@@ -304,7 +308,7 @@ public class OrderJournalWriterTest {
             }
             pump(a, () -> j.recordedSeq() == 50, 20_000, errors);
             assertEquals("the first 50 recorded: " + errors, 50, j.recordedSeq());
-            final java.lang.reflect.Field f = OrderJournalWriterAgent.class.getDeclaredField("publication");
+            final java.lang.reflect.Field f = JournalWriterAgent.class.getDeclaredField("publication");
             f.setAccessible(true);
             ((ExclusivePublication) f.get(a)).close();
             for (long seq = 51; seq <= 100; seq++) {

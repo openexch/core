@@ -71,12 +71,15 @@ public class GatewayQueryRawFrameTest {
     @Test
     public void coreLimitsSetIsAnswered() {
         final V3Rig r = V3Rig.open();
-        final int length = header(r, 77, 28);
+        final int length = header(r, 77, 44);
         r.buffer().putLong(HEADER, 771L, LE);          // correlationId
         r.buffer().putInt(HEADER + 8, 1, LE);          // configVersion
-        r.buffer().putLong(HEADER + 12, 900_000L, LE); // requestTtlMs
-        r.buffer().putInt(HEADER + 20, 256, LE);       // requestPerUserCap
-        r.buffer().putInt(HEADER + 24, 65_536, LE);    // orderEventRingCapacity
+        r.buffer().putLong(HEADER + 12, 60_000L, LE);  // orderRequestTtlMs
+        r.buffer().putLong(HEADER + 20, 900_000L, LE); // moneyRequestTtlMs
+        r.buffer().putInt(HEADER + 28, 65_536, LE);    // orderEventRingCapacity
+        r.buffer().putInt(HEADER + 32, 1_000_000, LE); // maxRememberedRequests
+        r.buffer().putInt(HEADER + 36, 1_000, LE);     // maxUsers
+        r.buffer().putInt(HEADER + 40, 1_000, LE);     // maxOpenOrders
         assertAnswered(r, 77, length);
     }
 }

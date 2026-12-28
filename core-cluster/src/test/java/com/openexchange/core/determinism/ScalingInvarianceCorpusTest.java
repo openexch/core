@@ -36,7 +36,7 @@ import static org.junit.Assert.fail;
 /**
  * Scaling invariance: every determinism corpus scenario runs twice, once on {@code MILLISECONDS} with each scenario
  * time as written, once on {@code MICROSECONDS} with each scenario time times 1000 (the {@code CLOCK} and {@code TICK}
- * values and a client's {@code CREATE exp=} GTD instant; durations such as {@code LIMITS ttlMs=} are named in ms on
+ * values and a client's {@code CREATE exp=} GTD instant; durations such as {@code LIMITS orderTtlMs=} are named in ms on
  * the wire and stay as written). The two runs must be the same exchange: the same event stream (every decision,
  * balance, hold and dispatch), the same order, request, rate and market state, the same egress frames, money journal
  * records and order journal records byte for byte, and the same snapshot bytes, except that each field on a fixed
@@ -57,7 +57,7 @@ public class ScalingInvarianceCorpusTest {
 
     /**
      * The time fields of the replicated state (snapshot fields F17): cluster instants, times 1000 at microseconds.
-     * {@code requestTtlMs} is a duration named in ms and stays as written; the rate buckets ({@code secBucket},
+     * {@code orderRequestTtlMs} and {@code moneyRequestTtlMs} are durations named in ms and stay as written; the rate buckets ({@code secBucket},
      * {@code minBucket}) are bucket numbers, equal on both runs.
      */
     static final Set<String> TIME_FIELDS = Set.of("expiresAtUs", "createdAtUs", "updatedAtUs", "replaceDeadlineUs",
@@ -252,7 +252,9 @@ public class ScalingInvarianceCorpusTest {
             assertEquals(what + " secCount", u.secCount, v.secCount);
             assertEquals(what + " minBucket (a bucket number, not a time)", u.minBucket, v.minBucket);
             assertEquals(what + " minCount", u.minCount, v.minCount);
-            assertEquals(what + " position", Arrays.toString(u.position), Arrays.toString(v.position));
+            for (int m = 0; m < UserRisk.MARKET_SLOTS; m++) {
+                assertEquals(what + " position " + m, u.position(m), v.position(m));
+            }
         }
     }
 

@@ -10,11 +10,11 @@ import org.agrona.MutableDirectBuffer;
 @SuppressWarnings("all")
 public final class UserBalancesEncoder
 {
-    public static final int BLOCK_LENGTH = 25;
+    public static final int BLOCK_LENGTH = 32;
     public static final int TEMPLATE_ID = 117;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final UserBalancesEncoder parentMessage = this;
@@ -288,6 +288,166 @@ public final class UserBalancesEncoder
         return this;
     }
 
+
+    public static int lockVersionId()
+    {
+        return 5;
+    }
+
+    public static int lockVersionSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int lockVersionEncodingOffset()
+    {
+        return 25;
+    }
+
+    public static int lockVersionEncodingLength()
+    {
+        return 4;
+    }
+
+    public static String lockVersionMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long lockVersionNullValue()
+    {
+        return 4294967295L;
+    }
+
+    public static long lockVersionMinValue()
+    {
+        return 0L;
+    }
+
+    public static long lockVersionMaxValue()
+    {
+        return 4294967294L;
+    }
+
+    public UserBalancesEncoder lockVersion(final long value)
+    {
+        buffer.putInt(offset + 25, (int)value, BYTE_ORDER);
+        return this;
+    }
+
+
+    public static int withdrawalsBlockedId()
+    {
+        return 6;
+    }
+
+    public static int withdrawalsBlockedSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int withdrawalsBlockedEncodingOffset()
+    {
+        return 29;
+    }
+
+    public static int withdrawalsBlockedEncodingLength()
+    {
+        return 1;
+    }
+
+    public static String withdrawalsBlockedMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public UserBalancesEncoder withdrawalsBlocked(final BoolFlag value)
+    {
+        buffer.putByte(offset + 29, (byte)value.value());
+        return this;
+    }
+
+    public static int newOrdersBlockedId()
+    {
+        return 7;
+    }
+
+    public static int newOrdersBlockedSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int newOrdersBlockedEncodingOffset()
+    {
+        return 30;
+    }
+
+    public static int newOrdersBlockedEncodingLength()
+    {
+        return 1;
+    }
+
+    public static String newOrdersBlockedMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public UserBalancesEncoder newOrdersBlocked(final BoolFlag value)
+    {
+        buffer.putByte(offset + 30, (byte)value.value());
+        return this;
+    }
+
+    public static int lockReasonId()
+    {
+        return 8;
+    }
+
+    public static int lockReasonSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int lockReasonEncodingOffset()
+    {
+        return 31;
+    }
+
+    public static int lockReasonEncodingLength()
+    {
+        return 1;
+    }
+
+    public static String lockReasonMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public UserBalancesEncoder lockReason(final AccountLockReason value)
+    {
+        buffer.putByte(offset + 31, (byte)value.value());
+        return this;
+    }
 
     private final BalancesEncoder balances = new BalancesEncoder(this);
 

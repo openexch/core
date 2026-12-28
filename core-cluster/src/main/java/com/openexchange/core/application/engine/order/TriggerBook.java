@@ -2,63 +2,52 @@
 package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
+import com.openexchange.core.application.engine.time.EntryTree;
 import org.agrona.collections.LongArrayList;
-
-import java.util.Map;
-import java.util.NavigableMap;
-import java.util.TreeMap;
 
 /**
  * The armed synthetic orders per market. Derived state: an order is here iff its record is
  * PENDING_TRIGGER and not quarantined (or its quarantine exit waits for the end of a start check), the book is rebuilt from the records at restore and never serialized. Stops are
- * keyed by stop price (orders at one price kept ascending by id), trailing orders are an ascending id list. The firing
- * order is decided by the caller (ascending order id across sides and types), so the internal order only has to be a
- * function of the records.
+ * sorted by (stop price, orderId) per side, trailing orders by orderId. The firing order is decided by the caller
+ * (ascending order id across sides and types), so the internal order only has to be a function of the records.
+ *
+ * <p>Many orders share a round price, and one tick, sweep or lift can take all of them out. An add or remove therefore costs
+ * the logarithm of the number of orders, whatever their prices are, and allocates nothing once the book has been as large
+ * before.</p>
  */
 final class TriggerBook {
 
     private static final int MARKETS = CoreConfigStateMachine.MAX_MARKETS + 1;
 
-    private final TreeMap<Long, LongArrayList>[] sellStops;
-    private final TreeMap<Long, LongArrayList>[] buyStops;
-    private final LongArrayList[] trailing;
-    private final int[] stopCount = new int[MARKETS];
-
-    @SuppressWarnings("unchecked")
-    TriggerBook() {
-        sellStops = new TreeMap[MARKETS];
-        buyStops = new TreeMap[MARKETS];
-        trailing = new LongArrayList[MARKETS];
-        for (int m = 0; m < MARKETS; m++) {
-            sellStops[m] = new TreeMap<>();
-            buyStops[m] = new TreeMap<>();
-            trailing[m] = new LongArrayList();
-        }
-    }
+    // one tree per market, made with its first order
+    private final EntryTree[] sellStops = new EntryTree[MARKETS];
+    private final EntryTree[] buyStops = new EntryTree[MARKETS];
+    private final EntryTree[] trailing = new EntryTree[MARKETS];
+    private int lastMoves;
 
     void add(final CoreOrder o) {
-        if (o.orderType == OrderEngine.TYPE_TRAILING_STOP) {
-            insertSorted(trailing[o.marketId], o.orderId);
-            return;
+        final EntryTree[] trees = treesOf(o);
+        if (trees[o.marketId] == null) {
+            trees[o.marketId] = new EntryTree();
         }
-        final TreeMap<Long, LongArrayList> book = o.side == OrderEngine.SIDE_SELL ? sellStops[o.marketId] : buyStops[o.marketId];
-        insertSorted(book.computeIfAbsent(o.stopPrice, k -> new LongArrayList()), o.orderId);
-        stopCount[o.marketId]++;
+        trees[o.marketId].add(keyOf(o), o.orderId, 0);
+        lastMoves = trees[o.marketId].lastMoves();
     }
 
     void remove(final CoreOrder o) {
-        if (o.orderType == OrderEngine.TYPE_TRAILING_STOP) {
-            removeValue(trailing[o.marketId], o.orderId);
-            return;
+        final EntryTree tree = treesOf(o)[o.marketId];
+        if (tree != null) {
+            tree.remove(keyOf(o), o.orderId, 0);
+            lastMoves = tree.lastMoves();
         }
-        final TreeMap<Long, LongArrayList> book = o.side == OrderEngine.SIDE_SELL ? sellStops[o.marketId] : buyStops[o.marketId];
-        final LongArrayList ids = book.get(o.stopPrice);
-        if (ids != null && removeValue(ids, o.orderId)) {
-            stopCount[o.marketId]--;
-            if (ids.isEmpty()) {
-                book.remove(o.stopPrice);
-            }
-        }
+    }
+
+    private EntryTree[] treesOf(final CoreOrder o) {
+        return o.orderType == OrderEngine.TYPE_TRAILING_STOP ? trailing : o.side == OrderEngine.SIDE_SELL ? sellStops : buyStops;
+    }
+
+    private static long keyOf(final CoreOrder o) {
+        return o.orderType == OrderEngine.TYPE_TRAILING_STOP ? 0L : o.stopPrice;
     }
 
     /**
@@ -67,81 +56,45 @@ final class TriggerBook {
      */
     void collectFiredStops(final int marketId, final long bestBid, final long bestAsk, final LongArrayList out) {
         if (bestBid > 0) {
-            for (final Map.Entry<Long, LongArrayList> e : sellStops[marketId].tailMap(bestBid, true).entrySet()) {
-                appendAll(e.getValue(), out);
-            }
+            collect(sellStops[marketId], bestBid, Long.MAX_VALUE, out);
         }
         if (bestAsk > 0) {
-            final NavigableMap<Long, LongArrayList> fired = buyStops[marketId].headMap(bestAsk, true);
-            for (final Map.Entry<Long, LongArrayList> e : fired.entrySet()) {
-                appendAll(e.getValue(), out);
-            }
+            collect(buyStops[marketId], Long.MIN_VALUE, bestAsk, out);
         }
     }
 
     /** Every armed order of a market into {@code out}, unsorted. */
     void collectAll(final int marketId, final LongArrayList out) {
-        for (final LongArrayList ids : sellStops[marketId].values()) {
-            appendAll(ids, out);
-        }
-        for (final LongArrayList ids : buyStops[marketId].values()) {
-            appendAll(ids, out);
-        }
-        appendAll(trailing[marketId], out);
+        collect(sellStops[marketId], Long.MIN_VALUE, Long.MAX_VALUE, out);
+        collect(buyStops[marketId], Long.MIN_VALUE, Long.MAX_VALUE, out);
+        collectTrailing(marketId, out);
     }
 
-    /** The trailing orders of a market, ascending by id (the caller mutates arms in this order). */
-    LongArrayList trailing(final int marketId) {
-        return trailing[marketId];
+    /** The trailing orders of a market into {@code out}, ascending by id (the caller mutates arms in this order). */
+    void collectTrailing(final int marketId, final LongArrayList out) {
+        collect(trailing[marketId], 0L, 0L, out);
+    }
+
+    private static void collect(final EntryTree tree, final long from, final long to, final LongArrayList out) {
+        if (tree != null) {
+            tree.idsBetween(from, to, out);
+        }
     }
 
     int stopCount(final int marketId) {
-        return stopCount[marketId];
+        return size(sellStops[marketId]) + size(buyStops[marketId]);
     }
 
     int trailingCount(final int marketId) {
-        return trailing[marketId].size();
+        return size(trailing[marketId]);
     }
 
-    void clear() {
-        for (int m = 0; m < MARKETS; m++) {
-            sellStops[m].clear();
-            buyStops[m].clear();
-            trailing[m].clear();
-            stopCount[m] = 0;
-        }
+    private static int size(final EntryTree tree) {
+        return tree == null ? 0 : tree.size();
     }
 
-    private static void appendAll(final LongArrayList from, final LongArrayList out) {
-        for (int i = 0; i < from.size(); i++) {
-            out.addLong(from.getLong(i));
-        }
-    }
-
-    private static void insertSorted(final LongArrayList list, final long value) {
-        int lo = 0;
-        int hi = list.size();
-        while (lo < hi) {
-            final int mid = (lo + hi) >>> 1;
-            if (list.getLong(mid) < value) {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if (lo < list.size() && list.getLong(lo) == value) {
-            return;
-        }
-        list.addLong(lo, value);
-    }
-
-    private static boolean removeValue(final LongArrayList list, final long value) {
-        for (int i = 0; i < list.size(); i++) {
-            if (list.getLong(i) == value) {
-                list.removeAt(i);
-                return true;
-            }
-        }
-        return false;
+    /** Entries the last add or remove moved (test hook). */
+    int lastMoves() {
+        return lastMoves;
     }
 }

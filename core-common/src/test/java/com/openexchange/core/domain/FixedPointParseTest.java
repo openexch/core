@@ -22,7 +22,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 
 /**
- * parse/format are the canonical wire representation for money (oms#39):
+ * parse/format are the canonical wire representation for money:
  * parse(format(x)) must equal x for EVERY long, and parse must never round.
  */
 public class FixedPointParseTest {

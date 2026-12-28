@@ -62,13 +62,17 @@ public class OffBoxRetentionClusterTest {
         boolean checking;
 
         Story(final int portBase, final String name, final OffBoxWatermark.Mode leaderMode) {
+            this(portBase, name, leaderMode, 1L << 32);
+        }
+
+        Story(final int portBase, final String name, final OffBoxWatermark.Mode leaderMode, final long maxHold) {
             rig = new ShadowClusterRig(portBase, name, ShadowClusterRig.MEMBERS, "64k", SEGMENT);
             errBefore = System.err;
             err = new CoreRestoreRig.Tee(errBefore, "[RETENTION] CRITICAL");
             System.setErr(err);
             for (final Member m : rig.members) {
                 final OffBoxWatermark.Mode mode = m.id == 0 ? leaderMode : OffBoxWatermark.Mode.REQUIRED;
-                m.beforeLaunch = service -> ServiceProbe.offBoxMode(service, mode);
+                m.beforeLaunch = service -> ServiceProbe.offBoxMode(service, mode, maxHold);
                 m.afterConfig = mm -> mm.cfg.consensusModuleContext().appointedLeaderId(0);
             }
             rig.duringAwait.add(this::assertNoMemberPastItsWatermark);
@@ -232,6 +236,8 @@ public class OffBoxRetentionClusterTest {
             for (final Member m : rig.members) {
                 assertEquals("member " + m.id + " holds its whole log with no watermark", 0, rig.logStart(m));
                 s.awaitSaysWhy(m.id, OffBoxWatermark.State.ABSENT);
+                final String health = ServiceProbe.probeDetail(m.service);
+                assertTrue(health, health.contains(" log-pruner: ") && health.contains("off-box watermark ABSENT"));
                 assertEquals("1", ServiceProbe.seriesValue(ServiceProbe.metricsText(m.service),
                         "core_retention_offbox_state"));
                 assertEquals("2", ServiceProbe.seriesValue(ServiceProbe.metricsText(m.service),
@@ -335,6 +341,73 @@ public class OffBoxRetentionClusterTest {
             s.set(at(12), 1);
             s.awaitLogStart(base(12), 1);
             System.out.println("GREEN off-box required (embedded): " + s.state());
+        }
+    }
+
+    private static long metric(final Member m, final String series) {
+        return Long.parseLong(ServiceProbe.seriesValue(ServiceProbe.metricsText(m.service), series));
+    }
+
+    /**
+     * The store was never reached: no member has a watermark, and the log grows past the limit of the hold. Every
+     * member purges behind the limit and no further, records the log it has no copy of as a gap, and says it on
+     * {@code /health}. A copy past the gap closes it.
+     */
+    @Test(timeout = 600_000)
+    public void aStoreThatIsAwayHoldsTheLogUpToTheLimitAndLeavesARecordedGap() throws Exception {
+        final long limit = base(3);
+        try (Story s = new Story(18100, "offbox-limit", OffBoxWatermark.Mode.REQUIRED, limit)) {
+            java.util.Arrays.fill(s.allowed, Long.MAX_VALUE); // no file bounds this story, the limit does
+            s.start();
+            final Runnable behindTheLimit = () -> {
+                for (final Member m : s.rig.live()) {
+                    final long start = s.rig.logStart(m); // read before the commit position, which only grows
+                    final long commit = m.cfg.consensusModuleContext().commitPositionCounter().get();
+                    if (start > 0 && start > commit - limit) {
+                        throw new AssertionError("member " + m.id + ": log start " + start + " is less than the limit "
+                                + limit + " behind the commit position " + commit);
+                    }
+                }
+            };
+            s.rig.duringAwait.add(behindTheLimit);
+            s.loadUntil(() -> s.rig.live().stream().allMatch(m -> s.rig.logStart(m) >= base(2)),
+                    "every member to purge behind the limit");
+            for (final Member m : s.rig.members) {
+                s.rig.await(() -> metric(m, "core_retention_offbox_gap_open") == 1
+                                && metric(m, "core_retention_offbox_gap_to_bytes") >= base(2), WAIT_MS,
+                        () -> "the open gap of member " + m.id + ": " + s.state());
+                assertEquals("the gap starts where the log did", 0, metric(m, "core_retention_offbox_gap_from_bytes"));
+                assertEquals(limit, metric(m, "core_retention_offbox_max_hold_bytes"));
+                final String health = ServiceProbe.probeDetail(m.service);
+                assertTrue(health, health.contains(" log-pruner: "));
+                assertTrue("the gap is recorded", Files.exists(m.clusterDir().toPath().resolve("retention/offbox-gaps")));
+            }
+            assertTrue("the gap is said: " + err.lines, err.lines.stream().anyMatch(l -> l.contains("gap")));
+            s.rig.duringAwait.remove(behindTheLimit); // with a copy the log may go up to it
+            for (final Member m : s.rig.members) {
+                // the whole log: a copy that ends more than the limit behind it leaves the next gap at once
+                s.set(m.cfg.consensusModuleContext().commitPositionCounter().get(), m.id);
+            }
+            for (final Member m : s.rig.members) {
+                s.rig.await(() -> metric(m, "core_retention_offbox_gap_open") == 0
+                                && !ServiceProbe.probeDetail(m.service).contains(" log-pruner: "), WAIT_MS,
+                        () -> "the gap of member " + m.id + " to close: " + ServiceProbe.probeDetail(m.service));
+                assertEquals("a closed gap stays counted", 1, metric(m, "core_retention_offbox_gaps"));
+            }
+        }
+    }
+
+    /** A member whose pruner is switched off says on /health that its log grows, and stays ready. */
+    @Test(timeout = 300_000)
+    public void aMemberWithoutAPrunerSaysSoOnHealth() throws Exception {
+        System.setProperty("snapshot.prune.enabled", "false");
+        try (Story s = new Story(16300, "prune-off", OffBoxWatermark.Mode.REQUIRED).start()) {
+            for (final Member m : s.rig.members) {
+                assertTrue(ServiceProbe.probeDetail(m.service), ServiceProbe.probeDetail(m.service)
+                        .contains(" log-pruner: the log pruner is off (SNAPSHOT_PRUNE_ENABLED=false)"));
+            }
+        } finally {
+            System.clearProperty("snapshot.prune.enabled");
         }
     }
 

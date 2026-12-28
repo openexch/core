@@ -14,6 +14,7 @@ import java.util.List;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 /** What the money database answers to a start check, on a real PostgreSQL. */
@@ -73,6 +74,32 @@ public class StartCheckAnswerPgTest {
         store.project(List.of(deposit(1, 100), MoneyJournalRecord.opening(2, A, 0, 5L, 128L),
                 MoneyJournalRecord.opening(3, A, 0, 5L, 128L)));
         assertArrayEquals(new long[] {0, 1}, before(100, 101));
+    }
+
+    /**
+     * A core that came back without its last entry, an added market: the check opened after it carries the journalSeq the
+     * core still has, and the database answers a higher one, that of the market's record. The record counts by its time.
+     */
+    @Test
+    public void aCoreThatLostAnAddedMarketIsFound() throws Exception {
+        try (java.sql.Connection db = core.getConnection()) {
+            ProjectorCatalog.parse("71", null).bind(db);
+        }
+        final long nowUs = System.currentTimeMillis() * 1_000L;
+        final long added = nowUs - 2 * HOUR_US;
+        final long check = nowUs;
+        store.project(List.of(deposit(1, added - 2), deposit(2, added - 1)));
+        final long coreSeq = 2;
+        assertArrayEquals("nothing lost", new long[] {coreSeq}, before(check));
+        store.project(List.of(MoneyJournalRecord.marketAdded(3, 6, 6, 0, 7, added, 192L)));
+        final long[] answer = before(check, added + 1, added);
+        assertTrue("the lost market is newer than the core's journal", answer[0] > coreSeq);
+        assertArrayEquals("counted by its time, strictly before", new long[] {3, 3, coreSeq}, answer);
+        // still found when retention deleted the record and only a later movement is left
+        store.project(List.of(deposit(4, nowUs)));
+        procs.query("SELECT * FROM money_history_prune_v2(" + (added + 1) + ", 100)");
+        assertEquals("4", procs.query("SELECT MIN(journal_seq) FROM money_journal"));
+        assertArrayEquals(new long[] {3}, before(check));
     }
 
     @Test

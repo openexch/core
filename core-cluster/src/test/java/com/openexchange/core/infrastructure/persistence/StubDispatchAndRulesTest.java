@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
-import com.openexchange.core.infrastructure.journal.MoneyJournalTail;
+import com.openexchange.cluster.member.SnapshotModeSettings;
+import com.openexchange.cluster.member.ShadowRestore;
 import com.openexchange.cluster.SnapshotEnvelope;
-import com.openexchange.cluster.shadow.ShadowHeader;
 import com.openexchange.cluster.shadow.ShadowStub;
 import org.agrona.ExpandableArrayBuffer;
 import org.junit.Test;
 
-import java.util.List;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -69,54 +67,12 @@ public class StubDispatchAndRulesTest {
         final int length = stubImage(image, 4096);
         final int payloadLength = new SnapshotEnvelope().open(image, length);
         final int off = SnapshotEnvelope.payloadOffset();
-        assertEquals(4096, ShadowRestore.decodeStub(image, off, payloadLength, 0, 4096).logPosition());
+        assertEquals(4096, ShadowRestore.decodeStub(image, off, payloadLength, CoreLogApplier.ENGINE_ID_CORE, 0, 4096).logPosition());
         assertEquals("FATAL shadow restore: stub P_cm 4096 != recovery position 4160", assertThrows(ShadowRestore.Halt.class,
-                () -> ShadowRestore.decodeStub(image, off, payloadLength, 0, 4160)).getMessage());
+                () -> ShadowRestore.decodeStub(image, off, payloadLength, CoreLogApplier.ENGINE_ID_CORE, 0, 4160)).getMessage());
         final String cluster = assertThrows(ShadowRestore.Halt.class,
-                () -> ShadowRestore.decodeStub(image, off, payloadLength, 7, 4096)).getMessage();
+                () -> ShadowRestore.decodeStub(image, off, payloadLength, CoreLogApplier.ENGINE_ID_CORE, 7, 4096)).getMessage();
         assertTrue("both cluster ids named: " + cluster, cluster.contains("clusterId 0, host 7"));
     }
 
-    @Test
-    public void singleRecordingPrecondition() {
-        final List<ShadowRestore.Term> one = List.of(
-                new ShadowRestore.Term(0, 0, 5, 1000),
-                new ShadowRestore.Term(1, 1000, 5, Long.MAX_VALUE));
-        assertNull(ShadowRestore.singleRecording(one, 500, 2000));
-        assertNull(ShadowRestore.virtualGenesisPrecondition(one, 0, 2000));
-        final List<ShadowRestore.Term> two = List.of(
-                new ShadowRestore.Term(0, 0, 5, 1000),
-                new ShadowRestore.Term(1, 1000, 6, Long.MAX_VALUE));
-        assertEquals("tail range (500,2000] spans recordings 5,6: unsupported",
-                ShadowRestore.singleRecording(two, 500, 2000));
-        assertNull("a tail inside the second term only needs its recording", ShadowRestore.singleRecording(two, 1000,
-                2000));
-        assertNull("frames ending at the base belong to the earlier term", ShadowRestore.singleRecording(two, 0, 1000));
-        assertEquals("the tail replays the recording the precondition named", 5, ShadowRestore.rangeRecording(two, 0,
-                1000));
-        assertEquals(6, ShadowRestore.rangeRecording(two, 1000, 2000));
-        assertEquals(-1, ShadowRestore.rangeRecording(two, 500, 2000));
-        assertEquals("log recording starts at 64", ShadowRestore.virtualGenesisPrecondition(one, 64, 2000));
-        assertEquals("tail range (0,2000] spans recordings 5,6: unsupported",
-                ShadowRestore.virtualGenesisPrecondition(two, 0, 2000));
-        assertEquals("oldest term entry starts at 1000", ShadowRestore.virtualGenesisPrecondition(
-                List.of(new ShadowRestore.Term(1, 1000, 5, Long.MAX_VALUE)), 0, 2000));
-    }
-
-    @Test
-    public void skipSafeRule() {
-        final ShadowHeader off = header(0, 9);
-        final ShadowHeader on = header(1, 9);
-        assertTrue("journaling off: always skip-safe", ShadowRestore.skipSafe(off, new MoneyJournalTail.NoJournal(0)));
-        assertTrue(ShadowRestore.skipSafe(on, new MoneyJournalTail.Known(9, 1, 0)));
-        assertTrue(ShadowRestore.skipSafe(on, new MoneyJournalTail.Known(10, 2, 0)));
-        assertEquals(false, ShadowRestore.skipSafe(on, new MoneyJournalTail.Known(8, 1, 0)));
-        assertEquals(false, ShadowRestore.skipSafe(on, new MoneyJournalTail.NoJournal(0)));
-        assertEquals(false, ShadowRestore.skipSafe(on, new MoneyJournalTail.Unknown("archive down")));
-        assertEquals(false, ShadowRestore.skipSafe(on, null));
-    }
-
-    private static ShadowHeader header(final int journalEnabled, final long journalSeq) {
-        return new ShadowHeader(1, 0, 1, 1, 1, 1, 0x5EEDL, 4096, 0, 0, 1, journalEnabled, journalSeq, 64, 0, 64, 5);
-    }
 }

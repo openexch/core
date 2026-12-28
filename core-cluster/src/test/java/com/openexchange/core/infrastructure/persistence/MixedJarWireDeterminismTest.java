@@ -19,9 +19,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 
 /**
- * Two members on different jars (money-schema 12, and the next jar standing in as 13) fed one log: v12 commands, v13
- * frames, the raise, more v13 frames. Until the raise both write the same snapshot bytes at every position, because the
- * v13 frames are dropped from the header on both. At the raise the member on the earlier jar stops itself with the
+ * Two members on different jars (money-schema 15, and the next jar standing in as 16) fed one log: v15 commands, v16
+ * frames, the raise, more v16 frames. Until the raise both write the same snapshot bytes at every position, because the
+ * v16 frames are dropped from the header on both. At the raise the member on the earlier jar stops itself with the
  * node-local text; the other one continues and applies v15.
  *
  * <p>This proves the wire gate, not that two jars write equal bytes: both members run this jar's compiled codecs and
@@ -71,19 +71,19 @@ public class MixedJarWireDeterminismTest {
     public void beforeTheRaiseTheJarsAgreeByteForByteAndAtTheRaiseTheEarlierJarStops() throws Exception {
         final WireVersionFrames f = new WireVersionFrames();
         final List<byte[]> beforeRaise = new ArrayList<>();
-        beforeRaise.add(f.coreConfig(14, 1, 1, 5, 14));
+        beforeRaise.add(f.coreConfig(15, 1, 1, 5, 15));
         long corr = 100;
         for (int i = 0; i < 6; i++) {
             final long user = 1 + (i % 3);
-            beforeRaise.add(f.deposit(14, corr++, user, 0, (10 + i) * ONE));
-            beforeRaise.add(f.deposit(15, corr++, user, 0, 1_000 * ONE)); // the next producer, too early
-            beforeRaise.add(f.withdraw(14, corr++, user, 0, ONE));
-            beforeRaise.add(f.withdraw(15, corr++, user, 0, 5 * ONE)); // too early, too
+            beforeRaise.add(f.deposit(15, corr++, user, 0, (10 + i) * ONE));
+            beforeRaise.add(f.deposit(16, corr++, user, 0, 1_000 * ONE)); // the next producer, too early
+            beforeRaise.add(f.withdraw(15, corr++, user, 0, ONE));
+            beforeRaise.add(f.withdraw(16, corr++, user, 0, 5 * ONE)); // too early, too
         }
-        beforeRaise.add(f.coreConfig(15, corr++, 2, 5, 15)); // a raise encoded above the ceiling: dropped by both
+        beforeRaise.add(f.coreConfig(16, corr++, 2, 5, 16)); // a raise encoded above the ceiling: dropped by both
 
-        final Member atThis = new Member(14);
-        final Member atNext = new Member(15);
+        final Member atThis = new Member(15);
+        final Member atNext = new Member(16);
         long ts = 1_700_000_000_000L;
         int position = 0;
         for (final byte[] frame : beforeRaise) {
@@ -97,15 +97,15 @@ public class MixedJarWireDeterminismTest {
         assertEquals(13L, atNext.demuxer.aboveCeilingDropCount());
         assertEquals(List.of(), atThis.stops);
 
-        // the raise, encoded at v14: refused by both while this build leads the term
-        final byte[] raise = f.coreConfig(14, corr++, 2, 5, 15);
+        // the raise, encoded at v15: refused by both while this build leads the term
+        final byte[] raise = f.coreConfig(15, corr++, 2, 5, 16);
         atThis.apply(raise, ts);
         atNext.apply(raise, ts);
         ts++;
         assertSameImages(++position, atThis.image(), atNext.image());
         assertEquals(List.of(), atThis.stops);
         assertEquals(List.of(), atNext.stops);
-        assertEquals(14L, atNext.engine.coreConfig().recordedMaxWireVersion());
+        assertEquals(15L, atNext.engine.coreConfig().recordedMaxWireVersion());
 
         // the next build leads: it takes the raise, and this one stops with nothing changed
         TestBuilds.term(atThis.engine.coreConfig(), 1);
@@ -118,13 +118,13 @@ public class MixedJarWireDeterminismTest {
         assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops);
         assertArrayEquals("before anything changes", beforeTheStop, atThis.image());
         assertEquals(List.of(), atNext.stops);
-        assertEquals(15L, atNext.engine.coreConfig().recordedMaxWireVersion());
+        assertEquals(16L, atNext.engine.coreConfig().recordedMaxWireVersion());
 
-        // the next jar continues and applies v15
+        // the next jar continues and applies v16
         final byte[] before = atNext.image();
-        atNext.apply(f.deposit(15, corr++, 1, 0, 3 * ONE), ts++);
-        atNext.apply(f.withdraw(15, corr, 1, 0, ONE), ts);
-        assertNotEquals("v15 frames now move state", sha256(before), sha256(atNext.image()));
+        atNext.apply(f.deposit(16, corr++, 1, 0, 3 * ONE), ts++);
+        atNext.apply(f.withdraw(16, corr, 1, 0, ONE), ts);
+        assertNotEquals("v16 frames now move state", sha256(before), sha256(atNext.image()));
         assertEquals(13L, atNext.demuxer.aboveCeilingDropCount());
     }
 }

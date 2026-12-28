@@ -4,6 +4,7 @@ package com.openexchange.core.feedharness;
 import com.match.infrastructure.mejournal.generated.CommandOutcomeDecoder;
 import com.match.infrastructure.mejournal.generated.CommandReleaseDecoder;
 import com.match.infrastructure.mejournal.generated.EngineConfigDecoder;
+import com.match.infrastructure.mejournal.generated.MarketAddedDecoder;
 import com.match.infrastructure.mejournal.generated.TerminalDecoder;
 import com.match.infrastructure.mejournal.generated.TradeDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
@@ -14,6 +15,7 @@ import com.openexchange.core.infrastructure.generated.MeEngineConfigEncoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTerminalEncoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTradeBatchEncoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTradeEncoder;
+import com.openexchange.core.infrastructure.generated.MeMarketAddedEncoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderStatus;
 import com.openexchange.core.infrastructure.generated.ReleaseResult;
@@ -58,6 +60,7 @@ public final class MeJournalReferenceTranslator {
     private final CommandOutcomeDecoder outcome = new CommandOutcomeDecoder();
     private final CommandReleaseDecoder release = new CommandReleaseDecoder();
     private final EngineConfigDecoder config = new EngineConfigDecoder();
+    private final MarketAddedDecoder market = new MarketAddedDecoder();
     private final UnsafeBuffer in = new UnsafeBuffer(new byte[0]);
     private final UnsafeBuffer buf = new UnsafeBuffer(new byte[8 * 1024]);
 
@@ -94,6 +97,7 @@ public final class MeJournalReferenceTranslator {
             case 3 -> outcome();
             case 4 -> release(copy.length);
             case 5 -> config();
+            case 6 -> market();
             default -> throw new IllegalArgumentException("templateId " + templateId); // only reachable with GATE_OFF
         }
     }
@@ -340,5 +344,21 @@ public final class MeJournalReferenceTranslator {
         writeEnum(HEADER + MeEngineConfigEncoder.decisionEncodingOffset(), decision,
                 () -> e.decision(ConfigDecision.get(decision)));
         emit(HEADER + MeEngineConfigEncoder.BLOCK_LENGTH);
+    }
+
+    /** 69 from record 6; the symbol's 16 bytes as they are. */
+    private void market() {
+        market.wrapAndApplyHeader(in, 0, inHeader);
+        zero();
+        final MeMarketAddedEncoder e = new MeMarketAddedEncoder().wrapAndApplyHeader(buf, 0, outHeader);
+        final long eg = market.egressSeq();
+        final long js = market.journalSeq();
+        final long ep = market.meEpoch();
+        e.egressSeq(egress(eg, js, ep, 0)).journalSeq(egress(eg, js, ep, 1)).meEpoch(egress(eg, js, ep, 2))
+                .configVersion(market.configVersion()).marketId(market.marketId()).minPrice(market.minPrice())
+                .maxPrice(market.maxPrice()).tickSize(market.tickSize());
+        buf.putBytes(HEADER + MeMarketAddedEncoder.symbolEncodingOffset(), in,
+                HEADER + MarketAddedDecoder.symbolEncodingOffset(), MeMarketAddedEncoder.symbolEncodingLength());
+        emit(HEADER + MeMarketAddedEncoder.BLOCK_LENGTH);
     }
 }

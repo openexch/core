@@ -199,7 +199,7 @@ public class T1JournalHostTest {
         final long[] empty = l2.get(l2.size() - 1);
         assertEquals("EMPTY", empty[1], empty[2]);
         // RECORD with a 64m term; HOLD_REPLAY / RELEASE_REPLAY; PURGE answers (a tiny recording has no whole segment)
-        ok("RECORD 1 term=64m");
+        ok("RECORD 1 term=64m start=1");
         assertEquals(64 << 20, host.source(1).termLength);
         ok("WRITE 1 1 1");
         ok("HOLD_REPLAY 1");
@@ -346,6 +346,50 @@ public class T1JournalHostTest {
                 whole(replay(0, l.get(l.size() - 1))).get(0));
     }
 
+    /** The alias of every recording of source k, null for one without. */
+    List<String> names(final int k) {
+        final List<String> out = new ArrayList<>();
+        host.source(k).client.listRecordingsForUri(0, 1_000, "aeron:ipc", T1Journal.JOURNAL_STREAM,
+                (controlSessionId, correlationId, recordingId, startTimestamp, stopTimestamp, startPosition, stopPosition,
+                 initialTermId, segmentFileLength, termBufferLength, mtuLength, sessionId, streamId, strippedChannel,
+                 originalChannel, sourceIdentity) -> out.add(io.aeron.ChannelUri.parse(originalChannel).get("alias")));
+        return out;
+    }
+
+    /** Every recording names its first record and its genesis; another first record is refused. */
+    @Test
+    public void everyRecordingSaysWhereItStarts() {
+        ok("SOURCES 1 " + (PORT_BASE + 40));
+        ok("LOAD " + journal);
+        final long epoch = JournalRecords.meEpoch(records.get(0));
+        final List<String> expected = new ArrayList<>();
+        ok("RECORD 0"); // before the first record: no genesis known
+        expected.add("mej.v1.s1.g0");
+        ok("WRITE 0 1 5");
+        ok("RECORD 0"); // empty, continues after 5
+        expected.add("mej.v1.s6.g" + epoch);
+        assertTrue("another first record", host.handle("WRITE 0 7 7").startsWith("ERR"));
+        ok("WRITE 0 6 8");
+        ok("RESTART 0 4");
+        expected.add("mej.v1.s4.g" + epoch);
+        ok("KILL 0");
+        ok("REVIVE 0");
+        ok("WRITE 0 9 9");
+        expected.add("mej.v1.s9.g" + epoch);
+        ok("CORRUPT 0 10 head0");
+        ok("STOP 0");
+        ok("WRITE 0 10 10"); // the name says the seq the record should have
+        expected.add("mej.v1.s10.g" + epoch);
+        ok("REGENESIS 0 777001 --fresh-only");
+        expected.add("mej.v1.s1.g777001");
+        ok("RECORD 0 start=40");
+        expected.add("mej.v1.s40.g777001");
+        ok("RECORD 0 name=none");
+        expected.add(null);
+        assertTrue("an unknown option", host.handle("RECORD 0 nam=none").startsWith("ERR"));
+        assertEquals(expected, names(0));
+    }
+
     @Test
     public void journalHostReviveKeepsTheCatalog() {
         ok("SOURCES 1 " + (PORT_BASE + 50));
@@ -423,7 +467,7 @@ public class T1JournalHostTest {
         assertEquals("source 0 skips every seq of the range", List.of(1L, 2L, 6L, 7L, 8L), seqs(whole(replay(0, list(0).get(0)))));
         assertEquals("source 1 is whole", List.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L), seqs(whole(replay(1, list(1).get(0)))));
         assertTrue("the one-seq form still holds one seq", ok("HOLE 1 9").contains("held 9"));
-        ok("RECORD 1");
+        ok("RECORD 1 start=10"); // 9 is held, so the first record is 10
         ok("WRITE 1 9 10");
         ok("STOP 1");
         final List<long[]> l1 = list(1);

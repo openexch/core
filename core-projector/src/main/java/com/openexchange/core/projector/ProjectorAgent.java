@@ -2,8 +2,10 @@
 package com.openexchange.core.projector;
 
 import com.openexchange.core.infrastructure.archive.ArchiveJournalSource;
+import com.openexchange.core.infrastructure.archive.JournalRecordings;
 import com.openexchange.core.infrastructure.journal.generated.BoolFlag;
 import com.openexchange.core.infrastructure.journal.generated.JournalDepositDecoder;
+import com.openexchange.core.infrastructure.journal.generated.JournalMarketAddedDecoder;
 import com.openexchange.core.infrastructure.journal.generated.JournalOpeningBalanceDecoder;
 import com.openexchange.core.infrastructure.journal.generated.JournalSettleDecoder;
 import com.openexchange.core.infrastructure.journal.generated.JournalWithdrawDecoder;
@@ -18,6 +20,7 @@ import org.agrona.concurrent.IdleStrategy;
 import java.nio.ByteOrder;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -44,10 +47,16 @@ import java.util.function.Consumer;
  *  - past a dense gap: that source's fault while another configured source has not shown the same gap:
  *    everything below the gap is committed and the next epoch reads the next source; only a gap that
  *    every configured source shows at the same high-water PARKS the projector (a lost money movement);
- *  - of a journal version other than {@link #JOURNAL_VERSION}: PARKS the projector (a version 1 record
- *    has no log position; a later version is unknown to this build), or of a version 2 block length other
+ *  - no record at all above the high-water, because every member's journal ends below it: the members lost the end of
+ *    their log and the next movements get stored numbers. An ERROR line and projector_journal_behind_records after it
+ *    lasted; nothing parks, as a late member ends it ({@link #sourceIsBehind});
+ *  - of a journal version outside {@link #OLDEST_JOURNAL_VERSION}..{@link #JOURNAL_VERSION}: PARKS the projector (a
+ *    version 1 record has no log position; a later version is unknown to this build), or of a block length other
  *    than this build's (a deposit or withdrawal written before the journal carried its requestId);
- *  - of another schema, of a template outside the four money journal records, or a fragment whose length is not
+ *  - a market the core added (template 5, from version 3 on): projected like a movement, and its market is stored in
+ *    the same transaction. One that does not fit the stored markets, or a settle of a market that is not stored, PARKS
+ *    the projector with MARKET;
+ *  - of another schema, of a template outside the records its version holds, or a fragment whose length is not
  *    exactly header plus block: PARKS the projector with RECORD, naming the stream position (it never skips one);
  * A retention mark the login may not read PARKS it too (RETENTION_MARK), and so does a projection schema without a
  * column this build writes (SCHEMA: a migration not applied), checked at the start of every epoch.
@@ -62,6 +71,13 @@ import java.util.function.Consumer;
  * replay that never connects within {@link #CONNECT_TIMEOUT_MS}; (3) a periodic archive probe (the
  * recording stopped, or grew while the replay sat still, or the probe throws because the archive
  * process is gone). All three end the epoch; the next epoch re-lists the chain and re-attaches.
+ *
+ * Every epoch reads from the start of the first recording that counts, not from the last committed record: the database
+ * stores a journalSeq and no recording position, and the epoch's compare of every stored row is what publishes
+ * projector_epoch_high_water. A long history makes a new epoch long. No position is remembered from one
+ * epoch to the next, also not while the process and its writer session live: each epoch compares the stored rows
+ * again, so a row that was changed in the database after an earlier compare is found by the next epoch and not
+ * only when the process starts anew.
  */
 public final class ProjectorAgent implements Runnable {
 
@@ -72,6 +88,7 @@ public final class ProjectorAgent implements Runnable {
     private static final long WRITER_CHECK_INTERVAL_MS = 10_000;
     /** Cadence of the live-follow source-progress probe (also an archive liveness check). */
     private static final long SOURCE_CHECK_INTERVAL_MS = 10_000;
+    private long sourceCheckIntervalMs = SOURCE_CHECK_INTERVAL_MS;
     /** A replay whose image never arrives is a dead source, not a slow start, past this. */
     private static final long CONNECT_TIMEOUT_MS = 15_000;
     /** Sentinel: no previous source-progress check this replay (never stall on the first probe). */
@@ -79,7 +96,11 @@ public final class ProjectorAgent implements Runnable {
     /** Flush the pending batch once it reaches this many records mid-burst (bounds memory + latency). */
     private static final int FLUSH_MAX_BATCH = 256;
     private static final int SCHEMA_ID = JournalDepositDecoder.SCHEMA_ID;
-    /** The one money journal version this build reads: version 2 carries the log position on every record. */
+    /**
+     * The money journal versions this build reads. Version 2 carries the log position on every record; version 3 adds
+     * the market record and changes no other, so one archive may hold both.
+     */
+    static final int OLDEST_JOURNAL_VERSION = 2;
     static final int JOURNAL_VERSION = JournalDepositDecoder.SCHEMA_VERSION;
     /**
      * The block length of each template (index = templateId) this build reads. Version 2 grew in place before any
@@ -88,7 +109,8 @@ public final class ProjectorAgent implements Runnable {
      * does not hold.
      */
     private static final int[] BLOCK_LENGTHS = {0, JournalOpeningBalanceDecoder.BLOCK_LENGTH,
-            JournalDepositDecoder.BLOCK_LENGTH, JournalWithdrawDecoder.BLOCK_LENGTH, JournalSettleDecoder.BLOCK_LENGTH};
+            JournalDepositDecoder.BLOCK_LENGTH, JournalWithdrawDecoder.BLOCK_LENGTH, JournalSettleDecoder.BLOCK_LENGTH,
+            JournalMarketAddedDecoder.BLOCK_LENGTH};
     /** Byte offset of journalSeq in every money journal message, in every version (header 8, first field). */
     private static final int JOURNAL_SEQ_OFFSET = MessageHeaderDecoder.ENCODED_LENGTH;
 
@@ -104,6 +126,7 @@ public final class ProjectorAgent implements Runnable {
     private final JournalDepositDecoder depositDecoder = new JournalDepositDecoder();
     private final JournalWithdrawDecoder withdrawDecoder = new JournalWithdrawDecoder();
     private final JournalSettleDecoder settleDecoder = new JournalSettleDecoder();
+    private final JournalMarketAddedDecoder marketAddedDecoder = new JournalMarketAddedDecoder();
     private final ProjectorIdle.Mode idleMode;
     private final IdleStrategy idle;
 
@@ -114,11 +137,25 @@ public final class ProjectorAgent implements Runnable {
     /** Sources that showed a dense gap right above {@link #gapHighWater}; reset when the high-water moves. */
     private final Set<String> gappedSources = new LinkedHashSet<>();
     private long gapHighWater = -1;
+    /** Sources that had no recording to read from, and why ({@link JournalRecordings}); the others are asked first. */
+    private final Map<String, String> waitingSources = new LinkedHashMap<>();
     /**
      * When the first source showed the current gap, moved forward while a source that has not shown it delivers
      * records below it; the gap parks once no such source delivered anything within the setting.
      */
     private long gapPendingSinceMs;
+
+    /**
+     * Sources whose journal, read to its end, holds no record of the high-water {@link #behindHighWater}, and the newest
+     * number each has; the one asked longest ago first. Emptied by the first source that holds it.
+     */
+    private final Map<String, Long> sourcesBehind = new LinkedHashMap<>();
+    private long behindHighWater;
+    private long behindSinceMs;
+    /** When the others are asked again, while this source stays behind. */
+    private long nextBehindRoundMs;
+    /** The newest number read in this epoch. */
+    private long lastRead;
 
     /** True in production; a test control turns it off to show the duplicate comparison is what parks. */
     private final boolean compareDuplicates;
@@ -136,6 +173,13 @@ public final class ProjectorAgent implements Runnable {
     private String currentSource = "";
     /** Set by a gap on the current source: the epoch ends and the next one reads another source. */
     private boolean epochOver;
+    /** The recording being read and the numbers it speaks for. */
+    private JournalRecordings.Part part;
+    private boolean partBegun;
+    /** The recording reached the first number a newer one speaks for. */
+    private boolean partOver;
+    /** Why a record does not fit its recording's name; null: every one did. Not thrown inside the poll. */
+    private String partMisfit;
     private long lastStatusLogMs;
     /** The high-water this epoch started from. */
     private long resumedFrom;
@@ -189,6 +233,12 @@ public final class ProjectorAgent implements Runnable {
     /** Tests only: a duplicate whose rows retention deleted is a missing row like any other. Call before the start. */
     ProjectorAgent withoutPrunedAccept() {
         acceptPruned = false;
+        return this;
+    }
+
+    /** Tests only: the cadence of the source check. Call before the start. */
+    ProjectorAgent sourceCheckInterval(final long ms) {
+        sourceCheckIntervalMs = ms;
         return this;
     }
 
@@ -264,6 +314,11 @@ public final class ProjectorAgent implements Runnable {
         duplicates.clear();
         epochOver = false;
         resumedFrom = hwm;
+        lastRead = 0;
+        if (hwm != behindHighWater) {
+            nobodyIsBehind(); // the database moved
+        }
+        nextBehindRoundMs = System.currentTimeMillis() + config.gapUnfilledParkMs;
         comparedFrom = 0;
         comparedThrough = 0;
         comparedHoleLogged = false;
@@ -289,39 +344,74 @@ public final class ProjectorAgent implements Runnable {
                 ProjectorIdle.newStrategy(idleMode), config.archiveReader)) {
             currentSource = source.endpoint();
             state.journalSource = currentSource;
+            state.sourceWait = waitingSources.getOrDefault(currentSource, "");
             followChain(source);
         }
     }
 
-    /** The configured endpoints, those that showed the current gap last (still tried: they may be the only ones up). */
+    /**
+     * The configured endpoints: those that answer for no number now behind the others, then those that end below the
+     * high-water, and those that showed the current gap last (still tried: they may be the only ones up).
+     */
     private List<String> sourceOrder() {
         final List<String> first = new ArrayList<>();
         final List<String> last = new ArrayList<>();
         for (final String e : config.journalArchiveEndpoints) {
-            (gappedSources.contains(e.trim()) ? last : first).add(e.trim());
+            if (gappedSources.contains(e.trim())) {
+                last.add(e.trim());
+            } else if (!waitingSources.containsKey(e.trim()) && !sourcesBehind.containsKey(e.trim())) {
+                first.add(e.trim());
+            }
+        }
+        for (final String waiting : waitingSources.keySet()) { // the one asked longest ago first
+            if (!gappedSources.contains(waiting)) {
+                first.add(waiting);
+            }
+        }
+        for (final String behind : sourcesBehind.keySet()) { // the one asked longest ago first
+            if (!gappedSources.contains(behind) && !waitingSources.containsKey(behind)) {
+                first.add(behind);
+            }
         }
         first.addAll(last);
         return first;
     }
 
     private void followChain(final ArchiveJournalSource source) {
-        final List<ArchiveJournalSource.Recording> chain = source.recordings();
-        if (chain.isEmpty()) {
+        final JournalRecordings.Chain chain = JournalRecordings.readable(source.recordings(), JournalRecordings.MONEY,
+                state.genesisId);
+        if (chain.refused() != null) {
+            sourceWaits(chain.refused());
+            sleep(ERROR_BACKOFF_MS);
+            return;
+        }
+        state.sourceWait = "";
+        if (chain.parts().isEmpty()) {
             // Journal enabled but nothing recorded yet (or dark): wait and re-list next epoch.
             System.out.println("[PROJECTOR] no journal recordings at " + source.endpoint() + " yet - waiting");
+            sourceIsBehind(0);
             sleep(ERROR_BACKOFF_MS);
             return;
         }
         final FragmentHandler handler = (buffer, offset, length, header) ->
                 onJournalEntry(buffer, offset, length, header.position(), header.sessionId());
 
-        for (final ArchiveJournalSource.Recording recording : chain) {
-            System.out.println("[PROJECTOR] following recording " + recording.recordingId()
-                    + (recording.isActive() ? " (ACTIVE, live-follow)" : " (stopped)"));
+        for (final JournalRecordings.Part next : chain.parts()) {
+            part = next;
+            partBegun = false;
+            partOver = false;
+            partMisfit = null;
+            final ArchiveJournalSource.Recording recording = part.recording();
+            if (!recording.isActive() && recording.stopPosition() == recording.startPosition()) {
+                continue; // empty: the archive refuses a replay of nothing
+            }
+            System.out.println("[PROJECTOR] following recording " + recording.recordingId() + " from "
+                    + part.name().firstSeq() + (recording.isActive() ? " (ACTIVE, live-follow)"
+                    : " (stopped), below " + part.endSeq()));
             try (Subscription replay = source.openReplay(recording)) {
                 final boolean liveFollow = recording.isActive();
                 final long connectGiveUpWallMs = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
-                long nextSourceCheckMs = System.currentTimeMillis() + SOURCE_CHECK_INTERVAL_MS;
+                long nextSourceCheckMs = System.currentTimeMillis() + sourceCheckIntervalMs;
                 long consumedAtLastCheck = NO_PRIOR_CHECK;
                 boolean imageWasLive = false;
                 boolean followedRecordingEnded = false;
@@ -329,7 +419,11 @@ public final class ProjectorAgent implements Runnable {
                     final int fragments = source.poll(replay, handler, POLL_LIMIT);
                     maybeLogStatus();
                     imageWasLive |= replay.imageCount() > 0;
-                    if (epochOver || state.halted) {
+                    if (partMisfit != null) {
+                        sourceWaits(partMisfit);
+                        sourceStall(partMisfit);
+                    }
+                    if (epochOver || state.halted || partOver) {
                         break;
                     }
                     if (fragments == 0) {
@@ -354,7 +448,7 @@ public final class ProjectorAgent implements Runnable {
                                     + recording.recordingId() + " within " + CONNECT_TIMEOUT_MS + "ms");
                         }
                         if (liveFollow && System.currentTimeMillis() >= nextSourceCheckMs) {
-                            nextSourceCheckMs = System.currentTimeMillis() + SOURCE_CHECK_INTERVAL_MS;
+                            nextSourceCheckMs = System.currentTimeMillis() + sourceCheckIntervalMs;
                             final long consumed = replay.imageCount() > 0
                                     ? replay.imageAtIndex(0).position() : -1;
                             // Throws when the archive itself is gone -> epoch restart. This is
@@ -378,6 +472,9 @@ public final class ProjectorAgent implements Runnable {
                                 }
                             } else {
                                 state.sourceBacklogBytes = Math.max(0, recPos - Math.max(consumed, 0));
+                                if (consumed >= recPos) {
+                                    sourceIsBehind(Math.max(lastRead, part.name().firstSeq() - 1));
+                                }
                                 if (recPos > consumed && consumed == consumedAtLastCheck
                                         && consumedAtLastCheck != NO_PRIOR_CHECK) {
                                     sourceStall("replay stalled on recording " + recording.recordingId()
@@ -403,6 +500,7 @@ public final class ProjectorAgent implements Runnable {
                 return;
             }
         }
+        sourceIsBehind(Math.max(lastRead, part.name().firstSeq() - 1));
         // Chain exhausted without a live-follow in progress (source down or mid-restart):
         // pause before the next epoch so we don't hot-loop re-reading the whole chain.
         sleep(ERROR_BACKOFF_MS);
@@ -425,6 +523,77 @@ public final class ProjectorAgent implements Runnable {
         }
     }
 
+    /** This source answers for no number now: the others are asked first, until it does again. */
+    private void sourceWaits(final String why) {
+        final String before = waitingSources.remove(currentSource);
+        waitingSources.put(currentSource, why); // to the end, so that every waiting source has its turn
+        if (!why.equals(before)) {
+            System.err.println("[PROJECTOR] nothing is read from " + currentSource + " now: " + why);
+        }
+        state.sourceWait = why;
+    }
+
+    /**
+     * The current source was read to its end, {@code held}. Below the high-water, the other sources are read before
+     * anything is said; when none that answers holds more for {@link ProjectorConfig#gapUnfilledParkMs}, one ERROR line
+     * and the gauge say so until one does. Nothing parks: no record contradicts the database yet, and one that does parks
+     * by itself (PAYLOAD_CONFLICT). A gap that waits for another source is handled first.
+     */
+    private void sourceIsBehind(final long held) {
+        if (held >= resumedFrom || !gappedSources.isEmpty()) {
+            return;
+        }
+        final long nowMs = System.currentTimeMillis();
+        if (sourcesBehind.isEmpty()) {
+            behindHighWater = resumedFrom;
+            behindSinceMs = nowMs;
+        }
+        final boolean askedBefore = sourcesBehind.remove(currentSource) != null;
+        sourcesBehind.put(currentSource, held);
+        final int sources = config.journalArchiveEndpoints.size();
+        if (!askedBefore && sourcesBehind.size() < sources) {
+            epochOver = true; // an epoch on a source asked before means that no other one answered
+            System.err.println("[PROJECTOR] the money journal of " + currentSource + " ends at journalSeq=" + held
+                    + ", below the stored high-water " + resumedFrom + ": reading the next member");
+            return;
+        }
+        if (nowMs - behindSinceMs >= config.gapUnfilledParkMs) {
+            final long newest = java.util.Collections.max(sourcesBehind.values());
+            if (state.journalBehindRecords == 0) {
+                final List<String> notRead = new ArrayList<>();
+                for (final String e : config.journalArchiveEndpoints) {
+                    if (!sourcesBehind.containsKey(e.trim())) {
+                        notRead.add(e.trim());
+                    }
+                }
+                System.err.println("[PROJECTOR] ERROR MONEY JOURNAL BEHIND THE DATABASE: it holds records up to journalSeq="
+                        + resumedFrom + ", and no member's journal reaches that for " + (nowMs - behindSinceMs)
+                        + " ms: newest record per member " + sourcesBehind + ", not read: " + notRead + " | the members lost"
+                        + " the end of their log (a power loss of all servers), or this is another exchange's database. Keep"
+                        + " the exchange closed and do not change the database by hand. If the core says CORE_BEHIND with"
+                        + " cause MONEY_AHEAD, this exchange is closed for good and goes on through a restore; a"
+                        + " PAYLOAD_CONFLICT of this projector is expected then. This ends by itself when a member's"
+                        + " journal reaches journalSeq=" + resumedFrom);
+            }
+            state.journalBehindRecords = resumedFrom - newest;
+        }
+        if (sources > 1 && nowMs >= nextBehindRoundMs) {
+            epochOver = true; // the others again
+        }
+    }
+
+    private void nobodyIsBehind() {
+        if (sourcesBehind.isEmpty()) {
+            return;
+        }
+        sourcesBehind.clear();
+        if (state.journalBehindRecords > 0) {
+            state.journalBehindRecords = 0;
+            System.out.println("[PROJECTOR] a money journal reaches the stored high-water again or the database changed: "
+                    + "no longer behind the database");
+        }
+    }
+
     private void sourceStall(final String reason) {
         state.sourceStalls++;
         throw new IllegalStateException(reason);
@@ -442,9 +611,10 @@ public final class ProjectorAgent implements Runnable {
      * Decode one journal fragment into a {@link MoneyJournalRecord} and act on the filter's answer. After a gap ended
      * the epoch or the projector parked, the rest of the poll batch is ignored.
      *
-     * <p>Every fragment of the money journal stream is one of the four money journal records, whole: the core writes
+     * <p>Every fragment of the money journal stream is one of the five money journal records, whole: the core writes
      * nothing else there (no other schema, no other template, no padding record of its own). So a fragment of another
-     * schema, of a template outside 1..4, shorter than its header or than its block, or with a byte past its block,
+     * schema, of a template its version does not hold (1..4 in version 2,
+     * 1..5 in version 3), shorter than its header or than its block, or with a byte past its block,
      * PARKS the projector naming the stream position: skipping a record of the journal can skip money. There is no
      * template the projector sees and legitimately ignores.</p>
      *
@@ -453,7 +623,7 @@ public final class ProjectorAgent implements Runnable {
      */
     private void onJournalEntry(final DirectBuffer buffer, final int offset, final int length, final long position,
                                 final long session) {
-        if (epochOver || state.halted) {
+        if (epochOver || state.halted || partOver || partMisfit != null) {
             return;
         }
         if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
@@ -468,10 +638,12 @@ public final class ProjectorAgent implements Runnable {
             return;
         }
         final int templateId = journalHeader.templateId();
-        if (templateId < JournalOpeningBalanceDecoder.TEMPLATE_ID || templateId > JournalSettleDecoder.TEMPLATE_ID) {
+        final int lastTemplate = journalHeader.version() == OLDEST_JOURNAL_VERSION
+                ? JournalSettleDecoder.TEMPLATE_ID : JournalMarketAddedDecoder.TEMPLATE_ID;
+        if (templateId < JournalOpeningBalanceDecoder.TEMPLATE_ID || templateId > lastTemplate) {
             refuseRecord("template " + templateId + " (version " + journalHeader.version() + "); the money journal "
-                    + "holds templates " + JournalOpeningBalanceDecoder.TEMPLATE_ID + ".."
-                    + JournalSettleDecoder.TEMPLATE_ID + " only", position, session);
+                    + "holds templates " + JournalOpeningBalanceDecoder.TEMPLATE_ID + ".." + lastTemplate + " only",
+                    position, session);
             return;
         }
         if (length < JOURNAL_SEQ_OFFSET + Long.BYTES) {
@@ -480,7 +652,23 @@ public final class ProjectorAgent implements Runnable {
             return;
         }
         final long seqAt = buffer.getLong(offset + JOURNAL_SEQ_OFFSET, ByteOrder.LITTLE_ENDIAN);
-        if (journalHeader.version() != JOURNAL_VERSION) {
+        if (seqAt >= part.endSeq()) {
+            partOver = true; // from here on the member's next recording holds what happened
+            return;
+        }
+        partMisfit = part.misfit(!partBegun, seqAt);
+        if (partMisfit != null) {
+            return;
+        }
+        if (!partBegun) {
+            partBegun = true;
+            waitingSources.remove(currentSource);
+        }
+        lastRead = Math.max(lastRead, seqAt);
+        if (lastRead >= resumedFrom) {
+            nobodyIsBehind();
+        }
+        if (journalHeader.version() < OLDEST_JOURNAL_VERSION || journalHeader.version() > JOURNAL_VERSION) {
             refuseVersion(journalHeader.version(), templateId, seqAt, position);
             return;
         }
@@ -518,6 +706,14 @@ public final class ProjectorAgent implements Runnable {
                         withdrawDecoder.assetId(), withdrawDecoder.amount(), withdrawDecoder.balanceAfter(),
                         withdrawDecoder.clusterTimeUs(), withdrawDecoder.logPosition(), withdrawDecoder.requestIdHigh(),
                         withdrawDecoder.requestIdLow());
+            }
+            case JournalMarketAddedDecoder.TEMPLATE_ID -> {
+                marketAddedDecoder.wrapAndApplyHeader(buffer, offset, journalHeader);
+                kind = "market added";
+                r = MoneyJournalRecord.marketAdded(marketAddedDecoder.journalSeq(), marketAddedDecoder.marketId(),
+                        marketAddedDecoder.baseAssetId(), marketAddedDecoder.quoteAssetId(),
+                        marketAddedDecoder.assetCount(), marketAddedDecoder.clusterTimeUs(),
+                        marketAddedDecoder.logPosition());
             }
             default -> {
                 settleDecoder.wrapAndApplyHeader(buffer, offset, journalHeader);
@@ -664,7 +860,7 @@ public final class ProjectorAgent implements Runnable {
         park("VERSION", "*** HALTED - MONEY JOURNAL VERSION REFUSED *** record version " + version + " (template "
                 + templateId + ", journalSeq " + seq + ", ending at stream position " + position
                 + ") from source " + currentSource + "; this projector reads "
-                + "version " + JOURNAL_VERSION + " only: a version 1 record carries no log position, a later version "
+                + "versions " + OLDEST_JOURNAL_VERSION + " and " + JOURNAL_VERSION + " only: a version 1 record carries no log position, a later version "
                 + "is unknown to this build. Nothing past it is projected.");
     }
 
@@ -677,7 +873,8 @@ public final class ProjectorAgent implements Runnable {
         park("VERSION", "*** HALTED - MONEY JOURNAL LAYOUT REFUSED *** record block length " + blockLength
                 + " (template " + templateId + ", journalSeq " + seq + ", ending at stream position " + position
                 + ") from source " + currentSource
-                + "; this projector reads version " + JOURNAL_VERSION + " with block length "
+                + "; this projector reads versions " + OLDEST_JOURNAL_VERSION + " and " + JOURNAL_VERSION
+                + " with block length "
                 + BLOCK_LENGTHS[templateId] + " only: a deposit or withdrawal written before the journal carried the "
                 + "requestId is shorter. Nothing past it is projected.");
     }
@@ -798,7 +995,9 @@ public final class ProjectorAgent implements Runnable {
                 + "journal=" + r + " stored=" + stored + " | nothing is projected past it and no stored row was "
                 + "changed; a restart alone parks here again. Compare every member's money journal at this journalSeq. "
                 + "One member differs from the others: take it out of PROJECTOR_CORE_JOURNAL_ARCHIVES until it is rebuilt, "
-                + "and restart. The members agree and the stored row differs: keep this database as evidence, and "
+                + "and restart. The members agree and the stored row differs: when the core says CORE_BEHIND with "
+                + "cause MONEY_AHEAD this was to be expected, the exchange is closed for good and goes on through a "
+                + "restore, and nothing in the database is repaired by hand. Otherwise keep this database as evidence, and "
                 + "restart the projector on an empty one if the journal still holds every record from the first, else on "
                 + "a backup from before the difference.");
     }
@@ -859,6 +1058,13 @@ public final class ProjectorAgent implements Runnable {
             }
         } catch (PostgresMoneyJournalStore.RowConflict e) {
             parkConflict(e.record, e.stored.toString());
+        } catch (PostgresMoneyJournalStore.MarketRefused e) {
+            park("MARKET", "*** HALTED - MONEY JOURNAL MARKET REFUSED *** " + e.getMessage() + "; record " + e.record
+                    + " from source " + currentSource + " | the journal and the markets of this database "
+                    + "(money_market_asset, money_catalog) do not fit each other, and which assets a settle moved is never "
+                    + "guessed. Nothing of the batch is projected; a restart alone parks here again. Compare the markets "
+                    + "with the core's recorded configuration and PROJECTOR_MARKET_ASSETS. If the first start had the "
+                    + "wrong markets, restart the projector on an empty database with the right ones.");
         } catch (SQLException e) {
             state.pgFlushFailures++;
             state.connectedToPg = false;

@@ -246,8 +246,8 @@ public class MeJournalBatchDemuxerTest {
         assertEquals("user 2 sold 3 BTC for 300 USD", 300 * ONE, r.engine.account(2).available(USD));
         assertEquals(7 * ONE, r.engine.account(2).available(BTC));
         assertEquals(0L, r.engine.account(2).locked(BTC));
-        assertEquals(3 * ONE, r.engine.orders().user(1).position[MKT]);
-        assertEquals(-3 * ONE, r.engine.orders().user(2).position[MKT]);
+        assertEquals(3 * ONE, r.engine.orders().user(1).position(MKT));
+        assertEquals(-3 * ONE, r.engine.orders().user(2).position(MKT));
         assertEquals(0, r.engine.orders().orderFaultCount());
     }
 
@@ -276,7 +276,7 @@ public class MeJournalBatchDemuxerTest {
         assertEquals(700 * ONE, r.engine.account(1).available(USD));
         assertEquals(2 * ONE, r.engine.account(2).locked(BTC));
         assertEquals(100 * ONE, r.engine.account(2).available(USD));
-        assertEquals(ONE, r.engine.orders().user(1).position[MKT]);
+        assertEquals(ONE, r.engine.orders().user(1).position(MKT));
         r.engine.verifyRestoredInvariants();
     }
 
@@ -313,7 +313,7 @@ public class MeJournalBatchDemuxerTest {
     @Test
     public void orderFaultReachesTheWireAsTemplate113OnControlBroadcast() {
         final CapturingEgress egress = new CapturingEgress();
-        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
+        final CoreEventPublisher p = new CoreEventPublisher(egress);
         p.onOrderFault(OrderFaultKind.SETTLE, 7L, 3L, MKT, 42L, 5 * ONE, 99L);
         assertEquals("one frame", 1, egress.frames.size());
         assertEquals(OrderFaultDecoder.TEMPLATE_ID, egress.templateId(0));
@@ -371,7 +371,7 @@ public class MeJournalBatchDemuxerTest {
     @Test
     public void orderSnapshotBatchOfSixtyEntriesIsChunkedIntoFramesOf42And18OnSnapshotsOrigin() {
         final CapturingEgress egress = new CapturingEgress();
-        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
+        final CoreEventPublisher p = new CoreEventPublisher(egress);
         final CoreOrder[] page = page(60);
         p.onOrderSnapshotBatch(0x5A, page, 60);
         assertEquals("two frames", 2, egress.frames.size());
@@ -420,7 +420,7 @@ public class MeJournalBatchDemuxerTest {
     @Test
     public void pendingDispatchEndAndOrderSnapshotEndDecodeBackExactly() {
         final CapturingEgress egress = new CapturingEgress();
-        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
+        final CoreEventPublisher p = new CoreEventPublisher(egress);
         p.onOrderSnapshotEnd(0x5B, 60, 60L, 777L);
         assertEquals(1, egress.frames.size());
         assertEquals(OrderSnapshotEndDecoder.TEMPLATE_ID, egress.templateId(0));

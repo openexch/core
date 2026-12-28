@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.ShadowRestore;
+import com.openexchange.cluster.member.MemberShadowHousekeeping;
 import com.openexchange.cluster.auth.AuthKeyTable;
 import com.openexchange.cluster.auth.ClusterCredentials;
 import com.openexchange.core.auth.CoreAuth;
@@ -286,24 +288,21 @@ public class MemberPeerCredentialTest {
                     "cfg.peerCredentials().archiveSupplier()", 1),
             // the readers ClusterConfig builds for the service, which never holds the credential: the retention
             // floor's read of the leader's log start, the member's shadow housekeeping (the running puller and the
-            // leader's remote floor) and the startup pull (3b) of the shadow restore
+            // leader's remote floor) and the startup pull (3b) of the shadow restore; what those two open with it is
+            // the kit's MemberPeerCredentialSitesTest
             new Site("ClusterConfig.java", Pattern.compile("\\.reportWatermark\\("), 2, "credentials", 1),
-            new Site("ClusterConfig.java", Pattern.compile("\\bnew MemberShadowHousekeeping\\("), 12, "credentials", 1),
+            new Site("ClusterConfig.java", Pattern.compile("\\bnew MemberShadowHousekeeping\\("), 13, "credentials", 1),
             new Site("ClusterConfig.java", Pattern.compile("\\bnew ShadowRestore\\.StartupPull\\("), 2, "credentials",
                     1),
             new Site("ClusterConfig.java", Pattern.compile("\\.peerArchiveReaders\\("), 0,
                     "peerArchiveReaders(peerCredentials.archiveSupplier())", 1),
-            new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bnew ShadowPuller\\("), 7, "peerCredentials", 1),
-            new Site("MemberShadowHousekeeping.java", Pattern.compile("\\bshadow\\.RemoteFloor\\("), 8,
-                    "peerCredentials", 1),
-            new Site("ShadowRestore.java", Pattern.compile("\\bnew ShadowPuller\\("), 7, "pull.credentials", 1),
             // the bundle capture: the staging archive presents CORE_AUTH_CREDENTIAL (class REPLICA, required)
             new Site("BundleCaptureMain.java", Pattern.compile("\\bBundleCapture\\.run\\("), 2,
                     "com.openexchange.core.auth.CoreAuth.POLICY", 1));
 
     /** Every kit API that takes a peer archive credential: a call outside {@link #SITES} is an unchecked site. */
     private static final Pattern ANY = Pattern.compile("\\b(watchQuorum|remoteContext|reportWatermark|ShadowPuller|"
-            + "RemoteFloor|StagingArchive\\.launch|BundleCapture\\.(run|capture))\\(");
+            + "RemoteFloor|new MemberShadowHousekeeping|new ShadowRestore\\.StartupPull|StagingArchive\\.launch|BundleCapture\\.(run|capture))\\(");
 
     private static Path persistenceSources() {
         Path p = Path.of("").toAbsolutePath();
@@ -343,10 +342,8 @@ public class MemberPeerCredentialTest {
     public void noProductionCallOfACredentialTakingKitApiIsOutsideTheTable() throws IOException {
         final Map<String, Long> expected = new java.util.TreeMap<>();
         for (final Site s : SITES) {
-            // the core's own seams (the housekeeping, the startup pull, the readers' wiring) are rows of the table,
-            // not kit calls
-            if (!s.call().pattern().contains("MemberShadowHousekeeping") && !s.call().pattern().contains("StartupPull")
-                    && !s.call().pattern().contains("peerArchiveReaders")) {
+            // the core's own seam (the readers' wiring) is a row of the table, not a kit call
+            if (!s.call().pattern().contains("peerArchiveReaders")) {
                 expected.merge(s.file(), (long)s.count(), Long::sum);
             }
         }

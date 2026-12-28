@@ -49,6 +49,7 @@ public class MoneyJournalTest {
     @Test
     public void writerConnectedIsClearedOnAReconnectAttemptAndOnClose() {
         final MoneyJournal journal = new MoneyJournal(1 << 16);
+        journal.startsAt(1, 77);
         final MoneyJournalWriterAgent agent = new MoneyJournalWriterAgent(journal, () -> {
             throw new IllegalStateException("archive unreachable");
         }, "aeron:ipc", 1);
@@ -89,7 +90,7 @@ public class MoneyJournalTest {
         final UnsafeBuffer buf0 = new UnsafeBuffer(drained.payloads.get(0));
         header.wrap(buf0, 0);
         assertEquals(JournalOpeningBalanceDecoder.TEMPLATE_ID, header.templateId());
-        assertEquals("every record is written as version 2", 2, header.version());
+        assertEquals("every record is written as version 3", 3, header.version());
         final JournalOpeningBalanceDecoder opening = new JournalOpeningBalanceDecoder()
                 .wrap(buf0, header.encodedLength(), header.blockLength(), header.version());
         assertEquals(1L, opening.journalSeq());

@@ -44,9 +44,9 @@ public final class MoneyJournalRuntime implements AutoCloseable {
     /**
      * Build this node's journal machinery. Always: whether journaling actually happens is decided by
      * the cluster's replicated setting, not by this node, so the ring has to exist on every node ready
-     * to receive whatever the log asks for. The cost of standing by is one idle thread and the ring;
-     * the writer opens no recording until there is a record to write, so a cluster that never journals
-     * never creates an empty recording.
+     * to receive whatever the log asks for. The cost of standing by is one idle thread, the ring and an
+     * empty recording: the writer opens it once the member has loaded its state, so that a reader of a
+     * quiet member knows from which number on it speaks.
      */
     public static MoneyJournalRuntime create(final int nodeId) {
         log.info("Money journal machinery ready: node=%d channel=%s stream=%d ring=%d "
@@ -82,6 +82,7 @@ public final class MoneyJournalRuntime implements AutoCloseable {
 
     @Override
     public void close() {
-        CloseHelper.quietClose(writerRunner);
+        CloseHelper.quietClose(writerRunner); // the writer drains the ring first (bounded)
+        journal.close(); // a service thread still waiting on a full ring leaves
     }
 }

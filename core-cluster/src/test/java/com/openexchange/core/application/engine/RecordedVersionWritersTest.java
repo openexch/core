@@ -42,8 +42,8 @@ public class RecordedVersionWritersTest {
     public void aNewerBuildWritesTheRecordedBehavioursVersionUntilTheSwitch() {
         final CoreEngine e = nextBuild();
         e.applyCoreConfig(V3Genesis.config(4, 5), NOW);
-        final int newest = written(15);
-        final int recorded = written(14);
+        final int newest = written(16);
+        final int recorded = written(15);
         assertEquals("the genesis is answered in the version it records", 0, newest);
         assertEquals(true, recorded > 0);
 
@@ -51,14 +51,14 @@ public class RecordedVersionWritersTest {
         final ExpandableArrayBuffer image = new ExpandableArrayBuffer();
         BalanceSnapshotCodec.deserialize(image, 0, BalanceSnapshotCodec.serialize(e, image, 0), restored);
         restored.applyCoreConfig(V3Genesis.config(3, 5), NOW); // STALE
-        assertEquals("a restored member writes it too", recorded + 1, written(14));
-        assertEquals(0, written(15));
+        assertEquals("a restored member writes it too", recorded + 1, written(15));
+        assertEquals(0, written(16));
 
         final var toSix = V3Genesis.config(5, 6);
-        toSix.maxWireVersion = 15;
+        toSix.maxWireVersion = 16;
         e.applyCoreConfig(toSix, NOW);
-        assertEquals("nothing of the switch in the old version", recorded + 1, written(14));
-        final CoreEngineEvent.AdminAck ack = (CoreEngineEvent.AdminAck) egress.get(15).events().get(0);
+        assertEquals("nothing of the switch in the old version", recorded + 1, written(15));
+        final CoreEngineEvent.AdminAck ack = (CoreEngineEvent.AdminAck) egress.get(16).events().get(0);
         assertEquals("its ack is the first frame of the new one", AdminResult.ACCEPTED, ack.result());
     }
 
@@ -66,19 +66,19 @@ public class RecordedVersionWritersTest {
     public void beforeAConfigTheOldestVersionIsWritten() {
         final CoreEngine e = nextBuild();
         e.applyCoreConfig(V3Genesis.config(0, 5), NOW); // refused: no version 0
-        assertEquals(0, written(15));
-        assertEquals(1, written(14));
+        assertEquals(0, written(16));
+        assertEquals(1, written(15));
     }
 
     @Test
     public void everyRowOfThisBuildHasAWriterAndNoOtherVersionDoes() {
-        final var writers = CoreEventPublisher.writers(null, () -> false);
+        final var writers = CoreEventPublisher.writers(null);
         for (final BehaviourTable.Row row : BehaviourTable.CURRENT.rows()) {
             assertNotNull(writers.apply(row.moneyEgress()));
             assertEquals(com.openexchange.core.infrastructure.journal.OrderJournal.VERSION, row.orderJournal());
             assertEquals(com.openexchange.core.infrastructure.journal.MoneyJournal.VERSION, row.moneyJournal());
         }
-        for (final int other : new int[] {13, 15}) {
+        for (final int other : new int[] {14, 16}) {
             assertThrows(IllegalStateException.class, () -> writers.apply(other));
         }
     }

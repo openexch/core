@@ -12,7 +12,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The generator's one refusal shape (exit 2, one line naming the flag), shared by the command line and the in-JVM
- * session, and the user-count rule against the core's requestId cap.
+ * session, and the user-count rule against the core's rate limit.
  */
 public class CoreOrderLoadGeneratorSettingsTest {
 
@@ -22,25 +22,18 @@ public class CoreOrderLoadGeneratorSettingsTest {
     }
 
     @Test
-    public void theUserCountRuleFollowsTheRequestCap() {
-        assertEquals(7_032, CoreOrderLoadGenerator.minUsers(1_000));
-        assertEquals(70_313, CoreOrderLoadGenerator.minUsers(10_000));
-        assertEquals(8, CoreOrderLoadGenerator.minUsers(1));
+    public void theUserCountRuleFollowsTheRateLimit() {
+        assertEquals("60 creates per minute and user", 60, CoreOrderLoadGenerator.minUsers(1_000, 0));
+        assertEquals(600, CoreOrderLoadGenerator.minUsers(10_000, 0));
+        assertEquals(1, CoreOrderLoadGenerator.minUsers(1, 0));
+        assertEquals("a ramp in one second: 100 creates per user", 1_010, CoreOrderLoadGenerator.minUsers(1_000, 100_000));
+        assertEquals("the slowest rate that fills the minute first", 101, CoreOrderLoadGenerator.minUsers(1_667, 500));
         final CoreOrderLoadGenerator.Settings d = CoreOrderLoadGenerator.Settings.parse(new String[0]);
         assertEquals("the defaults pass their own rule", 1_000, d.rate);
-        assertTrue(d.users >= CoreOrderLoadGenerator.minUsers(d.rate));
-        // the ramp's creates and, with prefunding, two deposits per user come out of the same cap
-        assertEquals(7_422, CoreOrderLoadGenerator.minUsers(1_000, 100_000, false));
-        assertEquals(7_087, CoreOrderLoadGenerator.minUsers(1_000, 0, true));
-        assertEquals(7_481, CoreOrderLoadGenerator.minUsers(1_000, 100_000, true));
-        assertEquals("--users 7031 below the minimum 7422 for --rate 1000: the core keeps 256 requests per user for 15"
-                + " min (two per slot, 100000 ramp creates), so TOO_MANY_PENDING_REQUESTS would appear within 849 s",
-                refusal("--users", "7031"));
-        CoreOrderLoadGenerator.Settings.parse(new String[] {"--users", "7422"});
-        assertEquals("--users 7480 below the minimum 7481 for --rate 1000: the core keeps 256 requests per user for 15"
-                + " min (two per slot, 100000 ramp creates, 2 prefund deposits per user), so TOO_MANY_PENDING_REQUESTS"
-                + " would appear within 899 s", refusal("--users", "7480", "--prefund"));
-        CoreOrderLoadGenerator.Settings.parse(new String[] {"--users", "7481", "--prefund"});
+        assertTrue(d.users >= d.minUsers());
+        assertEquals("--users 1009 below the minimum 1010 for --rate 1000 and 100000 ramp creates: the core takes 100"
+                + " creates per second and 1000 per minute from a user, so RATE_LIMIT would appear", refusal("--users", "1009"));
+        CoreOrderLoadGenerator.Settings.parse(new String[] {"--users", "1010"});
     }
 
     @Test

@@ -68,6 +68,10 @@ public enum CoreRejectReason
 
     AMEND_PENDING((short)31),
 
+
+    /**
+     * v15: the engine remembers as many requests as the limits record allows (before v15: a cap per user). Nothing changed and nothing was recorded; the same requestId works once there is room
+     */
     TOO_MANY_PENDING_REQUESTS((short)32),
 
     STOP_WOULD_TRIGGER_IMMEDIATELY((short)33),
@@ -134,7 +138,7 @@ public enum CoreRejectReason
 
 
     /**
-     * v14: the start check after a leader change runs. On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not end the check
+     * v14: the start check after a leader change runs. On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not end the check, and StartCheckPass does not pass MATCH before the core has read the entries the match engine reported, unless it names the last of them, nor OPERATOR before the other parts
      */
     START_CHECK((short)46),
 
@@ -152,9 +156,93 @@ public enum CoreRejectReason
 
 
     /**
+     * v15: AdminAck only. ADMIN OPEN of a market while its gate holds BOOK_PENDING; nothing changed
+     */
+    BOOK_NOT_READY((short)49),
+
+
+    /**
      * v14: no forwarder or no bridge has been registered for 5 seconds, and nothing else closes the gate (gate reason NO_MATCHING). On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not clear it, it ends by itself
      */
     NO_MATCHING((short)50),
+
+
+    /**
+     * v15: the exchange is held (gate reason EXCHANGE_HELD). On an order command: nothing was recorded, send it again after the hold. On AdminAck: only the lift of the hold ends it
+     */
+    EXCHANGE_HELD((short)52),
+
+
+    /**
+     * v15: the exchange is sealed (gate reason EXCHANGE_SEALED). FINAL: nothing was recorded and no command changes this exchange again
+     */
+    EXCHANGE_SEALED((short)53),
+
+
+    /**
+     * v15: AdminAck to ExchangeHold and ExchangeSeal only: the restoreId is not the one of the hold, or it is the one of a hold that was lifted
+     */
+    HOLD_MISMATCH((short)54),
+
+
+    /**
+     * v15: AdminAck to ExchangeSeal only: acceptedMissing is not what is missing; AdminAck.configVersion carries the ExchangeMissing bits
+     */
+    SEAL_NOT_READY((short)55),
+
+
+    /**
+     * v15: AdminAck to ExchangeSeal only: expectedMoneySeq is not the money journal sequence of the core
+     */
+    MONEY_MOVED((short)56),
+
+
+    /**
+     * v15: AdminAck only. ADMIN OPEN of the global gate before a CoreLimitsSet named maxRememberedRequests, maxUsers and maxOpenOrders; nothing changed
+     */
+    LIMITS_MISSING((short)51),
+
+
+    /**
+     * v15: a create while the engine holds as many open orders of all users as the limits record allows (maxOpenOrders); an order that has ended counts until the matching engine has confirmed its release. Nothing changed and nothing was recorded; the same requestId works once there is room. OPEN_ORDER_LIMIT is the limit of one user
+     */
+    TOO_MANY_OPEN_ORDERS((short)57),
+
+
+    /**
+     * v15: AdminAck only. A CoreLimitsSet whose maxUsers or maxOpenOrders is below the number of users or open orders (ended ones with an unconfirmed release included) there are; nothing changed
+     */
+    LIMIT_BELOW_USE((short)58),
+
+
+    /**
+     * v15: AdminAck only. maxOpenOrders is not below 80 percent of commandLedgerCapacity, the table of the matching engine (5 x maxOpenOrders &lt; 4 x commandLedgerCapacity is needed). To a CoreLimitsSet: nothing changed. To an ADMIN OPEN of the global gate: the limits were recorded before the matching engine was known; no record lowers a bound before the opening, so start again with a new genesis
+     */
+    LIMIT_ABOVE_MATCH((short)59),
+
+
+    /**
+     * v15: a create or an amend of an account whose new orders are blocked (SetAccountLock 79). Nothing was recorded; the same requestId works once the lock is gone. Cancels are always taken
+     */
+    ACCOUNT_LOCKED((short)60),
+
+
+    /**
+     * v15: AdminAck only. A SetAccountLock for a user without an account; nothing changed
+     */
+    UNKNOWN_USER((short)61),
+
+
+    /**
+     * v15: only on an OrderEvent CANCELLED (and its order journal record): an ADMIN cancelled the order with AdminCancelOrder 90, not its owner
+     */
+    CANCELLED_BY_ADMIN((short)62),
+
+
+    /**
+     * v15: an AdminCancelOrder while the global gate does not have the reason CANCELS_ONLY; nothing changed and nothing was recorded
+     */
+    NOT_CANCELS_ONLY((short)63),
 
     /**
      * To be used to represent not present or null.
@@ -235,7 +323,21 @@ public enum CoreRejectReason
             case 46: return START_CHECK;
             case 47: return CORE_BEHIND;
             case 48: return MATCH_BEHIND;
+            case 49: return BOOK_NOT_READY;
             case 50: return NO_MATCHING;
+            case 52: return EXCHANGE_HELD;
+            case 53: return EXCHANGE_SEALED;
+            case 54: return HOLD_MISMATCH;
+            case 55: return SEAL_NOT_READY;
+            case 56: return MONEY_MOVED;
+            case 51: return LIMITS_MISSING;
+            case 57: return TOO_MANY_OPEN_ORDERS;
+            case 58: return LIMIT_BELOW_USE;
+            case 59: return LIMIT_ABOVE_MATCH;
+            case 60: return ACCOUNT_LOCKED;
+            case 61: return UNKNOWN_USER;
+            case 62: return CANCELLED_BY_ADMIN;
+            case 63: return NOT_CANCELS_ONLY;
             case 255: return NULL_VAL;
         }
 

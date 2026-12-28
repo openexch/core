@@ -35,6 +35,9 @@ import java.util.concurrent.TimeUnit;
  * was silently dropped — an old engine that does not know the message, a leader that went away between
  * offer and commit — would otherwise look exactly like one that worked.</p>
  *
+ * <p><b>Off is for the time before the first record only.</b> The core refuses it once its money journal has one
+ * (exit {@code 4}).</p>
+ *
  * <p>Exit codes: {@code 0} applied and confirmed; {@code 3} no leader / timed out; {@code 4} the
  * engine reported a setting other than the one requested; {@code 64} bad usage.</p>
  */
@@ -65,8 +68,8 @@ public final class CoreSetMoneyJournal {
         final BridgeConfig config = BridgeConfig.fromEnv();
         final Confirmation confirmation = new Confirmation();
 
-        // Own embedded media driver in its own /dev/shm dir, so this can run alongside the bridge/OMS
-        // without touching their drivers. Mirrors CoreDump.
+        // Own embedded media driver in its own /dev/shm dir, so this can run alongside a bridge or a
+        // forwarder without touching its driver. Mirrors CoreDump.
         final MediaDriver driver = MediaDriver.launch(new MediaDriver.Context()
                 .aeronDirectoryName("/dev/shm/aeron-aesetjournal-" + ProcessHandle.current().pid())
                 .threadingMode(ThreadingMode.SHARED)
@@ -81,7 +84,7 @@ public final class CoreSetMoneyJournal {
                     .messageTimeoutNs(TimeUnit.SECONDS.toNanos(8))
                     .aeronDirectoryName(driver.aeronDirectoryName())
                     .ingressChannel("aeron:udp?term-length=4m")
-                    .ingressEndpoints(CoreFeedClient.ingressEndpoints(config.coreClusterAddresses, config.corePortBase))
+                    .ingressEndpoints(config.ingressEndpoints())
                     .egressChannel("aeron:udp?endpoint=" + config.localHost + ":0")
                     .egressListener(confirmation)
                     .errorHandler(t -> t.printStackTrace(System.err)));
@@ -99,7 +102,7 @@ public final class CoreSetMoneyJournal {
             // Read back through the same session: the query is ordered behind the command in the log,
             // so a report that arrives can only reflect a state at or after it.
             final QueryFeedPositionEncoder query = new QueryFeedPositionEncoder();
-            query.wrapAndApplyHeader(buf, 0, header).correlationId(confirmation.queryCorr);
+            query.wrapAndApplyHeader(buf, 0, header).correlationId(confirmation.queryCorr).differingDuplicatesSeen(-1L);
             offerBlocking(cluster, buf, MessageHeaderEncoder.ENCODED_LENGTH + query.encodedLength(), giveUpWallMs);
 
             final IdleStrategy idle = new BackoffIdleStrategy();
@@ -115,7 +118,8 @@ public final class CoreSetMoneyJournal {
             if (confirmation.journalEnabled != enable) {
                 System.err.println("set-money-journal: requested " + (enable ? "on" : "off")
                         + " but the engine reports " + (confirmation.journalEnabled ? "on" : "off")
-                        + " — the command did not take (an engine older than schema v4 ignores it)");
+                        + " — the command did not take (the core refuses off once the money journal has a record, and either"
+                        + " while the exchange is held or sealed)");
                 return EXIT_NOT_CONFIRMED;
             }
             System.out.println("money journal " + (enable ? "ARMED" : "DISARMED")

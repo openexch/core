@@ -2,7 +2,7 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.infrastructure.journal.OrderJournalTail;
-import com.openexchange.core.infrastructure.journal.TailReadBudget;
+import com.openexchange.cluster.journal.TailReadBudget;
 import io.aeron.Aeron;
 import io.aeron.archive.client.AeronArchive;
 import org.agrona.concurrent.NanoClock;
@@ -10,8 +10,9 @@ import org.agrona.concurrent.NanoClock;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The order journal against the state a member restores. Nothing is added to the snapshot take (no wait, no failure in
- * onTakeSnapshot, in either snapshot mode); the invariant is carried here, on the restore side:
+ * The order journal against the state a member restores. A member's own snapshot waits until its archive holds every
+ * record before it, so the journal can be behind only when the restored state is not from such a snapshot: a shadow
+ * made elsewhere, a member seeded with another one's snapshot, journal files that were lost. That is checked here:
  *
  * <ul>
  *   <li>SKIP ({@link #skipSafe}): taken only when this member's journal of the image's genesis holds the image's
@@ -46,8 +47,6 @@ public final class OrderJournalRestoreRule {
 
     /** Test seam only: the hole is not declared (the detection's negative control). */
     static volatile boolean detectionOff;
-    /** Test seam only: the tail reader counts recordings of every genesis (the epoch filter's negative control). */
-    static volatile boolean epochFilterOff;
 
     private final NanoClock clock;
     private final long timeoutNs;
@@ -90,9 +89,6 @@ public final class OrderJournalRestoreRule {
             return new Verdict(false, 0L, eventSeq, "image has no order event");
         }
         final OrderJournalTail reader = new OrderJournalTail(aeron, archive, clock, genesisId, budget);
-        if (epochFilterOff) {
-            reader.epochFilterOff();
-        }
         final OrderJournalTail.Result r = reader.read(timeoutNs);
         if (r instanceof OrderJournalTail.Known k) {
             return new Verdict(k.seq() < eventSeq, k.seq(), eventSeq, r.toString());

@@ -127,7 +127,7 @@ final class AdminSession {
                     .messageTimeoutNs(java.util.concurrent.TimeUnit.SECONDS.toNanos(8))
                     .aeronDirectoryName(aeronDir)
                     .ingressChannel("aeron:udp?term-length=4m")
-                    .ingressEndpoints(CoreFeedClient.ingressEndpoints(config.coreClusterAddresses, config.corePortBase))
+                    .ingressEndpoints(config.ingressEndpoints())
                     .egressChannel("aeron:udp?endpoint=" + config.localHost + ":0")
                     .egressListener(listener)
                     .errorHandler(t -> t.printStackTrace(System.err)));

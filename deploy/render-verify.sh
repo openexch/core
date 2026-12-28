@@ -176,16 +176,16 @@ check_ports() { # dir
     return 0
 }
 
-# every setting cluster-kit requires of the members and the replica (no default); cluster.env carries them all
+# every setting cluster-kit and the core require of the members and the replica (no default); cluster.env carries them all
 KIT_SETTINGS="ENGINE_SHUTDOWN_TIMEOUT_MS ENGINE_FATAL_EXIT_GRACE_MS TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS
     TRANSPORT_DRIVER_CLIENT_LIVENESS_MS TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS ENGINE_QUORUM_WAIT_MS
     ENGINE_REJOIN_WAIT_MS ENGINE_REJOIN_PEER_WINDOW_MS ENGINE_LEADER_ELECT_WAIT_MS ENGINE_REJOIN_PROBE_TERM_LENGTH
     ENGINE_REJOIN_PROBE_STREAM_ID ENGINE_CATCHUP_REFUSALS ENGINE_CATCHUP_REFUSAL_WAIT_MS RETENTION_FLOOR
     RETENTION_MEMBER_WAIT_MS RETENTION_MEMBER_WAIT_BYTES RETENTION_RECHECK_MAX_MS RETENTION_PROBE_TIMEOUT_MS
-    RETENTION_OFFBOX RETENTION_OFFBOX_ALARM_BYTES RETENTION_OFFBOX_STALE_MS JOURNAL_RETENTION_MONEY
-    JOURNAL_RETENTION_ORDER JOURNAL_RETENTION_REQUIRED_READERS_MONEY JOURNAL_RETENTION_REQUIRED_READERS_ORDER
+    RETENTION_OFFBOX RETENTION_OFFBOX_ALARM_BYTES RETENTION_OFFBOX_STALE_MS RETENTION_OFFBOX_MAX_HOLD_BYTES
+    JOURNAL_RETENTION_MONEY JOURNAL_RETENTION_ORDER JOURNAL_RETENTION_REQUIRED_READERS_MONEY JOURNAL_RETENTION_REQUIRED_READERS_ORDER
     JOURNAL_RETENTION_POLL_MS JOURNAL_RETENTION_PASS_TIMEOUT_MS JOURNAL_RETENTION_ALARM_BYTES
-    JOURNAL_RETENTION_STALE_MS CLUSTER_PORT_STRIDE"
+    JOURNAL_RETENTION_STALE_MS CLUSTER_PORT_STRIDE CORE_MAX_CLIENT_SESSIONS"
 
 check_settings() { # dir
     local dir=$1 ok=1 env name readers
@@ -197,7 +197,7 @@ check_settings() { # dir
     case "$readers" in *,money-projector,*) ;; *) fail settings "JOURNAL_RETENTION_REQUIRED_READERS_MONEY does not name money-projector"; ok=0 ;; esac
     readers=",$(envval "$env" JOURNAL_RETENTION_REQUIRED_READERS_ORDER),"
     case "$readers" in *,oe-projector,*) ;; *) fail settings "JOURNAL_RETENTION_REQUIRED_READERS_ORDER does not name oe-projector"; ok=0 ;; esac
-    [ $ok = 1 ] && pass settings "cluster.env sets every required cluster-kit setting; the projectors are required readers"
+    [ $ok = 1 ] && pass settings "cluster.env sets every required setting; the projectors are required readers"
     return 0
 }
 

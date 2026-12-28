@@ -13,7 +13,7 @@ import com.openexchange.core.infrastructure.journal.OrderJournalSettings;
 import com.openexchange.core.infrastructure.journal.OrderJournalTail;
 import com.openexchange.core.infrastructure.journal.OrderJournalWriterAgent;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
-import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import io.aeron.archive.client.AeronArchive;
 import org.agrona.CloseHelper;
 import org.agrona.concurrent.AgentRunner;

@@ -34,11 +34,11 @@ public class MoneyJournalRequestIdSchemaTest {
         procs.close();
     }
 
-    /** V001 to V005 in deploy order; the projector writes, the view reads, retention deletes. */
+    /** Every packaged migration in deploy order; the projector writes, the view reads, retention deletes. */
     @Test
     public void theMigrationsInDeployOrderServeTheProjectorTheViewAndRetention() throws Exception {
         assumeTrue("no PostgreSQL server binaries (set PROJECTOR_PG_BIN)", procs.pgBin() != null);
-        procs.startPostgres(List.of(V001, V002, V003, V004, V005));
+        procs.startPostgres(ProjectorProcesses.PROJECTOR_MIGRATIONS);
         try (InProcessJournalSource source = new InProcessJournalSource(procs);
              InProcessProjector p = new InProcessProjector(procs, "core", List.of(source.endpoint())).start()) {
             source.newRecording().publish(JournalRecords.range(1, 9));
@@ -145,7 +145,8 @@ public class MoneyJournalRequestIdSchemaTest {
             assertEquals("SCHEMA", p.state.haltReason);
             assertEquals("nothing projected", 0, p.rows());
             assertEquals("no epoch error loop", 0, p.state.errors);
-            assertEquals(List.of("money_journal.request_id_high", "money_journal.request_id_low"),
+            assertEquals(List.of("money_journal.request_id_high", "money_journal.request_id_low",
+                    "money_journal.base_asset_id", "money_journal.quote_asset_id", "money_journal.asset_count"),
                     p.store.missingColumns());
         }
     }

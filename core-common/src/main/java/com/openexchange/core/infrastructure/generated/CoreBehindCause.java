@@ -14,7 +14,7 @@ public enum CoreBehindCause
 
 
     /**
-     * an outcome for a known order with a higher attempt than this core has sent, or a trade on a leg of a known order that no command of this core can have made
+     * an outcome for a known order with a higher attempt than this core has sent, or with its last attempt and another kind, or a trade on a leg of a known order that no command of this core can have made
      */
     NEWER_ATTEMPT((short)2),
 
@@ -23,6 +23,12 @@ public enum CoreBehindCause
      * the money database holds entries from before the check that this core does not have
      */
     MONEY_AHEAD((short)3),
+
+
+    /**
+     * a MeMarketAdded for a market this core does not have, or has with another row, while a start check was open
+     */
+    UNKNOWN_MARKET((short)4),
 
     /**
      * To be used to represent not present or null.
@@ -60,6 +66,7 @@ public enum CoreBehindCause
             case 1: return UNKNOWN_ORDER;
             case 2: return NEWER_ATTEMPT;
             case 3: return MONEY_AHEAD;
+            case 4: return UNKNOWN_MARKET;
             case 255: return NULL_VAL;
         }
 

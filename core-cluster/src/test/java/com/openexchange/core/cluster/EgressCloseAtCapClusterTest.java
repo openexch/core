@@ -40,17 +40,15 @@ import static org.junit.Assert.assertTrue;
  * wedged consumer's full queue for as long as the wedge lasted, taking every session's acks down
  * with it.
  *
- * <p>Two knobs make the ceiling reachable in test time instead of after 16MB of egress: the queue cap
+ * <p>Two knobs make the ceiling reachable in test time instead of after 64MB of egress: the queue cap
  * is lowered to 64KB via its transport-tuning property, and the wedged client's egress term buffer to
  * 64KB (so transport back-pressure starts after ~32KB and the QUEUE, not the term buffer, absorbs the
- * rest). The property is read once when {@code SessionEgressQueue} loads, which is safe here because
- * surefire runs every test class in its own JVM ({@code reuseForks=false}): the static block below
- * runs before any cluster class is initialised, and no other test class ever sees the small cap.</p>
+ * rest). The property is read when the service is made; the static block below runs before that.</p>
  */
 public class EgressCloseAtCapClusterTest {
 
     static {
-        // Before any cluster class loads (static-final read in SessionEgressQueue): 64KB ceiling.
+        // Read when the service is made: 64KB ceiling.
         System.setProperty("core.egress.max.capacity.bytes", String.valueOf(1 << 16));
     }
 

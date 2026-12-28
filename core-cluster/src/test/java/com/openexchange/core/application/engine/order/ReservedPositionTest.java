@@ -241,7 +241,7 @@ public class ReservedPositionTest {
         accept(r, r.limit(1, 1, SIDE_BUY, PRICE, ONE));
         s.fillBase(ONE);
         assertNull(s.order(2));
-        r.orders.user(2).position[1] = -3 * ONE;
+        r.orders.user(2).setPosition(1, -3 * ONE);
         assertThrows(IllegalStateException.class, () -> restore(image(r.engine)));
     }
 
@@ -249,10 +249,10 @@ public class ReservedPositionTest {
     public void duplicateRiskRowsCannotOverwriteThePositionBeforeReservationsAreRebuilt() {
         final OrderRig r = OrderRig.open();
         final long first = 0x123456789abcdef0L;
-        r.orders.userOrCreate(first).position[1] = 10;
+        r.orders.userOrCreate(first).setPosition(1, 10);
         r.orders.userOrCreate(first + 1);
         final byte[] bytes = image(r.engine);
-        assertEquals(10L, restore(bytes).orders().userOrCreate(first).position[1]);
+        assertEquals(10L, restore(bytes).orders().userOrCreate(first).position(1));
         final var buffer = new org.agrona.concurrent.UnsafeBuffer(bytes);
         final int stride = UserRisk.snapshotBytes(r.engine.coreConfig().marketSlots());
         int second = -1;
@@ -275,7 +275,7 @@ public class ReservedPositionTest {
         for (final int side : new int[] {SIDE_BUY, SIDE_SELL}) {
             final UserRisk u = new UserRisk(1);
             final long end = side == SIDE_BUY ? Long.MAX_VALUE : -Long.MAX_VALUE;
-            u.position[1] = -end;
+            u.setPosition(1, -end);
             assertEquals(0, u.projected(1, side, Long.MAX_VALUE));
             u.reserve(1, side, Long.MAX_VALUE);
             assertEquals(end, u.projected(1, side, Long.MAX_VALUE));

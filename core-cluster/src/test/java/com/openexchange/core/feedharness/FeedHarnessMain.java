@@ -24,8 +24,8 @@ import java.util.TreeMap;
  */
 public final class FeedHarnessMain {
 
-    /** sha256 of {@code sbe/me-journal-schema.xml} at match 738c837 (schemaId 4 version 2: clusterTimeUs). */
-    public static final String JOURNAL_SCHEMA_SHA256 = "e59dcca1bd105f0d1485fb1e81c9b6125f3f415c7ca575bed8637ecca01f0597";
+    /** sha256 of {@code sbe/me-journal-schema.xml} at match 9b0205a (schemaId 4 version 3: MarketAdded). */
+    public static final String JOURNAL_SCHEMA_SHA256 = "3960969cb217438bc61922eb54173666e84f713aeaa5a9135774e64097c37edb";
     public static final String JOURNAL_SCHEMA_RESOURCE = "sbe/me-journal-schema.xml";
     public static final String PROPERTIES_RESOURCE = "META-INF/feed-harness.properties";
 

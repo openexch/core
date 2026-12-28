@@ -2,7 +2,7 @@
 package com.openexchange.core.feedharness;
 
 /**
- * A test-local copy of the five 3.8 entry digests of {@code CoreEngine} that takes the raw
+ * A test-local copy of the six 3.8 entry digests of {@code CoreEngine} that takes the raw
  * {@code int} of every enum byte instead of the production boolean / enum, so an out-of-range value (a takerIsBuy of 7,
  * an oldCancelled of 2, a decision of 200) is digested as itself instead of collapsing or throwing. On every in-range
  * value it equals the production functions ({@code rawDigestsEqualProductionInRange} pins that).
@@ -14,6 +14,7 @@ public final class RawDigests {
     private static final long K_OUTCOME = 0x64L;
     private static final long K_RELEASE = 0x67L;
     private static final long K_CONFIG = 0x68L;
+    private static final long K_MARKET = 0x69L;
 
     private RawDigests() {
     }
@@ -123,6 +124,32 @@ public final class RawDigests {
         h = d(h, maxWireVersion);
         h = d(h, decisionRaw);
         return d(h, 0);
+    }
+
+    /** {@code symbol}: all 16 raw bytes; the bytes up to the first zero are the production digest's characters. */
+    public static long market(long egressSeq, long journalSeq, long meEpoch, long configVersion, int marketId, byte[] symbol,
+                              long minPrice, long maxPrice, long tickSize) {
+        long h = d(K_MARKET, egressSeq);
+        h = d(h, journalSeq);
+        h = d(h, meEpoch);
+        h = d(h, configVersion);
+        h = d(h, marketId);
+        int n = 0;
+        while (n < symbol.length && symbol[n] != 0) {
+            n++;
+        }
+        h = d(h, n);
+        for (int i = 0; i < n; i++) {
+            h = d(h, symbol[i] & 0xFF);
+        }
+        for (int i = n; i < symbol.length; i++) {
+            if (symbol[i] != 0) {
+                h = d(h, (long) i << 8 | symbol[i] & 0xFF); // bytes behind a zero: only an ME bug writes them
+            }
+        }
+        h = d(h, minPrice);
+        h = d(h, maxPrice);
+        return d(h, tickSize);
     }
 
     /** The 3.8 mixer, copied from {@code CoreEngine.digest} (package-private there). */

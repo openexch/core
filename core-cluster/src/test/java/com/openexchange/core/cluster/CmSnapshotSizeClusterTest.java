@@ -9,7 +9,7 @@ import com.openexchange.core.cluster.ShadowClusterRig.Member;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.TimeInForce;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
-import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import com.openexchange.cluster.ClusterPorts;
 import io.aeron.Aeron;
 import io.aeron.ChannelUri;

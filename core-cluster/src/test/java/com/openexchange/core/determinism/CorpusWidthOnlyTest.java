@@ -77,10 +77,10 @@ public class CorpusWidthOnlyTest {
 
     /**
      * The goldens added since cluster time is microseconds: no money schema 10 form (a replace window crossed while open,
-     * the armed money journal, the worst price and the wait of a halted market), pinned by {@code DeterminismCorpusTest} alone.
+     * the armed money journal, the worst price and the wait of a halted market, the two request times), pinned by {@code DeterminismCorpusTest} alone.
      */
-    static final Set<String> ADDED_IN_MICROSECONDS = Set.of("money_journal_times", "order_amend_window_slow",
-            "market_halt_and_reopen", "services_gone_and_back");
+    static final Set<String> ADDED_IN_MICROSECONDS = Set.of("core_limits_set", "money_journal_times",
+            "order_amend_window_slow", "market_halt_and_reopen", "services_gone_and_back");
 
     /** The goldens added since money schema 10 (AmendOrder newClientOrderId has no money schema 10 form). */
     static final Set<String> ADDED_SINCE_V10 =
@@ -274,7 +274,7 @@ public class CorpusWidthOnlyTest {
         assertEquals("every scenario added since money schema 10 is in the corpus",
                 ADDED_SINCE_V10.size() + ADDED_IN_MICROSECONDS.size(), added);
         assertEquals("every re-recorded scenario is in the corpus", RE_RECORDED_UNDER_BEHAVIOUR_5.size(), reRecorded);
-        assertEquals("the six behaviour-5 goldens that kept their stories keep a v10 pin", 6, checked);
+        assertEquals("the five behaviour-5 goldens that kept their stories keep a v10 pin", 5, checked);
     }
 
     /**

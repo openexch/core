@@ -87,6 +87,24 @@ public class CoreJournalProfilesTest {
         assertEquals("the largest money record is the tail reader's frame", MoneyJournalTail.MAX_FRAME_LENGTH,
                 BitUtil.align(settleLength + DATA_HEADER, FrameDescriptor.FRAME_ALIGNMENT));
 
+        // the added market as the engine's journal writes it
+        final MoneyJournal journal = new MoneyJournal(1 << 16);
+        journal.onMarketAdded(5, 6, 1_005, 7, 8, 9, 10);
+        final int[] read = {0};
+        journal.ringBuffer().read((type, src, at, length) -> {
+            assertEquals(MoneyJournal.MSG_TYPE_MARKET_ADDED, type);
+            buffer.putBytes(0, src, at, length);
+            read[0] = length;
+        });
+        check(5, 1_005, read[0]);
+        final var added = new com.openexchange.core.infrastructure.journal.generated.JournalMarketAddedDecoder()
+                .wrapAndApplyHeader(buffer, 0, new com.openexchange.core.infrastructure.journal.generated.MessageHeaderDecoder());
+        assertEquals(6, added.clusterTimeUs());
+        assertEquals(7, added.marketId());
+        assertEquals(8, added.baseAssetId());
+        assertEquals(9, added.quoteAssetId());
+        assertEquals(10, added.assetCount());
+
         assertEquals(MoneyJournalTail.MAX_FRAME_LENGTH, CoreJournalProfiles.MONEY.maxFrameLength());
         assertEquals(InfrastructureConstants.MONEY_JOURNAL_STREAM_ID, CoreJournalProfiles.MONEY.streamId());
         assertEquals(3, CoreJournalProfiles.MONEY.schemaId());

@@ -12,7 +12,7 @@ import com.openexchange.core.infrastructure.generated.OrderFaultDecoder;
 import com.openexchange.core.infrastructure.generated.OrderFaultKind;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SettleFaultDecoder;
-import com.openexchange.core.infrastructure.generated.SettlementAppliedDecoder;
+import com.openexchange.core.infrastructure.generated.ExchangeHoldStateDecoder;
 import com.openexchange.core.infrastructure.generated.StartCheckStateDecoder;
 import org.agrona.DirectBuffer;
 
@@ -28,10 +28,9 @@ import org.agrona.DirectBuffer;
  *       class. A session's effective mask is what it asked for AND what its class is entitled to.</li>
  *   <li><b>User scope.</b> A frame about a user is offered to a session only if the session's principal may act for
  *       that user. A principal for any user sees everything its mask selects (one flag test on the egress path); a
- *       scoped principal sees a one-user frame only for its own users, and a two-party frame (SettlementApplied: buyer
- *       and seller) only when it may act for BOTH parties, because the frame names the counterparty. A
- *       status about no user (gate, configuration, feed halt) goes to every session on its channel. A frame of a
- *       template this class does not know is never offered to a scoped principal.</li>
+ *       scoped principal sees such a frame only for its own users. A status about no user (gate, configuration, feed
+ *       halt) goes to every session on its channel. A frame of a template this class does not know is never offered to a
+ *       scoped principal.</li>
  * </ol>
  *
  * <p>Single-threaded (the cluster service thread). {@link #read} decodes a frame's subjects once; the caller reads a
@@ -45,20 +44,17 @@ public final class BroadcastScope {
 
     private static final int NO_USER = 0;
     private static final int ONE_USER = 1;
-    private static final int TWO_USERS = 2;
     private static final int UNKNOWN = -1;
 
     private final MessageHeaderDecoder header = new MessageHeaderDecoder();
     private final BalanceUpdateDecoder balanceUpdate = new BalanceUpdateDecoder();
-    private final SettlementAppliedDecoder settlementApplied = new SettlementAppliedDecoder();
     private final SettleFaultDecoder settleFault = new SettleFaultDecoder();
     private final OrderEventDecoder orderEvent = new OrderEventDecoder();
     private final MeDispatchDecoder meDispatch = new MeDispatchDecoder();
     private final OrderFaultDecoder orderFault = new OrderFaultDecoder();
 
     private int kind = UNKNOWN;
-    private long userA;
-    private long userB;
+    private long user;
 
     /** The broadcast channels a session of {@code cls} may receive; 0 for a session without a class. */
     public static int entitledChannels(final SessionClass cls) {
@@ -79,7 +75,7 @@ public final class BroadcastScope {
         }
     }
 
-    /** Read the user(s) one encoded broadcast frame is about. */
+    /** Read the user one encoded broadcast frame is about. */
     public void read(final DirectBuffer buffer, final int offset, final int length) {
         kind = UNKNOWN;
         if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
@@ -110,15 +106,10 @@ public final class BroadcastScope {
                     one(orderFault.userId());
                 }
                 break;
-            case SettlementAppliedDecoder.TEMPLATE_ID:
-                settlementApplied.wrapAndApplyHeader(buffer, offset, header);
-                userA = settlementApplied.buyerUserId();
-                userB = settlementApplied.sellerUserId();
-                kind = TWO_USERS;
-                break;
             case AdmissionStateDecoder.TEMPLATE_ID:
             case ConfigAppliedDecoder.TEMPLATE_ID:
             case StartCheckStateDecoder.TEMPLATE_ID:
+            case ExchangeHoldStateDecoder.TEMPLATE_ID:
                 kind = NO_USER;
                 break;
             default:
@@ -127,7 +118,7 @@ public final class BroadcastScope {
     }
 
     private void one(final long userId) {
-        userA = userId;
+        this.user = userId;
         kind = ONE_USER;
     }
 
@@ -138,8 +129,7 @@ public final class BroadcastScope {
         }
         switch (kind) {
             case NO_USER:   return true;
-            case ONE_USER:  return principal.allowsUser(userA);
-            case TWO_USERS: return principal.allowsUser(userA) && principal.allowsUser(userB);
+            case ONE_USER:  return principal.allowsUser(user);
             default:        return false;
         }
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
-import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import org.agrona.BitUtil;
 import org.agrona.SystemUtil;
 

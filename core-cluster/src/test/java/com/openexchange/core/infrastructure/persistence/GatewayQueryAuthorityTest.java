@@ -139,19 +139,20 @@ public class GatewayQueryAuthorityTest {
         assertEquals(List.of(new CoreEngineEvent.UserBalances(556L, 3L, true, "")), ask(r, gateway, frames.userBalances(556L, 3L)));
     }
 
-    // ---------------------------------------------------------------- balance and hold snapshots (8, 9)
+    // ---------------------------------------------------------------- the ledger page (86)
 
-    /** Both snapshots list every user, so a key limited to some users gets a refusal and no row. */
+    /** A page lists every user, so a key limited to some users gets a refusal and no row. */
     @Test
-    public void balanceAndHoldSnapshotsNeedAnAnyUserKey() {
+    public void theLedgerPageNeedsAnAnyUserKey() {
         final V3Rig r = twoFundedUsers();
         for (final SessionClass cls : new SessionClass[] {SessionClass.ADMIN, SessionClass.TOOL}) {
             final long scoped = session(r, 60 + cls.value(), cls, 1L);
-            assertRejected(ask(r, scoped, frames.balanceSnapshot(81L)), 8, CoreRejectReason.NOT_OWNER, 81L);
-            assertRejected(ask(r, scoped, frames.holdSnapshot(91L)), 9, CoreRejectReason.NOT_OWNER, 91L);
+            assertRejected(ask(r, scoped, frames.ledgerPage(81L, 0L, 0L, 100)), 86, CoreRejectReason.NOT_OWNER, 81L);
             final long any = session(r, 80 + cls.value(), cls);
-            assertTrue("every funded row and the end", ask(r, any, frames.balanceSnapshot(82L)).size() > 2);
-            assertTrue("the hold and the end", ask(r, any, frames.holdSnapshot(92L)).size() >= 2);
+            final java.util.List<CoreEngineEvent> page = ask(r, any, frames.ledgerPage(82L, 0L, 0L, 100));
+            assertTrue("both users", page.stream().filter(e -> e instanceof CoreEngineEvent.LedgerUser).count() == 2);
+            assertTrue("a hold", page.stream().anyMatch(e -> e instanceof CoreEngineEvent.LedgerHold));
+            assertTrue("the end", page.get(page.size() - 1) instanceof CoreEngineEvent.LedgerPageEnd);
         }
     }
 
@@ -191,18 +192,19 @@ public class GatewayQueryAuthorityTest {
             assertRejected(ask(r, other, frames.orderEvents(544L, 0, 16)), 54, CoreRejectReason.UNAUTHORIZED_CLASS, 544L);
             assertRejected(ask(r, other, frames.userBalances(557L, 1L)), 55, CoreRejectReason.UNAUTHORIZED_CLASS, 557L);
             assertRejected(ask(r, other, frames.coreConfigRequest(562L)), 56, CoreRejectReason.UNAUTHORIZED_CLASS, 562L);
-            assertRejected(ask(r, other, frames.limits(771L, 1, 60_000, 10, 10)), 77, CoreRejectReason.UNAUTHORIZED_CLASS, 771L);
+            assertRejected(ask(r, other, frames.limits(771L, 1, 60_000, 900_000, 10)), 77, CoreRejectReason.UNAUTHORIZED_CLASS, 771L);
         }
         // a gateway registers before anything but a pre-registration query
         assertRejected(ask(r, unregistered, frames.orderEvents(545L, 0, 16)), 54, CoreRejectReason.UNREGISTERED_SESSION, 545L);
         assertRejected(ask(r, unregistered, frames.userBalances(558L, 1L)), 55, CoreRejectReason.UNREGISTERED_SESSION, 558L);
         assertRejected(ask(r, unregistered, frames.coreConfigRequest(563L)), 56, CoreRejectReason.UNREGISTERED_SESSION, 563L);
         // the limits record is ADMIN only
-        assertRejected(ask(r, gateway, frames.limits(772L, 1, 60_000, 10, 10)), 77, CoreRejectReason.UNAUTHORIZED_CLASS, 772L);
+        assertRejected(ask(r, gateway, frames.limits(772L, 1, 60_000, 900_000, 10)), 77, CoreRejectReason.UNAUTHORIZED_CLASS, 772L);
         assertEquals("nothing above changed the record", 0L, r.engine.limits().version());
-        final List<CoreEngineEvent> set = ask(r, admin, frames.limits(773L, 1, 60_000, 10, 10));
+        final List<CoreEngineEvent> set = ask(r, admin, frames.limits(773L, 1, 60_000, 900_000, 10));
         assertEquals(new CoreEngineEvent.AdminAck(773L, 77, AdminResult.ACCEPTED, 0, 1L), set.get(0));
-        assertEquals(10, r.engine.limits().requestPerUserCap());
+        assertEquals(60_000L, r.engine.limits().orderRequestTtlMs());
+        assertEquals(900_000L, r.engine.limits().moneyRequestTtlMs());
     }
 
     // ---------------------------------------------------------------- RequestCoreConfig (56)
@@ -213,7 +215,7 @@ public class GatewayQueryAuthorityTest {
         final long admin = session(r, 43, SessionClass.ADMIN);
         // before any gateway exists: a risk row, the limits record, a suspended market, a tripped breaker
         r.dispatch(admin, r.load(frames.riskConfig(711L, 2, 3, 7, 25, 1_500)));
-        r.dispatch(admin, r.load(frames.limits(774L, 2, 120_000, 32, 4_096)));
+        r.dispatch(admin, r.load(frames.limits(774L, 2, 120_000, 240_000, 4_096)));
         r.adminGate(3, GateState.SUSPENDED, GateReason.ADMIN);
         r.dispatch(admin, r.load(frames.breaker(721L, 4, true)));
         assertTrue("precondition: the breaker of market 4 is tripped", r.engine.orders().market(4).breakerTripped());
@@ -227,8 +229,8 @@ public class GatewayQueryAuthorityTest {
         assertEquals("the recorded config", 4L, report.configVersion());
         assertEquals(5L, report.behaviorVersion());
         assertEquals("the limits record", 2L, report.limitsVersion());
-        assertEquals(120_000L, report.requestTtlMs());
-        assertEquals(32, report.requestPerUserCap());
+        assertEquals(120_000L, report.orderRequestTtlMs());
+        assertEquals(240_000L, report.moneyRequestTtlMs());
         assertEquals(4_096, report.orderEventRingCapacity());
         assertEquals("the global gate is open", GateState.OPEN.code(), report.gateStateCode());
         assertEquals(0, report.gateReasons());
@@ -267,8 +269,8 @@ public class GatewayQueryAuthorityTest {
         assertEquals(0L, report.configVersion());
         assertEquals("no behaviour runs before the genesis", 0L, report.behaviorVersion());
         assertEquals(0L, report.limitsVersion());
-        assertEquals(900_000L, report.requestTtlMs());
-        assertEquals(256, report.requestPerUserCap());
+        assertEquals(60_000L, report.orderRequestTtlMs());
+        assertEquals(900_000L, report.moneyRequestTtlMs());
         assertEquals(65_536, report.orderEventRingCapacity());
         assertEquals("genesis: the global gate is suspended", GateState.SUSPENDED.code(), report.gateStateCode());
         assertEquals(1 << GateReason.GENESIS.code(), report.gateReasons());

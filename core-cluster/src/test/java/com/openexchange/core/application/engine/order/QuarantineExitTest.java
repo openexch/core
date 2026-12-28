@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.core.application.engine.config.CoreLimits;
 import com.openexchange.core.application.engine.order.OrderEngine.ExitAnswer;
 import com.openexchange.core.application.engine.order.OrderEngine.ExitResult;
 import com.openexchange.core.determinism.CoreEngineEvent;
@@ -235,7 +236,7 @@ public class QuarantineExitTest {
         quarantine();
         refused(exitCommand(SELLER, ORDER, 1, 1), CoreRejectReason.NOT_OWNER);
         assertEquals(9, r.orders.quarantineExits(ExitResult.REFUSED));
-        assertEquals("a refused request id is free", 0, r.orders.requests().countFor(SELLER));
+        assertEquals("a refused request id is free", 0, r.orders.requests().all().stream().filter(e -> e.userId == SELLER).count());
         exits(1, ExitResult.SENT);
     }
 
@@ -262,9 +263,10 @@ public class QuarantineExitTest {
     public void theRequestIdAnswersARepeatAndRefusesAnotherUse() {
         buy(2 * ONE, true);
         quarantine();
-        final int used = r.orders.requests().countFor(BUYER);
+        final long sentAt = r.now;
         exits(1, ExitResult.SENT);
-        assertEquals("an exit takes nothing from its user's request budget", used, r.orders.requests().countFor(BUYER));
+        assertEquals("an exit is an order request: remembered for their time",
+                sentAt + CoreLimits.DEFAULT_ORDER_REQUEST_TTL_MS * 1_000L, r.orders.requests().get(BUYER, 0xE1L, 1).expiresAtUs);
         exits(1, ExitResult.DUPLICATE);
         exits(2, ExitResult.DUPLICATE);  // another id while the cancel is at work: nothing to send
         refused(exitCommand(BUYER, 2, 0xE1L, 1), CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH);

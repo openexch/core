@@ -23,10 +23,31 @@ public enum RejectReason {
     BALANCE_OVERFLOW,
     /** The same requestId was presented again with a different payload. */
     REQUEST_ID_MISMATCH,
-    /** A withdrawal while the start check runs: nothing was recorded, the client may send it again. */
+    /**
+     * A withdrawal while the start check runs, or a deposit while its money part has not passed: nothing was recorded, the
+     * client may send it again.
+     */
     START_CHECK,
-    /** A withdrawal while the core is closed with CORE_BEHIND: nothing was recorded. */
-    CORE_BEHIND;
+    /**
+     * A withdrawal while the core is closed with CORE_BEHIND, or a deposit while the money database is ahead: nothing was
+     * recorded.
+     */
+    CORE_BEHIND,
+    /** The exchange is held: nothing was recorded, the client may send it again after the hold. */
+    EXCHANGE_HELD,
+    /** The exchange is sealed: nothing was recorded, and nothing ever will be. */
+    EXCHANGE_SEALED,
+    /** The engine remembers as many requests as the limits record allows, the reserve included: nothing was recorded. */
+    TOO_MANY_PENDING_REQUESTS,
+    /**
+     * The first deposit of a new user while the engine holds as many users as the limits record allows: nothing was booked and
+     * nothing was recorded, so the sender keeps the money and sends the same request again.
+     */
+    TOO_MANY_USERS,
+    /** A deposit before a limits record names the bounds: nothing was booked and nothing was recorded. */
+    LIMITS_MISSING,
+    /** A withdrawal of an account whose withdrawals are blocked: nothing was booked and nothing was recorded. */
+    ACCOUNT_LOCKED;
 
     public boolean accepted() {
         return this == NONE;

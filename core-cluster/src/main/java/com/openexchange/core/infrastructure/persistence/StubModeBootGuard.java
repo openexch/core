@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import com.openexchange.cluster.SnapshotCadence;
+import com.openexchange.cluster.member.MemberShadowBoot;
 
 /**
  * The boot refusal of stub mode without a floor. Runs first in {@code AeronCluster.run}, before
@@ -38,7 +40,7 @@ import com.openexchange.cluster.SnapshotCadence;
 public final class StubModeBootGuard {
 
     /** Lets {@code SHADOW_FLOOR_ENABLED=false} through guard row 2; hosts never set it (11.6 control only). */
-    public static final String UNCHECKED_PROPERTY = "oxs.shadow.floor.unchecked";
+    public static final String UNCHECKED_PROPERTY = MemberShadowBoot.UNCHECKED_PROPERTY;
 
     private StubModeBootGuard() {
     }
@@ -81,15 +83,7 @@ public final class StubModeBootGuard {
     public static void enforcePullSources(final SnapshotModeSettings settings, final String ownArchiveEndpoint,
                                           final java.util.Map<Integer, String> memberArchiveEndpoints) {
         try {
-            final com.openexchange.cluster.shadow.ShadowPullSettings ps = settings.pullSettingsFor(ownArchiveEndpoint);
-            if (memberArchiveEndpoints != null && ps.enabled()) {
-                final com.openexchange.cluster.shadow.ShadowPullSettings.SpellingCheck check =
-                        ps.checkSpelling(memberArchiveEndpoints);
-                for (final String line : check.criticalLines()) {
-                    System.err.println("[BOOT-GUARD] CRITICAL: " + line);
-                }
-                System.out.println("[BOOT-GUARD] " + check.bootLine());
-            }
+            MemberShadowBoot.pullSources(settings, ownArchiveEndpoint, memberArchiveEndpoints);
         } catch (final IllegalArgumentException ownEndpoint) {
             final StandbySnapshotBootGuard.Refused refused =
                     StandbySnapshotBootGuard.Refused.setting(ownEndpoint.getMessage(), ownEndpoint);
@@ -100,14 +94,7 @@ public final class StubModeBootGuard {
 
     /** The members table of a {@code clusterMembers} string: member id to its archive control endpoint. */
     public static java.util.Map<Integer, String> memberArchiveEndpoints(final String clusterMembers) {
-        final java.util.Map<Integer, String> out = new java.util.TreeMap<>();
-        if (clusterMembers == null || clusterMembers.isBlank()) {
-            return out;
-        }
-        for (final io.aeron.cluster.ClusterMember m : io.aeron.cluster.ClusterMember.parse(clusterMembers)) {
-            out.put(m.id(), m.archiveEndpoint());
-        }
-        return out;
+        return MemberShadowBoot.memberArchiveEndpoints(clusterMembers);
     }
 
     /**
@@ -207,42 +194,14 @@ public final class StubModeBootGuard {
 
     /** {@code host:port} of an {@code aeron:udp?endpoint=host:port} channel, or null. */
     public static String endpointOf(final String channel) {
-        if (channel == null) {
-            return null;
-        }
-        final String key = "endpoint=";
-        final int at = channel.indexOf(key);
-        if (at < 0) {
-            return null;
-        }
-        final int end = channel.indexOf('|', at);
-        return channel.substring(at + key.length(), end < 0 ? channel.length() : end);
+        return MemberShadowBoot.endpointOf(channel);
     }
 
     private static SnapshotModeSettings check(final SnapshotModeSettings.Source source, final boolean pruneEnabled) {
-        final SnapshotModeSettings settings;
         try {
-            settings = SnapshotModeSettings.parse(source);
-        } catch (final IllegalArgumentException badSetting) {
-            throw StandbySnapshotBootGuard.Refused.setting(badSetting.getMessage(), badSetting);
+            return MemberShadowBoot.settings(source, pruneEnabled);
+        } catch (final IllegalArgumentException refused) {
+            throw StandbySnapshotBootGuard.Refused.setting(refused.getMessage(), refused);
         }
-        if (settings.mode() == SnapshotMode.SHADOW && pruneEnabled && !settings.floorEnabled()) {
-            if (!Boolean.getBoolean(UNCHECKED_PROPERTY)) {
-                throw StandbySnapshotBootGuard.Refused.setting("SNAPSHOT_MODE=shadow needs ShadowFloor on the pruner or"
-                        + " SNAPSHOT_PRUNE_ENABLED=false", null);
-            }
-            System.err.println("[BOOT-GUARD] CRITICAL: SNAPSHOT_MODE=shadow with SHADOW_FLOOR_ENABLED=false let through by "
-                    + UNCHECKED_PROPERTY + "=true (test only): this node may purge log below a stub it cannot restore");
-        }
-        for (final String line : settings.criticalLines()) {
-            System.err.println("[BOOT-GUARD] CRITICAL: " + line);
-        }
-        for (final String line : settings.warningLines()) {
-            System.out.println("[BOOT-GUARD] WARNING: " + line);
-        }
-        System.out.println("[BOOT-GUARD] snapshotMode=" + settings.mode().text() + " prune=" + pruneEnabled
-                + " floor=" + (settings.mode() == SnapshotMode.SHADOW && pruneEnabled
-                ? (settings.floorEnabled() ? "wired" : "UNCHECKED-OFF") : "not-needed") + " " + settings);
-        return settings;
     }
 }

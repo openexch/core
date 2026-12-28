@@ -16,6 +16,8 @@ import java.util.Arrays;
  *       it at the matching engine, with an ADMIN key ({@link CoreQuarantine});</li>
  *   <li>{@code market-halt <marketId>} and {@code market-reopen <marketId>}: trip or reset one market's circuit breaker,
  *       with an ADMIN key, and read it back ({@link CoreMarketHalt});</li>
+ *   <li>{@code feed-latch-clear} and {@code start-check-pass}: show what stops the feed or a start check, and with the
+ *       confirmation printed there clear, skip or pass exactly that, with an ADMIN key ({@link CoreHaltExit});</li>
  *   <li>{@code reference-config}: set one market's reference price settings, with an ADMIN key, and
  *       {@code reference-price}: send one test price, with a PRICE key ({@link CoreReferencePrice}).</li>
  * </ul>
@@ -27,7 +29,10 @@ public final class BridgeMain {
     static final int EXIT_USAGE = 64;
     static final String USAGE = "usage: java -jar core-bridge.jar dump | order-dump | set-money-journal on|off"
             + " | quarantine-order <orderId> | quarantine-exit <userId> <orderId> [<requestIdHigh>:<requestIdLow>]"
+            + " | account-lock <userId> withdrawals|orders|withdrawals,orders UNSETTLED_DEBT|SUSPECTED_ABUSE|OPERATOR"
+            + " | account-unlock <userId> <userId again> [withdrawals|orders]"
             + " | market-halt <marketId> | market-reopen <marketId>"
+            + " | feed-latch-clear [<confirmation> [--accounts-locked=<user>,<user>|none]] | start-check-pass [<confirmation>]"
             + " | reference-config <marketId> <configVersion> off"
             + " | reference-config <marketId> <configVersion> record <sourceId> <maxAgeUs> <stepBps> <stepConfirm> <maxSkewUs>"
             + " | reference-price <marketId> <sourceId> <price>|none";
@@ -56,11 +61,23 @@ public final class BridgeMain {
         if (args.length > 0 && "quarantine-exit".equals(args[0])) {
             return CoreQuarantine.runExit(Arrays.copyOfRange(args, 1, args.length));
         }
+        if (args.length > 0 && "account-lock".equals(args[0])) {
+            return CoreAccountLock.runLock(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "account-unlock".equals(args[0])) {
+            return CoreAccountLock.runUnlock(Arrays.copyOfRange(args, 1, args.length));
+        }
         if (args.length > 0 && "market-halt".equals(args[0])) {
             return CoreMarketHalt.runHalt(Arrays.copyOfRange(args, 1, args.length));
         }
         if (args.length > 0 && "market-reopen".equals(args[0])) {
             return CoreMarketHalt.runReopen(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "feed-latch-clear".equals(args[0])) {
+            return CoreHaltExit.runFeed(Arrays.copyOfRange(args, 1, args.length));
+        }
+        if (args.length > 0 && "start-check-pass".equals(args[0])) {
+            return CoreHaltExit.runStartCheck(Arrays.copyOfRange(args, 1, args.length));
         }
         if (args.length > 0 && "reference-config".equals(args[0])) {
             return CoreReferencePrice.runConfig(Arrays.copyOfRange(args, 1, args.length));

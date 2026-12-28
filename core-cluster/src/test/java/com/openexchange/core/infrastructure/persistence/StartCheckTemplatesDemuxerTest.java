@@ -130,6 +130,33 @@ public class StartCheckTemplatesDemuxerTest {
         assertEquals("the member runs on", 0L, demuxer.applyErrorCount());
     }
 
+    /** RequestHaltState (85): an ADMIN session is answered with the state and nothing changes; every other class is refused. */
+    @Test
+    public void onlyAnAdminReadsTheHaltState() {
+        for (final SessionClass c : SessionClass.values()) {
+            if (c == SessionClass.NULL_VAL || c == SessionClass.UNSET || c == SessionClass.REPLICA) {
+                continue;
+            }
+            final long s = session(c);
+            final byte[] before = image();
+            final List<CoreEngineEvent> events = dispatch(s, HEADER + new com.openexchange.core.infrastructure.generated
+                    .RequestHaltStateEncoder().wrapAndApplyHeader(buf, 0, header).correlationId(5).encodedLength());
+            assertArrayEquals(c + ": nothing applied", before, image());
+            assertEquals(c.toString(), 1, events.size());
+            if (c == SessionClass.ADMIN) {
+                final CoreEngineEvent.HaltStateReply r = (CoreEngineEvent.HaltStateReply) events.get(0);
+                assertEquals(5L, r.correlationId());
+                assertEquals(engine.feed().lastAppliedJournalSeq(), r.state().feedCursor());
+                assertEquals("no answer from the match engine", -1L, r.state().matchHead());
+                assertEquals(List.of(), r.state().checks());
+            } else {
+                final CoreEngineEvent.OrderReject r = (CoreEngineEvent.OrderReject) events.get(0);
+                assertEquals(c.toString(), CoreRejectReason.UNAUTHORIZED_CLASS, r.reason());
+                assertEquals(c.toString(), 85, r.refTemplateId());
+            }
+        }
+    }
+
     @Test
     public void theNewClassesMaySendNothingElse() {
         for (final SessionClass c : new SessionClass[] {SessionClass.PRICE, SessionClass.PROJECTOR}) {

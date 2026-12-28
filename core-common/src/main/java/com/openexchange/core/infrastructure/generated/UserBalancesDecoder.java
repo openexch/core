@@ -10,11 +10,11 @@ import org.agrona.DirectBuffer;
 @SuppressWarnings("all")
 public final class UserBalancesDecoder
 {
-    public static final int BLOCK_LENGTH = 25;
+    public static final int BLOCK_LENGTH = 32;
     public static final int TEMPLATE_ID = 117;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final UserBalancesDecoder parentMessage = this;
@@ -323,6 +323,215 @@ public final class UserBalancesDecoder
     public long asOfLogPosition()
     {
         return buffer.getLong(offset + 17, BYTE_ORDER);
+    }
+
+
+    public static int lockVersionId()
+    {
+        return 5;
+    }
+
+    public static int lockVersionSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int lockVersionEncodingOffset()
+    {
+        return 25;
+    }
+
+    public static int lockVersionEncodingLength()
+    {
+        return 4;
+    }
+
+    public static String lockVersionMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long lockVersionNullValue()
+    {
+        return 4294967295L;
+    }
+
+    public static long lockVersionMinValue()
+    {
+        return 0L;
+    }
+
+    public static long lockVersionMaxValue()
+    {
+        return 4294967294L;
+    }
+
+    public long lockVersion()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return 4294967295L;
+        }
+
+        return (buffer.getInt(offset + 25, BYTE_ORDER) & 0xFFFF_FFFFL);
+    }
+
+
+    public static int withdrawalsBlockedId()
+    {
+        return 6;
+    }
+
+    public static int withdrawalsBlockedSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int withdrawalsBlockedEncodingOffset()
+    {
+        return 29;
+    }
+
+    public static int withdrawalsBlockedEncodingLength()
+    {
+        return 1;
+    }
+
+    public static String withdrawalsBlockedMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public short withdrawalsBlockedRaw()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return (short)255;
+        }
+
+        return ((short)(buffer.getByte(offset + 29) & 0xFF));
+    }
+
+    public BoolFlag withdrawalsBlocked()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return BoolFlag.NULL_VAL;
+        }
+
+        return BoolFlag.get(((short)(buffer.getByte(offset + 29) & 0xFF)));
+    }
+
+
+    public static int newOrdersBlockedId()
+    {
+        return 7;
+    }
+
+    public static int newOrdersBlockedSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int newOrdersBlockedEncodingOffset()
+    {
+        return 30;
+    }
+
+    public static int newOrdersBlockedEncodingLength()
+    {
+        return 1;
+    }
+
+    public static String newOrdersBlockedMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public short newOrdersBlockedRaw()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return (short)255;
+        }
+
+        return ((short)(buffer.getByte(offset + 30) & 0xFF));
+    }
+
+    public BoolFlag newOrdersBlocked()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return BoolFlag.NULL_VAL;
+        }
+
+        return BoolFlag.get(((short)(buffer.getByte(offset + 30) & 0xFF)));
+    }
+
+
+    public static int lockReasonId()
+    {
+        return 8;
+    }
+
+    public static int lockReasonSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int lockReasonEncodingOffset()
+    {
+        return 31;
+    }
+
+    public static int lockReasonEncodingLength()
+    {
+        return 1;
+    }
+
+    public static String lockReasonMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public short lockReasonRaw()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return (short)255;
+        }
+
+        return ((short)(buffer.getByte(offset + 31) & 0xFF));
+    }
+
+    public AccountLockReason lockReason()
+    {
+        if (parentMessage.actingVersion < 15)
+        {
+            return AccountLockReason.NULL_VAL;
+        }
+
+        return AccountLockReason.get(((short)(buffer.getByte(offset + 31) & 0xFF)));
     }
 
 
@@ -671,6 +880,18 @@ public final class UserBalancesDecoder
         builder.append('|');
         builder.append("asOfLogPosition=");
         builder.append(this.asOfLogPosition());
+        builder.append('|');
+        builder.append("lockVersion=");
+        builder.append(this.lockVersion());
+        builder.append('|');
+        builder.append("withdrawalsBlocked=");
+        builder.append(this.withdrawalsBlocked());
+        builder.append('|');
+        builder.append("newOrdersBlocked=");
+        builder.append(this.newOrdersBlocked());
+        builder.append('|');
+        builder.append("lockReason=");
+        builder.append(this.lockReason());
         builder.append('|');
         builder.append("balances=[");
         final int balancesOriginalOffset = balances.offset;

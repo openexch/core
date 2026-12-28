@@ -14,7 +14,7 @@ import java.util.function.LongSupplier;
  * endpoint's thread; they must read plain longs or Aeron counters and never take a lock the service
  * thread can hold. {@link CoreNodeMetrics} state is read after {@link CoreNodeMetrics#acquire()}.</p>
  */
-public final class CoreMetricsBody {
+public final class CoreMetricsBody implements com.openexchange.cluster.member.MemberMetrics {
 
     private final CoreNodeMetrics metrics;
     private final Map<String, LongSupplier> counters = new LinkedHashMap<>();
@@ -32,11 +32,13 @@ public final class CoreMetricsBody {
     }
 
     /** Monotonic counter; name must end in _total per Prometheus convention. */
+    @Override
     public CoreMetricsBody counter(final String name, final String help, final LongSupplier value) {
         counters.put(name + " " + help, value);
         return this;
     }
 
+    @Override
     public CoreMetricsBody gauge(final String name, final String help, final LongSupplier value) {
         gauges.put(name + " " + help, value);
         return this;
@@ -46,6 +48,7 @@ public final class CoreMetricsBody {
      * A gauge family with one label ({@code core_sessions{class="BRIDGE"}}); {@code values[i]} is
      * read from {@code suppliers[i]}. A family name must not also be registered unlabelled.
      */
+    @Override
     public CoreMetricsBody labelledGauge(final String name, final String help, final String label, final String[] values,
                                            final LongSupplier[] suppliers) {
         return labelledGauge(name, help, label, values, suppliers, () -> values.length);
@@ -79,6 +82,7 @@ public final class CoreMetricsBody {
      * startup, such as the registered readers of a journal). The supplier runs per scrape on the endpoint's thread and
      * answers whole lines, each ended by a line end, or an empty string.
      */
+    @Override
     public CoreMetricsBody text(final java.util.function.Supplier<String> rendered) {
         texts.add(java.util.Objects.requireNonNull(rendered, "rendered"));
         return this;
@@ -132,7 +136,7 @@ public final class CoreMetricsBody {
         sb.append("# TYPE core_apply_template_dispatch_seconds_sum counter\n");
         for (int t = 0; t < CoreNodeMetrics.TEMPLATE_SLOTS; t++) {
             if (metrics.templateCount(t) > 0) {
-                sb.append("core_apply_template_dispatch_seconds_sum{template=\"").append(t).append("\"} ")
+                sb.append("core_apply_template_dispatch_seconds_sum{template=\"").append(templateLabel(t)).append("\"} ")
                         .append(seconds(metrics.templateSumNanos(t))).append('\n');
             }
         }
@@ -140,7 +144,7 @@ public final class CoreMetricsBody {
         sb.append("# TYPE core_apply_template_dispatch_count counter\n");
         for (int t = 0; t < CoreNodeMetrics.TEMPLATE_SLOTS; t++) {
             if (metrics.templateCount(t) > 0) {
-                sb.append("core_apply_template_dispatch_count{template=\"").append(t).append("\"} ")
+                sb.append("core_apply_template_dispatch_count{template=\"").append(templateLabel(t)).append("\"} ")
                         .append(metrics.templateCount(t)).append('\n');
             }
         }
@@ -148,7 +152,7 @@ public final class CoreMetricsBody {
         sb.append("# TYPE core_apply_template_dispatch_max_seconds gauge\n");
         for (int t = 0; t < CoreNodeMetrics.TEMPLATE_SLOTS; t++) {
             if (metrics.templateCount(t) > 0) {
-                sb.append("core_apply_template_dispatch_max_seconds{template=\"").append(t).append("\"} ")
+                sb.append("core_apply_template_dispatch_max_seconds{template=\"").append(templateLabel(t)).append("\"} ")
                         .append(seconds(metrics.templateMaxNanos(t))).append('\n');
             }
         }
@@ -187,6 +191,12 @@ public final class CoreMetricsBody {
         appendSecondsGauge(sb, "core_snapshot_last_record_seconds",
                 "Wait until the archive had ingested the last snapshot (-1 = never)",
                 metrics.lastSnapshotRecordNanos());
+        appendSecondsGauge(sb, "core_snapshot_last_journal_wait_seconds",
+                "Service-thread wait at the last snapshot until the archive had recorded every journal record (-1 = never)",
+                metrics.lastSnapshotJournalWaitNanos());
+        appendSecondsGauge(sb, "core_snapshot_max_journal_wait_seconds",
+                "The longest such wait since this process started (-1 = never)",
+                metrics.maxSnapshotJournalWaitNanos());
         return sb.toString();
     }
 
@@ -201,6 +211,10 @@ public final class CoreMetricsBody {
                         .append(l.suppliers()[i].getAsLong()).append('\n');
             }
         }
+    }
+
+    private static String templateLabel(final int slot) {
+        return slot == CoreNodeMetrics.OTHER_SLOT ? "other" : Integer.toString(slot);
     }
 
     private static void appendHistogram(final StringBuilder sb, final String name, final String help,

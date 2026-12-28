@@ -3,6 +3,7 @@ package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.determinism.V3Genesis;
+import com.openexchange.core.domain.commands.AddMarketCommand;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
 import com.openexchange.core.domain.commands.CoreConfigCommand.AssetDef;
 import com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef;
@@ -34,6 +35,17 @@ public class CatalogBoundaryTest {
         return c;
     }
 
+    private static int reportBytes(final OrderRig r) {
+        final int[] size = {0};
+        r.engine.setEventSink(new CoreEventPublisher((buffer, offset, bytes, channel, routing) -> {
+            assertEquals("only one report", 0, size[0]);
+            size[0] = bytes;
+        }));
+        r.engine.requestCoreConfig(1);
+        r.engine.setEventSink(r.sink);
+        return size[0];
+    }
+
     @Test
     public void validRowsAtBothEdgesSurviveReportingAndRecovery() {
         for (int assets : new int[]{63, 64}) {
@@ -41,13 +53,7 @@ public class CatalogBoundaryTest {
                 final CoreConfigCommand c = pairs(assets, markets);
                 assertEquals(ADOPT, new CoreConfigStateMachine().decide(c));
                 final OrderRig r = OrderRig.open(c);
-                final int[] size = {0};
-                r.engine.setEventSink(new CoreEventPublisher((buffer, offset, bytes, channel, routing) -> {
-                    assertEquals("only one report", 0, size[0]);
-                    size[0] = bytes;
-                }, () -> true));
-                r.engine.requestCoreConfig(1);
-                assertEquals(75 + 103 * markets + 13 * assets, size[0]);
+                assertEquals(91 + 103 * markets + 13 * assets, reportBytes(r));
                 final byte[] snapshot = image(r.engine);
                 assertArrayEquals(snapshot, image(restore(snapshot)));
             }
@@ -66,31 +72,39 @@ public class CatalogBoundaryTest {
         assertFalse(state.configured());
     }
 
+    private static AddMarketCommand addition(final OrderRig r, final MarketDef market, final AssetDef... assets) {
+        return new AddMarketCommand(1, V3Genesis.GENESIS_ID, 1, market, assets, r.riskConfig(market.marketId(), 1), ONE, ONE);
+    }
+
     @Test
-    public void preflightChecksEachTailAgainstItsOwnCapacityWithoutMutation() {
-        for (int count : new int[]{63, 64}) {
-            var assets = OrderRig.open(pairs(count, 63));
-            var markets = OrderRig.open(pairs(64, count));
-            byte[] a = image(assets.engine);
-            byte[] m = image(markets.engine);
-            AssetDef extra = new AssetDef(count, "ADA", 8);
-            MarketDef cross = pairs(64, count + 1).markets[count];
-            var risk = markets.riskConfig(count + 1, 1);
-            var example = new CatalogAddition.LimitExample(ONE, ONE);
-            if (count == 63) {
-                assertEquals(extra, CatalogAddition.prepare(assets.engine.coreConfig(), V3Genesis.GENESIS_ID,
-                        1, extra, null, null, null).asset());
-                assertEquals(cross, CatalogAddition.prepare(markets.engine.coreConfig(), V3Genesis.GENESIS_ID,
-                        1, null, cross, risk, example).market());
-            } else {
-                assertThrows(IllegalArgumentException.class, () -> CatalogAddition.prepare(assets.engine.coreConfig(),
-                        V3Genesis.GENESIS_ID, 1, extra, null, null, null));
-                assertThrows(IllegalArgumentException.class, () -> CatalogAddition.prepare(markets.engine.coreConfig(),
-                        V3Genesis.GENESIS_ID, 1, null, cross, risk, example));
-            }
-            assertArrayEquals(a, image(assets.engine));
-            assertArrayEquals(m, image(markets.engine));
+    public void aMarketIsAddedUpToEachLimitAndNotPastIt() {
+        // the last pair of 64 assets and 64 markets, and one that brings the last two assets
+        final OrderRig last = OrderRig.open(pairs(64, 63));
+        add(last, addition(last, pairs(64, 64).markets[63]));
+        final OrderRig assets = OrderRig.open(pairs(62, 63));
+        add(assets, addition(assets, new MarketDef(64, "X63-X62", 63, 62, ONE / 2, ONE, 100 * ONE, ONE / 10),
+                new AssetDef(62, "X62", 8), new AssetDef(63, "X63", 8)));
+        for (final OrderRig r : new OrderRig[] {last, assets}) {
+            assertEquals(91 + 103 * 64 + 13 * 64, reportBytes(r));
+            r.deposit(11, 63, ONE);
+            assertArrayEquals(image(r.engine), image(restore(image(r.engine))));
+            final byte[] full = image(r.engine);
+            final MarketDef past = new MarketDef(65, "X5-X4", 5, 4, ONE / 2, ONE, 100 * ONE, ONE / 10);
+            assertTrue(CatalogAddition.judge(r.engine.coreConfig().recorded(), addition(r, past)).refusal().contains("65 markets"));
+            assertArrayEquals(full, image(r.engine));
         }
+        final OrderRig full = OrderRig.open(pairs(64, 60));
+        final MarketDef past = new MarketDef(61, "ADA-USD", 64, 0, ONE / 2, ONE, 100 * ONE, ONE / 10);
+        assertTrue(CatalogAddition.judge(full.engine.coreConfig().recorded(), addition(full, past, new AssetDef(64, "ADA", 8)))
+                .refusal().contains("65 assets"));
+    }
+
+    private static void add(final OrderRig r, final AddMarketCommand c) {
+        r.engine.setMoneyJournalEnabled(true);
+        r.markNow();
+        r.engine.applyAddMarket(c, r.now);
+        assertEquals(com.openexchange.core.domain.AdminResult.ACCEPTED,
+                r.first(com.openexchange.core.determinism.CoreEngineEvent.AdminAck.class).result());
     }
 
     @Test

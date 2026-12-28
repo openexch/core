@@ -6,17 +6,15 @@ import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
-import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndDecoder;
+import com.openexchange.core.infrastructure.generated.LedgerPageDecoder;
+import com.openexchange.core.infrastructure.generated.LedgerPageEndDecoder;
 import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldSnapshotEndDecoder;
-import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
-import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
-import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder;
+import com.openexchange.core.infrastructure.generated.RequestLedgerPageEncoder;
 import com.openexchange.core.infrastructure.generated.FeedPositionReportDecoder;
 import com.openexchange.core.infrastructure.generated.QueryFeedPositionEncoder;
 import com.openexchange.core.infrastructure.generated.CreateOrderEncoder;
@@ -26,7 +24,6 @@ import com.openexchange.core.infrastructure.generated.OrderStatus;
 import com.openexchange.core.infrastructure.generated.OrderType;
 import com.openexchange.core.infrastructure.generated.Side;
 import com.openexchange.core.infrastructure.generated.TimeInForce;
-import com.openexchange.core.infrastructure.generated.SettlementAppliedDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawAckDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
 import com.openexchange.core.infrastructure.generated.WithdrawRejectDecoder;
@@ -63,10 +60,8 @@ public class WireRoundTripTest {
         private final DepositAckDecoder depositAck = new DepositAckDecoder();
         private final WithdrawAckDecoder withdrawAck = new WithdrawAckDecoder();
         private final WithdrawRejectDecoder withdrawReject = new WithdrawRejectDecoder();
-        private final SettlementAppliedDecoder settled = new SettlementAppliedDecoder();
-        private final BalanceSnapshotEndDecoder balSnapEnd = new BalanceSnapshotEndDecoder();
-        private final HoldSnapshotEntryDecoder holdSnapEntry = new HoldSnapshotEntryDecoder();
-        private final HoldSnapshotEndDecoder holdSnapEnd = new HoldSnapshotEndDecoder();
+        private final LedgerPageDecoder ledgerPage = new LedgerPageDecoder();
+        private final LedgerPageEndDecoder ledgerEnd = new LedgerPageEndDecoder();
         private final FeedPositionReportDecoder feedPos = new FeedPositionReportDecoder();
 
         @Override
@@ -99,26 +94,28 @@ public class WireRoundTripTest {
                             withdrawReject.correlationId(), withdrawReject.userId(), withdrawReject.assetId(),
                             withdrawReject.amount(), withdrawReject.reason().name()));
                     break;
-                case SettlementAppliedDecoder.TEMPLATE_ID:
-                    settled.wrapAndApplyHeader(buffer, offset, header);
-                    lines.add(String.format("SETTLED tradeId=%d buyer=%d seller=%d",
-                            settled.tradeId(), settled.buyerUserId(), settled.sellerUserId()));
+                case LedgerPageDecoder.TEMPLATE_ID:
+                    ledgerPage.wrapAndApplyHeader(buffer, offset, header);
+                    for (final LedgerPageDecoder.UsersDecoder u : ledgerPage.users()) {
+                        lines.add(String.format("LEDGERUSER corr=%d u=%d balances=%d holds=%d", ledgerPage.correlationId(),
+                                u.userId(), u.balances(), u.holds()));
+                    }
+                    for (final LedgerPageDecoder.BalancesDecoder b : ledgerPage.balances()) {
+                        lines.add(String.format("LEDGERBALANCE u=%d asset=%d avail=%d locked=%d",
+                                b.userId(), b.assetId(), b.available(), b.locked()));
+                    }
+                    for (final LedgerPageDecoder.HoldsDecoder h : ledgerPage.holds()) {
+                        lines.add(String.format("LEDGERHOLD order=%d u=%d asset=%d remaining=%d",
+                                h.orderId(), h.userId(), h.assetId(), h.remaining()));
+                    }
                     break;
-                case BalanceSnapshotEndDecoder.TEMPLATE_ID:
-                    balSnapEnd.wrapAndApplyHeader(buffer, offset, header);
-                    lines.add(String.format("BALSNAPEND corr=%d count=%d",
-                            balSnapEnd.correlationId(), balSnapEnd.entryCount()));
-                    break;
-                case HoldSnapshotEntryDecoder.TEMPLATE_ID:
-                    holdSnapEntry.wrapAndApplyHeader(buffer, offset, header);
-                    lines.add(String.format("HOLDSNAPENTRY order=%d u=%d asset=%d remaining=%d",
-                            holdSnapEntry.orderId(), holdSnapEntry.userId(), holdSnapEntry.assetId(),
-                            holdSnapEntry.remaining()));
-                    break;
-                case HoldSnapshotEndDecoder.TEMPLATE_ID:
-                    holdSnapEnd.wrapAndApplyHeader(buffer, offset, header);
-                    lines.add(String.format("HOLDSNAPEND corr=%d count=%d",
-                            holdSnapEnd.correlationId(), holdSnapEnd.entryCount()));
+                case LedgerPageEndDecoder.TEMPLATE_ID:
+                    ledgerEnd.wrapAndApplyHeader(buffer, offset, header);
+                    lines.add(String.format("LEDGERPAGEEND corr=%d users=%d balances=%d holds=%d next=%d asOf=%d changedAt=%d"
+                            + " consumePos=%d lastTradeId=%d jseq=%d", ledgerEnd.correlationId(), ledgerEnd.users(),
+                            ledgerEnd.balances(), ledgerEnd.holds(), ledgerEnd.nextUserId(), ledgerEnd.asOfLogPosition(),
+                            ledgerEnd.ledgerChangedAt(), ledgerEnd.consumePosition(), ledgerEnd.lastAppliedTradeId(),
+                            ledgerEnd.journalSeq()));
                     break;
                 case FeedPositionReportDecoder.TEMPLATE_ID:
                     feedPos.wrapAndApplyHeader(buffer, offset, header);
@@ -139,8 +136,7 @@ public class WireRoundTripTest {
     private final CreateOrderEncoder createEncoder = new CreateOrderEncoder();
     private final MeJournalTradeEncoder tradeEncoder = new MeJournalTradeEncoder();
     private final MeJournalTerminalEncoder terminalEncoder = new MeJournalTerminalEncoder();
-    private final RequestBalanceSnapshotEncoder balSnapReqEncoder = new RequestBalanceSnapshotEncoder();
-    private final RequestHoldSnapshotEncoder holdSnapReqEncoder = new RequestHoldSnapshotEncoder();
+    private final RequestLedgerPageEncoder ledgerReqEncoder = new RequestLedgerPageEncoder();
     private final QueryFeedPositionEncoder queryFeedPosEncoder = new QueryFeedPositionEncoder();
 
     private static final long TS = 1_000L;
@@ -156,7 +152,7 @@ public class WireRoundTripTest {
      */
     private static CoreEngine genesisEngine(final CoreEventPublisher.Egress egress) {
         final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
-        engine.setEventSink(new CoreEventPublisher(egress, () -> false));
+        engine.setEventSink(new CoreEventPublisher(egress));
         V3Genesis.boot(engine, TS);
         engine.gate().clearAll(OrderEntryGate.GLOBAL);
         engine.orders().workingChanged(OrderEntryGate.GLOBAL);
@@ -226,8 +222,7 @@ public class WireRoundTripTest {
                 "BALANCE u=200 asset=0 avail=0 locked=0",
                 "BALANCE u=200 asset=1 avail=100000000 locked=0",
                 "BALANCE u=100 asset=1 avail=0 locked=0",
-                "BALANCE u=100 asset=0 avail=6000000000000 locked=0",
-                "SETTLED tradeId=1 buyer=200 seller=100");
+                "BALANCE u=100 asset=0 avail=6000000000000 locked=0");
         assertEquals(expected, moneyLines(egress));
     }
 
@@ -296,9 +291,9 @@ public class WireRoundTripTest {
         assertEquals(expected, egress.lines);
     }
 
-    /** The holds two core orders take at their create answer the hold snapshot. */
+    /** The balances and the holds two core orders take at their create answer the ledger page. */
     @Test
-    public void snapshotQueriesRoundTrip() {
+    public void aLedgerPageRoundTrips() {
         CapturingEgress egress = new CapturingEgress();
         CoreEngine engine = genesisEngine(egress);
         CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
@@ -314,18 +309,21 @@ public class WireRoundTripTest {
                 "BALANCE u=200 asset=1 avail=150000000 locked=50000000"), moneyLines(egress));
         egress.lines.clear(); // drop the setup egress; assert only the query answers
 
-        requestBalanceSnapshot(demuxer, 777);
-        requestHoldSnapshot(demuxer, 888);
+        engine.setLogPosition(4_096L);
+        requestLedgerPage(demuxer, 777, 0L, 100);
+        engine.setLogPosition(4_160L);
+        requestLedgerPage(demuxer, 778, 0L, 0);
 
         List<String> expected = List.of(
-                // balances streamed userId-ascending, asset-ascending; both users have exactly one asset
-                "BALANCE u=100 asset=0 avail=40000000000 locked=60000000000",
-                "BALANCE u=200 asset=1 avail=150000000 locked=50000000",
-                "BALSNAPEND corr=777 count=2",
-                // holds streamed userId-ascending then orderId-ascending
-                "HOLDSNAPENTRY order=1 u=100 asset=0 remaining=60000000000",
-                "HOLDSNAPENTRY order=2 u=200 asset=1 remaining=50000000",
-                "HOLDSNAPEND corr=888 count=2");
+                "LEDGERUSER corr=777 u=100 balances=1 holds=1",
+                "LEDGERUSER corr=777 u=200 balances=1 holds=1",
+                "LEDGERBALANCE u=100 asset=0 avail=40000000000 locked=60000000000",
+                "LEDGERBALANCE u=200 asset=1 avail=150000000 locked=50000000",
+                "LEDGERHOLD order=1 u=100 asset=0 remaining=60000000000",
+                "LEDGERHOLD order=2 u=200 asset=1 remaining=50000000",
+                "LEDGERPAGEEND corr=777 users=2 balances=2 holds=2 next=0 asOf=4096 changedAt=4096 consumePos=1 lastTradeId=0"
+                        + " jseq=0",
+                "UNKNOWN template 101"); // maxRows 0: OrderReject
         assertEquals(expected, egress.lines);
     }
 
@@ -383,14 +381,10 @@ public class WireRoundTripTest {
         demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + queryFeedPosEncoder.encodedLength(), 1000L);
     }
 
-    private void requestBalanceSnapshot(CoreSbeDemuxer demuxer, long corr) {
-        balSnapReqEncoder.wrapAndApplyHeader(ingress, 0, header).correlationId(corr);
-        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + balSnapReqEncoder.encodedLength(), 1000L);
-    }
-
-    private void requestHoldSnapshot(CoreSbeDemuxer demuxer, long corr) {
-        holdSnapReqEncoder.wrapAndApplyHeader(ingress, 0, header).correlationId(corr);
-        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + holdSnapReqEncoder.encodedLength(), 1000L);
+    private void requestLedgerPage(CoreSbeDemuxer demuxer, long corr, long changedSince, int maxRows) {
+        ledgerReqEncoder.wrapAndApplyHeader(ingress, 0, header).correlationId(corr).changedSince(changedSince).afterUserId(0L)
+                .maxRows(maxRows);
+        demuxer.dispatchTrusted(ingress, 0, MessageHeaderEncoder.ENCODED_LENGTH + ledgerReqEncoder.encodedLength(), 1000L);
     }
 
     /**
@@ -402,7 +396,7 @@ public class WireRoundTripTest {
     @Test
     public void everyEventIsFiledUnderTheChannelSubscribersExpect() {
         final CapturingEgress egress = new CapturingEgress();
-        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
+        final CoreEventPublisher p = new CoreEventPublisher(egress);
 
         p.onDepositAck(1, 2, 0, 100, 100, false);
         assertChannel(egress, CoreEventPublisher.CH_ACKS, "DepositAck");
@@ -416,31 +410,26 @@ public class WireRoundTripTest {
         p.onBalanceUpdate(2, 0, 100, 0);
         assertChannel(egress, CoreEventPublisher.CH_BALANCES, "BalanceUpdate");
 
-        p.onSettlementApplied(9, 1, 2);
-        assertChannel(egress, CoreEventPublisher.CH_SETTLEMENTS, "SettlementApplied");
         p.onSettleFault(9, 1, 2, 0, 5, 5);
         assertChannel(egress, CoreEventPublisher.CH_SETTLEMENTS, "SettleFault");
 
-        p.onBalanceSnapshotEnd(1, 3);
-        assertChannel(egress, CoreEventPublisher.CH_SNAPSHOTS, "BalanceSnapshotEnd");
-        p.onHoldSnapshotEntry(1, 2, 0, 50);
-        assertChannel(egress, CoreEventPublisher.CH_SNAPSHOTS, "HoldSnapshotEntry");
-        p.onHoldSnapshotEnd(1, 1);
-        assertChannel(egress, CoreEventPublisher.CH_SNAPSHOTS, "HoldSnapshotEnd");
+        final int before = egress.channels.size();
+        p.onLedgerUser(1, new com.openexchange.core.domain.Account(7), 0, 0);
+        p.onLedgerPageEnd(1, 1, 0, 0, 0, 64, 64, 0, 0, 0);
+        assertEquals("LedgerPage and LedgerPageEnd", List.of(CoreEventPublisher.CH_SNAPSHOTS, CoreEventPublisher.CH_SNAPSHOTS),
+                egress.channels.subList(before, egress.channels.size()));
     }
 
     /**
      * The routing table, method by method: request-scoped events go to the ORIGIN session only,
      * shared streams BROADCAST. Misrouting is silently wrong in both directions — an ORIGIN frame
      * broadcast resurrects the foreign-ack fanout this table removed; a BROADCAST frame origin-scoped
-     * starves every other consumer of money events. BalanceUpdate is the context-dependent one:
-     * BROADCAST live, ORIGIN while a query reply is being streamed (the balance-snapshot entries).
+     * starves every other consumer of money events.
      */
     @Test
     public void everyEventIsRoutedToOriginOrBroadcastAsDesigned() {
-        final boolean[] queryReply = {false};
         final CapturingEgress egress = new CapturingEgress();
-        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> queryReply[0]);
+        final CoreEventPublisher p = new CoreEventPublisher(egress);
 
         p.onDepositAck(1, 2, 0, 100, 100, false);
         assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "DepositAck");
@@ -450,24 +439,18 @@ public class WireRoundTripTest {
         assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "WithdrawReject");
         p.onFeedPositionReport(1, 42, 7, true);
         assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "FeedPositionReport");
-        p.onBalanceSnapshotEnd(1, 3);
-        assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "BalanceSnapshotEnd");
-        p.onHoldSnapshotEntry(1, 2, 0, 50);
-        assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "HoldSnapshotEntry");
-        p.onHoldSnapshotEnd(1, 1);
-        assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "HoldSnapshotEnd");
+        final int before = egress.routings.size();
+        p.onLedgerUser(1, new com.openexchange.core.domain.Account(7), 0, 0);
+        p.onLedgerPageEnd(1, 1, 0, 0, 0, 64, 64, 0, 0, 0);
+        assertEquals("LedgerPage and LedgerPageEnd",
+                List.of(CoreEventPublisher.Routing.ORIGIN, CoreEventPublisher.Routing.ORIGIN),
+                egress.routings.subList(before, egress.routings.size()));
 
-        p.onSettlementApplied(9, 1, 2);
-        assertRouting(egress, CoreEventPublisher.Routing.BROADCAST, "SettlementApplied");
         p.onSettleFault(9, 1, 2, 0, 5, 5);
         assertRouting(egress, CoreEventPublisher.Routing.BROADCAST, "SettleFault");
 
         p.onBalanceUpdate(2, 0, 100, 0);
-        assertRouting(egress, CoreEventPublisher.Routing.BROADCAST, "live BalanceUpdate");
-        queryReply[0] = true;
-        p.onBalanceUpdate(2, 0, 100, 0);
-        assertRouting(egress, CoreEventPublisher.Routing.ORIGIN, "snapshot-reply BalanceUpdate");
-        queryReply[0] = false;
+        assertRouting(egress, CoreEventPublisher.Routing.BROADCAST, "BalanceUpdate");
         p.onBalanceUpdate(2, 0, 100, 0);
         assertRouting(egress, CoreEventPublisher.Routing.BROADCAST, "live BalanceUpdate after the reply");
     }
@@ -519,7 +502,7 @@ public class WireRoundTripTest {
                 .expectedJournalSeq(3).seenJournalSeq(4).bridgeIdentity(5);
         final var fh = new com.openexchange.core.infrastructure.generated.FeedHaltDecoder().wrapAndApplyHeader(b, 0, hd);
         assertEquals(66, hd.templateId());
-        assertEquals(14, hd.version());
+        assertEquals(15, hd.version());
         assertEquals(List.of(1L, 2L, 3L, 4L, 5L), List.of(fh.correlationId(), fh.meEpochSeen(), fh.expectedJournalSeq(),
                 fh.seenJournalSeq(), fh.bridgeIdentity()));
         assertEquals(com.openexchange.core.infrastructure.generated.FeedHaltReason.SETTLE_REFUSED, fh.reason());
@@ -645,7 +628,7 @@ public class WireRoundTripTest {
     @Test
     public void withdrawRejectWritesDuplicateOverADirtyScratch() {
         final RawEgress egress = new RawEgress();
-        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
+        final CoreEventPublisher p = new CoreEventPublisher(egress);
         final int at = MessageHeaderEncoder.ENCODED_LENGTH + WithdrawRejectDecoder.duplicateEncodingOffset();
         final UnsafeBuffer dirty = dirtyScratch(p, egress);
         // precondition: the duplicate byte starts over a value that is neither FALSE nor TRUE
@@ -725,9 +708,9 @@ public class WireRoundTripTest {
     @Test
     public void publisherWritesTheS1ValuesOfTheV7Tails() {
         final RawEgress egress = new RawEgress();
-        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
+        final CoreEventPublisher p = new CoreEventPublisher(egress);
 
-        // 17 FeedPositionReport: 0, 0, FALSE, NONE
+        // 17 FeedPositionReport: 0, 0, FALSE, NONE, 0, 0, 0, 0
         UnsafeBuffer dirty = dirtyScratch(p, egress);
         // precondition: every v7 field of 17 (meEpoch @25, lastAppliedJournalSeq @33, feedHalted @41, haltReason @42)
         // starts over nonzero scratch bytes
@@ -739,7 +722,11 @@ public class WireRoundTripTest {
         p.onFeedPositionReport(1L, 2L, 3L, true);
         UnsafeBuffer f = egress.last();
         final FeedPositionReportDecoder fp = new FeedPositionReportDecoder().wrapAndApplyHeader(f, 0, headerOf(f));
-        assertEquals(43, headerOf(f).blockLength());
+        assertEquals(75, headerOf(f).blockLength());
+        assertEquals(0L, fp.differingDuplicates());
+        assertEquals(0L, fp.lastDifferingDuplicateSeq());
+        assertEquals(0L, fp.lastDifferingDuplicateIdentity());
+        assertEquals(0L, fp.lastComparableJournalSeq());
         assertEquals(0L, fp.meEpoch());
         assertEquals(0L, fp.lastAppliedJournalSeq());
         assertEquals(BoolFlag.FALSE, fp.feedHalted());
@@ -796,7 +783,7 @@ public class WireRoundTripTest {
     @Test
     public void s8EnumAppendsAndDispatchFieldsRoundTrip() {
         final RawEgress egress = new RawEgress();
-        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
+        final CoreEventPublisher p = new CoreEventPublisher(egress);
         for (final com.openexchange.core.domain.OrderFaultKind k : new com.openexchange.core.domain.OrderFaultKind[] {
                 com.openexchange.core.domain.OrderFaultKind.ME_INVALID, com.openexchange.core.domain.OrderFaultKind.ME_AMEND_MISMATCH}) {
             p.onOrderFault(k, 11L, 12L, 1, 0L, 13L, 14L);
@@ -866,7 +853,7 @@ public class WireRoundTripTest {
     @Test
     public void everyV11FieldIsWrittenOverADirtyBuffer() {
         final RawEgress egress = new RawEgress();
-        final CoreEventPublisher p = new CoreEventPublisher(egress, () -> false);
+        final CoreEventPublisher p = new CoreEventPublisher(egress);
         final com.openexchange.core.application.engine.order.CoreOrder o = liveOrder();
         o.pendingClientOrderIdHigh = 40; o.pendingClientOrderIdLow = 41;
 

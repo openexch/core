@@ -70,7 +70,7 @@ public class OrderJournalRestoreClusterTest {
     }
 
     /** A GATEWAY session placing resting limit orders (no ME: each stays pending; each create is order events). */
-    private static final class Orders {
+    static final class Orders {
         final StubStory s;
         final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
         ShadowClusterRig.Client gateway;
@@ -81,11 +81,11 @@ public class OrderJournalRestoreClusterTest {
         }
 
         void open() throws InterruptedException {
-            s.admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024));
             s.rig.bindMe(s.m);
             s.admin.offer(enc.buf, enc.gateOpen(0x73L));
             s.rig.await(() -> s.admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 30_000,
                     () -> "the ADMIN OPEN must be accepted; frames " + s.admin.in.frames);
+            s.admin.offer(enc.buf, enc.limits(0x78L, 2, 600_000L, 900_000L, 1_024));
             s.deposits(100);
             connect();
         }
@@ -304,6 +304,50 @@ public class OrderJournalRestoreClusterTest {
         }
     }
 
+    // ------------------------------------------------------------------------------------------ above the log
+
+    /** A snapshot and order records from above the end of the member's own log: refused as the money journal's are. */
+    @Test(timeout = 300_000)
+    public void anOrderJournalFromAboveTheLogIsRefused() throws Exception {
+        try (StubStory s = new StubStory(14900, "order-journal-beyond-log", StubStory.off())) {
+            final Wiring w = new Wiring(s);
+            try {
+                final java.util.function.Consumer<com.openexchange.core.infrastructure.persistence.CoreClusteredService> wired =
+                        s.m.beforeLaunch;
+                final List<String> refusals = new java.util.concurrent.CopyOnWriteArrayList<>();
+                s.m.beforeLaunch = svc -> {
+                    wired.accept(svc);
+                    ServiceProbe.swapFailFastIncompatible(svc, () -> refusals.add("78"));
+                };
+                s.start(true);
+                final Orders o = new Orders(s);
+                o.open();
+                o.place(5);
+                s.snapshot();
+                final long held = eventSeq(s);
+                final RecordedLog log = s.log();
+                final long end = log.positions()[log.positions().length - 1];
+                o.place(5);
+                final long restored = eventSeq(s);
+                awaitDurable(s, w, "before the kill");
+                s.snapshot();
+                s.rig.forgetAll();
+                w.stopWriter();
+                s.kill();
+                MoneyJournalRestoreClusterTest.cutLog(s.m, end);
+                s.restart();
+                s.rig.await(() -> !refusals.isEmpty() || !s.rig.tee.all("path=FULL").isEmpty(), 120_000,
+                        () -> "neither a refusal nor a restore: " + s.rig.errTee.lines);
+                assertEquals(List.of("78"), refusals);
+                final String line = StubStory.line(s.rig.errTee.lines, "FATAL JOURNAL OF ANOTHER HISTORY");
+                assertTrue(line, line.contains("order journal's records " + (held + 1) + " to " + restored + " ")
+                        && line.contains("ends at " + end));
+            } finally {
+                w.stopWriter();
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------------------------ re-genesis
 
     private static final long REGENESIS = 0x5EEEL;
@@ -311,13 +355,14 @@ public class OrderJournalRestoreClusterTest {
     /**
      * Same-archive re-genesis: the previous genesis journals more records than the new one will, the member's cluster
      * directory is wiped and its archive kept (the previous genesis's recordings stay on the order journal stream), a
-     * new genesis is ADOPTed, and a SKIP candidate lies above the new genesis's journal. The tail reader ignores the
-     * previous genesis (counted as foreign), so the SKIP is abandoned although the old recordings hold a higher
-     * sequence; the TAIL replays the log and the new genesis's journal is dense. Control: the epoch filter off.
+     * new genesis is ADOPTed, and a SKIP candidate lies above the new genesis's journal. The new genesis's
+     * recording starts at 1 and so replaces the previous one's, and the tail reader does not count another genesis either
+     * (OrderJournalTailTest), so the SKIP is abandoned although the old recordings hold a higher sequence; the TAIL
+     * replays the log and the new genesis's journal is dense.
      */
-    private static void regenesisRow(final int port, final boolean epochFilterOff) throws Exception {
-        ServiceProbe.orderJournalEpochFilterOff(epochFilterOff);
-        try (StubStory s = new StubStory(port, "order-journal-regenesis-" + epochFilterOff, StubStory.shadow())) {
+    @Test
+    public void aReGenesisOnTheSameArchiveNeverMakesASkipLookSafe() throws Exception {
+        try (StubStory s = new StubStory(14200, "order-journal-regenesis", StubStory.shadow())) {
             final Wiring w = new Wiring(s);
             try {
                 s.start(true);
@@ -366,9 +411,8 @@ public class OrderJournalRestoreClusterTest {
                 assertTrue("the SKIP was abandoned for the order journal: " + abandoned + "; path " + s.pathLine(),
                         abandoned != null && s.pathLine() != null
                                 && s.pathLine().contains("restored path=TAIL P_s=" + q + " "));
-                final java.util.regex.Matcher foreign = java.util.regex.Pattern.compile("foreign=(\\d+)").matcher(abandoned);
-                assertTrue("the tail counted the previous genesis as foreign: " + abandoned,
-                        foreign.find() && Long.parseLong(foreign.group(1)) >= 1);
+                assertTrue("only the new genesis's records count: " + abandoned,
+                        abandoned.contains("Known[seq=" + durable + ","));
                 o.place(3);
                 awaitDurable(s, w, "after the restart");
                 final TreeMap<Long, Long> seqs = journal(s, REGENESIS);
@@ -380,39 +424,16 @@ public class OrderJournalRestoreClusterTest {
             } finally {
                 w.stopWriter();
             }
-        } finally {
-            ServiceProbe.orderJournalEpochFilterOff(false);
         }
-    }
-
-    @Test
-    public void aReGenesisOnTheSameArchiveNeverMakesASkipLookSafe() throws Exception {
-        regenesisRow(14200, false);
-    }
-
-    @Test
-    public void controlEpochFilterOffPassesTheSkipOnAPreviousGenesis() throws Exception {
-        try {
-            regenesisRow(14400, true);
-        } catch (final AssertionError expected) {
-            assertTrue(expected.getMessage(), expected.getMessage().startsWith("skip-safe passed on a previous genesis"));
-            System.out.println("[order-journal regenesis] control: " + expected.getMessage());
-            return;
-        }
-        fail("the control abandoned the SKIP: the unfiltered tail did not see the previous genesis");
     }
 
     // ------------------------------------------------------------------------------------------ other restores
 
-    /** A snapshot that takes longer than this waited on something; a single-member snapshot here takes ~150 ms. */
-    private static final long SNAPSHOT_AT_ONCE_MS = 2_000;
-
-    private static void holeRow(final int port, final boolean shadowEqual, final boolean detectionOff,
-                                final boolean snapshotWaits) throws Exception {
-        final String name = "order-journal-hole-" + (shadowEqual ? "equal" : "full") + (detectionOff ? "-off" : "")
-                + (snapshotWaits ? "-wait" : "");
+    /** A restored state ahead of this member's journal: made here with a snapshot that does not wait for the journal. */
+    private static void holeRow(final int port, final boolean shadowEqual, final boolean detectionOff) throws Exception {
+        final String name = "order-journal-hole-" + (shadowEqual ? "equal" : "full") + (detectionOff ? "-off" : "");
         ServiceProbe.orderJournalDetectionOff(detectionOff);
-        ServiceProbe.snapshotWaitsOnOrderJournal(snapshotWaits ? 2 * SNAPSHOT_AT_ONCE_MS : 0);
+        ServiceProbe.snapshotIgnoresJournals(true);
         try (StubStory s = new StubStory(port, name, shadowEqual ? StubStory.shadow() : StubStory.off())) {
             final Wiring w = new Wiring(s);
             try {
@@ -427,21 +448,13 @@ public class OrderJournalRestoreClusterTest {
                     w.stopWriter();
                     o.place(5);
                     final long sSeq = eventSeq(s);
-                    final long t0 = System.nanoTime();
                     final long pCm = s.snapshot();
-                    final long snapshotMs = (System.nanoTime() - t0) / 1_000_000;
-                    if (snapshotMs >= SNAPSHOT_AT_ONCE_MS
-                            || ServiceProbe.readiness(s.m.service).contains("application-callback-failed")) {
-                        throw new AssertionError("snapshot waited on the order journal: snapshot_ms=" + snapshotMs
-                                + " (writer stopped), readiness " + ServiceProbe.readiness(s.m.service));
-                    }
                     if (shadowEqual) {
                         s.produce(s.log(), pCm); // an EQUAL shadow at P_cm
                     }
                     final long aboveImage = 2;
                     o.place((int) aboveImage); // the leader keeps committing with the writer stopped
-                    System.out.println("[order-journal hole] round " + round + " D=" + d + " S=" + sSeq + " P_cm=" + pCm
-                            + " snapshot_ms=" + snapshotMs);
+                    System.out.println("[order-journal hole] round " + round + " D=" + d + " S=" + sSeq + " P_cm=" + pCm);
                     restartAndReconnect(s, o);
                     final OrderJournal j = w.journal();
                     if (j.holesTotal() != 1 || !j.holeRanges().equals("(" + d + "," + sSeq + "]")) {
@@ -467,42 +480,29 @@ public class OrderJournalRestoreClusterTest {
             } finally {
                 w.stopWriter();
                 ServiceProbe.orderJournalDetectionOff(false);
-                ServiceProbe.snapshotWaitsOnOrderJournal(0);
+                ServiceProbe.snapshotIgnoresJournals(false);
             }
         }
     }
 
     @Test
     public void aFullImageRestoreAboveTheJournalDeclaresTheHoleTwice() throws Exception {
-        holeRow(29500, false, false, false);
+        holeRow(29500, false, false);
     }
 
     @Test
     public void anEqualShadowRestoreAboveTheJournalDeclaresTheHoleTwice() throws Exception {
-        holeRow(29600, true, false, false);
+        holeRow(29600, true, false);
     }
 
     @Test
     public void controlDetectionOffLeavesTheHoleUndeclared() throws Exception {
         try {
-            holeRow(29700, false, true, false);
+            holeRow(29700, false, true);
         } catch (final AssertionError expected) {
             assertTrue(expected.getMessage(), expected.getMessage().startsWith("order journal hole not declared"));
             return;
         }
         fail("the control declared the hole");
-    }
-
-    /** Control: a test build whose snapshot waits for the order journal to be recorded (the writer is stopped). */
-    @Test
-    public void controlASnapshotThatWaitsOnTheJournalIsCaught() throws Exception {
-        try {
-            holeRow(14700, false, false, true);
-        } catch (final AssertionError expected) {
-            assertTrue(expected.getMessage(), expected.getMessage().startsWith("snapshot waited on the order journal"));
-            System.out.println("[order-journal hole] control: " + expected.getMessage());
-            return;
-        }
-        fail("the control's snapshot did not wait");
     }
 }

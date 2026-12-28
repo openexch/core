@@ -5,16 +5,16 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * ADMIN: passes one part of the newest open check that does not answer. It names the check as StartCheckState does; a check that is no longer the newest is REJECTED reason INVALID. A part whose latest answer is older cannot be passed: MATCH_BEHIND or CORE_BEHIND. Reply ORIGIN AdminAck{refTemplateId 84}.
+ * ADMIN: passes one part of the newest open check that does not answer, or OPERATOR, which only this command passes. It names the check as StartCheckState does; a check that is no longer the newest is REJECTED reason INVALID. A part whose latest answer is older cannot be passed: MATCH_BEHIND or CORE_BEHIND. While the match engine has reported entries this core has not read, in this check or an earlier one, MATCH passes only when neverReadHead names the highest head it reported, HaltState.unreadHead; otherwise START_CHECK. A report like that also takes back a pass given before it, unless that pass named a head at least as high. OPERATOR (v15) is the last part and closes every open check: it is refused with START_CHECK while MATCH or MONEY is open, and with MATCH_BEHIND or CORE_BEHIND; a pass of another part does not pass it. Reply ORIGIN AdminAck{refTemplateId 84}.
  */
 @SuppressWarnings("all")
 public final class StartCheckPassEncoder
 {
-    public static final int BLOCK_LENGTH = 25;
+    public static final int BLOCK_LENGTH = 33;
     public static final int TEMPLATE_ID = 84;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final StartCheckPassEncoder parentMessage = this;
@@ -288,6 +288,58 @@ public final class StartCheckPassEncoder
         buffer.putByte(offset + 24, (byte)value.value());
         return this;
     }
+
+    public static int neverReadHeadId()
+    {
+        return 5;
+    }
+
+    public static int neverReadHeadSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int neverReadHeadEncodingOffset()
+    {
+        return 25;
+    }
+
+    public static int neverReadHeadEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String neverReadHeadMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long neverReadHeadNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long neverReadHeadMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long neverReadHeadMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public StartCheckPassEncoder neverReadHead(final long value)
+    {
+        buffer.putLong(offset + 25, value, BYTE_ORDER);
+        return this;
+    }
+
 
     public String toString()
     {

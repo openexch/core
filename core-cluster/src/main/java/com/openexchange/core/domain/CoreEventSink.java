@@ -30,8 +30,8 @@ public interface CoreEventSink {
     /** A user's balance for one asset changed to these new (available, locked) values. */
     void onBalanceUpdate(long userId, int assetId, long available, long locked);
 
-    /** A trade settled (idempotency confirmation), after the balance updates for both parties. */
-    void onSettlementApplied(long tradeId, long buyerUserId, long sellerUserId);
+    /** A trade settled, after the balance updates for both parties. Node-local: no client is told. */
+    default void onSettlementApplied(long tradeId, long buyerUserId, long sellerUserId) { }
 
     /** A withdrawal was rejected (no state change). */
     void onWithdrawReject(long correlationId, long userId, int assetId, long amount, RejectReason reason);
@@ -39,19 +39,14 @@ public interface CoreEventSink {
     // ---- read-only snapshot queries (a stream of entries terminated by an *End with a count) ----
 
     /**
-     * Terminates a balance snapshot: the {@code entryCount} preceding {@link #onBalanceUpdate}s answered
-     * the {@code RequestBalanceSnapshot} carrying this {@code correlationId}.
+     * One user of a ledger page, with {@code balances} non-zero balances and {@code holds} holds: all it has.
+     * {@code account} is read during the call only.
      */
-    void onBalanceSnapshotEnd(long correlationId, int entryCount);
+    void onLedgerUser(long correlationId, Account account, int balances, int holds);
 
-    /** One outstanding hold, streamed in answer to a {@code RequestHoldSnapshot}. */
-    void onHoldSnapshotEntry(long orderId, long userId, int assetId, long remaining);
-
-    /**
-     * Terminates a hold snapshot: the {@code entryCount} preceding {@link #onHoldSnapshotEntry}s answered
-     * the {@code RequestHoldSnapshot} carrying this {@code correlationId}.
-     */
-    void onHoldSnapshotEnd(long correlationId, int entryCount);
+    /** Terminates a ledger page (wire {@code LedgerPageEnd}): its row counts, where to go on, and the state's position. */
+    void onLedgerPageEnd(long correlationId, int users, int balances, int holds, long nextUserId, long asOfLogPosition,
+                         long ledgerChangedAt, long consumePosition, long lastAppliedTradeId, long journalSeq);
 
     /**
      * Answers a {@code QueryFeedPosition}: how far into the ME settlement journal this ledger has
@@ -101,6 +96,15 @@ public interface CoreEventSink {
      * session that registers. {@code atUs} is epoch microseconds.
      */
     default void onStartCheckState(StartCheckView state, long atUs, long logPosition, boolean toOrigin) { }
+
+    /** Answers a {@code RequestHaltState}: what stops the feed or the exchange at {@code asOfLogPosition}. */
+    default void onHaltState(long correlationId, HaltState state, long asOfLogPosition) { }
+
+    /**
+     * The hold and the seal of the exchange (wire ExchangeHoldState): BROADCAST on control (correlationId 0) at every
+     * change, ORIGIN to a session that asks.
+     */
+    default void onExchangeHoldState(long correlationId, ExchangeHoldView state, long logPosition, boolean toOrigin) { }
 
     // ---- order admission, dispatch, money requestId outcomes, config ----
 
@@ -154,9 +158,14 @@ public interface CoreEventSink {
     // ---- (contract section 15). Defaults delegate to the methods, so every existing sink compiles unchanged;
     //      the engine calls these, the publisher overrides them and writes the v7 fields. ----
 
-    /** {@link #onFeedPositionReport(long, long, long, boolean)} with the v7 tail (3.6): all zero under v1/v2. */
+    /**
+     * {@link #onFeedPositionReport(long, long, long, boolean)} with the feed state (3.6) and the duplicates whose content
+     * differed, and the last entry a copy is compared with: all zero before the match epoch is bound.
+     */
     default void onFeedPositionReport(long correlationId, long consumePosition, long lastAppliedTradeId, boolean journalEnabled,
-                                      long meEpoch, long lastAppliedJournalSeq, boolean feedHalted, FeedHaltReason haltReason) {
+                                      long meEpoch, long lastAppliedJournalSeq, boolean feedHalted, FeedHaltReason haltReason,
+                                      long differingDuplicates, long lastDifferingDuplicateSeq,
+                                      long lastDifferingDuplicateIdentity, long lastComparableJournalSeq) {
         onFeedPositionReport(correlationId, consumePosition, lastAppliedTradeId, journalEnabled);
     }
 

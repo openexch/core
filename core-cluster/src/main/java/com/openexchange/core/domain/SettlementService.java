@@ -37,6 +37,9 @@ public final class SettlementService {
                        long buyerOrderId, long sellerOrderId,
                        int baseAsset, int quoteAsset,
                        long baseAmt, long quoteAmt) {
+        // Each side may be credited in an asset listed after its account was created: make room before anything moves.
+        buyer.ensureAsset(baseAsset);
+        seller.ensureAsset(quoteAsset);
         final long paidQuote = buyer.settleDebit(buyerOrderId, quoteAsset, quoteAmt, buyerLeg);
         // The credit can fall short only if the payee's balance for that asset has reached
         // Long.MAX_VALUE. Recorded on the leg that carries the movement, so the engine reports it

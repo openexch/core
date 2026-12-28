@@ -140,7 +140,7 @@ public class FeedStateRestoreClusterTest {
 
     private int engineConfig(final long js, final long cfg, final ConfigDecision decision) {
         final MeEngineConfigEncoder e = new MeEngineConfigEncoder().wrapAndApplyHeader(ingress, 0, headerEnc)
-                .egressSeq(100 + js).journalSeq(js).meEpoch(GENESIS).configVersion(cfg).behaviorVersion(2).ledgerCapacity(4096)
+                .egressSeq(100 + js).journalSeq(js).meEpoch(GENESIS).configVersion(cfg).behaviorVersion(2).ledgerCapacity(CoreRestoreRig.ME_CAPACITY)
                 .maxWireVersion(12).decision(decision);
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
@@ -358,6 +358,7 @@ public class FeedStateRestoreClusterTest {
             forwarder = connect(aeronDir, hosts, TestAuth.credentials(SessionClass.FORWARDER), fwdCap);
             register(forwarder, SessionClass.FORWARDER);
             fwdCap.await(forwarder, f -> f.startsWith("ADMINACK ref=80"), "the FORWARDER RegisterSession must be acked");
+            offer(admin2, CoreRestoreRig.limits(ingress, 0x77L));
             offer(admin2, gateOpen(0xAD9L));
             final String open = adminCap2.await(admin2, f -> f.startsWith("ADMINACK ref=73"), "ADMIN OPEN must be acked");
             assertTrue("ADMIN OPEN passes once the epoch is bound and the latch is gone: " + open, open.contains("result=ACCEPTED"));

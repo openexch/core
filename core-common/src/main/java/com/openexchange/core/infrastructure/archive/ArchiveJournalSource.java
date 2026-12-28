@@ -8,13 +8,14 @@ import org.agrona.CloseHelper;
 import org.agrona.ErrorHandler;
 import org.agrona.concurrent.IdleStrategy;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Parameterized attachment to an Aeron Archive that RECORDS a journal stream: discover the
- * recording chain for a stream id, replay every stopped recording (older node incarnations)
- * in recordingId order, then live-follow the active recording (an unbounded archive replay
+ * recordings of a stream id, replay the stopped ones (older node incarnations) as far as they
+ * count ({@link JournalRecordings}), then live-follow the active one (an unbounded archive replay
  * keeps streaming as the recording grows, which also works across hosts unchanged).
  *
  * Extracted verbatim from the settlement bridge's original JournalSource so the settlement
@@ -26,6 +27,10 @@ import java.util.List;
  * Deliberately epoch-scoped and disposable: any failure (source node dies, replay image
  * closes, purge race) is handled by the caller discarding this instance and building a new
  * one. The caller's dense-sequence dedupe makes re-reading from anywhere safe.
+ *
+ * Every instance, whoever uses it, runs one daemon thread ({@value #CONTROL_THREAD}) from its connection until
+ * {@link #close()}: it reads the archive's messages once a second, so the archive keeps the session while the caller
+ * is busy. The caller's calls and that thread share the archive client's lock.
  */
 public final class ArchiveJournalSource implements AutoCloseable {
 
@@ -43,19 +48,27 @@ public final class ArchiveJournalSource implements AutoCloseable {
     public record RecordingIncarnation(long startTimestamp, int initialTermId, int sessionId,
                                        int termBufferLength, int mtuLength, int streamId) { }
 
+    /** @param originalChannel the channel it was recorded on, which carries its name ({@link JournalRecordings}) */
     public record Recording(long recordingId, long startPosition, long stopPosition,
-                            RecordingIncarnation incarnation) {
-        /** Legacy/synthetic descriptors have no trusted incarnation for cached byte positions. */
-        public Recording(final long recordingId, final long startPosition, final long stopPosition) {
-            this(recordingId, startPosition, stopPosition, null);
-        }
-
+                            RecordingIncarnation incarnation, String originalChannel) {
         public boolean isActive() {
             return stopPosition == AeronArchive.NULL_POSITION;
         }
     }
 
+    static final String CONTROL_THREAD = "journal-archive-control";
+
+    /**
+     * How often the archive's messages are read. The archive pings every control session, by default once a second, and
+     * ends one whose client reads none of the pings once they fill half a control term: 8.5 minutes at 64 KiB.
+     */
+    private static final long CONTROL_READ_NS = TimeUnit.SECONDS.toNanos(1);
+
     private final AeronArchive archive;
+    private final Thread controlReader;
+    private volatile boolean closed;
+    /** Why the control session is over; null while it is not. */
+    private volatile String controlLost;
     private final String endpoint;
     private final SourceIdentity identity;
     private final int journalStreamId;
@@ -77,6 +90,47 @@ public final class ArchiveJournalSource implements AutoCloseable {
         this.replayStreamId = replayStreamId;
         this.replayHost = replayHost;
         this.idleStrategy = idleStrategy;
+        this.controlReader = new Thread(this::readControl, CONTROL_THREAD);
+        controlReader.setDaemon(true);
+        controlReader.start();
+    }
+
+    /**
+     * On a thread of its own, because the caller may wait for its database, or read one long recording, for longer than
+     * the archive keeps a session whose pings nobody reads. The client's lock serialises it with the caller's calls.
+     */
+    private void readControl() {
+        while (!closed) {
+            LockSupport.parkNanos(CONTROL_READ_NS);
+            archive.context().lock().lock();
+            try {
+                final Subscription control = archive.controlResponsePoller().subscription();
+                String lost = null;
+                long before;
+                long after = position(control);
+                do {
+                    if (closed) {
+                        return;
+                    }
+                    before = after;
+                    lost = archive.pollForErrorResponse();
+                    after = position(control);
+                } while (lost == null && after != before);
+                if (lost != null) {
+                    controlLost = lost;
+                    return;
+                }
+            } catch (final RuntimeException e) {
+                controlLost = String.valueOf(e.getMessage());
+                return;
+            } finally {
+                archive.context().lock().unlock();
+            }
+        }
+    }
+
+    private static long position(final Subscription control) {
+        return control.imageCount() == 0 ? -1 : control.imageAtIndex(0).position();
     }
 
     /**
@@ -190,17 +244,9 @@ public final class ArchiveJournalSource implements AutoCloseable {
         return identity;
     }
 
-    /** The journal recording chain, ascending recordingId (chronological incarnations). */
+    /** Every recording of the journal, ascending recordingId; {@link JournalRecordings#readable} says what to read. */
     public List<Recording> recordings() {
-        final List<Recording> out = new ArrayList<>();
-        archive.listRecordingsForUri(0, Integer.MAX_VALUE, channelUri, journalStreamId,
-                (controlSessionId, correlationId, recordingId, startTimestamp, stopTimestamp, startPosition,
-                 stopPosition, initialTermId, segmentFileLength, termBufferLength, mtuLength,
-                 sessionId, streamId, strippedChannel, originalChannel, sourceIdentity) ->
-                        out.add(new Recording(recordingId, startPosition, stopPosition,
-                                new RecordingIncarnation(startTimestamp, initialTermId, sessionId,
-                                        termBufferLength, mtuLength, streamId))));
-        return out;
+        return JournalRecordings.list(archive, channelUri, journalStreamId);
     }
 
     /**
@@ -267,8 +313,16 @@ public final class ArchiveJournalSource implements AutoCloseable {
         return sub;
     }
 
-    /** Poll one batch of journal fragments into the handler. */
+    /**
+     * Poll one batch of journal fragments into the handler.
+     *
+     * @throws IllegalStateException the archive's control session is over: discard this source and connect again
+     */
     public int poll(final Subscription replay, final FragmentHandler handler, final int limit) {
+        final String lost = controlLost;
+        if (lost != null) {
+            throw new IllegalStateException("the control session with the archive at " + endpoint + " is over: " + lost);
+        }
         return replay.poll(handler, limit);
     }
 
@@ -288,6 +342,8 @@ public final class ArchiveJournalSource implements AutoCloseable {
 
     @Override
     public void close() {
+        closed = true;
+        LockSupport.unpark(controlReader);
         CloseHelper.quietClose(archive);
     }
 }

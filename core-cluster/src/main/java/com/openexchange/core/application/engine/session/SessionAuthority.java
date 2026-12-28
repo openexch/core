@@ -36,6 +36,7 @@ public final class SessionAuthority {
     private long identity;
     private long sourceEpoch;
     private boolean trusted;
+    private boolean differs;
 
     public SessionAuthority(final long sessionId, final ClusterPrincipal principal) {
         this.sessionId = sessionId;
@@ -91,6 +92,18 @@ public final class SessionAuthority {
         return sourceEpoch;
     }
 
+    /**
+     * This session delivered a duplicate whose content differs from the applied entry, and has not yet sent the count that
+     * proves it knows: nothing more is booked from it. Registering again does not end it.
+     */
+    public boolean differs() {
+        return differs;
+    }
+
+    public void differs(final boolean now) {
+        differs = now;
+    }
+
     public boolean allowsUser(final long userId) {
         return trusted || principal.allowsUser(userId);
     }
@@ -120,7 +133,8 @@ public final class SessionAuthority {
 
     /** Restore only (snapshot section 9). */
     void restore(final boolean registered, final int channelMask, final boolean resumable, final int readerKind,
-                 final long identity, final long sourceEpoch) {
+                 final long identity, final long sourceEpoch, final boolean differs) {
+        this.differs = differs;
         this.registered = registered;
         this.channelMask = channelMask;
         this.resumable = resumable;

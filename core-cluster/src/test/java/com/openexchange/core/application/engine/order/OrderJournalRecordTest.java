@@ -216,7 +216,7 @@ public class OrderJournalRecordTest {
     private static int runTee(final CoreEngine engine, final CoreEventSink recording, final Runnable run,
                               final Set<EventKind> kinds) {
         final Broadcast broadcast = new Broadcast();
-        engine.setEventSink(tee(recording, new CoreEventPublisher(broadcast, () -> false)));
+        engine.setEventSink(tee(recording, new CoreEventPublisher(broadcast)));
         final OrderJournalCapture capture = new OrderJournalCapture();
         engine.setOrderJournalSink(capture.journal);
         run.run();
@@ -283,7 +283,7 @@ public class OrderJournalRecordTest {
     public void controlSwappedHoldFieldsAreCaught() {
         final V3CoreFuzzDriver d = new V3CoreFuzzDriver(101, false);
         final Broadcast broadcast = new Broadcast();
-        d.r.engine.setEventSink(tee(d.r.sink, new CoreEventPublisher(broadcast, () -> false)));
+        d.r.engine.setEventSink(tee(d.r.sink, new CoreEventPublisher(broadcast)));
         final OrderJournalCapture capture = new OrderJournalCapture();
         d.r.engine.setOrderJournalSink(capture.journal);
         d.run(200);

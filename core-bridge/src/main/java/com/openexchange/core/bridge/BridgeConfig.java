@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.bridge;
 
+import com.openexchange.cluster.ClusterPorts;
+
 import java.util.List;
 
 /**
- * Env-driven connection settings of the core client tools in this jar ({@code dump} and
- * {@code set-money-journal}): where the core cluster is and where its replies come back to.
+ * Env-driven connection settings of the core client tools in this jar: where the core cluster is and where its replies come back to.
  */
 public final class BridgeConfig {
 
@@ -40,6 +41,19 @@ public final class BridgeConfig {
                         envOr("BRIDGE_CORE_PORT_BASE", "9300")),
                 egressEndpoint,
                 envOr("BRIDGE_LOCAL_HOST", hostOf(egressEndpoint)));
+    }
+
+    /** The members' ingress endpoints as Aeron takes them: {@code n=address:port}, comma separated. */
+    String ingressEndpoints() {
+        final StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < coreClusterAddresses.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(i).append('=').append(coreClusterAddresses.get(i).trim()).append(':')
+                    .append(ClusterPorts.port(i, corePortBase, ClusterPorts.CLIENT_FACING_OFFSET));
+        }
+        return sb.toString();
     }
 
     /** Host part of a "host:port" endpoint (used to derive localHost from the egress endpoint). */

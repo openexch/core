@@ -214,18 +214,18 @@ public class TerminalAndInvariantsTest {
         f.sellHits(2, 100 * ONE, 4 * ONE);
         assertNotNull(r.orders.user(1));
         assertNotNull(r.orders.user(2));
-        assertEquals("after two buys of 6 and 4 the position is +10", 10 * ONE, r.orders.user(1).position[MKT]);
-        assertEquals(-10 * ONE, r.orders.user(2).position[MKT]);
+        assertEquals("after two buys of 6 and 4 the position is +10", 10 * ONE, r.orders.user(1).position(MKT));
+        assertEquals(-10 * ONE, r.orders.user(2).position(MKT));
         f.trade(3, 4, LEG4, 2, 3, LEG3, 1, 100 * ONE, 3 * ONE, true); // user 2 buys 3 from user 1
-        assertEquals("I7: position = buys - sells = 10 - 3", 7 * ONE, r.orders.user(1).position[MKT]);
-        assertEquals(-7 * ONE, r.orders.user(2).position[MKT]);
-        assertEquals("the two parties net to zero", 0, r.orders.user(1).position[MKT] + r.orders.user(2).position[MKT]);
-        assertEquals("other markets untouched", 0, r.orders.user(1).position[2]);
-        assertEquals(0, r.orders.user(2).position[2]);
+        assertEquals("I7: position = buys - sells = 10 - 3", 7 * ONE, r.orders.user(1).position(MKT));
+        assertEquals(-7 * ONE, r.orders.user(2).position(MKT));
+        assertEquals("the two parties net to zero", 0, r.orders.user(1).position(MKT) + r.orders.user(2).position(MKT));
+        assertEquals("other markets untouched", 0, r.orders.user(1).position(2));
+        assertEquals(0, r.orders.user(2).position(2));
         assertNull("orders 1-4 all filled to zero", r.orders.orders().get(1));
         assertNull(r.orders.orders().get(3));
         assertNull(r.orders.orders().get(4));
-        assertEquals("the position survives the records", 7 * ONE, r.orders.user(1).position[MKT]);
+        assertEquals("the position survives the records", 7 * ONE, r.orders.user(1).position(MKT));
     }
 
     /** I8 (slot symmetric): the slot taken at accept is returned by terminal FILLED, so a maxOpenOrders=1 user trades again. */

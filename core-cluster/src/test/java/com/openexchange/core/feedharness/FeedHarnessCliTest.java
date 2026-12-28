@@ -164,7 +164,7 @@ public class FeedHarnessCliTest {
                 extremes.add(new org.agrona.concurrent.UnsafeBuffer(r).getLong(8 + at, java.nio.ByteOrder.LITTLE_ENDIAN));
             }
         }
-        assertEquals("every template", Set.of(1, 2, 3, 4, 5), templates);
+        assertEquals("every template", Set.of(1, 2, 3, 4, 5, 6), templates);
         if (run > 0) {
             runs.add(run);
         }
@@ -197,7 +197,7 @@ public class FeedHarnessCliTest {
 
     /** The named list of 4.2, written out literally (a new or lost case fails here). */
     static final List<String> NAMED = List.of("fx_config", "fx_trade", "fx_terminal", "fx_command_first",
-            "fx_command_conflict", "fx_release", "fx_all", "two_trades", "trades_64", "trades_65", "trades_64_flush_1",
+            "fx_command_conflict", "fx_release", "fx_market", "fx_all", "two_trades", "trades_64", "trades_65", "trades_64_flush_1",
             "trade_flush_trade", "flush_first", "flush_flush", "trade_terminal_trade", "release_48", "release_0", "release_1",
             "raw_takerIsBuy_0", "raw62_takerIsBuy_0", "raw_takerIsBuy_2", "raw62_takerIsBuy_2", "raw_takerIsBuy_254",
             "raw62_takerIsBuy_254", "raw_takerIsBuy_255", "raw62_takerIsBuy_255",

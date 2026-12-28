@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
-import com.openexchange.cluster.WireCeiling;
+import com.openexchange.cluster.LongWork;
 import com.openexchange.core.application.engine.CoreEngine;
-import com.openexchange.core.infrastructure.MoneySchemaLayout;
 import com.openexchange.core.domain.CoreEventSink;
 import com.openexchange.core.domain.MoneyJournalSink;
-import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
-import com.openexchange.core.infrastructure.generated.SubscribeDecoder;
 import com.openexchange.cluster.SnapshotEnvelope;
 import com.openexchange.cluster.log.ShadowEngine;
 import io.aeron.cluster.codecs.CloseReason;
@@ -32,10 +29,9 @@ import java.util.concurrent.TimeUnit;
  * </ol>
  *
  * <p><b>Position rule.</b> Every entry that reaches the engine stamps
- * {@code engine.setLogPosition(logPosition)} with its frame end BEFORE it touches the engine: a non-Subscribe session
+ * {@code engine.setLogPosition(logPosition)} with its frame end BEFORE it touches the engine: a session
  * message, a sweep TimerEvent (before the sweep), a SessionOpen (before the registry), a SessionClose of a KNOWN id (an
- * unknown close stays a full no-op, stamp included: conformance R5). A well-formed Subscribe and the term event do
- * not stamp. After a restore the owner calls {@link #stampLogPosition} with the image's position, so events emitted
+ * unknown close stays a full no-op, stamp included: conformance R5). The term event does not stamp. After a restore the owner calls {@link #stampLogPosition} with the image's position, so events emitted
  * before the first replayed frame carry it.</p>
  *
  * <p><b>Refusals.</b> The applier never calls a fail-fast, never logs a FATAL line, never fences and never touches
@@ -79,8 +75,6 @@ public final class CoreLogApplier implements ShadowEngine {
     // The demuxer wraps the same engine instance for the life of the applier: restore decodes INTO that instance.
     private final CoreSbeDemuxer demuxer = new CoreSbeDemuxer(engine);
     private final SnapshotEnvelope envelope = new SnapshotEnvelope();
-    /** Classification only (Subscribe split); never shared with a transport peek. */
-    private final MessageHeaderDecoder classifyHeader = new MessageHeaderDecoder();
     private BalanceSnapshotCodec.Decoded lastRestored;
     /** The snapshot layouts this build carries; a test stands in another build's set. */
     private com.openexchange.cluster.SnapshotLayouts<BalanceSnapshotCodec.Layout> layouts = BalanceSnapshotCodec.LAYOUTS;
@@ -193,6 +187,14 @@ public final class CoreLogApplier implements ShadowEngine {
         return engine.clusterTime();
     }
 
+    /**
+     * Counts what the bounds of the limits record refuse from this wall time on, the start of the node. Node-local: it
+     * changes no replicated state. The cluster time must be bound.
+     */
+    public void countLimitRefusalsFrom(final long epochMs) {
+        engine.limitRefusals().countFrom(engine.clusterTime().unit().convert(epochMs, TimeUnit.MILLISECONDS));
+    }
+
     /** What bound the cluster time ({@code snapshot}, {@code term N event}, ...); null before the bind. */
     public String clusterTimeSource() {
         return clusterTimeSource;
@@ -232,6 +234,7 @@ public final class CoreLogApplier implements ShadowEngine {
         }
         // A candidate the envelope refuses decoded nothing: the instance stays pristine and retryable.
         final int payloadLength = envelope.open(image, length);
+        LongWork.serve();
         pristine = false;
         try {
             final BalanceSnapshotCodec.Decoded decoded = BalanceSnapshotCodec.deserialize(
@@ -243,6 +246,7 @@ public final class CoreLogApplier implements ShadowEngine {
                         + " decoded=" + decoded.bytesConsumed + " accounts=" + decoded.accountCount
                         + " holds=" + decoded.holdCount);
             }
+            LongWork.serve();
             engine.verifyRestoredInvariants();
             lastRestored = decoded;
         } catch (final RuntimeException | Error failure) {
@@ -309,12 +313,11 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     /**
-     * A session message. A well-formed Subscribe is a transport concern and changes nothing here (returns false).
-     * Anything else stamps the position and is dispatched under the authority of {@code clusterSessionId}
-     * (an id unknown to the registry dispatches with no authority:; every logged
-     * open now has a class, see {@link #onSessionOpen}).
+     * A session message: stamps the position and dispatches the frame under the authority of {@code clusterSessionId}
+     * (an id unknown to the registry dispatches with no authority; every logged open now has a class, see
+     * {@link #onSessionOpen}).
      *
-     * @return false for a well-formed Subscribe, true when the frame went to the engine
+     * @return true: every session message goes to the engine
      */
     @Override
     public boolean onSessionMessage(final long clusterSessionId, final long logPosition, final long timestamp,
@@ -322,9 +325,6 @@ public final class CoreLogApplier implements ShadowEngine {
         enter();
         try {
             requireClusterTime("session message");
-            if (isTransportSubscribe(buffer, offset, length)) {
-                return false;
-            }
             engine.setLogPosition(logPosition);
             demuxer.dispatch(clusterSessionId, buffer, offset, length, timestamp);
             return true;
@@ -378,33 +378,6 @@ public final class CoreLogApplier implements ShadowEngine {
     }
 
     // ---------------------------------------------------------------- pure classification
-
-    /**
-     * True iff the frame is a well-formed Subscribe: a full header, Subscribe's template and schema ids, a header
-     * version the demuxer accepts ({@link CoreSbeDemuxer#headerVerdict}: in this jar's range and not above the
-     * ceiling, before a CoreConfig the generation's lowest version, the same verdict the demuxer gives every frame), and a declared block of exactly Subscribe's root at that
-     * version in a frame of exactly header plus root (no trailing byte). Anything else is an engine frame (a malformed
-     * Subscribe, or one above the ceiling, reaches the demuxer, which refuses and counts it).
-     */
-    public boolean isTransportSubscribe(final DirectBuffer buffer, final int offset, final int length) {
-        if (length < MessageHeaderDecoder.ENCODED_LENGTH) {
-            return false;
-        }
-        classifyHeader.wrap(buffer, offset);
-        if (classifyHeader.templateId() != SubscribeDecoder.TEMPLATE_ID
-                || classifyHeader.schemaId() != SubscribeDecoder.SCHEMA_ID) {
-            return false;
-        }
-        final int version = classifyHeader.version();
-        if (CoreSbeDemuxer.headerVerdict(classifyHeader.schemaId(), version, engine.coreConfig().recordedMaxWireVersion(),
-                demuxer.maxSupportedVersion()) != WireCeiling.Verdict.ACCEPT) {
-            return false;
-        }
-        final int root = MoneySchemaLayout.blockLength(SubscribeDecoder.TEMPLATE_ID, version);
-        return root > 0
-                && length == MessageHeaderDecoder.ENCODED_LENGTH + root
-                && classifyHeader.blockLength() == root;
-    }
 
     /**
      * The kind of a logged timer.

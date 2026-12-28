@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.core.infrastructure.archive.JournalRecordings;
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import com.openexchange.cluster.shadow.ShadowReplay;
 import io.aeron.Aeron;
@@ -67,28 +68,25 @@ final class ProbingOrderJournalTail {
     /** @param timeoutNs the whole read's budget ({@code SHADOW_LOAD_TIMEOUT_MS}) */
     public OrderJournalTail.Result read(final long timeoutNs) {
         final long deadlineNs = clock.nanoTime() + timeoutNs;
+        final List<com.openexchange.core.infrastructure.archive.ArchiveJournalSource.Recording> listed =
+                JournalRecordings.list(archive, channelFragment, streamId);
+        final int all = listed.size();
+        final int[] named = {0};
+        listed.removeIf(r -> {
+            final long genesisId = JournalRecordings.name(JournalRecordings.ORDER, r.originalChannel()).genesisId();
+            final boolean other = genesisId != 0 && genesisId != expectedEpoch && !epochFilterOff;
+            named[0] += other ? 1 : 0;
+            return other;
+        });
         final List<Rec> recs = new ArrayList<>();
-        try {
-            long from = 0;
-            while (true) {
-                final int before = recs.size();
-                final int n = archive.listRecordingsForUri(from, 100, channelFragment, streamId,
-                        (controlSessionId, correlationId, recordingId, startTimestamp, stopTimestamp, startPosition,
-                         stopPosition, initialTermId, segmentFileLength, termBufferLength, mtuLength, sessionId,
-                         stream, strippedChannel, originalChannel, sourceIdentity) -> recs.add(
-                                 new Rec(recordingId, startPosition, stopPosition, termBufferLength)));
-                if (n == 0 || recs.size() == before) {
-                    break;
-                }
-                from = recs.get(recs.size() - 1).id() + 1;
-            }
-        } catch (final RuntimeException listFailed) {
-            return new OrderJournalTail.Unknown("listing journal recordings failed: " + listFailed);
+        for (final JournalRecordings.Part part : JournalRecordings.held(listed, JournalRecordings.ORDER).parts()) {
+            recs.add(new Rec(part.recording().recordingId(), part.recording().startPosition(),
+                    part.recording().stopPosition(), part.recording().incarnation().termBufferLength()));
         }
         long max = -1;
         int read = 0;
         int active = 0;
-        int foreign = 0;
+        int foreign = named[0];
         for (final Rec r : recs) {
             long stop = r.stop();
             if (stop == AeronArchive.NULL_POSITION) {
@@ -132,7 +130,7 @@ final class ProbingOrderJournalTail {
             max = Math.max(max, seq);
         }
         if (read == 0) {
-            return new OrderJournalTail.NoJournal(recs.size(), foreign);
+            return new OrderJournalTail.NoJournal(all, foreign);
         }
         return new OrderJournalTail.Known(max, read, active, foreign);
     }

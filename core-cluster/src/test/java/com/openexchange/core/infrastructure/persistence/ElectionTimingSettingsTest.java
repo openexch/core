@@ -59,6 +59,16 @@ public class ElectionTimingSettingsTest {
     }
 
     @Test
+    public void aHeartbeatTimeoutThatIsNotBelowThePeerWindowIsRefused() {
+        final ElectionTimingSettings s = ElectionTimingSettings.with(Map.of(TIMEOUT, "10000"));
+        s.requireWithinPeerWindow(10_001);
+        final IllegalArgumentException e =
+                assertThrows(IllegalArgumentException.class, () -> s.requireWithinPeerWindow(10_000));
+        assertEquals("CORE_LEADER_HEARTBEAT_TIMEOUT_MS=10000 must be below ENGINE_REJOIN_PEER_WINDOW_MS (10000)",
+                e.getMessage());
+    }
+
+    @Test
     public void theMemberReadsTheSettingsInsteadOfConstants() throws Exception {
         final String src = Files.readString(Path.of(
                 "src/main/java/com/openexchange/core/infrastructure/persistence/AeronCluster.java"));

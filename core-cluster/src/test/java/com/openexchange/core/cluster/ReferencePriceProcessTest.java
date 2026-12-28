@@ -265,7 +265,8 @@ public class ReferencePriceProcessTest {
         CoreRestoreRig.offer(c.admin, buf, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), c.all);
         CoreRestoreRig.await(c.all, () -> c.admin.in.count(f -> f.startsWith("ADMINACK ref=82 result=ACCEPTED")) > 0,
                 System.currentTimeMillis() + 60_000, "the settings must be accepted");
-        assertTrue("on, and nothing received yet", all(nodes, "state", 3));
+        // the leader answers when it has applied the entry; the followers apply it on their own time
+        await("on, and nothing received yet", 30, () -> all(nodes, "state", 3));
         c.close();
 
         // both senders run; the market follows the first one only

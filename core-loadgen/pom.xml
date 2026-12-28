@@ -28,7 +28,7 @@
             <groupId>com.openexchange.core</groupId>
             <artifactId>core-common</artifactId>
         </dependency>
-        <!-- The cluster port arithmetic: one copy, shared with the engines and OMS. -->
+        <!-- The cluster port arithmetic: one copy, shared with the engines. -->
         <dependency>
             <groupId>com.openexchange</groupId>
             <artifactId>cluster-kit</artifactId>

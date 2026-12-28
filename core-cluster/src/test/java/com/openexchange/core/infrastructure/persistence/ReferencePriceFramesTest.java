@@ -9,6 +9,7 @@ import com.openexchange.core.domain.AdminResult;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.HaltedBy;
 import com.openexchange.core.domain.ReferencePriceRefusal;
+import com.openexchange.core.infrastructure.generated.AddMarketDecoder;
 import com.openexchange.core.infrastructure.generated.AdminAckDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CircuitBreakerEncoder;
@@ -208,7 +209,7 @@ public class ReferencePriceFramesTest {
                 default -> { }
             }
             sent.add(s.toString());
-        }, () -> false));
+        }));
         final long now = 1_000L * SECOND;
         send(r, CoreFrameStory.TRUSTED, config(4, 6, 2, 1), now);
         for (final ReferencePriceRefusal reason : ReferencePriceRefusal.values()) { // the two enums are one
@@ -287,6 +288,7 @@ public class ReferencePriceFramesTest {
             case MeCommandReleaseDecoder.TEMPLATE_ID -> new int[] {MeCommandReleaseDecoder.ReleasesDecoder.sbeBlockLength()};
             case CoreConfigDecoder.TEMPLATE_ID -> new int[] {CoreConfigDecoder.MarketsDecoder.sbeBlockLength(),
                     CoreConfigDecoder.AssetsDecoder.sbeBlockLength()};
+            case AddMarketDecoder.TEMPLATE_ID -> new int[] {AddMarketDecoder.NewAssetsDecoder.sbeBlockLength()};
             case StartCheckReportDecoder.TEMPLATE_ID -> new int[] {StartCheckReportDecoder.ChecksDecoder.sbeBlockLength()};
             default -> new int[0];
         };

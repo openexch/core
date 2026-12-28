@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.core.infrastructure.archive.JournalRecordings;
+import com.openexchange.cluster.journal.JournalTail;
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import com.openexchange.cluster.shadow.ShadowReplay;
 import io.aeron.Aeron;
@@ -55,25 +57,15 @@ final class ProbingMoneyJournalTail {
     }
 
     /** @param timeoutNs the whole read's budget ({@code SHADOW_LOAD_TIMEOUT_MS}) */
-    public MoneyJournalTail.Result read(final long timeoutNs) {
+    public JournalTail.Result read(final long timeoutNs) {
         final long deadlineNs = clock.nanoTime() + timeoutNs;
+        final List<com.openexchange.core.infrastructure.archive.ArchiveJournalSource.Recording> listed =
+                JournalRecordings.list(archive, channelFragment, streamId);
+        final int all = listed.size();
         final List<Rec> recs = new ArrayList<>();
-        try {
-            long from = 0;
-            while (true) {
-                final int before = recs.size();
-                final int n = archive.listRecordingsForUri(from, 100, channelFragment, streamId,
-                        (controlSessionId, correlationId, recordingId, startTimestamp, stopTimestamp, startPosition,
-                         stopPosition, initialTermId, segmentFileLength, termBufferLength, mtuLength, sessionId,
-                         stream, strippedChannel, originalChannel, sourceIdentity) -> recs.add(
-                                 new Rec(recordingId, startPosition, stopPosition, termBufferLength)));
-                if (n == 0 || recs.size() == before) {
-                    break;
-                }
-                from = recs.get(recs.size() - 1).id() + 1;
-            }
-        } catch (final RuntimeException listFailed) {
-            return new MoneyJournalTail.Unknown("listing journal recordings failed: " + listFailed);
+        for (final JournalRecordings.Part part : JournalRecordings.held(listed, JournalRecordings.MONEY).parts()) {
+            recs.add(new Rec(part.recording().recordingId(), part.recording().startPosition(),
+                    part.recording().stopPosition(), part.recording().incarnation().termBufferLength()));
         }
         long max = -1;
         int read = 0;
@@ -84,7 +76,7 @@ final class ProbingMoneyJournalTail {
                 try {
                     stop = archive.getRecordingPosition(r.id());
                 } catch (final RuntimeException positionFailed) {
-                    return new MoneyJournalTail.Unknown("recording position of active journal recording " + r.id() + ": "
+                    return new JournalTail.Unknown("recording position of active journal recording " + r.id() + ": "
                             + positionFailed);
                 }
                 if (stop == AeronArchive.NULL_POSITION) {
@@ -92,7 +84,7 @@ final class ProbingMoneyJournalTail {
                     try {
                         stop = archive.getStopPosition(r.id());
                     } catch (final RuntimeException stopFailed) {
-                        return new MoneyJournalTail.Unknown("stop position of journal recording " + r.id() + ": " + stopFailed);
+                        return new JournalTail.Unknown("stop position of journal recording " + r.id() + ": " + stopFailed);
                     }
                 } else {
                     active++;
@@ -105,20 +97,20 @@ final class ProbingMoneyJournalTail {
             try {
                 seq = lastSeq(r, stop, deadlineNs);
             } catch (final RuntimeException readFailed) {
-                return new MoneyJournalTail.Unknown("last message of journal recording " + r.id() + " [" + r.start() + "," + stop
+                return new JournalTail.Unknown("last message of journal recording " + r.id() + " [" + r.start() + "," + stop
                         + "): " + readFailed);
             }
             if (seq == Long.MIN_VALUE) {
-                return new MoneyJournalTail.Unknown("no journal message in the last term of recording " + r.id() + " [" + r.start()
+                return new JournalTail.Unknown("no journal message in the last term of recording " + r.id() + " [" + r.start()
                         + "," + stop + ")");
             }
             read++;
             max = Math.max(max, seq);
         }
         if (read == 0) {
-            return new MoneyJournalTail.NoJournal(recs.size());
+            return new JournalTail.NoJournal(all);
         }
-        return new MoneyJournalTail.Known(max, read, active);
+        return new JournalTail.Known(max, read, active);
     }
 
     /** The journalSeq of the last message of {@code [r.start, stop)}, or {@code Long.MIN_VALUE} when there is none. */

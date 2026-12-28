@@ -17,16 +17,15 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 /**
- * The Min flow control coupling, as a functional guard (three members, a 4m log term, the window and the socket
+ * A follower that serializes a shadow never holds the leader up (three members, a 4m log term, the window and the socket
  * buffer on the log channel URI, nightly). While the designated follower serializes (a 2 s slow-serialize seam on its
- * service thread) its log subscribers stop and the leader's publication is paced by the slowest receiver. Steady
- * ingress runs throughout; the leader's commit position is sampled and the longest gap between advances recorded.
+ * service thread) its log subscribers stop, and the leader's publication does not wait for them. Steady ingress runs throughout; the leader's commit position is sampled and the longest gap between advances recorded.
  *
  * <ul>
  *   <li>GREEN: {@code rcv-wnd=2m}: the leader keeps committing during the serialize (longest gap below 500 ms),
  *       nothing deferred, the F copy written.</li>
- *   <li>Coupling (must stall): {@code rcv-wnd=256k} with the window leg off: the longest gap is at least 1 s, else
- *       {@code the leader did not stall behind a serializing follower at rcv-wnd=256k}.</li>
+ *   <li>{@code rcv-wnd=256k} with the window leg off: the follower's window is full during the serialize, the leader
+ *       keeps committing (below 500 ms), and the follower is level with it again afterwards.</li>
  *   <li>Guard: {@code rcv-wnd=256k}, the window leg on, {@code SHADOW_PRODUCER_SERIALIZE_ESTIMATE_MS=2000}:
  *       {@code shadow_producer_deferred_window_total 1}, no stall, no F copy. Control
  *       {@code -Dcore.producer.nc=WINDOW_GUARD_OFF} must fail with {@code the guard produced over budget}.</li>
@@ -68,12 +67,11 @@ public class FollowerShadowWindowClusterTest {
         assertEquals("deferred_window_total 0", 0, green.deferred());
         assertTrue("the F copy at rcv-wnd=2m", green.written());
 
-        final Outcome coupled = run(100, "256k", true, "1000");
-        System.out.println("[window] rcv-wnd=256k, window leg off: " + coupled);
-        if (coupled.longestGapMs() < 1_000) {
-            throw new AssertionError("the leader did not stall behind a serializing follower at rcv-wnd=256k: longest"
-                    + " gap " + coupled.longestGapMs() + " ms at " + Math.round(coupled.rateBytesPerSecond()) + " B/s");
-        }
+        final Outcome full = run(100, "256k", true, "1000");
+        System.out.println("[window] rcv-wnd=256k, window leg off: " + full);
+        assertTrue("the window fills in the 2 s, or this shows nothing: " + full,
+                full.rateBytesPerSecond() * SERIALIZE_MS / 1_000 > 256 * 1024);
+        assertTrue("the leader does not wait for a serializing follower: " + full, full.longestGapMs() < 500);
 
         final Outcome guarded = run(200, "256k", guardOffControl, "2000");
         System.out.println("[window] rcv-wnd=256k, window leg on, estimate 2000 ms: " + guarded);
@@ -83,8 +81,8 @@ public class FollowerShadowWindowClusterTest {
         }
         assertEquals("deferred_window_total 1", 1, guarded.deferred());
         assertTrue("no stall when deferred: longest gap " + guarded.longestGapMs() + " ms", guarded.longestGapMs() < 500);
-        System.out.println("GREEN window: 2m gap " + green.longestGapMs() + " ms; 256k coupled gap "
-                + coupled.longestGapMs() + " ms; 256k guarded gap " + guarded.longestGapMs() + " ms, deferred 1");
+        System.out.println("GREEN window: 2m gap " + green.longestGapMs() + " ms; 256k full window gap "
+                + full.longestGapMs() + " ms; 256k guarded gap " + guarded.longestGapMs() + " ms, deferred 1");
     }
 
     private Outcome run(final int portOffset, final String window, final boolean windowLegOff, final String estimateMs)
@@ -153,6 +151,9 @@ public class FollowerShadowWindowClusterTest {
             final java.util.List<long[]> snaps = rig.snapshots(d);
             final long p = snaps.get(snaps.size() - 1)[0];
             rig.pumpMs(2_000);
+            final long target = commitCounter.get();
+            rig.await(() -> d.cfg.consensusModuleContext().commitPositionCounter().get() >= target, 60_000,
+                    "the follower that serialized must be level with the leader again");
             final boolean written = ShadowProducerRoleTest.written(rig, d, p) != null;
             return new Outcome(longestNs / 1_000_000, rate, ServiceProbe.producerDeferredWindow(d.service), written, p);
         }

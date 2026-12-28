@@ -88,7 +88,7 @@ public class GenesisIdReplyTest {
 
     private static CoreEngine publishingEngine(final Capture capture) {
         final CoreEngine engine = new CoreEngine(com.openexchange.core.TestClusterTime.US);
-        engine.setEventSink(new CoreEventPublisher(capture, () -> false));
+        engine.setEventSink(new CoreEventPublisher(capture));
         return engine;
     }
 
@@ -120,7 +120,7 @@ public class GenesisIdReplyTest {
     public void aPageTerminatorCarriesItTooAndARestoredEngineAnswersByteForByteTheSame() {
         final Capture capture = new Capture();
         final V3Rig r = V3Rig.openAt(5);
-        r.engine.setEventSink(new CoreEventPublisher(capture, () -> false));
+        r.engine.setEventSink(new CoreEventPublisher(capture));
         r.deposit(1, V3Rig.USD, 10_000_000 * V3Rig.ONE);
         for (int i = 0; i < 5; i++) {
             r.engine.orders().applyCreate(r.limit(1, 0, V3Rig.ONE, V3Rig.ONE), r.now);
@@ -148,7 +148,7 @@ public class GenesisIdReplyTest {
         restored.verifyRestoredInvariants();
         restored.setLogPosition(8_192L);
         final Capture restoredCapture = new Capture();
-        restored.setEventSink(new CoreEventPublisher(restoredCapture, () -> false));
+        restored.setEventSink(new CoreEventPublisher(restoredCapture));
         final List<Frame> after = ask(restored, restoredCapture);
         assertGenesisOnReplies(after, V3Genesis.GENESIS_ID, "after a restore from the snapshot");
         assertEquals(live.size(), after.size());
@@ -175,7 +175,7 @@ public class GenesisIdReplyTest {
     public void controlAnEncoderThatWritesZeroAlwaysIsCaught() {
         final Capture capture = new Capture();
         final CoreEngine engine = publishingEngine(capture);
-        final CoreEventSink publisher = new CoreEventPublisher(capture, () -> false);
+        final CoreEventSink publisher = new CoreEventPublisher(capture);
         engine.setEventSink(zeroGenesis(publisher, true, true));
         assertGenesisOnReplies(ask(engine, capture), 0L, "control, before ADOPT");
         engine.applyCoreConfig(V3Genesis.config(1, 5), NOW);
@@ -198,7 +198,7 @@ public class GenesisIdReplyTest {
     public void controlAConfigReportThatWritesZeroIsCaught() {
         final Capture capture = new Capture();
         final CoreEngine engine = publishingEngine(capture);
-        engine.setEventSink(zeroGenesis(new CoreEventPublisher(capture, () -> false), false, true));
+        engine.setEventSink(zeroGenesis(new CoreEventPublisher(capture), false, true));
         engine.applyCoreConfig(V3Genesis.config(1, 5), NOW);
         try {
             assertGenesisOnReplies(ask(engine, capture), V3Genesis.GENESIS_ID, "control, report only");

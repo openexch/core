@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /** The start check's three messages on the wire: who may send and who hears, in bytes, through the service. */
@@ -51,8 +52,13 @@ public class StartCheckWireTest {
     }
 
     private byte[] pass(final int part, final long term, final long timeUs) {
+        return pass(part, term, timeUs, 0L);
+    }
+
+    private byte[] pass(final int part, final long term, final long timeUs, final long neverReadHead) {
         final StartCheckPassEncoder e = new StartCheckPassEncoder().wrapAndApplyHeader(buffer, 0, new MessageHeaderEncoder())
-                .correlationId(5).term(term).checkTimeUs(timeUs).part(StartCheckPart.MATCH);
+                .correlationId(5).term(term).checkTimeUs(timeUs).part(StartCheckPart.MATCH)
+                .neverReadHead(neverReadHead);
         buffer.putByte(e.offset() + StartCheckPassEncoder.partEncodingOffset(), (byte) part);
         return frame(e.encodedLength());
     }
@@ -72,7 +78,8 @@ public class StartCheckWireTest {
                 final StartCheckStateDecoder d = new StartCheckStateDecoder().wrapAndApplyHeader(new UnsafeBuffer(f), 0, h);
                 final StringBuilder sb = new StringBuilder();
                 sb.append(d.openParts().match() ? "match " : "").append(d.openParts().money() ? "money " : "");
-                sb.append(d.olderParts().match() ? "older " : "");
+                sb.append(d.openParts().operatorPass() ? "operator " : "").append(d.olderParts().match() ? "older " : "");
+                assertFalse("it is never behind", d.olderParts().operatorPass());
                 assertEquals(BoolFlag.FALSE, d.checksDropped());
                 assertEquals(CoreBehindCause.NONE, d.behindCause());
                 assertEquals(0L, d.behindSeq() | d.behindOrderId() | d.behindSinceUs());
@@ -107,21 +114,64 @@ public class StartCheckWireTest {
         states(admin);
         term(5);
         final String five = "5@" + rig.now;
-        assertEquals(List.of("match " + five), states(forwarder));
-        assertEquals(List.of("match " + five), states(admin));
+        assertEquals(List.of("match operator " + five), states(forwarder));
+        assertEquals(List.of("match operator " + five), states(admin));
         final RecSession projector = rig.registered(3, SessionClass.PROJECTOR);
-        assertEquals(List.of("match " + five), states(projector));
+        assertEquals(List.of("match operator " + five), states(projector));
         assertEquals("a registration is answered to its own session", List.of(), states(forwarder));
         term(6);
         final String six = "6@" + rig.now;
-        assertEquals(List.of("match " + five + " " + six), states(projector));
+        assertEquals(List.of("match operator " + five + " " + six), states(projector));
         states(forwarder);
 
         rig.send(forwarder, report(0, new long[] {6, rig.now, 0}));
-        assertEquals("MATCH_BEHIND", List.of("match older " + five + " " + six), states(forwarder));
+        assertEquals("MATCH_BEHIND", List.of("match operator older " + five + " " + six), states(forwarder));
         rig.send(forwarder, report(0, new long[] {6, rig.now, 1}));
+        assertEquals("the last part", List.of("operator " + five + " " + six), states(forwarder));
+        rig.send(admin, pass(2, 6, rig.now));
         assertEquals("over", List.of(""), states(forwarder));
         assertEquals(0, rig.engine().openStartChecks());
+    }
+
+    @Test
+    public void aPassIsRefusedAndHealthNamesTheEntriesWhileTheyAreUnread() {
+        term(5);
+        final RecSession forwarder = rig.registered(1, SessionClass.FORWARDER);
+        final RecSession admin = rig.registered(2, SessionClass.ADMIN);
+        final long at = rig.now;
+        final boolean ready = rig.service.probe().ready();
+        assertFalse(rig.service.probe().detail().contains("match-feed:"));
+        rig.send(admin, pass(0, 5, at));
+        assertEquals("nobody had answered: passed", StartCheck.PART_OPERATOR, rig.engine().startCheck().openParts());
+        rig.send(admin, pass(2, 5, at));
+        assertEquals(0, rig.engine().openStartChecks());
+        term(6);
+        rig.send(forwarder, report(0, new long[] {6, rig.now, 4}));
+        final String detail = rig.service.probe().detail();
+        assertTrue(detail, detail.contains(" match-feed: match journal entries 2 to 4 are not read yet"));
+        assertTrue(detail, detail.contains("restore the core from a newer backup, or start again with a new genesis."));
+        assertEquals("the member serves", ready, rig.service.probe().ready());
+        rig.send(admin, pass(0, 6, rig.now));
+        assertEquals("84 REJECTED START_CHECK", lastAnswer(admin));
+        assertEquals(1, rig.engine().openStartChecks());
+
+        term(7);
+        assertTrue("another leader forgets nothing", rig.service.probe().detail().contains(
+                " match-feed: match journal entries 2 to 4 are not read yet"));
+        rig.send(admin, pass(0, 7, rig.now));
+        assertEquals("84 REJECTED START_CHECK", lastAnswer(admin));
+        rig.send(admin, pass(0, 7, rig.now, 3));
+        assertEquals("not the last of them", "84 REJECTED START_CHECK", lastAnswer(admin));
+        rig.send(admin, pass(1, 7, rig.now, 4));
+        assertEquals("the money part has no head", "84 REJECTED INVALID", lastAnswer(admin));
+        assertTrue(detail, detail.contains("names entry 4 as one that will never be read (start-check-pass); the trades in those"
+                + " entries are then missing in the books."));
+        rig.send(admin, pass(0, 7, rig.now, 4));
+        assertEquals("only the operator is left", StartCheck.PART_OPERATOR, rig.engine().startCheck().openParts());
+        rig.send(admin, pass(2, 7, rig.now));
+        assertEquals("both checks closed", 0, rig.engine().openStartChecks());
+        assertEquals(4L, rig.engine().startCheck().gaveUpHead());
+        assertFalse(rig.service.probe().detail().contains("match-feed:"));
     }
 
     @Test
@@ -146,7 +196,7 @@ public class StartCheckWireTest {
         }
         assertEquals("each one is counted", drops + 10, rig.engine().getUnauthorisedCount());
         rig.send(forwarder, report(0, answer));
-        assertEquals(0, rig.engine().openStartChecks());
+        assertEquals("the match part has passed", StartCheck.PART_OPERATOR, check.openParts());
     }
 
     @Test
@@ -163,9 +213,9 @@ public class StartCheckWireTest {
         final byte[] whole = report(0, new long[] {5, rig.now, 1});
         rig.send(forwarder, java.util.Arrays.copyOf(whole, whole.length - 1));
         rig.send(forwarder, java.util.Arrays.copyOf(whole, whole.length + 1));
-        assertEquals(1, rig.engine().openStartChecks());
+        assertEquals(StartCheck.PART_MATCH | StartCheck.PART_OPERATOR, rig.engine().startCheck().openParts());
         rig.send(forwarder, whole);
-        assertEquals(0, rig.engine().openStartChecks());
+        assertEquals(StartCheck.PART_OPERATOR, rig.engine().startCheck().openParts());
     }
 
     @Test
@@ -177,11 +227,18 @@ public class StartCheckWireTest {
         rig.send(gateway, pass(0, 5, at));
         assertTrue(lastAnswer(gateway), lastAnswer(gateway).startsWith(PASS + " refused "));
         rig.send(admin, pass(2, 5, at));
-        assertEquals(1, rig.engine().openStartChecks());
+        assertEquals("his own comes last", PASS + " REJECTED START_CHECK", lastAnswer(admin));
+        rig.send(admin, pass(3, 5, at));
+        rig.send(admin, pass(255, 5, at));
+        assertEquals("no such part", StartCheck.PART_MATCH | StartCheck.PART_OPERATOR, rig.engine().startCheck().openParts());
         rig.send(admin, pass(0, 5, at - 1));
         assertEquals(PASS + " REJECTED INVALID", lastAnswer(admin));
         admin.delivered.clear();
         rig.send(admin, pass(0, 5, at));
+        assertEquals("and told", List.of("operator 5@" + at), states(admin));
+        rig.send(gateway, pass(2, 5, at));
+        assertEquals("not a gateway's", 1, rig.engine().openStartChecks());
+        rig.send(admin, pass(2, 5, at));
         assertEquals(0, rig.engine().openStartChecks());
         assertTrue("answered: " + admin.templates(), admin.templates().contains(AdminAckDecoder.TEMPLATE_ID));
         assertEquals("and told", List.of(""), states(admin));

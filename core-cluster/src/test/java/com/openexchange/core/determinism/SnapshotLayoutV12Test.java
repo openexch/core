@@ -21,7 +21,7 @@ import static org.junit.Assert.fail;
  * Snapshot layout v12, byte by byte: the catalog comes first and fixes the widths, section 1 carries 20-byte hold
  * records (orderId, assetId, remaining), section 2 carries 333-byte order records (the behaviour the terminal release
  * was minted under is their last field), the limits record, the order-event ring and the leadership term follow. No
- * other layout is read. Every section is present once and in order. A ceiling outside [14, 65534] is refused by the
+ * other layout is read. Every section is present once and in order. A ceiling outside [15, 65534] is refused by the
  * same rule as a config command. A ring section that disagrees with the limits record, with the image's eventSeq or
  * with its own records is refused, never half restored.
  */
@@ -31,7 +31,7 @@ public class SnapshotLayoutV12Test {
             "CLOCK 1700000000000",
             "V3GENESIS behavior=5",
             "GATE market=0 open=1",
-            "LIMITS ver=1 ttlMs=600000 cap=40 ring=5",
+            "LIMITS ver=1 orderTtlMs=600000 moneyTtlMs=700000 ring=5 remembered=1000000 users=1000000 openOrders=3276",
             "DEPOSIT u=1 asset=0 amt=100000.0",
             "CREATE u=1 market=1 side=0 type=0 px=100.0 qty=1.0 rid=1",
             "CREATE u=1 market=1 side=0 type=0 px=101.0 qty=1.0 rid=2",
@@ -98,8 +98,8 @@ public class SnapshotLayoutV12Test {
         assertEquals(BalanceSnapshotCodec.LIMITS_BYTES, limits[1]);
         assertEquals(1L, b.getLong(limits[0]));
         assertEquals(600_000L, b.getLong(limits[0] + 8));
-        assertEquals(40, b.getInt(limits[0] + 16));
-        assertEquals(5, b.getInt(limits[0] + 20));
+        assertEquals(700_000L, b.getLong(limits[0] + 16));
+        assertEquals(5, b.getInt(limits[0] + 24));
         final int[] ring = section(image, BalanceSnapshotCodec.SECTION_ORDER_EVENT_RING);
         assertEquals("seven events through a ring of five", 7L, engine.getEventSeq());
         assertEquals(BalanceSnapshotCodec.ORDER_EVENT_RING_HEAD_BYTES + 5 * OrderEventRing.RECORD_BYTES, ring[1]);
@@ -202,22 +202,22 @@ public class SnapshotLayoutV12Test {
     @Test
     public void theCatalogSectionCarriesTheRecordedCeilingAndARestoreGivesItBack() {
         final CoreEngine engine = story();
-        assertEquals("the story's config records the ceiling it sent", 14L, engine.coreConfig().recordedMaxWireVersion());
+        assertEquals("the story's config records the ceiling it sent", 15L, engine.coreConfig().recordedMaxWireVersion());
         final byte[] image = image(engine);
         final int[] config = section(image, BalanceSnapshotCodec.SECTION_CATALOG);
-        assertEquals(14L, new UnsafeBuffer(image).getLong(config[0] + CEILING_IN_CATALOG));
-        assertEquals(14L, restore(image).coreConfig().recordedMaxWireVersion());
+        assertEquals(15L, new UnsafeBuffer(image).getLong(config[0] + CEILING_IN_CATALOG));
+        assertEquals(15L, restore(image).coreConfig().recordedMaxWireVersion());
 
         // a raised ceiling rides the image too, into a member of either build: the ceiling is replicated state
         raise(engine);
-        assertEquals(15L, engine.coreConfig().recordedMaxWireVersion());
+        assertEquals(16L, engine.coreConfig().recordedMaxWireVersion());
         final byte[] raised = image(engine);
-        assertEquals(15L, new UnsafeBuffer(raised).getLong(section(raised, BalanceSnapshotCodec.SECTION_CATALOG)[0]
+        assertEquals(16L, new UnsafeBuffer(raised).getLong(section(raised, BalanceSnapshotCodec.SECTION_CATALOG)[0]
                 + CEILING_IN_CATALOG));
         final CoreEngine onNext = new CoreEngine(com.openexchange.core.TestClusterTime.US);
         TestBuilds.install(onNext, TestBuilds.NEXT_WIRE);
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(raised), 0, raised.length, onNext);
-        assertEquals(15L, onNext.coreConfig().recordedMaxWireVersion());
+        assertEquals(16L, onNext.coreConfig().recordedMaxWireVersion());
         assertArrayEquals("the image is a function of state", raised, image(onNext));
     }
 
@@ -230,22 +230,22 @@ public class SnapshotLayoutV12Test {
         final List<String> stops = new java.util.ArrayList<>();
         onThis.setConfigFailFast(() -> stops.add(onThis.coreConfig().crossCheck()));
         BalanceSnapshotCodec.deserialize(new UnsafeBuffer(raised), 0, raised.length, onThis);
-        assertEquals("the restore itself succeeds: the ceiling is replicated state", 15L,
+        assertEquals("the restore itself succeeds: the ceiling is replicated state", 16L,
                 onThis.coreConfig().recordedMaxWireVersion());
         assertEquals("then this node stops, once", 1, stops.size());
-        assertEquals("recorded maxWireVersion=15 is above this jar's money-schema version 14", stops.get(0));
+        assertEquals("recorded maxWireVersion=16 is above this jar's money-schema version 15", stops.get(0));
     }
 
     @Test
     public void aCeilingOutsideTheRangeIsRefused() {
         final byte[] image = image(story());
         final int at = section(image, BalanceSnapshotCodec.SECTION_CATALOG)[0] + CEILING_IN_CATALOG;
-        for (final long bad : new long[] {12L, 13L, 65_535L, 0L, -1L}) {
+        for (final long bad : new long[] {13L, 14L, 65_535L, 0L, -1L}) {
             final byte[] copy = image.clone();
             new UnsafeBuffer(copy).putLong(at, bad);
-            assertRefused(copy, "balance snapshot CORE_CONFIG: maxWireVersion=" + bad + " must be in [14, 65534]");
+            assertRefused(copy, "balance snapshot CORE_CONFIG: maxWireVersion=" + bad + " must be in [15, 65534]");
         }
-        for (final long good : new long[] {14L, 65_534L}) {
+        for (final long good : new long[] {15L, 65_534L}) {
             final byte[] copy = image.clone();
             new UnsafeBuffer(copy).putLong(at, good);
             final CoreEngine restored = new CoreEngine(com.openexchange.core.TestClusterTime.US);
@@ -318,26 +318,26 @@ public class SnapshotLayoutV12Test {
             sections.add(Arrays.copyOfRange(image, p, end));
             p = end;
         }
-        assertEquals("catalog, fourteen more, the time without matching last", 16, sections.size());
+        assertEquals("catalog, sixteen more, the locks of accounts last", 18, sections.size());
         assertArrayEquals("the walk is the image", image, assemble(image, sections));
         for (int i = 0; i < sections.size(); i++) {
             final java.util.List<byte[]> missing = new java.util.ArrayList<>(sections);
             missing.remove(i);
-            assertRefused(assemble(image, missing), "holds 15 sections");
+            assertRefused(assemble(image, missing), "holds 17 sections");
             final java.util.List<byte[]> doubled = new java.util.ArrayList<>(sections);
             doubled.add(i, sections.get(i));
-            assertRefused(assemble(image, doubled), "holds 17 sections");
+            assertRefused(assemble(image, doubled), "holds 19 sections");
             if (i > 0) {
                 final java.util.List<byte[]> swapped = new java.util.ArrayList<>(sections);
                 java.util.Collections.swap(swapped, i - 1, i);
                 assertRefused(assemble(image, swapped), "belongs");
             }
         }
-        final byte[] unknown = sections.get(15).clone();
+        final byte[] unknown = sections.get(17).clone();
         new UnsafeBuffer(unknown).putShort(0, (short) 99);
         final java.util.List<byte[]> withUnknown = new java.util.ArrayList<>(sections);
-        withUnknown.set(15, unknown);
-        assertRefused(assemble(image, withUnknown), "section id 99 where 17 (NO_MATCHING) belongs");
+        withUnknown.set(17, unknown);
+        assertRefused(assemble(image, withUnknown), "section id 99 where 19 (ACCOUNT_LOCKS) belongs");
     }
 
     /** The header of {@code image} with these sections behind it. */
@@ -369,11 +369,11 @@ public class SnapshotLayoutV12Test {
         assertRefused(bad, "record 1 carries eventSeq 99, expected 4");
 
         bad = image.clone();
-        new UnsafeBuffer(bad).putInt(limits[0] + 16, 0); // a per-user cap below 1
+        new UnsafeBuffer(bad).putLong(limits[0] + 16, 0L); // a time of money requests below 1
         assertRefused(bad, "LIMITS section");
 
         bad = image.clone();
-        new UnsafeBuffer(bad).putLong(limits[0] + 8, 0L); // a TTL below 1
+        new UnsafeBuffer(bad).putLong(limits[0] + 8, 0L); // a time of order requests below 1
         assertRefused(bad, "LIMITS section");
     }
 
@@ -383,9 +383,9 @@ public class SnapshotLayoutV12Test {
         final UnsafeBuffer b = new UnsafeBuffer(image);
         final int[] limits = section(image, BalanceSnapshotCodec.SECTION_LIMITS);
         assertEquals(0L, b.getLong(limits[0]));
-        assertEquals(900_000L, b.getLong(limits[0] + 8));
-        assertEquals(256, b.getInt(limits[0] + 16));
-        assertEquals(65_536, b.getInt(limits[0] + 20));
+        assertEquals(60_000L, b.getLong(limits[0] + 8));
+        assertEquals(900_000L, b.getLong(limits[0] + 16));
+        assertEquals(65_536, b.getInt(limits[0] + 24));
         final int[] ring = section(image, BalanceSnapshotCodec.SECTION_ORDER_EVENT_RING);
         assertEquals("an empty ring is its head alone", BalanceSnapshotCodec.ORDER_EVENT_RING_HEAD_BYTES, ring[1]);
         assertEquals(1L, b.getLong(ring[0] + 4));

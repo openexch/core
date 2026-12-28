@@ -6,7 +6,7 @@ import com.openexchange.core.cluster.CoreRestoreRig.Listener;
 import com.openexchange.core.cluster.CoreRestoreRig.Session;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
-import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Who;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Written;
@@ -770,7 +770,7 @@ public class ShadowRestoreExternalDriverProcessTest {
             if (ends) {
                 assertTrue("the engine must not hang without its writer: " + tail(out), exited);
                 assertEquals(tail(out), 1, engine.exitValue());
-                assertTrue(tail(out), out.contains("agent money-journal-writer ended while the member runs"));
+                assertTrue(tail(out), out.contains("agent money-journal-writer ended while the process runs"));
                 assertFalse("no restore path line", out.contains("restored path="));
                 recoversWithoutALossFlag(node);
                 return;
@@ -1139,12 +1139,6 @@ public class ShadowRestoreExternalDriverProcessTest {
 
         private Session session(final List<Node> nodes, final SessionClass cls) throws InterruptedException {
             final Node node = nodes.get(0);
-            final StringBuilder endpoints = new StringBuilder();
-            for (final Node n : nodes) {
-                endpoints.append(endpoints.length() == 0 ? "" : ",").append(n.nodeId).append("=localhost:")
-                        .append(ClusterConfig.calculatePort(n.nodeId, n.portBase,
-                                ClusterConfig.CLIENT_FACING_PORT_OFFSET));
-            }
             final Listener in = new Listener();
             final long deadline = System.currentTimeMillis() + 60_000;
             RuntimeException last = null;
@@ -1157,7 +1151,7 @@ public class ShadowRestoreExternalDriverProcessTest {
                             .egressChannel("aeron:udp?endpoint=localhost:0")
                             .ingressChannel("aeron:udp")
                             .aeronDirectoryName(node.aeronDir.toString())
-                            .ingressEndpoints(endpoints.toString())
+                            .ingressEndpoints(endpoints())
                             .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
                     final Session s = new Session(client, in);
                     all.add(s);
@@ -1207,6 +1201,10 @@ public class ShadowRestoreExternalDriverProcessTest {
             CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeAdopt(buf), all);
             CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
                     System.currentTimeMillis() + 60_000, "the CoreConfig ADOPT (genesis " + GENESIS + ") must be acked");
+            final Encoders enc = new Encoders();
+            CoreRestoreRig.offer(admin, enc.buf, enc.limits(0x77L), all);
+            CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > 0,
+                    System.currentTimeMillis() + 60_000, "the limits record must be acked");
         }
 
         /**
@@ -1222,16 +1220,16 @@ public class ShadowRestoreExternalDriverProcessTest {
         }
 
         /**
-         * The order path after {@link #adopt}: the request limits, the behaviour-5 bind, the gate OPEN, then a
+         * The order path after {@link #adopt}: the behaviour-5 bind, the gate OPEN, a second limits record, then a
          * registered GATEWAY session (returned) that places orders.
          */
         Session openOrders() throws InterruptedException {
             final Encoders enc = new Encoders();
-            CoreRestoreRig.offer(admin, enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024), all);
             bindMe();
             CoreRestoreRig.offer(admin, enc.buf, enc.gateOpen(0x73L), all);
             CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0,
                     System.currentTimeMillis() + 60_000, "the ADMIN OPEN must be accepted");
+            CoreRestoreRig.offer(admin, enc.buf, enc.limits(0x78L, 2, 600_000L, 900_000L, 1_024), all);
             return gateway();
         }
 
@@ -1264,6 +1262,7 @@ public class ShadowRestoreExternalDriverProcessTest {
             tool = renewIfExpired(tool, SessionClass.TOOL);
             final Encoders enc = new Encoders();
             long lastCorr = 0;
+            firstCorr = corr;
             for (int i = 0; i < n; i++) {
                 lastCorr = corr++;
                 CoreRestoreRig.offer(tool, enc.buf, enc.deposit(lastCorr, 1 + (i % 5), CoreRestoreRig.usd(),
@@ -1278,10 +1277,39 @@ public class ShadowRestoreExternalDriverProcessTest {
             awaitDepositAck(lastCorr, 300_000);
         }
 
+        /** Of the running {@link #deposits}. */
+        private long firstCorr;
+
+        private boolean depositsWait() {
+            final Encoders enc = new Encoders();
+            return tool.in.depositsWait(c -> CoreRestoreRig.offer(tool, enc.buf, enc.deposit(c, 1 + (c - firstCorr) % 5,
+                    CoreRestoreRig.usd(), ShadowClusterRig.ONE), all), this::passStartCheck);
+        }
+
+        /** What an operator does when no match engine and no projector answers: passes the parts of the start check. */
+        void passStartCheck() {
+            try {
+                CoreRestoreRig.passStartCheck(nodes.get(0).aeronDir.toString(), endpoints());
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+
+        private String endpoints() {
+            final StringBuilder endpoints = new StringBuilder();
+            for (final Node n : nodes) {
+                endpoints.append(endpoints.length() == 0 ? "" : ",").append(n.nodeId).append("=localhost:")
+                        .append(ClusterConfig.calculatePort(n.nodeId, n.portBase,
+                                ClusterConfig.CLIENT_FACING_PORT_OFFSET));
+            }
+            return endpoints.toString();
+        }
+
         private void awaitDepositAck(final long target, final long timeoutMs) {
             try {
                 // a session the cluster closed answers nothing more: fail at the CLOSED event, not at the deadline
-                CoreRestoreRig.await(all, () -> tool.in.lastDepositAckCorr >= target || tool.closed(),
+                CoreRestoreRig.await(all, () -> !depositsWait() && tool.in.lastDepositAckCorr >= target || tool.closed(),
                         System.currentTimeMillis() + timeoutMs, "deposit ack " + target);
             } catch (final AssertionError e) {
                 throw new AssertionError(e.getMessage() + " (last acked " + tool.in.lastDepositAckCorr + ")", e);

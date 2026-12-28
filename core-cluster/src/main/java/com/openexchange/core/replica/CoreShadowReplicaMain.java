@@ -145,6 +145,7 @@ public final class CoreShadowReplicaMain {
 
         private final CoreLogApplier applier;
         private final CoreShadowIdentity identity;
+        private final com.openexchange.core.infrastructure.metrics.CapacityMetrics capacity;
         private final ApplierSelfCheck selfCheck = new ApplierSelfCheck();
         private final int appVersion;
         private final VersionValidator validator;
@@ -177,6 +178,7 @@ public final class CoreShadowReplicaMain {
             this.applier.bindClusterTime(Objects.requireNonNull(clusterTime, "clusterTime").unit(),
                     "replica configuration (CLUSTER_TIME_UNIT)");
             this.identity = new CoreShadowIdentity(applier.engine());
+            this.capacity = new com.openexchange.core.infrastructure.metrics.CapacityMetrics(applier.engine());
             // the members' pair (ClusterConfig.memberCompat): the engine's version and the kit validator
             this.appVersion = own.appVersion();
             this.validator = MemberCompat.validator(own, Objects.requireNonNull(onRefusal, "onRefusal"));
@@ -190,6 +192,14 @@ public final class CoreShadowReplicaMain {
         @Override
         public ShadowEngine engine() {
             return applier;
+        }
+
+        /**
+         * The member's capacity series, without the refusals, on the replica's {@code /metrics}: the replica process
+         * adds what this returns to its own series.
+         */
+        public String metrics() {
+            return capacity.levels();
         }
 
         @Override

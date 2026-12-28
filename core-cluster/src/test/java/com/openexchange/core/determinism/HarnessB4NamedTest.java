@@ -206,14 +206,14 @@ public class HarnessB4NamedTest {
         assertArrayEquals("a pre-rate reject or a refused money command changes no byte", s1, bytesOf(structural));
         assertEquals(7, count(eventsOf(structural), "ORDERREJECT "));
 
+        // a user without an account: refused before its first row, so only a deposit makes a user
         final List<String> funds = new ArrayList<>(base);
         funds.add("CREATE u=2 market=1 side=0 type=0 px=100.0 qty=1.0 rid=7");                  // INSUFFICIENT_FUNDS
         final CoreScenarioRunner r = runner(funds);
+        assertEquals(1, count(eventsOf(funds), "ORDERREJECT "));
         assertNull("a rejected create never creates the ledger account", r.engine().account(2));
-        assertNotNull("the risk spec (risk.md 183) creates the UserRisk record at the rate step", r.engine().orders().user(2));
-        final byte[] s2 = r.snapshotBytes();
-        assertEquals("the image grows by one UserRisk record and one stored decision, not by an Account",
-                UserRisk.SNAPSHOT_BYTES + RequestTable.ENTRY_BYTES, s2.length - s1.length);
+        assertNull("nor a UserRisk record", r.engine().orders().user(2));
+        assertArrayEquals("and no decision is stored for it", s1, r.snapshotBytes());
         assertSnapshotTransparent(base, funds.subList(base.size(), funds.size()));
     }
 

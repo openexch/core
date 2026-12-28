@@ -102,8 +102,8 @@ public class RecordedCatalogTest {
             assertEquals(PX, e.account(12).available(7));
             assertEquals(PX, e.account(11).locked(7));
             assertEquals(ONE, e.account(12).locked(0));
-            assertEquals(ONE, e.orders().user(11).position[8]);
-            assertEquals(-ONE, e.orders().user(12).position[8]);
+            assertEquals(ONE, e.orders().user(11).position(8));
+            assertEquals(-ONE, e.orders().user(12).position(8));
             e.verifyRestoredInvariants();
         }
         assertArrayEquals(image(r.engine), image(restored));
@@ -197,11 +197,11 @@ public class RecordedCatalogTest {
         final OrderRig r = new OrderRig(catalog(8));
         assertTrue(r.engine.catalogGenesisHeld());
         r.setRisk(r.riskConfig(8, 1));
-        r.engine.applyCoreLimitsSet(1L, 1L, 60_000L, 64, 1024, r.now);
+        r.engine.applyCoreLimitsSet(1L, 1L, 60_000L, 900_000L, 1024, V3Genesis.REMEMBERED, V3Genesis.USERS, V3Genesis.OPEN_ORDERS, r.now);
         final var replacement = r.riskConfig(8, 2);
         replacement.maxOpenOrders++;
         r.setRisk(replacement);
-        r.engine.applyCoreLimitsSet(2L, 2L, 60_000L, 65, 1024, r.now);
+        r.engine.applyCoreLimitsSet(2L, 2L, 60_000L, 900_001L, 1024, V3Genesis.REMEMBERED, V3Genesis.USERS, V3Genesis.OPEN_ORDERS, r.now);
         assertEquals(1, r.engine.orders().market(8).configVersion);
         assertEquals(1, r.engine.limits().version());
         assertTrue(restore(image(r.engine)).catalogGenesisHeld());
@@ -209,7 +209,7 @@ public class RecordedCatalogTest {
         assertFalse(r.engine.catalogGenesisHeld());
         r.engine.applyOrderEntryGate(4, 0, GateState.SUSPENDED, GateReason.ADMIN, r.now);
         r.setRisk(replacement);
-        r.engine.applyCoreLimitsSet(5L, 2L, 60_000L, 65, 1024, r.now);
+        r.engine.applyCoreLimitsSet(5L, 2L, 60_000L, 900_001L, 1024, V3Genesis.REMEMBERED, V3Genesis.USERS, V3Genesis.OPEN_ORDERS, r.now);
         assertEquals(2, r.engine.orders().market(8).configVersion);
         assertEquals(2, r.engine.limits().version());
     }
@@ -265,9 +265,9 @@ public class RecordedCatalogTest {
         r.engine.setEventSink(new CoreEventPublisher((buffer, offset, size, channel, routing) -> {
             length[0] = size;
             b.putBytes(0, buffer, offset, size);
-        }, () -> true));
+        }));
         r.engine.requestCoreConfig(2);
-        assertEquals(7_435 + 64, length[0]); // haltedBy is one byte per market
+        assertEquals(7_439 + 64 + 12, length[0]); // haltedBy is one byte per market, each of the three bounds four
         r.engine.requestUserBalances(3, 42);
         final var lines = new UserBalancesDecoder().wrapAndApplyHeader(b, 0, new MessageHeaderDecoder()).balances();
         assertEquals(1, lines.count());
@@ -282,7 +282,7 @@ public class RecordedCatalogTest {
 
     @Test
     public void invalidCatalogsNeverInstallAndTheTableIsImmutable() {
-        refuses(c -> c.maxWireVersion = 15);
+        refuses(c -> c.maxWireVersion = 16);
         refuses(c -> c.assets = new AssetDef[65]);
         refuses(c -> c.markets = new MarketDef[65]);
         refuses(c -> c.markets = new MarketDef[0]);

@@ -100,7 +100,7 @@ public class IncompatibleConfigExitSeamTest {
             case "incompatible" -> {
                 // a leader one level above this build may have taken a behaviour this build does not know
                 service.engine().onLeadershipTerm(0L, 0L, 0L, com.openexchange.core.application.engine.config.TestBuilds.appVersion(1));
-                dispatch(service, new WireVersionFrames().coreConfig(14, 0x70L, 1, 6, 14));
+                dispatch(service, new WireVersionFrames().coreConfig(15, 0x70L, 1, 6, 15));
             }
             case "fault" -> {
                 final java.lang.reflect.Method m = CoreApplyFailureFenceTest.class.getDeclaredMethod("main",

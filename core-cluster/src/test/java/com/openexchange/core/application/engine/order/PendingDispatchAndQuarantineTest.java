@@ -361,7 +361,7 @@ public class PendingDispatchAndQuarantineTest {
         assertEquals(ONE, r.engine.account(1).available(BTC));
         assertEquals(100 * ONE, r.engine.account(2).available(USD));
         assertEquals(4 * ONE, r.engine.account(2).available(BTC));
-        assertEquals(ONE, r.orders.user(1).position[1]);
+        assertEquals(ONE, r.orders.user(1).position(1));
         assertEquals(0, r.orders.orderFaultCount());
         r.markNow();
         terminal(r, 1, LEG_A, ME_CANCELLED);

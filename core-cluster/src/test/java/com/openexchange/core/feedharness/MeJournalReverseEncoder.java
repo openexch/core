@@ -7,6 +7,7 @@ import com.openexchange.core.infrastructure.generated.MeEngineConfigDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTerminalDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTradeDecoder;
+import com.openexchange.core.infrastructure.generated.MeMarketAddedDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import org.agrona.concurrent.UnsafeBuffer;
 
@@ -78,6 +79,13 @@ public final class MeJournalReverseEncoder {
                 final MeEngineConfigDecoder c = new MeEngineConfigDecoder().wrapAndApplyHeader(b, 0, h);
                 out.add(j.config(c.journalSeq(), c.meEpoch(), c.egressSeq(), c.configVersion(), c.behaviorVersion(),
                         c.ledgerCapacity(), c.maxWireVersion(), c.decisionRaw()));
+            }
+            case 69 -> {
+                final MeMarketAddedDecoder m = new MeMarketAddedDecoder().wrapAndApplyHeader(b, 0, h);
+                final byte[] symbol = new byte[MeMarketAddedDecoder.symbolLength()];
+                m.getSymbol(symbol, 0);
+                out.add(j.market(m.journalSeq(), m.meEpoch(), m.egressSeq(), m.configVersion(), m.marketId(), symbol,
+                        m.minPrice(), m.maxPrice(), m.tickSize()));
             }
             default -> throw new IllegalArgumentException("not a feed frame: template " + FeedDigests.templateOf(frame));
         }

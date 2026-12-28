@@ -36,11 +36,11 @@ import static org.junit.Assume.assumeTrue;
  *   <li>(b) nightly: readiness withdrawn right before the action: {@code not_ready}, no copy; control
  *       {@code READY_GUARD_OFF}.</li>
  *   <li>(d) nightly: a writer held busy across two snapshots: the second is {@code busy}, the first completes.</li>
- *   <li>(f) nightly: a serialize estimate above half the client liveness timeout the client context reports:
- *       {@code liveness_bound}; control {@code LIVENESS_BOUND_OFF}.</li>
+ *   <li>(f) PR: an image that takes longer to write than the client liveness timeout, and one that takes as long to
+ *       read: both work, the member lives, and the snapshot after it has its image again.</li>
  * </ul>
  *
- * <p>{@code -Dcore.producer.guard.nightly=true} adds (a), (b), (d), (f); {@code -Dcore.producer.nc=<seam>} runs a control.</p>
+ * <p>{@code -Dcore.producer.guard.nightly=true} adds (a), (b), (d); {@code -Dcore.producer.nc=<seam>} runs a control.</p>
  */
 public class ShadowProducerGuardTest {
 
@@ -111,6 +111,10 @@ public class ShadowProducerGuardTest {
             assertFalse("applicationCallbackFailed", ServiceProbe.applicationCallbackFailed(d.service));
             assertTrue("the member is alive: " + d.halts, d.halts.isEmpty());
             rig.awaitReady(d, 30_000);
+            final String metrics = ServiceProbe.metrics(d.service);
+            assertEquals("no image fitted yet", "-1",
+                    ServiceProbe.seriesValue(metrics, "shadow_producer_serialize_bytes_last"));
+            assertEquals("1048576", ServiceProbe.seriesValue(metrics, "shadow_producer_buffer_bytes"));
             assertEquals("no copy", 0, ServiceProbe.shadowWriteTotal(d.service, ShadowKind.ALIGNED));
             System.out.println("GREEN capacity: member " + d.id + " skipped capacity at " + p
                     + ", stub intact, ready, alive");
@@ -236,34 +240,30 @@ public class ShadowProducerGuardTest {
         }
     }
 
-    @Test
-    public void aSerializeEstimateAboveHalfTheClientLivenessIsACountedSkip() throws Exception {
-        assumeTrue("nightly rows (-Dcore.producer.guard.nightly=true)", nightly());
-        // the rig's driver context: ClusterConfig's client liveness timeout (10 s); the estimate is 60 % of it
-        final long estimateMs = 6_000;
+    @Test(timeout = 300_000)
+    public void anImageAboveTheClientLivenessTimeoutIsWrittenAndRead() throws Exception {
         try (ShadowClusterRig rig = new ShadowClusterRig(PORT_BASE + 400, "producer-guard-liveness", 2, "1m", 0)) {
-            final Story s = start(rig, m -> {
-                if ("LIVENESS_BOUND_OFF".equals(control())) {
-                    m.beforeLaunch = svc -> ServiceProbe.producerFault(svc, "livenessBoundOff", true);
-                }
-            }, "SHADOW_PRODUCER_SERIALIZE_ESTIMATE_MS", Long.toString(estimateMs));
-            final Member d = s.designated();
-            final long livenessNs = d.cfg.mediaDriverContext().clientLivenessTimeoutNs();
-            assertTrue("the estimate is above half the liveness timeout " + livenessNs,
-                    TimeUnit.MILLISECONDS.toNanos(estimateMs) > livenessNs / 2);
+            final Story s = start(rig, null);
             ShadowProducerRoleTest.awaitArmed(rig);
-            final long p = s.rig().snapshotAll();
-            rig.await(() -> ServiceProbe.producerSkipped(d.service, "liveness_bound") >= 1
-                    || ServiceProbe.producerWritten(d.service) >= 1, 30_000, "skipped_total{liveness_bound} 1");
-            rig.pumpMs(1_000);
-            if (ShadowProducerRoleTest.written(rig, d, p) != null) {
-                throw new AssertionError("the guard produced above the liveness bound: T_last=" + estimateMs
-                        + " ms, liveness " + TimeUnit.NANOSECONDS.toMillis(livenessNs) + " ms");
-            }
-            assertEquals("skipped_total{liveness_bound} 1", 1, ServiceProbe.producerSkipped(d.service,
-                    "liveness_bound"));
-            System.out.println("GREEN liveness_bound at " + p + " (client liveness "
-                    + TimeUnit.NANOSECONDS.toMillis(livenessNs) + " ms read from the driver context)");
+            final Member d = s.designated();
+            final long slowMs = TimeUnit.NANOSECONDS.toMillis(d.cfg.mediaDriverContext().clientLivenessTimeoutNs())
+                    + 2_000;
+            ServiceProbe.producerFault(d.service, "producerSerializeDelayMs", slowMs);
+            final long slow = s.rig().snapshotAll();
+            rig.await(() -> ShadowProducerRoleTest.written(rig, d, slow) != null, 60_000, "the slow image");
+            ServiceProbe.producerFault(d.service, "producerSerializeDelayMs", 0L);
+            s.tool().deposits(10);
+            final long next = s.rig().snapshotAll();
+            rig.await(() -> ShadowProducerRoleTest.written(rig, d, next) != null, 60_000, "the image after it");
+            assertTrue("the member is alive: " + d.halts, d.halts.isEmpty());
+            rig.kill(d);
+            d.beforeLaunch = svc -> ServiceProbe.producerFault(svc, "restoreDelayMs", slowMs);
+            rig.tee.clear();
+            rig.restart(d);
+            rig.awaitReady(d, 120_000);
+            RestoreDrillDryRun.requirePathLine(rig.tee, "EQUAL", "a slow restore");
+            rig.awaitImagesEqual(d, s.leader(), 60_000);
+            assertTrue("the member is alive: " + d.halts, d.halts.isEmpty());
         }
     }
 

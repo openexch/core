@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine;
 
+import com.openexchange.core.application.engine.config.CoreLimits;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
-import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.determinism.RecordingCoreSink;
 import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.Asset;
@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -87,6 +88,14 @@ public class MoneyJournalEngineTest {
                     + " buyerBase=" + buyerBaseAfter + " buyerQuote=" + buyerQuoteAfter
                     + " sellerBase=" + sellerBaseAfter + " sellerQuote=" + sellerQuoteAfter
                     + " t=" + clusterTimeUs);
+        }
+
+        @Override
+        public void onMarketAdded(long journalSeq, long clusterTimeUs, long logPosition, int marketId, int baseAssetId,
+                                  int quoteAssetId, int assetCount) {
+            positions.add(logPosition);
+            seqs.add(journalSeq);
+            lines.add("MARKET seq=" + journalSeq + " market=" + marketId + " assets=" + assetCount);
         }
 
         /** journalSeq density: strictly 1..n in emission order. */
@@ -264,6 +273,33 @@ public class MoneyJournalEngineTest {
     }
 
     /**
+     * A money journal that has a record stays on: a movement made while it is off would be in no record, and nothing
+     * could find it later. Before the first record it can still be switched off.
+     */
+    @Test
+    public void theCommandDoesNotSwitchAJournalOffThatHasARecord() {
+        newEngine();
+        armJournal();
+        setJournal(false);
+        assertFalse("nothing is recorded yet", engine.isMoneyJournalEnabled());
+        assertEquals(0L, engine.moneyJournalOffRefused());
+        armJournal();
+        deposit(7, USD, FixedPoint.fromDouble(50.0));
+        final long recorded = engine.getJournalSeq();
+        assertTrue(recorded > 0);
+
+        setJournal(false);
+        assertTrue("refused", engine.isMoneyJournalEnabled());
+        assertEquals(1L, engine.moneyJournalOffRefused());
+        assertEquals("nothing else changed", recorded, engine.getJournalSeq());
+        deposit(7, USD, FixedPoint.fromDouble(1.0));
+        assertEquals("the next movement is recorded", recorded + 1, engine.getJournalSeq());
+        journal.assertDense();
+        armJournal();
+        assertEquals("on is not counted", 1L, engine.moneyJournalOffRefused());
+    }
+
+    /**
      * Arming is a log command and the setting and journalSeq ride the snapshot: the ledger is funded dark, armed (the
      * opening epoch precedes the first journaled movement), disarmed (movements continue, the sequence stops) and re-armed
      * (resumes at the high-water: no reuse, no gap, no second epoch; arming twice changes nothing). A restore spliced at
@@ -280,7 +316,7 @@ public class MoneyJournalEngineTest {
                 e -> on(e, () -> sellHold(100, FixedPoint.fromDouble(1.0))),        // an order's hold journals nothing
                 e -> on(e, () -> deposit(300, USD, FixedPoint.fromDouble(100.0))),        // the epoch precedes it
                 e -> on(e, () -> withdraw(200, USD, FixedPoint.fromDouble(400.0))),
-                e -> on(e, () -> setJournal(false)),
+                e -> on(e, () -> e.setMoneyJournalEnabled(false)), // no command does this once a record is written
                 e -> on(e, () -> deposit(400, USD, FixedPoint.fromDouble(250.0))),
                 e -> on(e, () -> withdraw(400, USD, FixedPoint.fromDouble(50.0))),
                 e -> on(e, () -> setJournal(true)),
@@ -425,6 +461,17 @@ public class MoneyJournalEngineTest {
     private static final int BLOCK_BEFORE_REQUEST_ID = 52;
 
     /**
+     * {@code payload} as version 2 wrote it: version 3 changed no record but the version in the header.
+     */
+    private static byte[] atVersionTwo(final byte[] payload) {
+        final byte[] old = payload.clone();
+        final org.agrona.concurrent.UnsafeBuffer b = new org.agrona.concurrent.UnsafeBuffer(old);
+        assertEquals("the version every record is written in", 3, new MessageHeaderDecoder().wrap(b, 0).version());
+        b.putShort(6, (short) 2, java.nio.ByteOrder.LITTLE_ENDIAN);
+        return old;
+    }
+
+    /**
      * {@code payload} without the requestId fields: a deposit or withdrawal cut back to the block that ended after the
      * log position, the header's block length set back with it; every other record unchanged.
      */
@@ -459,7 +506,7 @@ public class MoneyJournalEngineTest {
                 assertEquals(JournalDepositDecoder.BLOCK_LENGTH, BLOCK_BEFORE_REQUEST_ID + 2 * Long.BYTES);
                 assertEquals(JournalWithdrawDecoder.BLOCK_LENGTH, BLOCK_BEFORE_REQUEST_ID + 2 * Long.BYTES);
             }
-            cut.add(c);
+            cut.add(atVersionTwo(c));
         }
         assertEquals("records: two opening rows, two deposits, a settle, two withdrawals", 7, now.size());
         assertEquals("the four deposits and withdrawals gained the fields", 4, widened);
@@ -478,7 +525,7 @@ public class MoneyJournalEngineTest {
         for (final byte[] p : productionStoryPayloads()) {
             final org.agrona.concurrent.UnsafeBuffer b = new org.agrona.concurrent.UnsafeBuffer(p);
             final MessageHeaderDecoder h = new MessageHeaderDecoder().wrap(b, 0);
-            assertEquals(2, h.version());
+            assertEquals(3, h.version());
             if (h.templateId() == JournalDepositDecoder.TEMPLATE_ID) {
                 final JournalDepositDecoder d = new JournalDepositDecoder().wrapAndApplyHeader(b, 0, h);
                 assertEquals(JournalDepositDecoder.BLOCK_LENGTH, h.blockLength());
@@ -509,8 +556,8 @@ public class MoneyJournalEngineTest {
         assertEquals(List.of("c1:1", "c1:2"), journal.requests);
         final long seq = engine.getJournalSeq();
 
-        engine.observeLogTime(TS + RequestTable.DEFAULT_TTL_MS * 1_000L - 1);
-        engine.sweep(TS + RequestTable.DEFAULT_TTL_MS * 1_000L - 1);
+        engine.observeLogTime(TS + CoreLimits.DEFAULT_MONEY_REQUEST_TTL_MS * 1_000L - 1);
+        engine.sweep(TS + CoreLimits.DEFAULT_MONEY_REQUEST_TTL_MS * 1_000L - 1);
         deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);
         withdraw(7, USD, FixedPoint.fromDouble(20.0), 0xC1L, 2L);
         assertEquals("a retry within the TTL journals nothing", List.of("c1:1", "c1:2"), journal.requests);
@@ -538,8 +585,8 @@ public class MoneyJournalEngineTest {
         deposit(7, USD, FixedPoint.fromDouble(1.0), 0xC1L, 3L);
         assertTrue("remembered within the TTL", engine.orders().requests().get(7, 0xC1L, 1L) != null);
 
-        engine.observeLogTime(TS + RequestTable.DEFAULT_TTL_MS * 1_000L + 1);
-        engine.sweep(TS + RequestTable.DEFAULT_TTL_MS * 1_000L + 1);
+        engine.observeLogTime(TS + CoreLimits.DEFAULT_MONEY_REQUEST_TTL_MS * 1_000L + 1);
+        engine.sweep(TS + CoreLimits.DEFAULT_MONEY_REQUEST_TTL_MS * 1_000L + 1);
         for (long low = 1; low <= 3; low++) {
             assertNull("the core forgot request " + low, engine.orders().requests().get(7, 0xC1L, low));
         }
@@ -576,7 +623,7 @@ public class MoneyJournalEngineTest {
         engine.observeLogTime(TS);
         deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);
         withdraw(7, USD, FixedPoint.fromDouble(20.0), 0xC1L, 2L);
-        final long past = TS + RequestTable.DEFAULT_TTL_MS * 1_000L + 1;
+        final long past = TS + CoreLimits.DEFAULT_MONEY_REQUEST_TTL_MS * 1_000L + 1;
         engine.observeLogTime(past);
         engine.sweep(past);
         deposit(7, USD, FixedPoint.fromDouble(50.0), 0xC1L, 1L);

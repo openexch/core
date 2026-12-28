@@ -4,6 +4,7 @@ package com.openexchange.core.feedharness;
 import com.match.infrastructure.mejournal.generated.CommandOutcomeEncoder;
 import com.match.infrastructure.mejournal.generated.CommandReleaseEncoder;
 import com.match.infrastructure.mejournal.generated.EngineConfigEncoder;
+import com.match.infrastructure.mejournal.generated.MarketAddedEncoder;
 import com.match.infrastructure.mejournal.generated.MessageHeaderEncoder;
 import com.match.infrastructure.mejournal.generated.TerminalEncoder;
 import com.match.infrastructure.mejournal.generated.TradeEncoder;
@@ -12,7 +13,7 @@ import org.agrona.concurrent.UnsafeBuffer;
 import java.nio.ByteOrder;
 
 /**
- * Schema 4 journal records (schemaId 4, version 2) built with match-common's generated encoders from a zeroed
+ * Schema 4 journal records (schemaId 4, version 3) built with match-common's generated encoders from a zeroed
  * buffer, every enum byte written raw at its encoding offset (so any 0..255 is representable, as an ME bug could write
  * it). The input side of every scripted, random and story journal.
  */
@@ -93,6 +94,16 @@ public final class JournalRecords {
                 .egressSeq(egress).configVersion(configVersion).behaviorVersion(behavior).ledgerCapacity(capacity)
                 .maxWireVersion(maxWire);
         buf.putByte(HEADER + EngineConfigEncoder.decisionEncodingOffset(), (byte) decisionRaw);
+        return out(e.encodedLength());
+    }
+
+    /** {@code symbol}: the 16 raw bytes. */
+    public byte[] market(long js, long epoch, long egress, long configVersion, int market, byte[] symbol, long minPrice,
+                         long maxPrice, long tickSize) {
+        zero();
+        final MarketAddedEncoder e = new MarketAddedEncoder().wrapAndApplyHeader(buf, 0, header).journalSeq(js).meEpoch(epoch)
+                .egressSeq(egress).configVersion(configVersion).marketId(market).putSymbol(symbol, 0).minPrice(minPrice)
+                .maxPrice(maxPrice).tickSize(tickSize);
         return out(e.encodedLength());
     }
 

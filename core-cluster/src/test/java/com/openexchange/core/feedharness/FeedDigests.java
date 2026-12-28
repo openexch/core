@@ -4,6 +4,7 @@ package com.openexchange.core.feedharness;
 import com.match.infrastructure.mejournal.generated.CommandOutcomeDecoder;
 import com.match.infrastructure.mejournal.generated.CommandReleaseDecoder;
 import com.match.infrastructure.mejournal.generated.EngineConfigDecoder;
+import com.match.infrastructure.mejournal.generated.MarketAddedDecoder;
 import com.match.infrastructure.mejournal.generated.TerminalDecoder;
 import com.match.infrastructure.mejournal.generated.TradeDecoder;
 import com.openexchange.core.application.engine.CoreEngine;
@@ -17,6 +18,7 @@ import com.openexchange.core.infrastructure.generated.MeEngineConfigDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTerminalDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder;
 import com.openexchange.core.infrastructure.generated.MeJournalTradeDecoder;
+import com.openexchange.core.infrastructure.generated.MeMarketAddedDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import org.agrona.concurrent.UnsafeBuffer;
 
@@ -93,6 +95,13 @@ public final class FeedDigests {
                 final EngineConfigDecoder c = new EngineConfigDecoder().wrapAndApplyHeader(b, 0, h);
                 return RawDigests.config(c.egressSeq(), c.journalSeq(), c.meEpoch(), c.configVersion(), c.behaviorVersion(),
                         c.ledgerCapacity(), c.maxWireVersion(), c.decisionRaw());
+            }
+            case 6: {
+                final MarketAddedDecoder m = new MarketAddedDecoder().wrapAndApplyHeader(b, 0, h);
+                final byte[] symbol = new byte[MarketAddedDecoder.symbolLength()];
+                m.getSymbol(symbol, 0);
+                return RawDigests.market(m.egressSeq(), m.journalSeq(), m.meEpoch(), m.configVersion(), m.marketId(), symbol,
+                        m.minPrice(), m.maxPrice(), m.tickSize());
             }
             default:
                 throw new IllegalArgumentException("record template " + templateOf(r));
@@ -171,6 +180,11 @@ public final class FeedDigests {
                 return CoreEngine.configDigest(c.egressSeq(), c.journalSeq(), c.meEpoch(), c.configVersion(),
                         c.behaviorVersion(), c.ledgerCapacity(), c.maxWireVersion(), ConfigDecision.fromCode(c.decisionRaw()));
             }
+            case 6: {
+                final MarketAddedDecoder m = new MarketAddedDecoder().wrapAndApplyHeader(b, 0, h);
+                return CoreEngine.marketDigest(m.egressSeq(), m.journalSeq(), m.meEpoch(), m.configVersion(), m.marketId(),
+                        m.symbol(), m.minPrice(), m.maxPrice(), m.tickSize());
+            }
             default:
                 throw new IllegalArgumentException("record template " + templateOf(r));
         }
@@ -247,6 +261,14 @@ public final class FeedDigests {
                 final MeEngineConfigDecoder c = new MeEngineConfigDecoder().wrapAndApplyHeader(b, 0, h);
                 out.add(RawDigests.config(c.egressSeq(), c.journalSeq(), c.meEpoch(), c.configVersion(), c.behaviorVersion(),
                         c.ledgerCapacity(), c.maxWireVersion(), c.decisionRaw()));
+                break;
+            }
+            case 69: {
+                final MeMarketAddedDecoder m = new MeMarketAddedDecoder().wrapAndApplyHeader(b, 0, h);
+                final byte[] symbol = new byte[MeMarketAddedDecoder.symbolLength()];
+                m.getSymbol(symbol, 0);
+                out.add(RawDigests.market(m.egressSeq(), m.journalSeq(), m.meEpoch(), m.configVersion(), m.marketId(), symbol,
+                        m.minPrice(), m.maxPrice(), m.tickSize()));
                 break;
             }
             default:

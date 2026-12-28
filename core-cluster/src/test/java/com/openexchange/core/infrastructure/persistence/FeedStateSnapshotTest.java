@@ -134,7 +134,7 @@ public class FeedStateSnapshotTest {
         final FeedState f = r.feed();
         assertEquals("precondition: latched", FeedHaltReason.SETTLE_REFUSED, f.latchReason());
         final byte[] img = image(r.engine);
-        assertEquals("section 10 layout v2: the 92-byte head, freshDigest, digestCount and one digest per applied entry",
+        assertEquals("section 10 layout v2: the 116-byte head, freshDigest, digestCount and one digest per applied entry",
                 FeedState.DIGEST_HEAD_BYTES + 8 * f.digestCount(), sectionLength(img, BalanceSnapshotCodec.SECTION_FEED_STATE));
         assertEquals("FRESH, two acks, one trade", 4, f.digestCount());
         final CoreEngine back = restore(img);
@@ -169,10 +169,10 @@ public class FeedStateSnapshotTest {
         assertRefused("reserved u16 @18", patch(img, s10, (b, o) -> b.putShort(o + 18, (short) 1)));
         assertRefused("reserved u16 @90", patch(img, s10, (b, o) -> b.putShort(o + 90, (short) 1)));
         assertRefused("latchReason 6", patch(img, s10, (b, o) -> b.putByte(o + 16, (byte) 6)));
-        assertRefused("length 91", appendSection(removeSection(img, s10), s10, new byte[91]));
-        assertRefused("length 93", appendSection(removeSection(img, s10), s10, new byte[93]));
-        assertRefused("a digest count that is not min(cursor, window)", patch(img, s10, (b, o) -> b.putInt(o + 100, 3)));
-        assertRefused("a bound feed without its FRESH digest", patch(img, s10, (b, o) -> b.putLong(o + 92, 0L)));
+        assertRefused("length 115", appendSection(removeSection(img, s10), s10, new byte[115]));
+        assertRefused("length 117", appendSection(removeSection(img, s10), s10, new byte[117]));
+        assertRefused("a digest count that is not min(cursor, window)", patch(img, s10, (b, o) -> b.putInt(o + 124, 3)));
+        assertRefused("a bound feed without its FRESH digest", patch(img, s10, (b, o) -> b.putLong(o + 116, 0L)));
         // the 2.1 invariants
         assertRefused("latchSkipSeq != cursor + 1", patch(img, s10, (b, o) -> b.putLong(o + 8, b.getLong(o + 8) + 3)));
         assertRefused("NONE with latch fields", patch(img, s10, (b, o) -> b.putByte(o + 16, (byte) 0)));

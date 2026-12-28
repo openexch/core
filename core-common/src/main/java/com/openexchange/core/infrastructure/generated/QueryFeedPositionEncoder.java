@@ -5,16 +5,16 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * read-only: answered with FeedPositionReport; deterministic no-op on state
+ * answered with FeedPositionReport; changes nothing but the block of the sending session, see differingDuplicatesSeen
  */
 @SuppressWarnings("all")
 public final class QueryFeedPositionEncoder
 {
-    public static final int BLOCK_LENGTH = 8;
+    public static final int BLOCK_LENGTH = 16;
     public static final int TEMPLATE_ID = 7;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final QueryFeedPositionEncoder parentMessage = this;
@@ -145,6 +145,58 @@ public final class QueryFeedPositionEncoder
     public QueryFeedPositionEncoder correlationId(final long value)
     {
         buffer.putLong(offset + 0, value, BYTE_ORDER);
+        return this;
+    }
+
+
+    public static int differingDuplicatesSeenId()
+    {
+        return 2;
+    }
+
+    public static int differingDuplicatesSeenSinceVersion()
+    {
+        return 15;
+    }
+
+    public static int differingDuplicatesSeenEncodingOffset()
+    {
+        return 8;
+    }
+
+    public static int differingDuplicatesSeenEncodingLength()
+    {
+        return 8;
+    }
+
+    public static String differingDuplicatesSeenMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static long differingDuplicatesSeenNullValue()
+    {
+        return -9223372036854775808L;
+    }
+
+    public static long differingDuplicatesSeenMinValue()
+    {
+        return -9223372036854775807L;
+    }
+
+    public static long differingDuplicatesSeenMaxValue()
+    {
+        return 9223372036854775807L;
+    }
+
+    public QueryFeedPositionEncoder differingDuplicatesSeen(final long value)
+    {
+        buffer.putLong(offset + 8, value, BYTE_ORDER);
         return this;
     }
 

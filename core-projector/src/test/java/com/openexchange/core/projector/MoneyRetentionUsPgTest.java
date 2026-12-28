@@ -146,7 +146,8 @@ public class MoneyRetentionUsPgTest {
             InProcessProjector.await(() -> p.state.halted, 30_000, () -> "not parked: " + p.state.render());
             assertEquals("SCHEMA", p.state.haltReason);
             assertEquals("nothing projected", 0, p.rows());
-            assertEquals(List.of("money_journal.cluster_time_us"), p.store.missingColumns());
+            assertEquals(List.of("money_journal.cluster_time_us", "money_journal.base_asset_id",
+                    "money_journal.quote_asset_id", "money_journal.asset_count"), p.store.missingColumns());
         }
     }
 }

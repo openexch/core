@@ -20,13 +20,13 @@ public enum GateReason
 
 
     /**
-     * v7: set by RC2 S8; bitmask semantics land in S7
+     * v7: a reason bit of its own
      */
     ME_LEG_LIVE((short)7),
 
 
     /**
-     * v7: set by RC2 S8; bitmask semantics land in S7
+     * v7: a reason bit of its own
      */
     ME_BEHAVIOR((short)8),
 
@@ -50,9 +50,33 @@ public enum GateReason
 
 
     /**
+     * v15: market gate only: a market added to a running core whose book the match engine has not reported yet (MeMarketAdded 69). Set and cleared by the core only, an ADMIN command can do neither
+     */
+    BOOK_PENDING((short)12),
+
+
+    /**
      * v14: global gate only: no FORWARDER or no BRIDGE session has been registered for 5 seconds of log time. Ends by itself when both are registered. ADMIN OPEN is refused
      */
     NO_MATCHING((short)13),
+
+
+    /**
+     * v15: global gate only: ExchangeHold closed the exchange for order entry, cancels and money. Only its lift ends it; ADMIN OPEN is refused
+     */
+    EXCHANGE_HELD((short)14),
+
+
+    /**
+     * v15: global gate only: ExchangeSeal closed the exchange for good
+     */
+    EXCHANGE_SEALED((short)15),
+
+
+    /**
+     * v15: global gate only: no create and no amend is given to the match engine, a cancel makes it forget the command first. Set by OrderEntryGate 73 while a start check waits for the match engine; ended by an ordinary OPEN
+     */
+    CANCELS_ONLY((short)16),
 
     /**
      * To be used to represent not present or null.
@@ -98,7 +122,11 @@ public enum GateReason
             case 9: return START_CHECK;
             case 10: return CORE_BEHIND;
             case 11: return MATCH_BEHIND;
+            case 12: return BOOK_PENDING;
             case 13: return NO_MATCHING;
+            case 14: return EXCHANGE_HELD;
+            case 15: return EXCHANGE_SEALED;
+            case 16: return CANCELS_ONLY;
             case 255: return NULL_VAL;
         }
 

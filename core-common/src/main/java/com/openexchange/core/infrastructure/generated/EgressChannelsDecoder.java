@@ -7,8 +7,8 @@ import org.agrona.DirectBuffer;
 public final class EgressChannelsDecoder
 {
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final int ENCODED_LENGTH = 4;
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
@@ -91,7 +91,7 @@ public final class EgressChannelsDecoder
         return 0 != (value & (1 << 1));
     }
     /**
-     * SettlementApplied and SettleFault
+     * SettleFault
      *
      * @return true if settlements set or false if not.
      */
@@ -106,7 +106,7 @@ public final class EgressChannelsDecoder
         return 0 != (value & (1 << 2));
     }
     /**
-     * balance/hold snapshot streams and their terminators
+     * ledger pages (balances and holds) and their terminators
      *
      * @return true if snapshots set or false if not.
      */

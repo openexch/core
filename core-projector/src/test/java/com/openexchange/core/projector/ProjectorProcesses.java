@@ -163,7 +163,7 @@ final class ProjectorProcesses implements AutoCloseable {
     static final List<String> PROJECTOR_MIGRATIONS = List.of("V001__money_journal.sql",
             "V002__balance_movements_view.sql", "V003__money_history_retention.sql",
             "V004__money_journal_request_id.sql", "V005__cluster_time_us.sql", "V006__money_check_reader.sql",
-            "V007__catalog_identity.sql");
+            "V007__catalog_identity.sql", "V008__market_added.sql");
 
     /** A further database {@code name} on the running throwaway cluster, with the packaged migrations applied. */
     void createDatabase(final String name) throws Exception {
