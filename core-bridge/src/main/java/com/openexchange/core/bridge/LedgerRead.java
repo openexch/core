@@ -107,6 +107,8 @@ public final class LedgerRead implements EgressListener {
     private long consumePosition;
     private long lastAppliedTradeId;
     private long journalSeq;
+    /** One request was sent. */
+    private boolean asked;
 
     public LedgerRead() {
         this(ANSWER_MS, PAGE_ROWS, CHANGED_ROWS);
@@ -177,7 +179,12 @@ public final class LedgerRead implements EgressListener {
             final int length = MessageHeaderEncoder.ENCODED_LENGTH + new RequestLedgerPageEncoder()
                     .wrapAndApplyHeader(out, 0, new MessageHeaderEncoder()).correlationId(correlationId)
                     .changedSince(changedSince).afterUserId(afterUserId).maxRows(maxRows).encodedLength();
-            AdminSession.offer(link, out, length, giveUpWallMs);
+            if (!asked) {
+                AdminSession.offer(link, out, length, giveUpWallMs);
+                asked = true;
+            } else if (!AdminSession.offerUntil(link, out, length, giveUpWallMs)) {
+                return false; // the time ran out between two requests
+            }
             final long againAt = Math.min(giveUpWallMs, System.currentTimeMillis() + answerMs);
             while (!ended && refusal == null && System.currentTimeMillis() <= againAt) {
                 idle.idle(link.poll());
