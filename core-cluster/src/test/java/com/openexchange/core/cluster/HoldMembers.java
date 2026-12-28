@@ -41,6 +41,7 @@ import com.openexchange.core.infrastructure.generated.TimeInForce;
 import com.openexchange.core.infrastructure.generated.WithdrawAckDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawRejectDecoder;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
+import io.aeron.Publication;
 import io.aeron.cluster.ClusterTool;
 import io.aeron.cluster.ConsensusModule;
 import io.aeron.cluster.RecordingLog;
@@ -94,6 +95,7 @@ final class HoldMembers implements AutoCloseable {
     final Encoders enc = new Encoders();
     private final Path work;
     private int starts;
+    private final Standstill standstill = new Standstill();
     private long corr = 100;
     private final MediaDriver driver;
     private final String shm = "/dev/shm/aeron-hold-" + System.nanoTime();
@@ -123,6 +125,7 @@ final class HoldMembers implements AutoCloseable {
             }
         }
         CloseHelper.quietClose(driver);
+        standstill.interrupt();
         for (int i = 0; i < 3; i++) {
             org.agrona.IoUtil.delete(new java.io.File(shm + "-" + i), true); // a killed member leaves it
         }
@@ -613,8 +616,69 @@ final class HoldMembers implements AutoCloseable {
 
     record Ack(AdminResult result, int reason, long version) { }
 
-    static final class Client implements EgressListener {
+    /**
+     * Notes when this process was kept from running: the same machine runs the members, and when it stands still for
+     * about a second they lose each other and elect a leader again.
+     */
+    private static final class Standstill extends Thread {
+        private static final long NOTED_NS = 200_000_000;
+        private final List<String> noted = new ArrayList<>();
+
+        Standstill() {
+            super("standstill");
+            setDaemon(true);
+            start();
+        }
+
+        @Override
+        public void run() {
+            long last = System.nanoTime();
+            while (!isInterrupted()) {
+                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+                final long now = System.nanoTime();
+                note(now - last);
+                last = now;
+            }
+        }
+
+        private synchronized void note(final long gapNs) {
+            if (gapNs >= NOTED_NS) {
+                noted.add(gapNs / 1_000_000 + " ms until " + java.time.Instant.now());
+            }
+        }
+
+        synchronized String all() {
+            return "standstills of this process of 200 ms and more " + noted;
+        }
+    }
+
+    private static String ago(final long atNs) {
+        return String.format(java.util.Locale.ROOT, "%.1f", (System.nanoTime() - atNs) / 1e9);
+    }
+
+    /** Keeps what the members printed outside the test's directory, where a failed CI job collects it. */
+    private String keepLogs() {
+        final Path to = ShadowClusterRig.ERROR_LOG_ROOT.toPath().resolve("hold-members-" + System.currentTimeMillis());
+        try {
+            Files.createDirectories(to);
+            for (int s = 1; s <= starts; s++) {
+                for (int i = 0; i < 3; i++) {
+                    if (Files.exists(log(i, s))) {
+                        Files.copy(log(i, s), to.resolve(log(i, s).getFileName()));
+                    }
+                }
+            }
+            return "the members' logs are in " + to;
+        } catch (final IOException e) {
+            return "the members' logs are not kept: " + e;
+        }
+    }
+
+    final class Client implements EgressListener {
         AeronCluster client;
+        /** Every leader this client was told of, with its time. */
+        private final List<String> leaders = new ArrayList<>();
+        private long closedNs;
         final Map<Integer, Ack> acks = new HashMap<>();
         final Map<Long, String> answers = new HashMap<>();
         /** The commands for the match engine, by dispatchSeq. */
@@ -628,6 +692,9 @@ final class HoldMembers implements AutoCloseable {
 
         void poll() {
             client.pollEgress();
+            if (closedNs == 0 && client.isClosed()) {
+                closedNs = System.nanoTime();
+            }
             if (System.nanoTime() - keepAliveNs > 1_000_000_000L) {
                 client.sendKeepAlive();
                 keepAliveNs = System.nanoTime();
@@ -636,10 +703,23 @@ final class HoldMembers implements AutoCloseable {
 
         void offer(final UnsafeBuffer buffer, final int length) {
             final long deadline = System.nanoTime() + 30_000_000_000L;
-            while (client.offer(buffer, 0, length) <= 0) {
-                assertTrue("an offer is taken within 30 s", System.nanoTime() < deadline);
+            final Map<String, Integer> answers = new TreeMap<>();
+            for (long result; (result = client.offer(buffer, 0, length)) <= 0; ) {
+                answers.merge(Publication.errorString(result), 1, Integer::sum);
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("an offer is taken within 30 s: answers " + answers + "; the client is "
+                            + (client.isClosed() ? "closed, seen " + ago(closedNs) + " s ago" : "open") + ", its leader is "
+                            + client.leaderMemberId() + " in term " + client.leadershipTermId() + ", it was told " + leaders
+                            + "; the members' leader is " + leader() + ", " + HoldMembers.this.last() + standstill.all()
+                            + "; " + keepLogs());
+                }
                 poll();
             }
+        }
+
+        @Override
+        public void onNewLeader(final long sessionId, final long term, final int leader, final String endpoints) {
+            leaders.add(java.time.Instant.now() + " leader " + leader + " term " + term);
         }
 
         @Override
