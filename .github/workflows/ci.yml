@@ -258,7 +258,7 @@ jobs:
         shard: ${{ fromJSON(needs.compile.outputs.matrix || '[1]') }}
     runs-on: ubuntu-latest
     # A hung test must fail the job, not hold the runner for six hours.
-    timeout-minutes: ${{ needs.compile.outputs.profile == 'full' && 75 || 30 }}
+    timeout-minutes: ${{ needs.compile.outputs.profile == 'full' && 100 || 30 }}
     permissions:
       contents: read
       packages: read

@@ -53,7 +53,7 @@
         <match.version>1.0.20261209174217.gc988a0b</match.version>
         <!-- The ME journal schema 4 version 3 codecs (match 9b0205a, MarketAdded) for the TEST-scope feed harness of
              core-cluster only. Separate from match.version: each pin moves with the module that reads it. -->
-        <match.journal.version>1.0-runtime.20261225.journalv3.g9b0205a</match.journal.version>
+        <match.journal.version>1.0.20261228073106.gd906ee7</match.journal.version>
         <!-- Benchmark loadgen histograms (core-loadgen only; not in any engine hot path). -->
         <hdrhistogram.version>2.2.2</hdrhistogram.version>
         <!-- Reproducible jars (maven-jar / shade entry times), so the pinned core jar sha comes from a
