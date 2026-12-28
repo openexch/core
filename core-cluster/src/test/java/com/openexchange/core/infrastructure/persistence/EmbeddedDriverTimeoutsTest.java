@@ -109,4 +109,27 @@ public class EmbeddedDriverTimeoutsTest {
                 "TRANSPORT_DRIVER_CLIENT_LIVENESS_MS", "600000", "TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS",
                 "1200000")).clientLivenessMs());
     }
+
+    /** The untethered lines of the driver.properties that an external media driver is started with. */
+    private static final String EXTERNAL_DRIVER = """
+            aeron.untethered.window.limit.timeout=100ms
+            aeron.untethered.resting.timeout=100ms
+            """;
+
+    /** The embedded and the external driver treat a slow untethered reader alike. */
+    @Test
+    public void theEmbeddedDriverLetsAnUntetheredReaderGoAsSoonAsAnExternalOne() throws Exception {
+        final java.util.Properties external = new java.util.Properties();
+        external.load(new java.io.StringReader(EXTERNAL_DRIVER));
+        final java.util.List<String> host = java.util.List.of("localhost");
+        final io.aeron.driver.MediaDriver.Context embedded = ClusterConfig.create(
+                com.openexchange.core.cluster.TestAuth.memberEnv(), 0, host, host, 9000,
+                new java.io.File(System.getProperty("java.io.tmpdir"), "embedded-driver-timeouts"), null).mediaDriverContext();
+        assertEquals(nanos(external, "aeron.untethered.window.limit.timeout"), embedded.untetheredWindowLimitTimeoutNs());
+        assertEquals(nanos(external, "aeron.untethered.resting.timeout"), embedded.untetheredRestingTimeoutNs());
+    }
+
+    private static long nanos(final java.util.Properties properties, final String name) {
+        return org.agrona.SystemUtil.parseDuration(name, properties.getProperty(name));
+    }
 }

@@ -200,6 +200,10 @@ public final class ClusterConfig {
                 .socketRcvbufLength(4 * 1024 * 1024)
                 .timerIntervalNs(1_000_000)
                 .clientLivenessTimeoutNs(10_000_000_000L)
+                // How long a reader that must not hold the others back (tether=false) may stand at the end of its window,
+                // and when it gets its image again: the same as in the properties of an external media driver.
+                .untetheredWindowLimitTimeoutNs(100_000_000)
+                .untetheredRestingTimeoutNs(100_000_000)
                 .nakUnicastDelayNs(100_000)
                 .nakMulticastMaxBackoffNs(1_000_000)
                 .retransmitUnicastDelayNs(100_000);
