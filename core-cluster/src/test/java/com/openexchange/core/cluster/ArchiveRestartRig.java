@@ -122,12 +122,14 @@ final class ArchiveRestartRig implements AutoCloseable {
 
     /**
      * Load until member 2's newest log segment holds at least {@code pages} pages of data, and at most two more: in
-     * small steps, so the test knows how much still fits before the next segment begins.
+     * small steps, so the test knows how much still fits before the next segment begins. A segment that already holds
+     * more is filled, and the next one counts.
      */
     void loadUntilNewestSegmentHolds(final int pages) throws Exception {
         for (int i = 0; i < 160; i++) {
             awaitVictimCaughtUp();
-            if (ArchiveFiles.newestLogSegment(victimState()).endOfData() >= pages * ArchiveFiles.PAGE) {
+            final int data = ArchiveFiles.newestLogSegment(victimState()).endOfData();
+            if (data >= pages * ArchiveFiles.PAGE && data <= (pages + 2) * ArchiveFiles.PAGE) {
                 return;
             }
             load(50);
