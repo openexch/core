@@ -387,6 +387,13 @@ refused and the streams of the member a receiver refused. Each kind is logged at
 leaves these out, as does the exit after 200 consecutive identical errors. Text a client sent is logged on one line, cut to
 300 characters, with every character outside printable ASCII replaced.
 
+An error can also come back with other numbers in its text each time, or with other errors in between. Such errors count
+by kind: the type and the message without the numbers, and the place that raised it. A kind that comes at least 200
+times within 30 seconds, and all through them, is a loop: the member logs one `CRITICAL` line that names the kind,
+`core_aeron_error_loop` is 1, and the detail line of `/health` and `/ready` has `aeron-error-loop:` with the type and the
+count. This lasts until fewer than 100 are left in the last 30 seconds. A member that was not ready at any time in the
+30 seconds ends with exit 2, as after 200 consecutive identical errors; a ready one stays up.
+
 Aeron also keeps each distinct error in a buffer of its own in the mark files, 1 MB each, and prints an error with its
 stack trace once that buffer is full. The member turns this printing off (`aeron.fallback.logger=no_op`, whatever the
 start sets): its log has every error of the member itself. The buffers can fill with what clients sent, so read the

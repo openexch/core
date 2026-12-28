@@ -1237,6 +1237,9 @@ public final class CoreClusteredService implements ClusteredService {
                 .counter("core_aeron_errors_total",
                         "Aeron error handler invocations, without what clients sent and the member refused or could"
                                 + " not read", AeronCluster.AERON_ERROR_COUNT::get)
+                .gauge("core_aeron_error_loop",
+                        "1 while one kind of Aeron error keeps coming back on this member (the log names it), else 0",
+                        () -> AeronCluster.ERROR_LOOP.active() ? 1 : 0)
                 .counter("core_archive_refused_requests_total",
                         "Requests this member's archive refused and reported: not authorised, on another connection's"
                                 + " session, or on no session; and the control sessions it ended",
@@ -1837,7 +1840,8 @@ public final class CoreClusteredService implements ClusteredService {
      */
     com.openexchange.cluster.NodeReadiness.Probe probe() {
         final com.openexchange.cluster.NodeReadiness.Probe current =
-                withMissingMatchEntries(withArchiveLoss(withLogPruner(withJournalRetention(readiness.probe()))));
+                withErrorLoop(
+                        withMissingMatchEntries(withArchiveLoss(withLogPruner(withJournalRetention(readiness.probe())))));
         final var config = recordedConfig;
         final String risk = config == null ? "none" : config.riskDigest();
         final var base = new com.openexchange.cluster.NodeReadiness.Probe(current.live(), current.ready(),
@@ -1883,6 +1887,14 @@ public final class CoreClusteredService implements ClusteredService {
      * What is wrong with the log pruner in the detail line: a thread that ended or no longer wakes, a pass that
      * fails, a hold or a gap of the off-box copy. Live and ready are unchanged: a member that keeps its log serves.
      */
+    /** An error of this member that keeps coming back; live and ready are unchanged. */
+    private static com.openexchange.cluster.NodeReadiness.Probe withErrorLoop(
+            final com.openexchange.cluster.NodeReadiness.Probe base) {
+        final String loop = AeronCluster.ERROR_LOOP.healthText();
+        return loop == null ? base : new com.openexchange.cluster.NodeReadiness.Probe(base.live(), base.ready(),
+                base.detail() + " " + loop);
+    }
+
     private com.openexchange.cluster.NodeReadiness.Probe withLogPruner(
             final com.openexchange.cluster.NodeReadiness.Probe base) {
         final com.openexchange.cluster.SnapshotLogPruner pruner = logPruner;
@@ -1948,6 +1960,10 @@ public final class CoreClusteredService implements ClusteredService {
      * offered from here, deliberately; see the note on {@code doBackgroundWork}
      * above.
      */
+    /** How often the error loop hears that this member is ready; the readiness takes a sample no more often. */
+    private static final long READY_SAMPLE_NS = com.openexchange.cluster.ConsensusReadiness.SAMPLE_INTERVAL_NS;
+    private long readySampledNs;
+
     @Override
     public int doBackgroundWork(final long nowNs) {
         if (applicationCallbackDepth != 0 || applicationCallbackFailed) {
@@ -1963,6 +1979,12 @@ public final class CoreClusteredService implements ClusteredService {
             readiness.unavailable("consensus-not-configured");
         } else {
             consensusReadiness.poll(cluster, nowNs);
+        }
+        if (nowNs - readySampledNs >= READY_SAMPLE_NS) {
+            readySampledNs = nowNs;
+            if (readiness.ready()) {
+                AeronCluster.ERROR_LOOP.memberReady();
+            }
         }
         if (publishedGenesisId == 0 && (shadowHousekeeping != null || logPruner != null || journalRetention != null)) {
             // ADOPT seen: the floor may arm, and the off-box watermark can be matched to this member
