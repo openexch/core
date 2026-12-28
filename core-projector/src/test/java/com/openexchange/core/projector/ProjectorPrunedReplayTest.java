@@ -174,7 +174,7 @@ public class ProjectorPrunedReplayTest {
     public void aMarkTheLoginMayNotReadParks() throws Exception {
         try (InProcessJournalSource source = projectedAndPruned()) {
             procs.query("CREATE ROLE other_login LOGIN; GRANT SELECT, INSERT ON money_journal, money_journal_leg TO other_login; "
-                    + "SELECT 1");
+                    + "GRANT SELECT ON money_history_start TO other_login; SELECT 1");
             try (InProcessProjector p = new InProcessProjector(procs, "core", List.of(source.endpoint()), true, true,
                     ProjectorConfig.DEFAULT_GAP_UNFILLED_PARK_MS, "other_login").start()) {
                 InProcessProjector.await(() -> p.state.halted || p.state.epochs > 2, 60_000,

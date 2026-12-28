@@ -108,7 +108,7 @@ public final class ProjectorAgent implements Runnable {
      * layout this build does not read: it parks the projector like a refused version, never decodes a field the record
      * does not hold.
      */
-    private static final int[] BLOCK_LENGTHS = {0, JournalOpeningBalanceDecoder.BLOCK_LENGTH,
+    static final int[] BLOCK_LENGTHS = {0, JournalOpeningBalanceDecoder.BLOCK_LENGTH,
             JournalDepositDecoder.BLOCK_LENGTH, JournalWithdrawDecoder.BLOCK_LENGTH, JournalSettleDecoder.BLOCK_LENGTH,
             JournalMarketAddedDecoder.BLOCK_LENGTH};
     /** Byte offset of journalSeq in every money journal message, in every version (header 8, first field). */
@@ -302,7 +302,28 @@ public final class ProjectorAgent implements Runnable {
             return;
         }
         state.epochHighWater = ProjectorState.NOT_COMPARED; // withdrawn first: see ProjectorMetricsServer#render
-        final long hwm = store.resume();
+        final long hwm;
+        final PostgresMoneyJournalStore.HistoryStart start;
+        try {
+            hwm = store.resume();
+            start = store.historyStart();
+        } catch (final SQLException e) {
+            if (!PostgresMoneyJournalStore.INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+                throw e;
+            }
+            park("RETENTION_MARK", "*** HALTED - THE MONEY HISTORY'S START IS UNREADABLE *** " + e.getMessage()
+                    + ". Without it nobody knows from which movement on this history is complete. Grant the projector's"
+                    + " login SELECT on the projection's tables, then restart it. Nothing is projected.");
+            return;
+        }
+        if (start.firstSeq() != state.historyFirstSeq) {
+            System.out.println("[PROJECTOR] this money history begins at journalSeq=" + start.firstSeq() + ", complete from "
+                    + java.time.Instant.EPOCH.plus(start.firstTimeUs(), java.time.temporal.ChronoUnit.MICROS)
+                    + ": an operator recorded that the movements below it are lost");
+        }
+        state.historyFirstTimeUs = start.firstTimeUs();
+        state.historyFirstSeq = start.firstSeq();
+        state.commitsDurably = store.commitsDurably() ? 1 : 0;
         if (hwm != gapHighWater) {
             clearGap(); // the high-water moved: an earlier gap was filled
         }
@@ -325,8 +346,9 @@ public final class ProjectorAgent implements Runnable {
         if (state.lastJournalSeq > hwm) {
             state.lastJournalSeq = hwm; // the database lost rows
         }
-        if (hwm == 0) {
-            state.epochHighWater = 0; // nothing stored, nothing to compare
+        state.lastLogPosition = store.newestLogPosition();
+        if (hwm == start.firstSeq() - 1) {
+            state.epochHighWater = hwm; // nothing stored, nothing to compare
         }
         state.sourceBacklogBytes = 0;
         state.epochs++;
@@ -518,6 +540,7 @@ public final class ProjectorAgent implements Runnable {
         }
         try {
             store.requireCommitted();
+            state.commitsDurably = store.commitsDurably() ? 1 : 0;
         } catch (final SQLException e) {
             throw new IllegalStateException(e.getMessage(), e);
         }
@@ -795,7 +818,9 @@ public final class ProjectorAgent implements Runnable {
                 + kind + " journalSeq=" + seq + " after high-water=" + below + " on "
                 + (switchSourceOnGap ? "every configured source " + gappedSources : "source " + currentSource)
                 + " | a journal gap means a money movement Postgres will never see; NOT projecting past it. "
-                + "Investigate the core journal archives and the money_journal table, then restart the projector.");
+                + "Investigate the core journal archives and the money_journal table, then restart the projector."
+                + (below == 0 ? " An empty database behind members that no longer hold journalSeq=1: restore a backup of the "
+                        + "database; only without one, record where the history begins (MoneyHistoryStart)." : ""));
     }
 
     private void clearGap() {
@@ -1051,6 +1076,7 @@ public final class ProjectorAgent implements Runnable {
             store.project(pending);
             state.connectedToPg = true;
             state.rowsProjected += pending.size();
+            state.lastLogPosition = pending.get(pending.size() - 1).logPosition(); // before the number: see the field
             state.lastJournalSeq = pending.get(pending.size() - 1).journalSeq();
             pending.clear();
             if (state.lastJournalSeq > gapHighWater) {

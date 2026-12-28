@@ -118,7 +118,8 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
                     insert.executeBatch();
                 }
             }
-            try (var rs = sql.executeQuery("SELECT market_id, base_asset_id, quote_asset_id, journal_seq "
+            try (var rs = sql.executeQuery("SELECT market_id, base_asset_id, quote_asset_id, "
+                    + "journal_seq IS NOT NULL OR at_history_start "
                     + "FROM money_market_asset ORDER BY market_id")) {
                 for (int i = 0; i < pairs.size(); i++) {
                     if (!rs.next() || rs.getInt(1) != i + 1 || rs.getInt(2) != pairs.get(i).base()
@@ -128,10 +129,10 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
                 }
                 int market = pairs.size();
                 while (rs.next()) {
-                    rs.getLong(4);
-                    if (rs.wasNull()) {
+                    if (!rs.getBoolean(4)) {
                         throw new ProjectorSchema.Refused("extra market in money history: market " + rs.getInt(1)
-                                + " is stored, the settings do not name it and no journal record added it");
+                                + " is stored, the settings do not name it and neither a journal record nor the start of the "
+                                + "history added it");
                     }
                     if (rs.getInt(1) != ++market) {
                         throw new ProjectorSchema.Refused("market " + market + " is missing in money history");
@@ -139,10 +140,11 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
                 }
             }
             boolean listed;
-            try (var rs = sql.executeQuery("SELECT EXISTS (SELECT FROM money_market_asset WHERE journal_seq IS NOT NULL)")) {
+            try (var rs = sql.executeQuery("SELECT EXISTS (SELECT FROM money_market_asset "
+                    + "WHERE journal_seq IS NOT NULL OR at_history_start)")) {
                 listed = rs.next() && rs.getBoolean(1);
             }
-            // only a journal record raises the count above the settings'
+            // only a market added later raises the count above the settings'
             if (listed ? storedAssets < assetCount : storedAssets != assetCount) {
                 throw otherCatalog(genesisId, storedAssets);
             }
