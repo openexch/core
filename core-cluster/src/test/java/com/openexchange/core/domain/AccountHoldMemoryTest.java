@@ -4,6 +4,9 @@ package com.openexchange.core.domain;
 import org.junit.Test;
 
 import java.lang.management.ManagementFactory;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -14,9 +17,44 @@ public class AccountHoldMemoryTest {
     private static final int USERS = 400;
     private static final int PEAK = 500;
 
+    /**
+     * Measured in a JVM of its own, whose collector counts to the byte: in one that ran other tests the heap moves by more
+     * than all these accounts keep.
+     */
     @Test
-    public void whatManyHoldsTookIsGivenBackWhenTheyEnd() {
-        for (final int left : new int[] {0, 1}) {
+    public void whatManyHoldsTookIsGivenBackWhenTheyEnd() throws Exception {
+        final Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-ea", "-Xmx256m",
+                "-XX:+UseSerialGC", "-cp", System.getProperty("java.class.path"), OwnJvm.class.getName()).redirectErrorStream(true).start();
+        try {
+            final String said = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue("the child JVM did not end", p.waitFor(60, TimeUnit.SECONDS));
+            assertEquals(said, 0, p.exitValue());
+            assertTrue(said, said.contains("MEASURED 2"));
+            System.out.print(said);
+        } finally {
+            p.destroyForcibly();
+        }
+    }
+
+    /** What each of many accounts keeps after its holds ended: all of them, or all but one. */
+    public static final class OwnJvm {
+
+        private OwnJvm() {
+        }
+
+        public static void main(final String[] args) {
+            int measured = 0;
+            keptByEach(1); // loads the classes, which the heap keeps too
+            for (final int left : new int[] {0, 1}) {
+                final long each = keptByEach(left);
+                System.out.println("[account-memory] " + left + " left: " + each + " bytes kept by each account");
+                assertTrue(left + " left: " + each + " bytes kept by each account", each < 400);
+                measured++;
+            }
+            System.out.println("MEASURED " + measured);
+        }
+
+        private static long keptByEach(final int left) {
             final Account[] accounts = new Account[USERS];
             final HoldPool pool = new HoldPool();
             pool.keepAtMost(PEAK);
@@ -30,11 +68,11 @@ public class AccountHoldMemoryTest {
                 fillAndEmpty(accounts[u], left);
             }
             final long each = (live() - before) / (USERS - 1);
-            assertTrue(left + " left: " + each + " bytes kept by each account", each < 400);
             for (final Account a : accounts) {
                 assertEquals(left, a.holdCount());
                 assertEquals(left, a.locked(0));
             }
+            return each;
         }
     }
 
