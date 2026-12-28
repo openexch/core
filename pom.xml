@@ -40,7 +40,7 @@
         <cluster-kit.version>0.1.72-runtime.20261224.startcheck</cluster-kit.version>
         <aeron.version>1.54.3</aeron.version>
         <agrona.version>2.7.2</agrona.version>
-        <sbe.version>1.40.1</sbe.version>
+        <sbe.version>1.42.1</sbe.version>
         <disruptor.version>4.0.0</disruptor.version>
         <!-- Postgres + pool for the money projector (versions match the OMS repo). -->
         <postgresql.version>42.7.15</postgresql.version>
