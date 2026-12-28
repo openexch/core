@@ -3,6 +3,6 @@
     "aeron-protocol": [1, 1],
     "core-behaviour": [5, 5],
     "market-worst-price-bound": [1, 1],
-    "money-wire": [14, 14]
+    "money-wire": [15, 15]
   }
 }

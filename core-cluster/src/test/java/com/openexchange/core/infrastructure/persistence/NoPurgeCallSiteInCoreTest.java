@@ -56,10 +56,10 @@ public class NoPurgeCallSiteInCoreTest {
                 n -> n.startsWith(PREFIX), purgeRules());
         assertTrue("the scan saw only " + report.classesScanned() + " core-cluster main classes (expected >= 130)",
                 report.classesScanned() >= 130); // 138 measured (core-cluster main)
-        assertTrue("the scan reached the shadow housekeeping",
-                report.classes().contains(PREFIX + "infrastructure/persistence/MemberShadowHousekeeping"));
+        assertTrue("the scan reached the member's shadow engine",
+                report.classes().contains(PREFIX + "infrastructure/persistence/CoreMemberShadowEngine"));
         assertTrue("the scan reached the restore", report.classes().contains(PREFIX
-                + "infrastructure/persistence/ShadowRestore"));
+                + "infrastructure/persistence/CoreRestorableEngine"));
         System.out.println("GREEN scan: " + report.classesScanned() + " core-cluster main classes, purge findings "
                 + report.findings().size());
         return report.findings();

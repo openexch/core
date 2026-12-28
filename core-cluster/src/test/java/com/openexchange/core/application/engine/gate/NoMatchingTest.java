@@ -199,6 +199,8 @@ public class NoMatchingTest {
         assertFalse(closed(r));
         sweepAt(r, genesis + N);
         assertEquals(1 << GateReason.GENESIS.code() | 1 << GateReason.NO_MATCHING.code(), r.globalReasons());
+        assertRefused(r, CoreRejectReason.LIMITS_MISSING);
+        V3Genesis.boundRequests(r.engine, V3Genesis.REMEMBERED);
         assertRefused(r, CoreRejectReason.ME_LANE_INACTIVE);
         assertTrue(r.bindFresh());
         assertRefused(r, CoreRejectReason.NO_MATCHING);
@@ -327,7 +329,9 @@ public class NoMatchingTest {
 
     private static void pass(final V3Rig r) {
         final StartCheck c = r.engine.startCheck();
-        r.engine.applyStartCheckPass(1, c.checkTerm(0), c.checkTimeUs(0), true, r.now);
+        for (final int part : new int[] {StartCheck.PART_MATCH, StartCheck.PART_OPERATOR}) {
+            r.engine.applyStartCheckPass(1, c.checkTerm(0), c.checkTimeUs(0), part, 0L, r.now);
+        }
         assertEquals(0, c.openChecks());
     }
 
@@ -432,21 +436,24 @@ public class NoMatchingTest {
 
     @Test
     public void aGateBitOfNoReasonIsRefused() {
-        for (final int bit : new int[] {12, 14, 31}) {
+        for (final int bit : new int[] {17, 31}) {
             final V3Rig r = running();
             r.engine.gate().restore(OrderEntryGate.GLOBAL, GateState.SUSPENDED, GateReason.ADMIN, 1 | 1 << bit);
             assertImageRefused(image(r), "has a bit of no reason");
         }
+        final V3Rig global = running();
+        global.engine.gate().addReason(OrderEntryGate.GLOBAL, GateReason.BOOK_PENDING);
+        assertImageRefused(image(global), "has a bit of a market gate");
         final V3Rig market = running();
         market.engine.gate().addReason(1, GateReason.NO_MATCHING);
         assertImageRefused(image(market), "has a bit of the global gate");
     }
 
-    /** The image of {@code r} with another time in its last section. */
+    /** The image of {@code r} with another time in the section two before the last one. */
     private static byte[] with(final V3Rig r, final long since) {
         final byte[] image = image(r);
         final UnsafeBuffer b = new UnsafeBuffer(image);
-        final int at = image.length - BalanceSnapshotCodec.NO_MATCHING_BYTES;
+        final int at = image.length - 10 /* no account lock */ - com.openexchange.core.application.engine.hold.ExchangeHold.IMAGE_BYTES - 6 - BalanceSnapshotCodec.NO_MATCHING_BYTES;
         assertEquals(BalanceSnapshotCodec.SECTION_NO_MATCHING, b.getShort(at - 6));
         b.putLong(at, since);
         return image;

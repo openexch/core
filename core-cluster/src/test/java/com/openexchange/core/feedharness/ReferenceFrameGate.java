@@ -18,9 +18,13 @@ public final class ReferenceFrameGate {
     public static final int MIN_LENGTH = 8;
     public static final int MAX_LENGTH = 1112;
     public static final int SCHEMA_ID = 4;
-    public static final int SCHEMA_VERSION = 2;
-    /** Root block length of templates 1..5 (index = templateId). */
-    static final int[] BLOCK = {-1, 109, 62, 153, 44, 39};
+    public static final int SCHEMA_VERSION = 3;
+    /** The oldest admitted version: an archive may hold version 2 and version 3 frames. */
+    public static final int SCHEMA_VERSION_MIN = 2;
+    /** Root block length of templates 1..6 (index = templateId). */
+    static final int[] BLOCK = {-1, 109, 62, 153, 44, 39, 72};
+    /** The version each template exists from (index = templateId). */
+    static final int[] SINCE = {-1, 2, 2, 2, 2, 2, 3};
     public static final int RELEASE_ENTRY_BLOCK = 22;
     public static final int RELEASE_CAP = 48;
 
@@ -46,10 +50,10 @@ public final class ReferenceFrameGate {
         final int templateId = u16(b, offset + 2);
         final int schemaId = u16(b, offset + 4);
         final int version = u16(b, offset + 6);
-        if (schemaId != SCHEMA_ID || version != SCHEMA_VERSION) {
+        if (schemaId != SCHEMA_ID || version < SCHEMA_VERSION_MIN || version > SCHEMA_VERSION) {
             return new Verdict(Reason.SCHEMA, templateId, 0, 0, 0);
         }
-        if (templateId < 1 || templateId > 5) {
+        if (templateId < 1 || templateId >= BLOCK.length || version < SINCE[templateId]) {
             return new Verdict(Reason.TEMPLATE, templateId, 0, 0, 0);
         }
         if (block != BLOCK[templateId]) {

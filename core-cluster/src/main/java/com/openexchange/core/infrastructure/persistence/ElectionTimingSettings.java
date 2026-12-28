@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +68,20 @@ public final class ElectionTimingSettings {
     /** @throws IllegalArgumentException naming the first bad setting (table order) */
     public static ElectionTimingSettings parse(final SnapshotModeSettings.Source source) {
         return new ElectionTimingSettings(Objects.requireNonNull(source, "source"));
+    }
+
+    /**
+     * A follower joining a leader that is gone leaves that join by itself after the heartbeat timeout; the rejoin
+     * watchdog ends a member whose join does not end within the peer window, so the window must be the longer one.
+     *
+     * @throws IllegalArgumentException when the peer window does not exceed the heartbeat timeout
+     */
+    void requireWithinPeerWindow(final long rejoinPeerWindowMs) {
+        if (heartbeatTimeoutMs >= rejoinPeerWindowMs) {
+            throw new IllegalArgumentException(Key.CORE_LEADER_HEARTBEAT_TIMEOUT_MS.name() + "=" + heartbeatTimeoutMs
+                    + " must be below " + com.openexchange.cluster.EngineLifecycle.REJOIN_PEER_WINDOW_ENV + " ("
+                    + rejoinPeerWindowMs + ")");
+        }
     }
 
     /** Defaults with the given overrides ({@code Key -> text}); test convenience. */

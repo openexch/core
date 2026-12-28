@@ -161,7 +161,7 @@ public class TickLotBandAdmissionTest {
         final long held = s.acct(1).holdRemaining(1);
         final long locked = s.acct(1).locked(USD);
         final int sec = r.orders.user(1).secCount;
-        final int requests = r.orders.requests().countFor(1);
+        final int requests = r.orders.requests().size();
         final long dispatchSeq = r.engine.getDispatchSeq();
 
         r.markNow();
@@ -178,7 +178,7 @@ public class TickLotBandAdmissionTest {
         assertEquals("nothing changes: the hold", held, s.acct(1).holdRemaining(1));
         assertEquals("nothing changes: USD locked", locked, s.acct(1).locked(USD));
         assertEquals("structural: no rate budget consumed", sec, r.orders.user(1).secCount);
-        assertEquals("structural: the request is not stored", requests, r.orders.requests().countFor(1));
+        assertEquals("structural: the request is not stored", requests, r.orders.requests().size());
         assertTrue("structural: no stored entry for the amend requestId",
                 r.orders.requests().get(1, c.requestIdHigh, c.requestIdLow) == null);
         assertEquals("nothing changes: no dispatch", dispatchSeq, r.engine.getDispatchSeq());

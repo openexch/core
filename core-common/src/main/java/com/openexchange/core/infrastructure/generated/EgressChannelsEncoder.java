@@ -7,8 +7,8 @@ import org.agrona.MutableDirectBuffer;
 public final class EgressChannelsEncoder
 {
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final int ENCODED_LENGTH = 4;
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
@@ -95,7 +95,7 @@ public final class EgressChannelsEncoder
         return value ? bits | (1 << 1) : bits & ~(1 << 1);
     }
     /**
-     * SettlementApplied and SettleFault
+     * SettleFault
      *
      * @param value true if settlements is set or false if not.
      * @return this for a fluent API.
@@ -114,7 +114,7 @@ public final class EgressChannelsEncoder
         return value ? bits | (1 << 2) : bits & ~(1 << 2);
     }
     /**
-     * balance/hold snapshot streams and their terminators
+     * ledger pages (balances and holds) and their terminators
      *
      * @param value true if snapshots is set or false if not.
      * @return this for a fluent API.

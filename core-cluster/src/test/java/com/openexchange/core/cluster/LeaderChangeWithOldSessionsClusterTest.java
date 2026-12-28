@@ -18,7 +18,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
 
 /**
  * A leader change without a process restart, long after the members opened their archive sessions. The old leader's
@@ -32,8 +31,6 @@ public class LeaderChangeWithOldSessionsClusterTest {
     private static final long PAUSE_MS = 3_000;
     /** Longer than a pull may take before it is given up (SHADOW_PULL_TIMEOUT_MS). */
     private static final long WAIT_MS = Long.getLong("core.old.sessions.wait.ms", 150_000);
-    /** Waits for the pulls and the purge with ended sessions too, and prints what happened. */
-    private static final boolean REPORT_ALL = Boolean.getBoolean("core.old.sessions.report");
 
     /** Backs off like the rig's members, and stands still until a given time. */
     private static final class Pausable implements IdleStrategy {
@@ -72,14 +69,9 @@ public class LeaderChangeWithOldSessionsClusterTest {
         }
     }
 
-    /**
-     * The archive ended every session that nobody read: the new producer still writes its image. The pulls and the
-     * purge are asked for only with {@code -Dcore.old.sessions.report=true}: the puller comes from cluster-kit, and in
-     * 0.1.70 it does not read the responses of its own clients. As soon as the pom takes cluster-kit 0.1.77 this test
-     * must ask for all three, like {@link #theNewRolesWritePullAndPurge()}.
-     */
+    /** The same when the archive has ended every session that nobody read before the leader changes. */
     @Test(timeout = 900_000)
-    public void theNewProducerWritesAfterTheSessionsEnded() throws Exception {
+    public void theNewRolesWritePullAndPurgeAfterTheSessionsEnded() throws Exception {
         story(true);
     }
 
@@ -159,11 +151,8 @@ public class LeaderChangeWithOldSessionsClusterTest {
                 start[m.id] = rig.logStart(m);
             }
 
-            // With ended sessions one image is the whole claim: the housekeeping that keeps the writer's session runs on
-            // the log pruner's thread, and the pruner of cluster-kit 0.1.70 stops when its own session ended.
-            final int snapshots = sessionsEnd && !REPORT_ALL ? 1 : 3;
             boolean wrote = true;
-            for (int s = 0; s < snapshots && wrote; s++) {
+            for (int s = 0; s < 3 && wrote; s++) {
                 tool.deposits(1_500); // more than a segment of log
                 final long p = ShadowProducerRoleTest.snapshotForShadow(rig, producer);
                 wrote = happens(rig, () -> ShadowProducerRoleTest.written(rig, producer, p) != null);
@@ -175,10 +164,6 @@ public class LeaderChangeWithOldSessionsClusterTest {
                 }
             }
             final String who = "leader " + old.id + " -> " + leader.id + ", producer " + producer.id;
-            if (sessionsEnd && !REPORT_ALL) {
-                assertTrue("no shadow of the new producer (" + who + ")", wrote);
-                return;
-            }
             final StringBuilder missing = new StringBuilder(wrote ? "" : " no shadow of the new producer;");
             for (final Member m : followers) {
                 if (!happens(rig, () -> ServiceProbe.pull(m.service, "shadow_pull_total") > pulled[m.id])) {

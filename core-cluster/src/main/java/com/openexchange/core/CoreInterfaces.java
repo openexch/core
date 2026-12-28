@@ -16,9 +16,10 @@ import java.util.TreeSet;
  * as one JSON line ({@link PackageDescription#json}); the package manifest is written from that line.
  *
  * <p>Every version is the one the code speaks: the schema version of the generated codecs, the highest behaviour version
- * the jar runs, the format of the config status file. The four interfaces below with no version constant elsewhere in
+ * the jar runs, the format of the config status file. The five interfaces below with no version constant elsewhere in
  * this repository are declared here; {@code CoreInterfacesTest} ties each to what it names (the kit's session hello, the
- * pinned Aeron release and its codec schemas, the metric names other repositories read, the price of a MARKET create).</p>
+ * pinned Aeron release and its codec schemas, the metric names other repositories read, the price of a MARKET create, the
+ * bound of the egress queues).</p>
  */
 public final class CoreInterfaces {
 
@@ -48,6 +49,13 @@ public final class CoreInterfaces {
      */
     public static final int MARKET_WORST_PRICE_SENT = 1;
 
+    /**
+     * The egress queues of all sessions together have one bound: {@code core.egress.total.capacity.bytes}, served as
+     * {@code core_egress_held_limit_bytes}. Whoever sets the memory limit of a member counts on it; without the bound the
+     * queues may take several times as much. Bump it when that setting or what it bounds changes meaning.
+     */
+    public static final int EGRESS_TOTAL_BOUND = 1;
+
     private static final String CONFIG_STATUS_PREFIX = "oe-config-status/";
 
     private CoreInterfaces() {
@@ -65,6 +73,7 @@ public final class CoreInterfaces {
         p.put("config-status", configStatusVersion());
         p.put("engine-http", ENGINE_HTTP);
         p.put("market-worst-price-sent", MARKET_WORST_PRICE_SENT);
+        p.put("egress-total-bound", EGRESS_TOTAL_BOUND);
         return p;
     }
 

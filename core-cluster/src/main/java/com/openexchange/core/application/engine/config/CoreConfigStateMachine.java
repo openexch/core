@@ -3,6 +3,7 @@ package com.openexchange.core.application.engine.config;
 
 import com.openexchange.cluster.MemberCompat;
 import com.openexchange.cluster.WireCeiling;
+import com.openexchange.core.domain.Account;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.Market;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
@@ -32,10 +33,10 @@ public final class CoreConfigStateMachine {
 
     // The complete report (75 + 103 bytes/market + 13 bytes/asset) fits a single 8 KiB frame at both limits.
     public static final int MAX_MARKETS = 64;
-    public static final int MAX_ASSETS = 64;
+    public static final int MAX_ASSETS = Account.MAX_ASSETS;
 
     /** The lowest wire ceiling a config may record: the jar floor. A lower one would drop every frame the floor admits. */
-    public static final int MIN_MAX_WIRE_VERSION = 14;
+    public static final int MIN_MAX_WIRE_VERSION = 15;
     /** {@link #termLogPosition()} before the first term event. */
     public static final long NO_TERM_EVENT = -1L;
     public static final int SCALE = 8;
@@ -233,7 +234,7 @@ public final class CoreConfigStateMachine {
             return Decision.STALE;
         }
         if (!tablesEqual(c, recorded)) {
-            return Decision.INVALID; // runtime market/asset change is not supported (contract 3 row 5)
+            return Decision.INVALID; // a CoreConfig never changes the tables; AddMarket appends to them
         }
         // The wire ceiling only rises. ACCEPT and SWITCH below both install the incoming ceiling, so a raise rides
         // either of them.
@@ -259,6 +260,16 @@ public final class CoreConfigStateMachine {
             default: rejectCount++; break;
         }
         return recorded == null ? 0L : recorded.configVersion;
+    }
+
+    /** Install the recorded config with the rows of an accepted AddMarket appended and its configVersion raised by one. */
+    public long appendMarket(final CoreConfigCommand catalog) {
+        if (recorded == null || catalog.configVersion != recorded.configVersion + 1
+                || catalog.markets.length != recorded.markets.length + 1) {
+            throw new IllegalStateException("not one market after the recorded catalog: " + catalog);
+        }
+        install(catalog);
+        return recorded.configVersion;
     }
 
     /**

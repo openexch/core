@@ -4,6 +4,7 @@ package com.openexchange.core.infrastructure.persistence;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.config.TestBuilds;
 import com.openexchange.core.determinism.RecordingCoreSink;
+import com.openexchange.core.determinism.V3Genesis;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
@@ -19,9 +20,9 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The ingress wire gate: the schema id, then a frame above the recorded ceiling is dropped from its header alone
- * whatever the jar, then the jar range. The jar range is [14, 14]: money schema 14 is the only genesis schema, so a v13
- * frame is below the floor. A jar that could decode the frame (the seam stands in for the next jar, money-schema 15)
- * drops it exactly like a jar at the ceiling (this jar, money-schema 14) until the raise is applied. The minimum block of
+ * whatever the jar, then the jar range. The jar range is [15, 15]: money schema 15 is the only genesis schema, so a v14
+ * frame is below the floor. A jar that could decode the frame (the seam stands in for the next jar, money-schema 16)
+ * drops it exactly like a jar at the ceiling (this jar, money-schema 15) until the raise is applied. The minimum block of
  * every frame is the root of its header's version.
  */
 public class CoreWireRangeGateTest {
@@ -54,44 +55,45 @@ public class CoreWireRangeGateTest {
 
     @Test
     public void v14IsAcceptedAndV15IsDroppedAboveTheCeilingByBothJarsUntilTheRaise() {
-        final Member atThis = new Member(14);
-        final Member atNext = new Member(15);
+        final Member atThis = new Member(15);
+        final Member atNext = new Member(16);
         for (final Member m : List.of(atThis, atNext)) {
-            m.dispatch(f.coreConfig(14, 1, 1, 5, 14));
-            assertEquals(14L, m.engine.coreConfig().recordedMaxWireVersion());
-            m.dispatch(f.deposit(14, 2, 1, 0, 5 * ONE));
-            assertEquals("v14 accepted", 5 * ONE, m.available(1));
-            m.dispatch(f.deposit(15, 3, 1, 0, 7 * ONE));
-            assertEquals("v15 above the recorded ceiling: no state change", 5 * ONE, m.available(1));
+            m.dispatch(f.coreConfig(15, 1, 1, 5, 15));
+            V3Genesis.boundRequests(m.engine, V3Genesis.REMEMBERED);
+            assertEquals(15L, m.engine.coreConfig().recordedMaxWireVersion());
+            m.dispatch(f.deposit(15, 2, 1, 0, 5 * ONE));
+            assertEquals("v15 accepted", 5 * ONE, m.available(1));
+            m.dispatch(f.deposit(16, 3, 1, 0, 7 * ONE));
+            assertEquals("v16 above the recorded ceiling: no state change", 5 * ONE, m.available(1));
             assertEquals(1L, m.demuxer.aboveCeilingDropCount());
             assertEquals("never the jar's schema drop", 0L, m.demuxer.schemaRejectCount());
-            // a raise encoded at v15 is itself above the ceiling: dropped, nothing recorded, no ack
-            m.dispatch(f.coreConfig(15, 4, 2, 5, 15));
+            // a raise encoded at v16 is itself above the ceiling: dropped, nothing recorded, no ack
+            m.dispatch(f.coreConfig(16, 4, 2, 5, 16));
             assertEquals(2L, m.demuxer.aboveCeilingDropCount());
-            assertEquals(14L, m.engine.coreConfig().recordedMaxWireVersion());
+            assertEquals(15L, m.engine.coreConfig().recordedMaxWireVersion());
             assertEquals(1L, m.engine.coreConfig().recorded().configVersion);
         }
         assertEquals(List.of(), atThis.stops);
         assertEquals(List.of(), atNext.stops);
 
-        // the raise, encoded at v14 (by this jar's admin tool)
-        atThis.dispatch(f.coreConfig(14, 5, 2, 5, 15));
-        atNext.dispatch(f.coreConfig(14, 5, 2, 5, 15));
-        assertEquals("refused by both while this build leads", 14L, atNext.engine.coreConfig().recordedMaxWireVersion());
+        // the raise, encoded at v15 (by this jar's admin tool)
+        atThis.dispatch(f.coreConfig(15, 5, 2, 5, 16));
+        atNext.dispatch(f.coreConfig(15, 5, 2, 5, 16));
+        assertEquals("refused by both while this build leads", 15L, atNext.engine.coreConfig().recordedMaxWireVersion());
         assertEquals(List.of(), atThis.stops);
         TestBuilds.term(atThis.engine.coreConfig(), 1);
         TestBuilds.term(atNext.engine.coreConfig(), 1);
-        atThis.dispatch(f.coreConfig(14, 5, 2, 5, 15));
-        atNext.dispatch(f.coreConfig(14, 5, 2, 5, 15));
-        assertEquals("nothing changed on the one that stops", 14L, atThis.engine.coreConfig().recordedMaxWireVersion());
-        assertEquals(15L, atNext.engine.coreConfig().recordedMaxWireVersion());
+        atThis.dispatch(f.coreConfig(15, 5, 2, 5, 16));
+        atNext.dispatch(f.coreConfig(15, 5, 2, 5, 16));
+        assertEquals("nothing changed on the one that stops", 15L, atThis.engine.coreConfig().recordedMaxWireVersion());
+        assertEquals(16L, atNext.engine.coreConfig().recordedMaxWireVersion());
 assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops);
         assertEquals(List.of(), atNext.stops);
 
-        // after the raise the next jar applies v15, and v16 is above the new ceiling
-        atNext.dispatch(f.deposit(15, 6, 1, 0, 7 * ONE));
+        // after the raise the next jar applies v16, and v17 is above the new ceiling
+        atNext.dispatch(f.deposit(16, 6, 1, 0, 7 * ONE));
         assertEquals(12 * ONE, atNext.available(1));
-        atNext.dispatch(f.deposit(16, 7, 1, 0, ONE));
+        atNext.dispatch(f.deposit(17, 7, 1, 0, ONE));
         assertEquals(12 * ONE, atNext.available(1));
         assertEquals(3L, atNext.demuxer.aboveCeilingDropCount());
         assertEquals(0L, atNext.demuxer.schemaRejectCount());
@@ -99,12 +101,13 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
 
     @Test
     public void theCeilingDecidesBeforeTheJarRangeOnEitherJar() {
-        // a ceiling of 14 recorded; the next jar (seam 15) and this jar (14) agree on every header version
-        final Member atThis = new Member(14);
-        final Member atNext = new Member(15);
+        // a ceiling of 15 recorded; the next jar (seam 16) and this jar (15) agree on every header version
+        final Member atThis = new Member(15);
+        final Member atNext = new Member(16);
         for (final Member m : List.of(atThis, atNext)) {
-            m.dispatch(f.coreConfig(14, 1, 1, 5, 14));
-            for (final int v : new int[] {15, 16, 65_535}) {
+            m.dispatch(f.coreConfig(15, 1, 1, 5, 15));
+            V3Genesis.boundRequests(m.engine, V3Genesis.REMEMBERED);
+            for (final int v : new int[] {16, 17, 65_535}) {
                 m.dispatch(f.deposit(v, 10 + v, 1, 0, ONE));
             }
             assertEquals(3L, m.demuxer.aboveCeilingDropCount());
@@ -115,15 +118,15 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
 
     @Test
     public void withNothingRecordedEveryJarTakesTheLowestVersionOnly() {
-        for (final Member m : List.of(new Member(14), new Member(15))) {
-            for (final int v : new int[] {15, 16, 65_535}) {
+        for (final Member m : List.of(new Member(15), new Member(16))) {
+            for (final int v : new int[] {16, 17, 65_535}) {
                 m.dispatch(f.deposit(v, v, 1, 0, ONE));
             }
             assertEquals(3L, m.demuxer.aboveCeilingDropCount());
             assertEquals("dropped before the genesis rule", 0L, m.demuxer.unconfiguredRefusedCount());
-            m.dispatch(f.deposit(14, 1, 1, 0, ONE));
+            m.dispatch(f.deposit(15, 1, 1, 0, ONE));
             assertEquals("the header is taken, the genesis rule refuses it", 1L, m.demuxer.unconfiguredRefusedCount());
-            m.dispatch(f.deposit(13, 1, 1, 0, ONE));
+            m.dispatch(f.deposit(14, 1, 1, 0, ONE));
             assertEquals("below the floor: the jar range", 1L, m.demuxer.schemaRejectCount());
             assertEquals(3L, m.demuxer.aboveCeilingDropCount());
             assertEquals(0L, m.available(1));
@@ -132,22 +135,23 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
 
     @Test
     public void outOfRangeWrongSchemaAndShortBlockAreOneRuleEach() {
-        final Member m = new Member(14);
-        m.dispatch(f.coreConfig(14, 1, 1, 5, 14));
-        // below the floor: the jar range, not the ceiling (v13, the schema before the only genesis schema, included)
-        m.dispatch(f.deposit(12, 2, 1, 0, ONE));
-        assertEquals(1L, m.demuxer.schemaRejectCount());
+        final Member m = new Member(15);
+        m.dispatch(f.coreConfig(15, 1, 1, 5, 15));
+        V3Genesis.boundRequests(m.engine, V3Genesis.REMEMBERED);
+        // below the floor: the jar range, not the ceiling (v14, the schema before the only genesis schema, included)
         m.dispatch(f.deposit(13, 2, 1, 0, ONE));
+        assertEquals(1L, m.demuxer.schemaRejectCount());
+        m.dispatch(f.deposit(14, 2, 1, 0, ONE));
         assertEquals(2L, m.demuxer.schemaRejectCount());
         assertEquals(0L, m.demuxer.aboveCeilingDropCount());
         // another schema id above the ceiling version is a schema drop: the ceiling applies to schema 2 only
-        final byte[] foreign = f.deposit(15, 3, 1, 0, ONE);
+        final byte[] foreign = f.deposit(16, 3, 1, 0, ONE);
         new UnsafeBuffer(foreign).putShort(4, (short) 1, ByteOrder.LITTLE_ENDIAN);
         m.dispatch(foreign);
         assertEquals(3L, m.demuxer.schemaRejectCount());
         assertEquals(0L, m.demuxer.aboveCeilingDropCount());
-        // a v14 frame whose declared block is shorter than the v14 block: the frame-bounds rule
-        final byte[] shortBlock = f.deposit(14, 4, 1, 0, ONE);
+        // a v15 frame whose declared block is shorter than the v15 block: the frame-bounds rule
+        final byte[] shortBlock = f.deposit(15, 4, 1, 0, ONE);
         new UnsafeBuffer(shortBlock).putShort(0, (short) 8, ByteOrder.LITTLE_ENDIAN);
         m.dispatch(shortBlock);
         assertEquals(1L, m.demuxer.decodeRejectCount());
@@ -161,8 +165,8 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
      */
     @Test
     public void theFloorIsPinned() {
-        assertEquals("the jar floor moves only with a clean genesis", 14, CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION);
-        assertEquals(14, CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION);
+        assertEquals("the jar floor moves only with a clean genesis", 15, CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION);
+        assertEquals(15, CoreSbeDemuxer.EXPECTED_SCHEMA_VERSION);
     }
 
     // ---------------------------------------------------------------- the minimum block follows the header's version
@@ -170,7 +174,7 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
     private static final int HEADER = com.openexchange.core.infrastructure.generated.MessageHeaderDecoder.ENCODED_LENGTH;
     /** The AmendOrder root of money-schema v10: correlationId .. newQuantity, seven int64 fields. */
     private static final int AMEND_V10_BLOCK = 56;
-    /** The AmendOrder root of money-schema v14 (v11 appended newClientOrderId). */
+    /** The AmendOrder root of money-schema v15 (v11 appended newClientOrderId). */
     private static final int AMEND_ROOT = com.openexchange.core.infrastructure.generated.AmendOrderDecoder.BLOCK_LENGTH;
 
     /** A resting BUY of user 1 (acked by the ME at leg 101) in a rig whose recorded ceiling is this jar's top. */
@@ -201,7 +205,7 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
     }
 
     /**
-     * A well-formed v13 AmendOrder (the v13 root, 72 bytes) is below the jar floor: the v14 jar drops it by the jar
+     * A well-formed v14 AmendOrder (the v14 root, 72 bytes) is below the jar floor: the v15 jar drops it by the jar
      * range before any decode, so nothing of the order changes.
      */
     @Test
@@ -210,14 +214,14 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
         final long id = 1L;
         final long decodeBefore = r.demuxer.decodeRejectCount();
         final long schemaBefore = r.demuxer.schemaRejectCount();
-        dispatch(r, amendAt(13, AMEND_ROOT, id));
-        assertEquals("AmendOrder v13: a schema (range) drop", schemaBefore + 1, r.demuxer.schemaRejectCount());
+        dispatch(r, amendAt(14, AMEND_ROOT, id));
+        assertEquals("AmendOrder v14: a schema (range) drop", schemaBefore + 1, r.demuxer.schemaRejectCount());
         assertEquals("never a bounds reject", decodeBefore, r.demuxer.decodeRejectCount());
         assertEquals("nothing applied: no replace window", com.openexchange.core.domain.OrderStatus.NEW.code(),
                 r.order(id).status);
     }
 
-    /** A v14 AmendOrder naming a new clientOrderId reaches the engine through the demuxer: the window carries it. */
+    /** A v15 AmendOrder naming a new clientOrderId reaches the engine through the demuxer: the window carries it. */
     @Test
     public void v14AmendCarriesTheNewClientOrderIdThroughTheDemuxer() {
         final com.openexchange.core.application.engine.feed.V3Rig r = restingBuy();
@@ -237,7 +241,7 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
     }
 
     /**
-     * A v14 AmendOrder whose newClientOrderId halves are the int64 null value (what an encoder that never set them
+     * A v15 AmendOrder whose newClientOrderId halves are the int64 null value (what an encoder that never set them
      * writes) is an INVALID amend: nothing is reserved and no window opens.
      */
     @Test
@@ -267,14 +271,14 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
     public void aBlockBelowTheRootOfItsVersionIsRefused() {
         final com.openexchange.core.application.engine.feed.V3Rig r = restingBuy();
         final long id = 1L;
-        dispatch(r, amendAt(14, AMEND_ROOT - 1, id));
-        assertEquals("v14 block 71: bounds reject", 1L, r.demuxer.decodeRejectCount());
-        dispatch(r, amendAt(14, AMEND_V10_BLOCK, id));
-        assertEquals("v14 header with the v10 block 56: bounds reject (the v14 root is 72)", 2L,
+        dispatch(r, amendAt(15, AMEND_ROOT - 1, id));
+        assertEquals("v15 block 71: bounds reject", 1L, r.demuxer.decodeRejectCount());
+        dispatch(r, amendAt(15, AMEND_V10_BLOCK, id));
+        assertEquals("v15 header with the v10 block 56: bounds reject (the v15 root is 72)", 2L,
                 r.demuxer.decodeRejectCount());
         assertEquals("neither was applied", com.openexchange.core.domain.OrderStatus.NEW.code(), r.order(id).status);
-        dispatch(r, amendAt(14, AMEND_ROOT, id));
-        assertEquals("the v14 root is applied", com.openexchange.core.domain.OrderStatus.PENDING_REPLACE.code(),
+        dispatch(r, amendAt(15, AMEND_ROOT, id));
+        assertEquals("the v15 root is applied", com.openexchange.core.domain.OrderStatus.PENDING_REPLACE.code(),
                 r.order(id).status);
         assertEquals(2L, r.demuxer.decodeRejectCount());
     }
@@ -287,48 +291,48 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
         final int template = com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder.TEMPLATE_ID;
         final int root = com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder.BLOCK_LENGTH;
         final int entry = com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder.TradesDecoder.sbeBlockLength();
-        // an empty group whose header declares the v14 entry length
+        // an empty group whose header declares the v15 entry length
         final byte[] frame = new byte[HEADER + root + 4];
         final UnsafeBuffer b = new UnsafeBuffer(frame);
         b.putShort(0, (short) root, ByteOrder.LITTLE_ENDIAN);
         b.putShort(2, (short) template, ByteOrder.LITTLE_ENDIAN);
         b.putShort(4, (short) CoreSbeDemuxer.EXPECTED_SCHEMA_ID, ByteOrder.LITTLE_ENDIAN);
-        b.putShort(6, (short) 14, ByteOrder.LITTLE_ENDIAN);
+        b.putShort(6, (short) 15, ByteOrder.LITTLE_ENDIAN);
         b.putShort(HEADER + root, (short) entry, ByteOrder.LITTLE_ENDIAN);
         b.putShort(HEADER + root + 2, (short) 0, ByteOrder.LITTLE_ENDIAN);
         dispatch(r, frame);
-        assertEquals("template " + template + " v14 entry " + entry + ": in bounds", expectedRejects,
+        assertEquals("template " + template + " v15 entry " + entry + ": in bounds", expectedRejects,
                 r.demuxer.decodeRejectCount());
         b.putShort(HEADER + root, (short) (entry - 1), ByteOrder.LITTLE_ENDIAN);
         dispatch(r, frame);
         expectedRejects++;
-        assertEquals("template " + template + " v14 entry " + (entry - 1) + ": bounds reject", expectedRejects,
+        assertEquals("template " + template + " v15 entry " + (entry - 1) + ": bounds reject", expectedRejects,
                 r.demuxer.decodeRejectCount());
     }
 
     /**
-     * The group bounds follow the header's version too. The jar range holds one version, so the next jar (seam 15,
-     * ceiling 15) stands in, with a stand-in schema whose MeJournalTradeBatch entry grows by 8 bytes at version 15. A v14
-     * frame whose group declares the v14 entry is in bounds; one byte shorter is not; a v15 frame with the v14 entry is
-     * not. A check against the compiled entry length would refuse the valid v14 frame.
+     * The group bounds follow the header's version too. The jar range holds one version, so the next jar (seam 16,
+     * ceiling 16) stands in, with a stand-in schema whose MeJournalTradeBatch entry grows by 8 bytes at version 16. A v15
+     * frame whose group declares the v15 entry is in bounds; one byte shorter is not; a v16 frame with the v15 entry is
+     * not. A check against the compiled entry length would refuse the valid v15 frame.
      */
     @Test
     public void aGroupEntryOfAnEarlierVersionIsInBoundsWhenTheEntryGrew() {
-        final Member m = new Member(15);
+        final Member m = new Member(16);
         TestBuilds.term(m.engine.coreConfig(), 1);
-        m.dispatch(f.coreConfig(14, 1, 1, 5, 15));
-        assertEquals("fixture: the ceiling is 15", 15L, m.engine.coreConfig().recordedMaxWireVersion());
+        m.dispatch(f.coreConfig(15, 1, 1, 5, 16));
+        assertEquals("fixture: the ceiling is 16", 16L, m.engine.coreConfig().recordedMaxWireVersion());
         final int template = com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder.TEMPLATE_ID;
         final int group = 20; // the trades group id
         final int compiled = com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder.TradesDecoder.sbeBlockLength();
         final int grown = compiled + 8;
         m.demuxer.setEntryLengthsForTest((t, g, v) -> t == template && g == group
-                ? (v >= 15 ? grown : compiled)
+                ? (v >= 16 ? grown : compiled)
                 : com.openexchange.core.infrastructure.MoneySchemaLayout.entryLength(t, g, v));
         final int root = com.openexchange.core.infrastructure.generated.MeJournalTradeBatchDecoder.BLOCK_LENGTH;
         long expected = m.demuxer.decodeRejectCount();
         // {header version, declared entry length, in bounds}
-        final int[][] rows = {{14, compiled, 1}, {14, compiled - 1, 0}, {15, compiled, 0}, {15, grown, 1}};
+        final int[][] rows = {{15, compiled, 1}, {15, compiled - 1, 0}, {16, compiled, 0}, {16, grown, 1}};
         for (final int[] row : rows) {
             final byte[] frame = new byte[HEADER + root + 4];
             final UnsafeBuffer b = new UnsafeBuffer(frame);
@@ -346,21 +350,21 @@ assertEquals("the earlier jar stops at the raise", List.of("stop"), atThis.stops
 
     @Test
     public void theAboveCeilingDropIsCountedAndLoggedFirstThenOneInAThousand() {
-        final Member m = new Member(15);
-        m.dispatch(f.coreConfig(14, 1, 1, 5, 14));
+        final Member m = new Member(16);
+        m.dispatch(f.coreConfig(15, 1, 1, 5, 15));
         final PrintStream err = System.err;
         final ByteArrayOutputStream captured = new ByteArrayOutputStream();
         System.setErr(new PrintStream(captured, true));
         try {
             for (int i = 0; i < 1_001; i++) {
-                m.dispatch(f.deposit(15, 100 + i, 1, 0, ONE));
+                m.dispatch(f.deposit(16, 100 + i, 1, 0, ONE));
             }
         } finally {
             System.setErr(err);
         }
         final String log = captured.toString();
-        assertTrue(log, log.contains("INGRESS REFUSED (above ceiling): templateId=1 version=15 is above the recorded"
-                + " maxWireVersion=14 session=-1; aboveCeilingDrops=1"));
+        assertTrue(log, log.contains("INGRESS REFUSED (above ceiling): templateId=1 version=16 is above the recorded"
+                + " maxWireVersion=15 session=-1; aboveCeilingDrops=1"));
         assertEquals(1_001L, m.demuxer.aboveCeilingDropCount());
         assertEquals("first, then one in every thousand", 2, log.split("INGRESS REFUSED \\(above ceiling\\)", -1).length - 1);
     }

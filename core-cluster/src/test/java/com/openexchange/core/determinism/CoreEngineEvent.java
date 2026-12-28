@@ -24,8 +24,8 @@ import com.openexchange.core.domain.SettleRejectReason;
 public sealed interface CoreEngineEvent
         permits CoreEngineEvent.Balance, CoreEngineEvent.DepositAck, CoreEngineEvent.WithdrawAck,
                 CoreEngineEvent.WithdrawReject,
-                CoreEngineEvent.Settled, CoreEngineEvent.BalanceSnapshotEnd,
-                CoreEngineEvent.HoldSnapshotEntry, CoreEngineEvent.HoldSnapshotEnd,
+                CoreEngineEvent.Settled, CoreEngineEvent.LedgerUser, CoreEngineEvent.LedgerBalance,
+                CoreEngineEvent.LedgerHold, CoreEngineEvent.LedgerPageEnd, CoreEngineEvent.HaltStateReply,
                 CoreEngineEvent.FeedPositionReport, CoreEngineEvent.SettleFault,
                 CoreEngineEvent.SettleRejected, CoreEngineEvent.OrderReject, CoreEngineEvent.AdminAck,
                 CoreEngineEvent.AdmissionState, CoreEngineEvent.OrderAck, CoreEngineEvent.OrderEvent,
@@ -80,35 +80,55 @@ public sealed interface CoreEngineEvent
         }
     }
 
-    record BalanceSnapshotEnd(long correlationId, int entryCount) implements CoreEngineEvent {
+    /** One user of a ledger page; its rows follow as {@link LedgerBalance} and {@link LedgerHold}. */
+    record LedgerUser(long correlationId, long userId, int balances, int holds) implements CoreEngineEvent {
         @Override
         public String render() {
-            return String.format("BALSNAPEND corr=%d count=%d", correlationId, entryCount);
+            return String.format("LEDGERUSER corr=%d u=%d balances=%d holds=%d", correlationId, userId, balances, holds);
         }
     }
 
-    record HoldSnapshotEntry(long orderId, long userId, int assetId, long remaining) implements CoreEngineEvent {
+    record LedgerBalance(long userId, int assetId, long available, long locked) implements CoreEngineEvent {
         @Override
         public String render() {
-            return String.format("HOLDSNAPENTRY order=%d u=%d asset=%d remaining=%d",
-                    orderId, userId, assetId, remaining);
+            return String.format("LEDGERBALANCE u=%d asset=%d avail=%d locked=%d", userId, assetId, available, locked);
         }
     }
 
-    record HoldSnapshotEnd(long correlationId, int entryCount) implements CoreEngineEvent {
+    record LedgerHold(long orderId, long userId, int assetId, long remaining) implements CoreEngineEvent {
         @Override
         public String render() {
-            return String.format("HOLDSNAPEND corr=%d count=%d", correlationId, entryCount);
+            return String.format("LEDGERHOLD order=%d u=%d asset=%d remaining=%d", orderId, userId, assetId, remaining);
+        }
+    }
+
+    record HaltStateReply(long correlationId, com.openexchange.core.domain.HaltState state, long asOfLogPosition)
+            implements CoreEngineEvent {
+        @Override
+        public String render() {
+            return "HALTSTATE corr=" + correlationId + " asOf=" + asOfLogPosition + " " + state;
+        }
+    }
+
+    record LedgerPageEnd(long correlationId, int users, int balances, int holds, long nextUserId, long asOfLogPosition,
+                         long ledgerChangedAt, long consumePosition, long lastAppliedTradeId, long journalSeq)
+            implements CoreEngineEvent {
+        @Override
+        public String render() {
+            return String.format("LEDGERPAGEEND corr=%d users=%d balances=%d holds=%d next=%d asOf=%d changedAt=%d consumePos=%d"
+                    + " lastTradeId=%d jseq=%d", correlationId, users, balances, holds, nextUserId, asOfLogPosition,
+                    ledgerChangedAt, consumePosition, lastAppliedTradeId, journalSeq);
         }
     }
 
     /** The v7 tail renders only when it is not {@code 0 0 FALSE NONE} (so the v1/v2 goldens hold). */
     record FeedPositionReport(long correlationId, long consumePosition, long lastAppliedTradeId,
                               boolean journalEnabled, long meEpoch, long lastAppliedJournalSeq, boolean feedHalted,
-                              FeedHaltReason haltReason)
+                              FeedHaltReason haltReason, long differingDuplicates, long lastDifferingDuplicateSeq,
+                              long lastDifferingDuplicateIdentity, long lastComparableJournalSeq)
             implements CoreEngineEvent {
         public FeedPositionReport(long correlationId, long consumePosition, long lastAppliedTradeId, boolean journalEnabled) {
-            this(correlationId, consumePosition, lastAppliedTradeId, journalEnabled, 0L, 0L, false, FeedHaltReason.NONE);
+            this(correlationId, consumePosition, lastAppliedTradeId, journalEnabled, 0L, 0L, false, FeedHaltReason.NONE, 0L, 0L, 0L, 0L);
         }
 
         @Override
@@ -119,7 +139,10 @@ public sealed interface CoreEngineEvent
                 return base;
             }
             return base + String.format(" epoch=%d jseq=%d halted=%s haltReason=%s", meEpoch, lastAppliedJournalSeq,
-                    feedHalted ? "TRUE" : "FALSE", haltReason.name());
+                    feedHalted ? "TRUE" : "FALSE", haltReason.name())
+                    + (differingDuplicates == 0L ? "" : " differing=" + differingDuplicates + "@" + lastDifferingDuplicateSeq
+                            + " from=" + lastDifferingDuplicateIdentity)
+                    + (lastComparableJournalSeq == lastAppliedJournalSeq ? "" : " comparable=" + lastComparableJournalSeq);
         }
     }
 
@@ -433,14 +456,15 @@ public sealed interface CoreEngineEvent
     }
 
     /** {@code markets} and {@code assets} are rendered rows, ascending id. */
-    record CoreConfigReport(long correlationId, long configVersion, long behaviorVersion, long limitsVersion, long requestTtlMs,
-                            int requestPerUserCap, int orderEventRingCapacity, int gateStateCode, int gateReasons,
+    record CoreConfigReport(long correlationId, long configVersion, long behaviorVersion, long limitsVersion,
+                            long orderRequestTtlMs, long moneyRequestTtlMs, int orderEventRingCapacity, int maxRememberedRequests, int maxUsers, int maxOpenOrders,
+                            int gateStateCode, int gateReasons,
                             java.util.List<String> markets, java.util.List<String> assets) implements CoreEngineEvent {
         @Override
         public String render() {
-            return String.format("CONFIGREPORT corr=%d cfg=%d behavior=%d limits=%d ttlMs=%d cap=%d ring=%d gate=%d reasons=0x%x markets=%s assets=%s",
-                    correlationId, configVersion, behaviorVersion, limitsVersion, requestTtlMs, requestPerUserCap,
-                    orderEventRingCapacity, gateStateCode, gateReasons, markets, assets);
+            return String.format("CONFIGREPORT corr=%d cfg=%d behavior=%d limits=%d orderTtlMs=%d moneyTtlMs=%d ring=%d remembered=%d users=%d openOrders=%d gate=%d reasons=0x%x markets=%s assets=%s",
+                    correlationId, configVersion, behaviorVersion, limitsVersion, orderRequestTtlMs, moneyRequestTtlMs,
+                    orderEventRingCapacity, maxRememberedRequests, maxUsers, maxOpenOrders, gateStateCode, gateReasons, markets, assets);
         }
     }
 }

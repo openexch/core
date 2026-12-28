@@ -100,48 +100,37 @@ public class CoreEngineTest {
     // ---- snapshot queries ----
 
     @Test
-    public void balanceSnapshotStreamsNonZeroEntriesSortedByUserThenEnd() {
+    public void aLedgerPageListsUsersAscendingWithTheirBalancesAndHolds() {
         newEngine();
-        deposit(0L, 100, USD, FixedPoint.fromDouble(1000.0));
         deposit(0L, 200, BTC, FixedPoint.fromDouble(2.0));
-        order(100, 0, FixedPoint.fromDouble(600.0), FixedPoint.fromDouble(1.0)); // BUY 1 @ 600: holds 600 USD
-        order(200, 1, FixedPoint.fromDouble(100.0), FixedPoint.fromDouble(0.5)); // SELL 0.5 @ 100: holds 0.5 BTC
-        sink.reset();
-
-        engine.requestBalanceSnapshot(777L);
-        assertEquals(""
-                + "BALANCE u=100 asset=0 avail=40000000000 locked=60000000000\n"
-                + "BALANCE u=200 asset=1 avail=150000000 locked=50000000\n"
-                + "BALSNAPEND corr=777 count=2\n", sink.render());
-    }
-
-    @Test
-    public void holdSnapshotStreamsEntriesSortedByUserThenOrderThenEnd() {
-        newEngine();
         deposit(0L, 100, USD, FixedPoint.fromDouble(1000.0));
-        deposit(0L, 200, BTC, FixedPoint.fromDouble(2.0));
         // the holds are the core orders' own (orderIds 1, 2, 3 in admission order); u=200 is admitted first
         order(200, 1, FixedPoint.fromDouble(100.0), FixedPoint.fromDouble(0.5)); // order 1: 0.5 BTC
         order(100, 0, FixedPoint.fromDouble(100.0), FixedPoint.fromDouble(2.0)); // order 2: 200 USD
         order(100, 0, FixedPoint.fromDouble(100.0), FixedPoint.fromDouble(1.0)); // order 3: 100 USD
         sink.reset();
 
-        engine.requestHoldSnapshot(888L);
+        engine.setLogPosition(640L);
+        engine.requestLedgerPage(777L, 0L, 0L, 100);
         assertEquals(""
-                + "HOLDSNAPENTRY order=2 u=100 asset=0 remaining=20000000000\n"
-                + "HOLDSNAPENTRY order=3 u=100 asset=0 remaining=10000000000\n"
-                + "HOLDSNAPENTRY order=1 u=200 asset=1 remaining=50000000\n"
-                + "HOLDSNAPEND corr=888 count=3\n", sink.render());
+                + "LEDGERUSER corr=777 u=100 balances=1 holds=2\n"
+                + "LEDGERBALANCE u=100 asset=0 avail=70000000000 locked=30000000000\n"
+                + "LEDGERHOLD order=2 u=100 asset=0 remaining=20000000000\n"
+                + "LEDGERHOLD order=3 u=100 asset=0 remaining=10000000000\n"
+                + "LEDGERUSER corr=777 u=200 balances=1 holds=1\n"
+                + "LEDGERBALANCE u=200 asset=1 avail=150000000 locked=50000000\n"
+                + "LEDGERHOLD order=1 u=200 asset=1 remaining=50000000\n"
+                + "LEDGERPAGEEND corr=777 users=2 balances=2 holds=3 next=0 asOf=640 changedAt=640 consumePos=1"
+                + " lastTradeId=0 jseq=0\n", sink.render());
     }
 
     @Test
-    public void emptyLedgerSnapshotsEmitOnlyTheEndMarker() {
+    public void anEmptyLedgerIsOneEmptyPage() {
         newEngine();
-        engine.requestBalanceSnapshot(1L);
-        engine.requestHoldSnapshot(2L);
-        assertEquals(""
-                + "BALSNAPEND corr=1 count=0\n"
-                + "HOLDSNAPEND corr=2 count=0\n", sink.render());
+        engine.setLogPosition(64L);
+        engine.requestLedgerPage(1L, 0L, 0L, 1);
+        assertEquals("LEDGERPAGEEND corr=1 users=0 balances=0 holds=0 next=0 asOf=64 changedAt=64 consumePos=1"
+                + " lastTradeId=0 jseq=0\n", sink.render());
     }
 
     // ---- command builders ----

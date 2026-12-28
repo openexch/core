@@ -16,7 +16,7 @@ import com.openexchange.core.domain.FeedHaltReason;
 public final class FeedState {
 
     /** Section 10 head length (contract section 14): the fixed fields. */
-    public static final int SNAPSHOT_BYTES = 92;
+    public static final int SNAPSHOT_BYTES = 116;
     /** Section 10 layout v2 (contract 3.8): the head, {@code freshDigest i64}, {@code digestCount u32}, then the digests. */
     public static final int DIGEST_HEAD_BYTES = SNAPSHOT_BYTES + 8 + 4;
     /**
@@ -41,20 +41,29 @@ public final class FeedState {
     long meBehaviorVersion;
     long meLedgerCapacity;
     int meMaxWireVersion;
+    /**
+     * Duplicates whose content differed from the entry applied at their journalSeq; the journalSeq of the last one and the
+     * registered identity of its sender. The latch they set is cleared by the next entry of any lane; these stay, so that a
+     * lane that asks later still learns of it.
+     */
+    private long duplicateMismatchCount;
+    private long lastDuplicateMismatchSeq;
+    private long lastDuplicateMismatchIdentity;
     /** The digest of the FRESH record the epoch was bound on (journalSeq 1), kept for the life of the epoch; 0 = unbound. */
     long freshDigest;
     /** Digest ring indexed by {@code journalSeq & (length - 1)}; holds journalSeq {@code (c - min(c, W), c]}. 0 = unknown. */
     private long[] digests = new long[0];
 
     // ---- node-local counters (section 2.1) ----
-    /** Per template: 61, 62, 63, 64, 67, 68. */
-    final long[] duplicateCount = new long[6];
+    /** Per template: 61, 62, 63, 64, 67, 68, 69. */
+    final long[] duplicateCount = new long[7];
     long gapCount;
     long epochMismatchCount;
     long unboundCount;
     long settleRefusedCount;
     long sourceSchemaCount;
     long coreBehindCount;
+    long marketMismatchCount;
     long egressRegressionCount;
     long haltAppliedCount;
     long haltStaleCount;
@@ -69,8 +78,8 @@ public final class FeedState {
     long tickEpochDropCount;
     long tickUnboundCount;
     long epochRevokedCount;
-    long duplicateMismatchCount;
     long duplicateUnverifiedCount;
+    long laneRefusedCount;
 
     public long boundMeEpoch() { return boundMeEpoch; }
     public long lastAppliedJournalSeq() { return lastAppliedJournalSeq; }
@@ -164,12 +173,53 @@ public final class FeedState {
         }
     }
 
+    /** Node-local: entries refused because their session delivered a differing duplicate and has not proved that it knows. */
+    public long laneRefusedCount() { return laneRefusedCount; }
+    public void countLaneRefused() { laneRefusedCount++; }
+
     public long duplicateMismatchCount() { return duplicateMismatchCount; }
+    /** The journalSeq of the last duplicate that differed; 0 = none. */
+    public long lastDuplicateMismatchSeq() { return lastDuplicateMismatchSeq; }
+    /** The registered identity of the session that sent it; 0 = none. */
+    public long lastDuplicateMismatchIdentity() { return lastDuplicateMismatchIdentity; }
     public long duplicateUnverifiedCount() { return duplicateUnverifiedCount; }
-    public void countDuplicateMismatch() { duplicateMismatchCount++; }
+    /** The digest of the entry applied at {@code journalSeq}; 0 = none is known: above the cursor, skipped, or too old. */
+    public long appliedDigest(final long journalSeq) {
+        if (journalSeq < 1 || journalSeq > lastAppliedJournalSeq) {
+            return 0L;
+        }
+        return journalSeq == 1 ? freshDigest : digestHeld(journalSeq) ? digestAt(journalSeq) : 0L;
+    }
+
+    /**
+     * The highest journalSeq at or below the cursor, inside the window, whose applied entry is known, so that a copy of it is
+     * compared; 0 = none. Derived from the window, which is in the snapshot. A walk past the entries operators skipped.
+     */
+    public long lastComparableJournalSeq() {
+        for (long s = lastAppliedJournalSeq; digestHeld(s); s--) {
+            if (appliedDigest(s) != 0) {
+                return s;
+            }
+        }
+        return 0L;
+    }
+
+    public void countDuplicateMismatch(final long journalSeq, final long identity) {
+        duplicateMismatchCount++;
+        lastDuplicateMismatchSeq = journalSeq;
+        lastDuplicateMismatchIdentity = identity;
+    }
+
+    /** Restore only (section 10). */
+    public void restoreDuplicateMismatch(final long count, final long lastSeq, final long lastIdentity) {
+        duplicateMismatchCount = count;
+        lastDuplicateMismatchSeq = lastSeq;
+        lastDuplicateMismatchIdentity = lastIdentity;
+    }
+
     public void countDuplicateUnverified() { duplicateUnverifiedCount++; }
 
-    /** Every duplicate over the six feed templates ({@code core_feed_duplicate_total}). */
+    /** Every duplicate over the seven feed templates ({@code core_feed_duplicate_total}). */
     public long duplicateTotal() {
         long n = 0;
         for (final long d : duplicateCount) {
@@ -178,7 +228,7 @@ public final class FeedState {
         return n;
     }
 
-    /** Duplicates counted for {@code templateId} in {61, 62, 63, 64, 67, 68}; 0 for any other id. */
+    /** Duplicates counted for {@code templateId} in {61, 62, 63, 64, 67, 68, 69}; 0 for any other id. */
     public long duplicateCount(final int templateId) {
         final int i = duplicateSlot(templateId);
         return i < 0 ? 0L : duplicateCount[i];
@@ -192,6 +242,7 @@ public final class FeedState {
             case 64: return 3;
             case 67: return 4;
             case 68: return 5;
+            case 69: return 6;
             default: return -1;
         }
     }
@@ -203,6 +254,8 @@ public final class FeedState {
     public long sourceSchemaCount() { return sourceSchemaCount; }
     /** Entries refused because the core is closed with CORE_BEHIND. */
     public long coreBehindCount() { return coreBehindCount; }
+    /** Added markets of the match engine that this core did not wait for with the same row. */
+    public long marketMismatchCount() { return marketMismatchCount; }
     public long egressRegressionCount() { return egressRegressionCount; }
     public long haltAppliedCount() { return haltAppliedCount; }
     public long haltStaleCount() { return haltStaleCount; }
@@ -270,6 +323,14 @@ public final class FeedState {
     public long overflowSeen() { return overflowSeen; }
     /** A GAP record or the overflow record is open (what {@code 76 {GAP, 0}} clears). */
     public boolean gapLatched() { return haltCount != 0 || haltOverflow; }
+    /** The nearest entry that came while the ones before it did not, over the open GAP records; 0 = none. For any thread. */
+    public long nearestGapSeen() {
+        long nearest = haltOverflow ? overflowSeen : 0L;
+        for (int i = Math.min(haltCount, LANE_HALT_CAPACITY) - 1; i >= 0; i--) {
+            nearest = nearest == 0L ? haltSeen[i] : Math.min(nearest, haltSeen[i]);
+        }
+        return nearest;
+    }
     /** The holder set {GAP, NONGAP_AWAITING_OPEN, OVERFLOW} as bits ({@code HOLDER_*}). */
     public int holders() { return holders; }
     public boolean holds(final int holder) { return (holders & holder) != 0; }
@@ -714,6 +775,7 @@ public final class FeedState {
     public void countSettleRefused() { settleRefusedCount++; }
     public void countSourceSchema() { sourceSchemaCount++; }
     public void countCoreBehind() { coreBehindCount++; }
+    public void countMarketMismatch() { marketMismatchCount++; }
     public void countEgressRegression() { egressRegressionCount++; }
     public void countHaltApplied() { haltAppliedCount++; }
     public void countHaltStale() { haltStaleCount++; }
@@ -766,6 +828,12 @@ public final class FeedState {
         }
         if (boundMeEpoch == 0 && freshDigest != 0) {
             return "unbound feed with a FRESH digest";
+        }
+        if (duplicateMismatchCount < 0 || (duplicateMismatchCount == 0) != (lastDuplicateMismatchSeq == 0)
+                || lastDuplicateMismatchSeq < 0 || lastDuplicateMismatchSeq > lastAppliedJournalSeq
+                || (duplicateMismatchCount == 0 && lastDuplicateMismatchIdentity != 0)) {
+            return "duplicateMismatchCount " + duplicateMismatchCount + " with the last at journalSeq " + lastDuplicateMismatchSeq
+                    + " from identity " + lastDuplicateMismatchIdentity + ", cursor " + lastAppliedJournalSeq;
         }
         if (boundMeEpoch != 0 && freshDigest == 0) {
             return "bound feed without the FRESH digest";

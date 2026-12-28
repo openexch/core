@@ -114,7 +114,7 @@ public class ConfigStatusClusterTest {
                 assertFalse("member " + m.id + " writes nothing before the genesis", Files.exists(file(m)));
             }
 
-            rig.adopt(admin);
+            rig.adoptConfig(admin);
             final Map<Integer, String> genesis = awaitAll(rig, d -> d.contains("\"configVersion\":1,"), "after the genesis");
             assertEqualAcrossMembers(genesis, "after the genesis");
             final String g = genesis.get(leader.id);
@@ -128,10 +128,11 @@ public class ConfigStatusClusterTest {
             assertTrue(g, g.contains("{\"assetId\":0,\"code\":\"USD\",\"scale\":8}"));
 
             final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
-            admin.offer(enc.buf, enc.limits(0x51L, 1, 60_000, 32, 1_024));
+            admin.offer(enc.buf, enc.limits(0x51L, 1, 60_000, 120_000, 1_024));
             final Map<Integer, String> limits = awaitAll(rig,
-                    d -> d.contains("\"limits\":{\"limitsVersion\":1,\"requestTtlMs\":60000,\"requestPerUserCap\":32,"
-                            + "\"orderEventRingCapacity\":1024}"), "after CoreLimitsSet");
+                    d -> d.contains("\"limits\":{\"limitsVersion\":1,\"orderRequestTtlMs\":60000,\"moneyRequestTtlMs\":120000,"
+                            + "\"orderEventRingCapacity\":1024,\"maxRememberedRequests\":" + com.openexchange.core.determinism.V3Genesis.REMEMBERED
+                            + ",\"maxUsers\":" + com.openexchange.core.determinism.V3Genesis.USERS + ",\"maxOpenOrders\":" + CoreRestoreRig.OPEN_ORDERS + "}"), "after CoreLimitsSet");
             assertEqualAcrossMembers(limits, "after CoreLimitsSet");
 
             final int riskLength = new com.openexchange.core.infrastructure.generated.RiskConfigSetEncoder()

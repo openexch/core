@@ -119,9 +119,8 @@ public class SnapshotEnvelopeAdoptionTest {
         public void onBalanceUpdate(long u, int a, long av, long l) { }
         public void onSettlementApplied(long t, long b, long s) { }
         public void onWithdrawReject(long c, long u, int a, long amt, com.openexchange.core.domain.RejectReason r) { }
-        public void onBalanceSnapshotEnd(long c, int n) { }
-        public void onHoldSnapshotEntry(long o, long u, int a, long rem) { }
-        public void onHoldSnapshotEnd(long c, int n) { }
+        public void onLedgerUser(long c, com.openexchange.core.domain.Account a, int b, int h) { }
+        public void onLedgerPageEnd(long c, int u, int b, int h, long n, long at, long ch, long p, long t, long j) { }
         public void onFeedPositionReport(long c, long p, long t, boolean j) { }
         public void onSettleFault(long t, long o, long u, int a, long d, long un) { }
         public void onSettleRejected(long t, int m, long p, com.openexchange.core.domain.SettleRejectReason r, long d) { }

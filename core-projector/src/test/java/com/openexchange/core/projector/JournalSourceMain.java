@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.projector;
 
+import com.openexchange.core.infrastructure.archive.JournalRecordings;
 import com.openexchange.core.infrastructure.journal.generated.JournalDepositEncoder;
 import com.openexchange.core.infrastructure.journal.generated.MessageHeaderEncoder;
 import io.aeron.AeronCounters;
@@ -9,7 +10,6 @@ import io.aeron.archive.Archive;
 import io.aeron.archive.ArchiveThreadingMode;
 import io.aeron.archive.ArchivingMediaDriver;
 import io.aeron.archive.client.AeronArchive;
-import io.aeron.archive.codecs.SourceLocation;
 import io.aeron.archive.status.RecordingPos;
 import io.aeron.driver.MediaDriver;
 import io.aeron.driver.ThreadingMode;
@@ -55,9 +55,8 @@ public final class JournalSourceMain {
                         .segmentFileLength(1024 * 1024));
              AeronArchive archive = AeronArchive.connect(new AeronArchive.Context().aeronDirectoryName(aeronDir)
                      .controlRequestChannel(control).controlResponseChannel("aeron:udp?endpoint=localhost:0"))) {
-            archive.startRecording(CHANNEL, ProjectorConfig.MONEY_JOURNAL_STREAM_ID, SourceLocation.LOCAL);
-            final ExclusivePublication pub = archive.context().aeron()
-                    .addExclusivePublication(CHANNEL, ProjectorConfig.MONEY_JOURNAL_STREAM_ID);
+            final ExclusivePublication pub = archive.addRecordedExclusivePublication(JournalRecordings.channel(CHANNEL,
+                    JournalRecordings.MONEY, new JournalRecordings.Name(1, 0)), ProjectorConfig.MONEY_JOURNAL_STREAM_ID);
             final CountersReader counters = archive.context().aeron().countersReader();
             int counterId;
             while ((counterId = RecordingPos.findCounterIdBySession(counters, pub.sessionId(),

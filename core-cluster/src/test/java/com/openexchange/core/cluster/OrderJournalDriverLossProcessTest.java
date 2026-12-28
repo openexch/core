@@ -174,6 +174,171 @@ public class OrderJournalDriverLossProcessTest {
                 + " dense after the restart over " + node.recordings + " recordings");
     }
 
+    /**
+     * The order journal's writer stands still while the member runs: the ring fills, the service thread blocks, and after
+     * the limit the production exit ends the process with the journal's own text. The restart writes the records the ring
+     * held, and those it never took, from the log.
+     */
+    @Test(timeout = 600_000)
+    public void aStuckJournalWriterEndsTheProcessAndTheRestartCompletesTheJournal() throws Exception {
+        final Node node = new Node("order-journal-stuck-", 28800, false);
+        final Path hold = node.base.resolve("hold");
+        node.mainClass = com.openexchange.core.infrastructure.journal.JournalDrill.class.getName();
+        node.jvmArgs = List.of("-Djournal.drill.hold=" + hold);
+        node.extraEnv = Map.of("CORE_ORDER_JOURNAL_RING_BYTES", "65536");
+        node.startEngine();
+        node.awaitReady(90_000);
+        Clients c = node.clients();
+        c.open();
+        c.place(20);
+        final long before = node.awaitJournalAtRest("before the writer stops");
+
+        Files.createFile(hold);
+        c.offer(400); // more than the ring holds
+        final long t0 = System.nanoTime();
+        Integer live10 = null;
+        Integer ready10 = null;
+        while (node.engine.isAlive() && System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(90)) {
+            Thread.sleep(200);
+            if (live10 == null && System.nanoTime() - t0 > TimeUnit.SECONDS.toNanos(10)) {
+                live10 = node.status("/health");
+                ready10 = node.status("/ready");
+            }
+        }
+        final long exitMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+        String out = node.log();
+        assertFalse("member alive with a stuck journal after " + exitMs + " ms: " + tail(out), node.engine.isAlive());
+        assertEquals("the lifecycle's fatal exit: " + tail(out), 1, node.engine.exitValue());
+        assertTrue("the journal's own text: " + tail(out), out.contains("ORDER JOURNAL STUCK"));
+        assertTrue("not before the limit: " + exitMs, exitMs >= 29_000);
+        c.close();
+        node.closeAeron();
+        Thread.sleep(12_000); // the embedded driver directory's heartbeat must age past CORE_DRIVER_DIR_ACTIVE_MS
+
+        Files.delete(hold);
+        node.startEngine(); // replays more than the ring holds
+        node.awaitReady(120_000);
+        c = node.clients();
+        c.reconnectGateway();
+        c.place(10);
+        final long after = node.awaitJournalAtRest("after the restart");
+        assertTrue("every order the log took is journaled: " + before + " -> " + after, after >= before + 400 + 10);
+        out = node.log();
+        assertFalse("the replay ends nothing: " + tail(out), out.contains("JOURNAL STUCK"));
+        System.out.println("GREEN stuck journal process: exit 1 after " + exitMs + " ms; 10 s into the stall /health "
+                + live10 + " /ready " + ready10 + "; journal 1.." + before + " before, 1.." + after
+                + " dense after the restart over " + node.recordings + " recordings");
+    }
+
+    /**
+     * A snapshot while one journal's writer stands still: records appended before it are in the ring, not in the
+     * archive. The member must not complete it (a restart from it could never write them again): it ends itself, a
+     * restart that replays the same snapshot with the writer still held ends the same way, and the restart after that
+     * has the whole journal.
+     */
+    private void snapshotWithAJournalBehind(final String journal, final int stream, final int portBase,
+                                            final boolean shutdown) throws Exception {
+        final Node node = new Node(journal + "-journal-snapshot-", portBase, false);
+        final Path hold = node.base.resolve("hold");
+        node.mainClass = com.openexchange.core.infrastructure.journal.JournalDrill.class.getName();
+        node.jvmArgs = List.of("-Djournal.drill.hold=" + hold, "-Djournal.drill.writer=" + journal);
+        node.startEngine();
+        node.awaitReady(90_000);
+        Clients c = node.clients();
+        c.open();
+        c.armMoneyJournal();
+        c.place(20);
+        c.deposits(20);
+        final long before = node.awaitDense(stream, 20, "before the writer stops");
+
+        Files.createFile(hold);
+        c.place(30);
+        c.deposits(30);
+        final java.io.File clusterDir = node.layout.consensusModuleContext().clusterDir();
+        final java.io.ByteArrayOutputStream text = new java.io.ByteArrayOutputStream();
+        final java.io.PrintStream to = new java.io.PrintStream(text);
+        final long t0 = System.nanoTime();
+        final boolean answered = shutdown ? io.aeron.cluster.ClusterTool.shutdown(clusterDir, to)
+                : io.aeron.cluster.ClusterTool.snapshot(clusterDir, to); // false: not complete while the tool looked
+        while (node.engine.isAlive() && snapshots(clusterDir) == 0
+                && System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(90)) {
+            Thread.sleep(20);
+        }
+        final long exitMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+        final int taken = snapshots(clusterDir);
+        System.out.println("[journal behind] ClusterTool answered " + answered + ": " + text.toString().trim() + "; after "
+                + exitMs + " ms the member " + (node.engine.isAlive() ? "runs" : "ended") + ", snapshots " + taken);
+        final boolean ended = !node.engine.isAlive();
+        if (!ended) {
+            node.engine.destroyForcibly(); // the fault: it has the snapshot and not the records; a crash follows
+            assertTrue(node.engine.waitFor(20, TimeUnit.SECONDS));
+        }
+        final int exit = node.engine.exitValue();
+        final String out = node.log();
+        c.close();
+        node.closeAeron();
+        Thread.sleep(12_000); // the embedded driver directory's heartbeat must age past CORE_DRIVER_DIR_ACTIVE_MS
+        final String title = journal.toUpperCase(java.util.Locale.ROOT) + " JOURNAL STUCK AT A SNAPSHOT";
+        if (ended) {
+            node.startEngine(); // still held: the replay meets the same snapshot, its ring behind again
+            assertTrue("the replayed snapshot waits too, and ends the member: " + tail(node.log()),
+                    node.engine.waitFor(120, TimeUnit.SECONDS));
+            assertEquals("the lifecycle's fatal exit: " + tail(node.log()), 1, node.engine.exitValue());
+            assertTrue("the replayed snapshot's own text: " + tail(node.log()), node.log().contains(title));
+            assertEquals("no snapshot from the replay", 0, snapshots(clusterDir));
+            Thread.sleep(12_000);
+        }
+
+        Files.delete(hold);
+        node.startEngine();
+        node.awaitReady(120_000);
+        c = node.clients();
+        c.reconnectGateway();
+        c.place(5);
+        final long after = node.awaitDense(stream, before + 30, "after " + taken
+                + " snapshot(s) with the journal behind");
+        assertEquals("no snapshot was left behind", 0, taken);
+        assertEquals("the lifecycle's fatal exit: " + tail(out), 1, exit);
+        assertTrue("the journal's own text: " + tail(out), out.contains(title));
+        assertTrue("not before the limit: " + exitMs, exitMs >= 29_000);
+        System.out.println("GREEN " + (shutdown ? "shutdown" : "snapshot") + " with the " + journal
+                + " journal behind: exit 1 after " + exitMs + " ms, no snapshot, again at the replayed one; journal 1.."
+                + before + " before, 1.." + after + " dense after the restart | " + line(out, title));
+    }
+
+    /** Valid snapshot entries in a member's recording log. */
+    private static int snapshots(final java.io.File clusterDir) {
+        int n = 0;
+        try (io.aeron.cluster.RecordingLog log = new io.aeron.cluster.RecordingLog(clusterDir, false)) {
+            for (final io.aeron.cluster.RecordingLog.Entry e : log.entries()) {
+                if (e.type == io.aeron.cluster.RecordingLog.ENTRY_TYPE_SNAPSHOT && e.isValid) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
+    @Test(timeout = 600_000)
+    public void aSnapshotWithTheOrderJournalBehindIsNotTaken() throws Exception {
+        snapshotWithAJournalBehind("order", InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, 29000, false);
+    }
+
+    @Test(timeout = 600_000)
+    public void aSnapshotWithTheMoneyJournalBehindIsNotTaken() throws Exception {
+        snapshotWithAJournalBehind("money", InfrastructureConstants.MONEY_JOURNAL_STREAM_ID, 29100, false);
+    }
+
+    @Test(timeout = 600_000)
+    public void aShutdownWithTheOrderJournalBehindLeavesNoSnapshot() throws Exception {
+        snapshotWithAJournalBehind("order", InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, 29200, true);
+    }
+
+    @Test(timeout = 600_000)
+    public void aShutdownWithTheMoneyJournalBehindLeavesNoSnapshot() throws Exception {
+        snapshotWithAJournalBehind("money", InfrastructureConstants.MONEY_JOURNAL_STREAM_ID, 29300, true);
+    }
+
     // ---------------------------------------------------------------------------------------------------- node
 
     private final class Node {
@@ -185,6 +350,7 @@ public class OrderJournalDriverLossProcessTest {
         final ClusterConfig layout;
         String mainClass = ENGINE_MAIN;
         List<String> jvmArgs = List.of();
+        Map<String, String> extraEnv = Map.of();
         Process driver;
         Process engine;
         Aeron aeron;
@@ -262,6 +428,7 @@ public class OrderJournalDriverLossProcessTest {
             env.put("CLUSTER_PORT_STRIDE", "0");
             env.put("CORE_NODE_PORT", String.valueOf(probePort));
             env.put("SNAPSHOT_MODE", "off");
+            env.putAll(extraEnv);
             engine = pb.redirectErrorStream(true).redirectOutput(logFile().toFile()).start();
             processes.add(engine);
         }
@@ -276,6 +443,19 @@ public class OrderJournalDriverLossProcessTest {
                 Thread.sleep(100);
             }
             throw new AssertionError("no /ready 200 within " + timeoutMs + " ms: " + tail(log()));
+        }
+
+        /** The status of an answer, or null without one. */
+        Integer status(final String path) {
+            try {
+                final HttpURLConnection c = (HttpURLConnection) URI.create("http://127.0.0.1:" + probePort + path).toURL()
+                        .openConnection();
+                c.setConnectTimeout(500);
+                c.setReadTimeout(1_000);
+                return c.getResponseCode();
+            } catch (final IOException none) {
+                return null;
+            }
         }
 
         /** The body of a 200 answer, or null. */
@@ -323,8 +503,13 @@ public class OrderJournalDriverLossProcessTest {
 
         /** Every order journal record in this member's archive, over all its recordings: journalSeq -> epoch. */
         TreeMap<Long, Long> journal() {
+            return journal(InfrastructureConstants.ORDER_JOURNAL_STREAM_ID);
+        }
+
+        /** As above for either journal's stream (both keep the sequence at 8 and the epoch at 16). */
+        TreeMap<Long, Long> journal(final int stream) {
             final List<long[]> recs = new ArrayList<>();
-            archive().listRecordingsForUri(0, 1_000, "aeron:ipc", InfrastructureConstants.ORDER_JOURNAL_STREAM_ID,
+            archive().listRecordingsForUri(0, 1_000, "aeron:ipc", stream,
                     (c, k, recordingId, st, sp, startPosition, stopPosition, i, t, se, m, sid, str, ch, oc, src) ->
                             recs.add(new long[] {recordingId, startPosition, stopPosition}));
             recordings = recs.size();
@@ -377,6 +562,25 @@ public class OrderJournalDriverLossProcessTest {
                     + tail(log()));
         }
 
+        /** Waits until the archive's journal reaches {@code atLeast} and rests; it must be dense from 1. Returns its head. */
+        long awaitDense(final int stream, final long atLeast, final String when) throws Exception {
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            TreeMap<Long, Long> last = new TreeMap<>();
+            while (System.nanoTime() < deadline) {
+                final TreeMap<Long, Long> now = journal(stream);
+                if (!now.isEmpty() && now.lastKey() >= atLeast && now.size() == last.size()) {
+                    assertEquals(when + ": records missing for good in stream " + stream + ", first "
+                            + java.util.stream.LongStream.rangeClosed(1, now.lastKey()).filter(q -> !now.containsKey(q))
+                            .findFirst().orElse(0), 0, now.lastKey() - now.size());
+                    return now.lastKey();
+                }
+                last = now;
+                Thread.sleep(500);
+            }
+            throw new AssertionError(when + ": stream " + stream + " never reached " + atLeast + ", it holds "
+                    + last.size() + "; engine " + tail(log()));
+        }
+
         Clients clients() throws InterruptedException {
             return new Clients(this);
         }
@@ -396,7 +600,10 @@ public class OrderJournalDriverLossProcessTest {
         final List<Session> all = new ArrayList<>();
         final Encoders enc = new Encoders();
         Session gateway;
+        Session admin;
+        Session tool;
         long request = 1;
+        long deposits = 50;
 
         Clients(final Node node) {
             this.node = node;
@@ -430,20 +637,22 @@ public class OrderJournalDriverLossProcessTest {
             throw new IllegalStateException("could not connect a " + cls + " session", last);
         }
 
-        /** ADOPT, deposits, limits and the gate OPEN, then a registered GATEWAY session. */
+        /** ADOPT, limits, deposits and the gate OPEN, then a registered GATEWAY session. */
         void open() throws InterruptedException {
-            final Session admin = session(SessionClass.ADMIN);
-            final Session tool = session(SessionClass.TOOL);
+            admin = session(SessionClass.ADMIN);
+            tool = session(SessionClass.TOOL);
             final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
             CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeAdopt(buf), all);
             CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
                     System.currentTimeMillis() + 60_000, "the CoreConfig ADOPT must be acked");
+            CoreRestoreRig.offer(admin, enc.buf, enc.limits(0x77L, 1, 600_000L, 900_000L, 1_024), all);
+            CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > 0,
+                    System.currentTimeMillis() + 60_000, "the limits record must be acked");
             for (long corr = 1; corr <= 50; corr++) {
                 CoreRestoreRig.offer(tool, enc.buf, enc.deposit(corr, 1 + (corr % 5), CoreRestoreRig.usd(), ONE), all);
             }
             CoreRestoreRig.await(all, () -> tool.in.lastDepositAckCorr >= 50, System.currentTimeMillis() + 60_000,
                     "deposit acks");
-            CoreRestoreRig.offer(admin, enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024), all);
             CoreRestoreRig.register(session(SessionClass.FORWARDER), SessionClass.FORWARDER, false, false, all);
             final Session bridge = session(SessionClass.BRIDGE); // the behaviour-5 bind: GLOBAL opens on a bound epoch
             CoreRestoreRig.register(bridge, SessionClass.BRIDGE, true, false, all);
@@ -452,6 +661,22 @@ public class OrderJournalDriverLossProcessTest {
             CoreRestoreRig.await(all, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0,
                     System.currentTimeMillis() + 60_000, "the ADMIN OPEN must be accepted");
             reconnectGateway();
+        }
+
+        /** From here on every balance change is a money journal record. */
+        void armMoneyJournal() {
+            final UnsafeBuffer buf = new UnsafeBuffer(new byte[256]);
+            CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeArmJournal(buf), all);
+        }
+
+        void deposits(final int n) {
+            final long to = deposits + n;
+            while (deposits < to) {
+                deposits++;
+                CoreRestoreRig.offer(tool, enc.buf, enc.deposit(deposits, 1 + (deposits % 5), CoreRestoreRig.usd(), ONE), all);
+            }
+            CoreRestoreRig.await(all, () -> tool.in.lastDepositAckCorr >= to, System.currentTimeMillis() + 60_000,
+                    "deposit acks");
         }
 
         void reconnectGateway() throws InterruptedException {
@@ -464,12 +689,17 @@ public class OrderJournalDriverLossProcessTest {
 
         void place(final int n) {
             final int before = gateway.in.acks;
+            offer(n);
+            CoreRestoreRig.await(all, () -> gateway.in.acks >= before + n, System.currentTimeMillis() + 60_000,
+                    "order acks " + gateway.in.acks + " first reject " + gateway.in.firstReject);
+        }
+
+        /** Orders the log takes, their answers not awaited. */
+        void offer(final int n) {
             for (int i = 0; i < n; i++, request++) {
                 CoreRestoreRig.offer(gateway, enc.buf, enc.limit(0x6000L + request + 1_000L * node.starts,
                         1 + (request % 5), request + 1_000L * node.starts, 1, true, ONE / 10, ONE, TimeInForce.GTC, 0L), all);
             }
-            CoreRestoreRig.await(all, () -> gateway.in.acks >= before + n, System.currentTimeMillis() + 60_000,
-                    "order acks " + gateway.in.acks + " first reject " + gateway.in.firstReject);
         }
 
         @Override

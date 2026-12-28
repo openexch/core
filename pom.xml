@@ -37,12 +37,12 @@
         <!-- cluster-kit, Aeron and Agrona are pinned identical to the match engine so the two
              Aeron clusters share a substrate and one aeronmd can drive both. SBE is pinned
              independently of match. -->
-        <cluster-kit.version>0.1.72-runtime.20261224.startcheck</cluster-kit.version>
+        <cluster-kit.version>0.1.78-runtime.20261227.windowguard</cluster-kit.version>
         <aeron.version>1.54.3</aeron.version>
         <agrona.version>2.7.2</agrona.version>
         <sbe.version>1.40.1</sbe.version>
         <disruptor.version>4.0.0</disruptor.version>
-        <!-- Postgres + pool for the money projector (versions match the OMS repo). -->
+        <!-- Postgres + pool for the money projector (one version for every module). -->
         <postgresql.version>42.7.15</postgresql.version>
         <hikari.version>7.1.0</hikari.version>
         <slf4j.version>2.0.18</slf4j.version>
@@ -51,9 +51,9 @@
              The trailing g<sha> names the exact match commit these wire bytes came from.
              Bumped by match CI's consumer-bump PR (or by hand: pick any published version). -->
         <match.version>1.0.20261209174217.gc988a0b</match.version>
-        <!-- The ME journal schema 4 version 2 codecs (match 738c837, clusterTimeUs) for the TEST-scope feed harness of
+        <!-- The ME journal schema 4 version 3 codecs (match 9b0205a, MarketAdded) for the TEST-scope feed harness of
              core-cluster only. Separate from match.version: each pin moves with the module that reads it. -->
-        <match.journal.version>1.0.20261201232451.g738c837</match.journal.version>
+        <match.journal.version>1.0.20261228073106.gd906ee7</match.journal.version>
         <!-- Benchmark loadgen histograms (core-loadgen only; not in any engine hot path). -->
         <hdrhistogram.version>2.2.2</hdrhistogram.version>
         <!-- Reproducible jars (maven-jar / shade entry times), so the pinned core jar sha comes from a
@@ -61,6 +61,7 @@
         <project.build.outputTimestamp>2026-11-01T00:00:00Z</project.build.outputTimestamp>
         <!-- Default so surefire's ${argLine} resolves even before jacoco's prepare-agent sets it. -->
         <argLine></argLine>
+        <surefire.version>3.6.1</surefire.version>
         <!-- The test JVM heap; the dev-box-only 1M equivalence variant raises it (make nightly-million). -->
         <surefire.heap>2g</surefire.heap>
         <!-- Per test-class fork (reuseForks=false): a hung fork is killed after this many seconds and the module
@@ -200,15 +201,33 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.6.1</version>
+                    <version>${surefire.version}</version>
+                    <dependencies>
+                        <!-- Surefire looks for these two only when the first test runs, so a build that downloaded its
+                             plugins ahead (dependency:go-offline) had no tests offline. Named here they come with the
+                             plugin; the engine is the one this surefire takes for JUnit 4. -->
+                        <dependency>
+                            <groupId>org.apache.maven.surefire</groupId>
+                            <artifactId>surefire-junit-platform</artifactId>
+                            <version>${surefire.version}</version>
+                        </dependency>
+                        <dependency>
+                            <groupId>org.junit.vintage</groupId>
+                            <artifactId>junit-vintage-engine</artifactId>
+                            <version>5.14.4</version>
+                        </dependency>
+                    </dependencies>
                     <configuration>
                         <!-- Aeron-heavy tests accumulate native + heap memory; a fresh JVM per
-                             test class (deterministic heap) keeps results runner-independent. -->
+                             test class (deterministic heap) keeps results runner-independent. The direct memory
+                             limit is above the largest shadow buffer a setting allows (2047 MB) plus what the classes
+                             of a JVM shared by the fast suite hold; without it the limit is the heap's. -->
                         <reuseForks>${surefire.reuseForks}</reuseForks>
                         <forkedProcessTimeoutInSeconds>${surefire.fork.timeout.seconds}</forkedProcessTimeoutInSeconds>
                         <argLine>
                             ${argLine}
                             -Xmx${surefire.heap}
+                            -XX:MaxDirectMemorySize=4g
                             ${surefire.diagnostics}
                             --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
                             --add-opens java.base/java.nio=ALL-UNNAMED
@@ -231,6 +250,7 @@
                              that changes one puts it back with KitTestSettings.restore. -->
                         <systemPropertyVariables>
                             <cluster.port.stride>0</cluster.port.stride>
+                            <core.max.client.sessions>100</core.max.client.sessions>
                             <engine.shutdown.timeout.ms>4000</engine.shutdown.timeout.ms>
                             <engine.fatal.exit.grace.ms>5000</engine.fatal.exit.grace.ms>
                             <transport.external.driver.timeout.ms>30000</transport.external.driver.timeout.ms>
@@ -252,6 +272,7 @@
                             <retention.offbox>off</retention.offbox>
                             <retention.offbox.alarm.bytes>2147483648</retention.offbox.alarm.bytes>
                             <retention.offbox.stale.ms>3600000</retention.offbox.stale.ms>
+                            <retention.offbox.max.hold.bytes>4294967296</retention.offbox.max.hold.bytes>
                             <journal.retention.money>off</journal.retention.money>
                             <journal.retention.order>off</journal.retention.order>
                             <journal.retention.required.readers.money>money-projector</journal.retention.required.readers.money>

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.SnapshotModeCounters;
+import com.openexchange.cluster.member.SnapshotModeSettings;
+import com.openexchange.cluster.member.MemberProbe;
+import com.openexchange.cluster.member.ShadowRestore;
 import com.openexchange.cluster.NodeReadiness;
 import com.openexchange.cluster.time.ClusterTimeUnitSetting;
 import com.openexchange.core.infrastructure.generated.SessionClass;
@@ -167,6 +171,7 @@ public class ClusterTimeHaltTest {
         n.rig.cluster.unit = TimeUnit.MILLISECONDS; // the container read MILLISECONDS from the snapshot
         // a non-null image that is never read: the bind comes before the image is polled
         final io.aeron.Image image = (io.aeron.Image) unsafe().allocateInstance(io.aeron.Image.class);
+        n.rig.cluster.aeron = (io.aeron.Aeron) unsafe().allocateInstance(io.aeron.Aeron.class); // no invoker
         final IllegalStateException e = n.halt(() -> n.rig.service.onStart(n.rig.cluster, image));
         assertEquals("[CLUSTER-TIME] log unit MILLISECONDS != configured MICROSECONDS (CLUSTER_TIME_UNIT=us)"
                 + " (snapshot)", e.getMessage());
@@ -180,6 +185,7 @@ public class ClusterTimeHaltTest {
     public void aSnapshotOfTheConfiguredUnitBindsFromTheSnapshot() throws Exception {
         final Node n = new Node(configured());
         final io.aeron.Image image = (io.aeron.Image) unsafe().allocateInstance(io.aeron.Image.class);
+        n.rig.cluster.aeron = (io.aeron.Aeron) unsafe().allocateInstance(io.aeron.Aeron.class); // no invoker
         // past the bind the uninitialised image is polled and throws: the bind itself succeeded
         assertThrows(RuntimeException.class, () -> n.rig.service.onStart(n.rig.cluster, image));
         assertEquals("snapshot", n.rig.service.clusterTimeSource());
@@ -200,13 +206,17 @@ public class ClusterTimeHaltTest {
                 "applier");
         final ShadowRestore restore = new ShadowRestore(
                 new ShadowRestore.Inputs(new java.io.File("."), new io.aeron.archive.client.AeronArchive.Context(), 0, 0),
-                applier, SnapshotModeSettings.defaults(), new SnapshotModeCounters(),
+                CoreMemberShadowEngine.INSTANCE, new CoreRestorableEngine(applier,
+                version -> NoopCoreEventSink.INSTANCE, OrderJournalRestoreRule.withoutJournal(),
+                CoreRestorableEngine.MoneyJournalCheck.NOT_JOURNALED,
+                ServiceProbe.noJournals(), () -> { }),
+                SnapshotModeSettings.defaults(), new SnapshotModeCounters(),
                 new com.openexchange.cluster.shadow.ShadowCounters(), new com.openexchange.cluster.shadow.ShadowVerdicts(),
-                ShadowRestore.Faults.testing(), term -> { }, version -> NoopCoreEventSink.INSTANCE, text -> { },
+                ShadowFaults.testing(), term -> { }, text -> { },
                 ShadowRestore.StartupPull.disabled())
                 .clusterTimeUnit(n.rig.service::bindClusterTime);
         final long[] term = {1};
-        final com.openexchange.cluster.log.ClusterLogListener tail = restore.tailListener(term, new long[]{0});
+        final com.openexchange.cluster.log.ClusterLogListener tail = MemberProbe.tailListener(restore, term, new long[]{0});
         final int appVersion = CoreMemberCompat.own().appVersion();
         tail.onNewLeadershipTermEvent(2, n.rig.position, n.rig.now, 0, 0, 7, TimeUnit.MICROSECONDS, appVersion);
         assertEquals("the configured unit passes", 2, term[0]);
@@ -221,7 +231,7 @@ public class ClusterTimeHaltTest {
                 thrown = failure;
             }
             // as the kit reader stops on a listener failure, and the tail and the service's restore handle the stop
-            final RuntimeException stopped = ShadowRestore.tailStopped(new com.openexchange.cluster.log
+            final RuntimeException stopped = MemberProbe.tailStopped(restore, new com.openexchange.cluster.log
                     .ClusterLogReaderStoppedException(new com.openexchange.cluster.log.ReaderStop(
                     com.openexchange.cluster.log.ReaderStop.Reason.LISTENER_FAILED, n.rig.position, -1, thrown)));
             throw n.rig.service.restoreFailed(stopped, 4_096);

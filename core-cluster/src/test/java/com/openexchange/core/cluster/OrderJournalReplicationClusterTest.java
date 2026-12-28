@@ -175,11 +175,10 @@ public class OrderJournalReplicationClusterTest {
                 final ShadowClusterRig.Member f = rig.followerOtherThan(leader, null);
                 final ShadowClusterRig.Member g = rig.followerOtherThan(leader, f);
                 final ShadowClusterRig.Client admin = rig.connect(SessionClass.ADMIN, g);
-                rig.adopt(admin);
+                rig.adopt(admin, 1_024);
                 final ShadowClusterRig.Client tool = rig.connect(SessionClass.TOOL, g);
                 tool.deposits(100);
                 final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
-                admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024));
                 rig.bindMe(g);
                 admin.offer(enc.buf, enc.gateOpen(0x73L));
                 rig.await(() -> admin.in.count(x -> x.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 30_000,
@@ -317,10 +316,9 @@ public class OrderJournalReplicationClusterTest {
                     final ShadowClusterRig.Member leader = a.awaitLeader(null);
                     final ShadowClusterRig.Member g = a.followerOtherThan(leader, null);
                     final ShadowClusterRig.Client admin = a.connect(SessionClass.ADMIN, g);
-                    a.adopt(admin);
+                    a.adopt(admin, 1_024);
                     a.connect(SessionClass.TOOL, g).deposits(100);
                     final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
-                    admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 100_000, 1_024));
                     a.bindMe(g);
                     admin.offer(enc.buf, enc.gateOpen(0x73L));
                     a.await(() -> admin.in.count(x -> x.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, 30_000,

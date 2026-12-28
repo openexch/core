@@ -56,6 +56,7 @@ public final class ReleaseBacklog {
     private final Long2ObjectHashMap<Entry> byId = new Long2ObjectHashMap<>();
     private final ArrayDeque<Entry> pool = new ArrayDeque<>();
     private final int[] byStage = new int[3];
+    private int ended;
     private long[] scratch = new long[64];
 
     /** The entry for {@code orderId}, or null. */
@@ -70,6 +71,20 @@ public final class ReleaseBacklog {
     /** Entries at {@code stage} (maintained, plain int). */
     public int count(final int stage) {
         return byStage[stage];
+    }
+
+    /**
+     * Entries of scope ORDER: orders that have ended while the matching engine has not confirmed that it forgot them. An
+     * entry of scope UP_TO is of an order that still lives.
+     */
+    public int ended() {
+        return ended;
+    }
+
+    /** The release of {@code e} now covers {@code scope}, keeping the count of {@link #ended}. */
+    public void setScope(final Entry e, final int scope) {
+        ended += (scope == SCOPE_ORDER ? 1 : 0) - (e.scope == SCOPE_ORDER ? 1 : 0);
+        e.scope = scope;
     }
 
     /** A zeroed entry for {@code orderId}, inserted at stage RELEASE. Must not exist yet. */
@@ -98,9 +113,10 @@ public final class ReleaseBacklog {
         final Entry e = pool.pollFirst();
         final Entry entry = e == null ? new Entry() : e;
         entry.orderId = from.orderId; entry.floor = from.floor; entry.dispatchSeq = from.dispatchSeq; entry.userId = from.userId;
-        entry.legId = from.legId; entry.marketId = from.marketId; entry.attempt = from.attempt; entry.scope = from.scope;
+        entry.legId = from.legId; entry.marketId = from.marketId; entry.attempt = from.attempt; entry.scope = SCOPE_UP_TO;
         entry.stage = from.stage; entry.side = from.side; entry.meOrderType = from.meOrderType; entry.orphanTries = from.orphanTries;
         entry.mintBehaviour = from.mintBehaviour;
+        setScope(entry, from.scope);
         byId.put(entry.orderId, entry);
         byStage[entry.stage]++;
         return entry;
@@ -123,6 +139,7 @@ public final class ReleaseBacklog {
             return false;
         }
         byStage[e.stage]--;
+        setScope(e, SCOPE_UP_TO);
         e.clear();
         pool.offerFirst(e);
         return true;
@@ -152,5 +169,6 @@ public final class ReleaseBacklog {
         }
         byId.clear();
         Arrays.fill(byStage, 0);
+        ended = 0;
     }
 }

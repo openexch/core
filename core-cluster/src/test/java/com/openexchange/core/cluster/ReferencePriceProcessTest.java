@@ -77,9 +77,12 @@ public class ReferencePriceProcessTest {
         final AtomicLong sessions = new AtomicLong();
         /** The price time of the last entry the core took. */
         volatile long lastAcceptedUs;
+        /** False when the sender stopped without the core's answer to its last price: lastAcceptedUs may be one behind. */
+        volatile boolean lastPriceAnswered;
         volatile String lastProblem = "";
         private volatile boolean running = true;
         private final long[] sentUs = new long[1024];
+        private long answered;
         private boolean registered;
 
         Sender(final int key, final String aeronDir, final String endpoints) {
@@ -123,6 +126,9 @@ public class ReferencePriceProcessTest {
             final MessageHeaderEncoder header = new MessageHeaderEncoder();
             long next = System.nanoTime();
             long corr = 1;
+            long sent = 0;
+            answered = 0;
+            lastPriceAnswered = false;
             while (running && !cluster.isClosed()) {
                 cluster.pollEgress();
                 if (System.nanoTime() < next) {
@@ -144,8 +150,17 @@ public class ReferencePriceProcessTest {
                             .price(PRICE + corr % 100).priceTimeUs(nowUs).ageUs(0);
                     length = MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
                 }
-                cluster.offer(buf, 0, length); // not taken: the next one is newer anyway
+                if (cluster.offer(buf, 0, length) > 0 && registered) { // not taken: the next one is newer anyway
+                    sent = corr;
+                }
             }
+            // the core may take the last price after the sender was told to stop: what it took is known from its answer
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (answered < sent && !cluster.isClosed() && System.nanoTime() < deadline) {
+                cluster.pollEgress();
+                java.util.concurrent.locks.LockSupport.parkNanos(1_000_000);
+            }
+            lastPriceAnswered = answered >= sent;
         }
 
         private void onFrame(final org.agrona.DirectBuffer buffer, final int offset) {
@@ -158,6 +173,7 @@ public class ReferencePriceProcessTest {
                 }
             } else if (header.templateId() == ReferencePriceAckDecoder.TEMPLATE_ID) {
                 final ReferencePriceAckDecoder ack = new ReferencePriceAckDecoder().wrapAndApplyHeader(buffer, offset, header);
+                answered = ack.correlationId();
                 if (ack.accepted() == 1) {
                     lastAcceptedUs = sentUs[(int) (ack.correlationId() % sentUs.length)];
                     accepted.incrementAndGet();
@@ -265,7 +281,8 @@ public class ReferencePriceProcessTest {
         CoreRestoreRig.offer(c.admin, buf, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), c.all);
         CoreRestoreRig.await(c.all, () -> c.admin.in.count(f -> f.startsWith("ADMINACK ref=82 result=ACCEPTED")) > 0,
                 System.currentTimeMillis() + 60_000, "the settings must be accepted");
-        assertTrue("on, and nothing received yet", all(nodes, "state", 3));
+        // the leader answers when it has applied the entry; the followers apply it on their own time
+        await("on, and nothing received yet", 30, () -> all(nodes, "state", 3));
         c.close();
 
         // both senders run; the market follows the first one only
@@ -305,6 +322,7 @@ public class ReferencePriceProcessTest {
         final Clients others = outer.new Clients(nodes);
         others.deposits(1);
         second.halt();
+        assertTrue("the core answered the last price: " + second, second.lastPriceAnswered);
         final int[] live = new int[3];
         final int[] stale = new int[3];
         final long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAX_AGE_MS + 3_000);

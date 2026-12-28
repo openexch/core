@@ -130,6 +130,8 @@ public class NodeMetricsClusterTest {
             assertTrue("led for " + ledForMs + " ms", ledForMs >= 0 && ledForMs < TimeUnit.MINUTES.toMillis(5));
             assertEquals(0, value(body, "core_member_id"));
             assertEquals(1, value(body, "core_accounts"));
+            assertTrue(body, body.contains("\ncore_limit_refusals_total{limit=\"users\"} 0\n"));
+            assertEquals(Runtime.getRuntime().maxMemory(), value(body, "core_heap_max_bytes"));
             // The egress-queue count was renamed; core_sessions{class} is the registered-session family
             assertEquals(1, value(body, "core_egress_sessions"));
             assertTrue(body, body.contains("core_sessions{class=\"BRIDGE\"} "));

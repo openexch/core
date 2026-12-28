@@ -63,11 +63,10 @@ public class OrderEventReplayClusterTest {
             final Member g = rig.followerOtherThan(leader, null);
             final Member other = rig.followerOtherThan(leader, g);
             final Client admin = rig.connect(SessionClass.ADMIN, g);
-            rig.adopt(admin);
+            rig.adopt(admin, 1_024); // a create is remembered for ten minutes
             final Client tool = rig.connect(SessionClass.TOOL, g);
             tool.deposits(100); // users 1..5 hold 20 USD each
             final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
-            admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 8, 1_024)); // 8 remembered requests per user
             rig.bindMe(g);
             admin.offer(enc.buf, enc.gateOpen(0x73L));
             rig.await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0
@@ -119,17 +118,15 @@ public class OrderEventReplayClusterTest {
             assertTrue("the replayed events are the accepted creates: " + replay.statuses,
                     replay.statuses.stream().allMatch(s -> s.equals(String.valueOf(OrderStatus.PENDING_NEW))));
 
-            // the limits record on the new leader: users 1..5 hold six requests each; two more are admitted, the ninth is not
+            // the new leader remembers what the old one decided: a repeat of the first create is its order, not a new one
             final int acksBefore = gateway.in.acks;
-            for (int i = 0; i < 3; i++) {
-                gateway.offer(enc.buf, enc.limit(0x7000L + i, 1, 0x7000L + i, 1, true, ONE / 10, ONE, TimeInForce.GTC, 0L));
-            }
-            rig.await(() -> gateway.in.acks + gateway.in.rejects >= acksBefore + 3, 30_000,
-                    () -> "three creates must be answered: acks " + gateway.in.acks + " rejects " + gateway.in.rejects);
-            assertEquals("the seventh and the eighth request of user 1 are admitted", acksBefore + 2, gateway.in.acks);
-            assertEquals("the ninth is refused by the recorded cap of 8", 1, gateway.in.rejects);
-            assertTrue("TOO_MANY_PENDING_REQUESTS: " + gateway.in.firstReject,
-                    String.valueOf(gateway.in.firstReject).contains("TOO_MANY_PENDING_REQUESTS"));
+            final int seqsBefore = replay.seqs.size();
+            gateway.offer(enc.buf, enc.limit(0x7000L, 1, 0x6000L, 1, true, ONE / 10, ONE, TimeInForce.GTC, 0L));
+            rig.await(() -> gateway.in.acks + gateway.in.rejects > acksBefore, 30_000, () -> "the repeat must be answered");
+            assertEquals("the repeat is acknowledged: " + gateway.in.firstReject, 0, gateway.in.rejects);
+            gateway.offer(enc.buf, enc.orderEvents(0x560L, ORDERS, 7));
+            rig.await(() -> replay.ends.get(replay.ends.size() - 1)[0] == 0x560L, 30_000, () -> "the last replay request must be answered");
+            assertEquals("and made no order", seqsBefore, replay.seqs.size());
 
             // the member that was never the leader agrees with the new leader, and so does the old leader once it is back
             rig.awaitImagesEqual(other.id == next.id ? g : other, next, 60_000);

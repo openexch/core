@@ -72,10 +72,10 @@ ENVS=(--env-file "$SECRETS"
       -e TRANSPORT_SNAPSHOT_TERM_LENGTH=1m
       -e ARCHIVE_FILE_SYNC_LEVEL=0 -e ARCHIVE_HOST_RESTART_VERIFY=recent -e ARCHIVE_HOST_RESTART_MIN_SEGMENTS=2
       -e ARCHIVE_EVIDENCE_MAX_BYTES=268435456 -e CLUSTER_TIME_UNIT=us -e TRANSPORT_IDLE_MODE=backoff)
-# The cluster-kit settings (no default): every name=value line of cluster.env.example that starts with one of them.
+# The required settings without a default: every name=value line of cluster.env.example that starts with one of them.
 while IFS= read -r line; do
     ENVS+=(-e "$line")
-done < <(grep -E '^(ENGINE_|RETENTION_|JOURNAL_RETENTION_|TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS=|TRANSPORT_DRIVER_)' \
+done < <(grep -E '^(CORE_MAX_CLIENT_SESSIONS=|ENGINE_|RETENTION_|JOURNAL_RETENTION_|TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS=|TRANSPORT_DRIVER_)' \
     "$HERE/env/cluster.env.example")
 RO=(--read-only --tmpfs "/tmp:rw,size=64m")
 

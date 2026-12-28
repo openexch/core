@@ -20,5 +20,7 @@ public enum SettleRejectReason {
     /** v7: the entry's meEpoch is not the bound epoch. */
     ME_EPOCH_MISMATCH,
     /** v7: no epoch is bound yet. */
-    FEED_UNBOUND
+    FEED_UNBOUND,
+    /** The session delivered a duplicate whose content differs, and has not yet proved that it knows. */
+    LANE_DIFFERS
 }

@@ -20,7 +20,7 @@ import static org.junit.Assume.assumeTrue;
  * Age-based retention running against a working projector, on a real archive and a real Postgres. A thread calls
  * {@code money_history_prune_v2} in small batches with a rising cutoff, from the projector's first compare on, while
  * the projector compares the journal's first 3000 records with their stored rows (a re-recorded journal) and inserts
- * 3000 new ones. The delete and the compare meet on the same rows; the projector must never park, the delete must never
+ * 3000 new ones. The delete is held just ahead of the compare, so they meet on the same rows; the projector must never park, the delete must never
  * fail, and what is left is exactly the journal above the mark.
  */
 public class ProjectorPruneConcurrencyTest {
@@ -28,6 +28,8 @@ public class ProjectorPruneConcurrencyTest {
     private static final long T0 = 1_700_000_000_000L;
     private static final int FIRST = 3_000;
     private static final int LAST = 6_000;
+    /** How far the delete may go above the number of records compared so far. */
+    private static final int AHEAD = 512;
 
     private final ProjectorProcesses procs = new ProjectorProcesses();
 
@@ -56,7 +58,8 @@ public class ProjectorPruneConcurrencyTest {
                         Thread.onSpinWait(); // start with the compare, not before it
                     }
                     while (!stop.get()) {
-                        cutoff += 16; // the records' times are T0 + journalSeq: the delete moves with the compare
+                        // the records' times are T0 + journalSeq: the delete stays a little ahead of the compare
+                        cutoff = Math.min(cutoff + 16, T0 + p.state.duplicateRecords + AHEAD);
                         try (ResultSet rs = st.executeQuery("SELECT journal_deleted FROM money_history_prune_v2("
                                 + cutoff + ", 64)")) {
                             rs.next();
@@ -74,6 +77,12 @@ public class ProjectorPruneConcurrencyTest {
                 source.newRecording();
                 for (int from = 1; from <= LAST; from += 250) {
                     source.publish(JournalRecords.range(from, from + 249));
+                    if (from == 1) {
+                        // the overlap is made, not hoped for: the first records were compared with their rows (the
+                        // delete starts after one was), and the next ones come when their first rows are deleted
+                        InProcessProjector.await(() -> deleted.get() > 250 || pruneFailure.get() != null, 60_000,
+                                () -> "the delete did not pass record 250: " + p.state.render());
+                    }
                 }
                 InProcessProjector.await(() -> p.state.halted || maxSeq(p) == LAST, 120_000,
                         () -> "the projector did not reach the journal's end: " + p.state.render());

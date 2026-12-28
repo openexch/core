@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.metrics;
 
+import com.openexchange.core.infrastructure.generated.ExchangeHoldStateDecoder;
 import java.math.BigDecimal;
 
 /**
@@ -50,8 +51,12 @@ public final class CoreNodeMetrics {
                     .stripTrailingZeros().toPlainString();
         }
     }
-    /** money-schema templateIds are small (1..33 today); anything larger shares the last slot. */
-    public static final int TEMPLATE_SLOTS = 64;
+    /** The money schema's highest message; a test compares it with the schema file. */
+    static final int HIGHEST_TEMPLATE_ID = ExchangeHoldStateDecoder.TEMPLATE_ID;
+    /** The slot of a frame with no id of the schema's range; its label is {@code other}, never a number. */
+    static final int OTHER_SLOT = HIGHEST_TEMPLATE_ID + 1;
+    /** One slot per templateId, and {@link #OTHER_SLOT}. */
+    static final int TEMPLATE_SLOTS = OTHER_SLOT + 1;
     static final int PUBLISH_EVERY = 64;
 
     /** {@link SnapshotIdentity#stateHash()} when no hash is known: before any snapshot, or a stub. */
@@ -136,6 +141,8 @@ public final class CoreNodeMetrics {
     private long lastSnapshotSerializeNanos = -1;
     private long lastSnapshotOfferNanos = -1;
     private long lastSnapshotRecordNanos = -1;
+    private long lastSnapshotJournalWaitNanos = -1;
+    private long maxSnapshotJournalWaitNanos = -1;
     // Written on the service thread, read by the scraper without acquire(): the pair is one reference.
     private volatile SnapshotIdentity snapshotIdentity = SnapshotIdentity.NONE;
 
@@ -191,7 +198,7 @@ public final class CoreNodeMetrics {
                               final long logPosition) {
         dispatch.record(dispatchNanos);
         drain.record(drainNanos);
-        final int slot = templateId >= 0 && templateId < TEMPLATE_SLOTS ? templateId : TEMPLATE_SLOTS - 1;
+        final int slot = templateId >= 0 && templateId <= HIGHEST_TEMPLATE_ID ? templateId : OTHER_SLOT;
         templateCount[slot]++;
         templateSumNanos[slot] += dispatchNanos;
         if (dispatchNanos > templateMaxNanos[slot]) {
@@ -206,6 +213,13 @@ public final class CoreNodeMetrics {
     /** The egress drain backstop fired (only while egress is pending): how long its drain took. Publishes. */
     public void recordTimerDrain(final long drainNanos) {
         timerDrain.record(drainNanos);
+        publish();
+    }
+
+    /** How long the service thread waited at a snapshot until the archive had recorded every journal record. */
+    public void stampSnapshotJournalWait(final long waitNanos) {
+        lastSnapshotJournalWaitNanos = waitNanos;
+        maxSnapshotJournalWaitNanos = Math.max(maxSnapshotJournalWaitNanos, waitNanos);
         publish();
     }
 
@@ -326,6 +340,14 @@ public final class CoreNodeMetrics {
 
     public long lastSnapshotRecordNanos() {
         return lastSnapshotRecordNanos;
+    }
+
+    public long lastSnapshotJournalWaitNanos() {
+        return lastSnapshotJournalWaitNanos;
+    }
+
+    public long maxSnapshotJournalWaitNanos() {
+        return maxSnapshotJournalWaitNanos;
     }
 
     /** The last snapshot's position and hash as one pair; read it once per render. */

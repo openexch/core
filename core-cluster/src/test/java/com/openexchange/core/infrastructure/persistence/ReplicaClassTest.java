@@ -8,6 +8,7 @@ import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.determinism.RecordingCoreSink;
 import com.openexchange.core.domain.AdminResult;
 import com.openexchange.core.domain.CoreRejectReason;
+import com.openexchange.core.infrastructure.generated.AddMarketDecoder;
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CoreConfigDecoder;
 import com.openexchange.core.infrastructure.generated.MeCommandReleaseDecoder;
@@ -108,6 +109,7 @@ public class ReplicaClassTest {
             case CoreConfigDecoder.TEMPLATE_ID:
                 return new int[] {CoreConfigDecoder.MarketsDecoder.sbeBlockLength(), CoreConfigDecoder.AssetsDecoder.sbeBlockLength()};
             case ReferencePricesDecoder.TEMPLATE_ID: return new int[] {ReferencePricesDecoder.PricesDecoder.sbeBlockLength()};
+            case AddMarketDecoder.TEMPLATE_ID: return new int[] {AddMarketDecoder.NewAssetsDecoder.sbeBlockLength()};
             case StartCheckReportDecoder.TEMPLATE_ID: return new int[] {StartCheckReportDecoder.ChecksDecoder.sbeBlockLength()};
             default: return new int[0];
         }

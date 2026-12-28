@@ -186,9 +186,12 @@ final class CoreFrameStory {
             for (int i = 0; i < open.length; i++) {
                 open[i] = new long[] {check.checkTerm(i), check.checkTimeUs(i)};
             }
-            // the money answer first: without a money journal the match answer alone closes the check
+            // the money answer first: without a money journal the match answer alone leaves the operator
             frame(enc.startCheckReport(com.openexchange.core.infrastructure.generated.StartCheckPart.MONEY, 0L, open));
             frame(enc.startCheckReport(com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH, jseq,
+                    open[open.length - 1]));
+            require(check.openChecks() != 0 && !check.behind(), "the operator is asked");
+            frame(enc.startCheckPass(com.openexchange.core.infrastructure.generated.StartCheckPart.OPERATOR,
                     open[open.length - 1]));
             require(check.openChecks() == 0 && !check.behind(), "the check closes");
         }
@@ -253,6 +256,7 @@ final class CoreFrameStory {
         frame(enc.coreConfig(corr++, 1, 5, 500_000, 500_000, 1_000_000_000_000_000L, 1)); // DUPLICATE
         // GLOBAL is SUSPENDED (genesis) until the FRESH record binds the epoch; the gate opens after it
         frame(enc.meEngineConfig(++egress, js(), GENESIS, 1, 0));
+        frame(enc.limits(corr++, 1, 60_000L, 900_000L, 65_536));
         frame(enc.gate(corr++, 0, true));
         for (int m = 1; m <= 5; m++) {
             frame(enc.riskConfig(corr++, 1, m, 200, 40, 2_000));

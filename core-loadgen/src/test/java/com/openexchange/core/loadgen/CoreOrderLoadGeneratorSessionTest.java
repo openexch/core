@@ -3,11 +3,14 @@ package com.openexchange.core.loadgen;
 
 import com.openexchange.core.infrastructure.generated.BoolFlag;
 import com.openexchange.core.infrastructure.generated.CancelOrderDecoder;
+import com.openexchange.core.infrastructure.generated.CoreConfigReportEncoder;
 import com.openexchange.core.infrastructure.generated.CreateOrderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderAckEncoder;
 import com.openexchange.core.infrastructure.generated.OrderStatus;
+import com.openexchange.core.infrastructure.generated.RequestCoreConfigDecoder;
+import com.openexchange.core.infrastructure.generated.Side;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
@@ -16,6 +19,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -58,6 +62,85 @@ public class CoreOrderLoadGeneratorSessionTest {
         return s;
     }
 
+    /** The market's price step in the fake core: 0.005, coarser than a thousandth of the price of markets 4 and 5. */
+    private static final long TICK = 500_000L;
+
+    /** A session whose markets are answered: the next tick starts the ramp. */
+    private static CoreOrderLoadGenerator.Session started(final CoreOrderLoadGenerator.Settings st, final Wire gw) {
+        final CoreOrderLoadGenerator.Session s = new CoreOrderLoadGenerator.Session(st, gw, null, null);
+        s.tick(0);
+        assertEquals("the markets are asked for first", RequestCoreConfigDecoder.TEMPLATE_ID, templateOf(gw.frames.get(0)));
+        assertEquals("and nothing else before the answer", 0, s.tick(0));
+        markets(s, 5, TICK);
+        s.tick(0);
+        assertEquals("RAMP", s.phase());
+        assertEquals(1, gw.frames.size());
+        gw.frames.clear();
+        return s;
+    }
+
+    private static int templateOf(final byte[] frame) {
+        return new MessageHeaderDecoder().wrap(new UnsafeBuffer(frame), 0).templateId();
+    }
+
+    private static void markets(final CoreOrderLoadGenerator.Session session, final int count, final long tick) {
+        final UnsafeBuffer b = new UnsafeBuffer(new byte[4_096]);
+        final CoreConfigReportEncoder e = new CoreConfigReportEncoder().wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
+                .correlationId(0x8E7L);
+        final CoreConfigReportEncoder.MarketsEncoder m = e.marketsCount(count);
+        for (int id = 1; id <= count; id++) {
+            m.next().marketId(id).tickSize(tick);
+        }
+        e.assetsCount(0);
+        session.onMessage(1, 0, b, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), null);
+    }
+
+    @Test
+    public void everyPriceIsOnThePriceStepOfItsMarketAndOrdersNeverCross() {
+        final CoreOrderLoadGenerator.Settings st = settings();
+        st.openOrders = 700;
+        st.rate = 1_000;
+        st.users = 1_000;
+        final Wire gw = new Wire();
+        final CoreOrderLoadGenerator.Session s = started(st, gw);
+        s.tick(0);
+        s.tick(1_000 * MS);
+        assertEquals(700, gw.frames.size());
+        final long[] bid = new long[6];
+        final long[] ask = {0, Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE};
+        final java.util.Set<String> levels = new java.util.HashSet<>();
+        for (final byte[] f : gw.frames) {
+            final UnsafeBuffer b = new UnsafeBuffer(f);
+            final CreateOrderDecoder c = new CreateOrderDecoder().wrapAndApplyHeader(b, 0,
+                    new MessageHeaderDecoder().wrap(b, 0));
+            assertEquals("market " + c.marketId() + " price " + c.price(), 0, c.price() % TICK);
+            levels.add(c.marketId() + " " + c.price());
+            if (c.side() == Side.BUY) {
+                bid[c.marketId()] = Math.max(bid[c.marketId()], c.price());
+            } else {
+                ask[c.marketId()] = Math.min(ask[c.marketId()], c.price());
+            }
+        }
+        for (int m = 1; m <= 5; m++) {
+            assertTrue("market " + m + ": " + bid[m] + " < " + ask[m], bid[m] > 0 && bid[m] < ask[m]);
+        }
+        assertEquals("seven prices on each side of five markets", 70, levels.size());
+    }
+
+    @Test
+    public void anUnansweredMarketReadIsAskedAgainAndAMissingMarketIsRefused() {
+        final Wire gw = new Wire();
+        final CoreOrderLoadGenerator.Settings st = settings();
+        final CoreOrderLoadGenerator.Session s = new CoreOrderLoadGenerator.Session(st, gw, null, null);
+        s.tick(0);
+        s.tick(st.reofferAfterMs * MS);
+        assertEquals(1, gw.frames.size());
+        s.tick(st.reofferAfterMs * MS + 1);
+        assertEquals(2, gw.frames.size());
+        markets(s, 4, TICK);
+        assertThrows(CoreOrderLoadGenerator.Refused.class, () -> s.tick(st.reofferAfterMs * MS + 2));
+    }
+
     private static void ack(final CoreOrderLoadGenerator.Session session, final long requestLow, final boolean duplicate) {
         final UnsafeBuffer b = new UnsafeBuffer(new byte[256]);
         final OrderAckEncoder e = new OrderAckEncoder().wrapAndApplyHeader(b, 0, new MessageHeaderEncoder())
@@ -79,7 +162,7 @@ public class CoreOrderLoadGeneratorSessionTest {
     @Test
     public void everyCommandCarriesItsOwnRequestIdAndTheReofferKeepsIt() {
         final Wire gw = new Wire();
-        final CoreOrderLoadGenerator.Session s = new CoreOrderLoadGenerator.Session(settings(), gw, null, null);
+        final CoreOrderLoadGenerator.Session s = started(settings(), gw);
         long now = 0;
         s.tick(now);
         now += 100 * MS;
@@ -141,7 +224,7 @@ public class CoreOrderLoadGeneratorSessionTest {
         st.reoffer = false;
         st.openOrders = 1;
         st.createOnly = true;
-        final CoreOrderLoadGenerator.Session s = new CoreOrderLoadGenerator.Session(st, gw, null, null);
+        final CoreOrderLoadGenerator.Session s = started(st, gw);
         s.tick(0);
         assertEquals(1, gw.frames.size());
         s.onNewLeader(1, 2, 1, "");
@@ -154,10 +237,10 @@ public class CoreOrderLoadGeneratorSessionTest {
     @Test
     public void aRefusedOfferKeepsTheSlotOwedAndTheIdUnused() {
         final Wire gw = new Wire();
-        gw.accept = false;
         final CoreOrderLoadGenerator.Settings st = settings();
         st.openOrders = 1;
-        final CoreOrderLoadGenerator.Session s = new CoreOrderLoadGenerator.Session(st, gw, null, null);
+        final CoreOrderLoadGenerator.Session s = started(st, gw);
+        gw.accept = false;
         s.tick(0);
         s.tick(1);
         assertEquals(0, gw.frames.size());
@@ -175,7 +258,7 @@ public class CoreOrderLoadGeneratorSessionTest {
         st.openOrders = 1;
         st.createOnly = true;
         st.durationSec = 3_600;
-        final CoreOrderLoadGenerator.Session s = new CoreOrderLoadGenerator.Session(st, gw, null, null);
+        final CoreOrderLoadGenerator.Session s = started(st, gw);
         s.tick(0);
         ack(s, 1, false);
         s.tick(MS);

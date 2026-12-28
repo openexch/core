@@ -208,9 +208,11 @@ public class JournalRetentionClusterTest {
             s.pump(List.of(live), List.of(pusher), 1_000, () -> live.applied == head
                     && s.said("bytes of the order journal (above JOURNAL_RETENTION_ALARM_BYTES 1048576)")
                     && s.said("a reader file of the order journal was written")
+                    // every member: one whose log image stalled rejoins some 10 s later, with its journal short until then
                     && s.rig.members.stream().allMatch(m -> s.status(m, order()).report != null
-                            && s.status(m, order()).report.evaluation.safeSeq == 0), 120_000,
-                    () -> "the alarms of a held journal: " + s.lines);
+                            && s.status(m, order()).report.evaluation.safeSeq == 0
+                            && s.retained(m, order()) > 1_048_576), 120_000,
+                    () -> "the alarms of a held journal: " + s.describe(order()) + s.lines);
             for (final ShadowClusterRig.Member m : s.rig.members) {
                 assertEquals("member " + m.id + " holds everything for the dead reader", 0, s.active(m, order()).start());
                 assertTrue(s.retained(m, order()) > 1_048_576);

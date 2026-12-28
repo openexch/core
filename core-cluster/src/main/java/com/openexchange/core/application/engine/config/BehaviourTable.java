@@ -21,7 +21,7 @@ import java.util.Arrays;
 public final class BehaviourTable {
 
     /** The member generation of this build: changes only with a clean genesis. */
-    public static final int MEMBER_GENERATION = 9;
+    public static final int MEMBER_GENERATION = 10;
     /** The member level of this build inside its generation. */
     public static final int MEMBER_LEVEL = 0;
 
@@ -39,7 +39,7 @@ public final class BehaviourTable {
     }
 
     /** What this build runs. */
-    public static final BehaviourTable CURRENT = new BehaviourTable(MEMBER_LEVEL, new Row(5, 0, 14, 2, 2));
+    public static final BehaviourTable CURRENT = new BehaviourTable(MEMBER_LEVEL, new Row(5, 0, 15, 2, 3));
 
     private final int memberLevel;
     private final Row[] rows;

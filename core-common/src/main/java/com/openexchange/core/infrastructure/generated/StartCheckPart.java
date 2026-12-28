@@ -8,6 +8,12 @@ public enum StartCheckPart
 
     MONEY((short)1),
 
+
+    /**
+     * v15: nobody answers it, only a StartCheckPass passes it, after the other parts
+     */
+    OPERATOR((short)2),
+
     /**
      * To be used to represent not present or null.
      */
@@ -42,6 +48,7 @@ public enum StartCheckPart
         {
             case 0: return MATCH;
             case 1: return MONEY;
+            case 2: return OPERATOR;
             case 255: return NULL_VAL;
         }
 

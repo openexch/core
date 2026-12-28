@@ -121,7 +121,7 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
         return frame.length;
     }
 
-    /** Bound by a FRESH record with ME ledger capacity {@code capacity}, GLOBAL opened. */
+    /** Bound by a FRESH record with ME ledger capacity {@code capacity} and the highest bound on open orders beside it, GLOBAL opened. */
     public static V3Rig openWithCapacity(final long capacity) {
         final V3Rig r = unbound();
         r.jseq = 1;
@@ -129,6 +129,7 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
                 capacity, V3Genesis.ME_MAX_WIRE, ConfigDecision.FRESH, r.now, id -> { })) {
             throw new AssertionError("FRESH with capacity " + capacity + " did not bind");
         }
+        V3Genesis.boundUsersAndOrders(r.engine, V3Genesis.USERS, V3Genesis.openOrders(capacity));
         r.engine.applyOrderEntryGate(1L, OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN, r.now);
         return r;
     }
@@ -171,6 +172,16 @@ public final class V3Rig implements CoreSbeDemuxer.TransportHooks {
 
     public boolean globalHas(final GateReason r) {
         return (globalReasons() & (1 << r.code())) != 0;
+    }
+
+    /** The operator's pass of the start check, when it is the only part left. */
+    public void operatorPasses() {
+        final com.openexchange.core.application.engine.startcheck.StartCheck check = engine.startCheck();
+        final int part = com.openexchange.core.domain.StartCheckView.PART_OPERATOR;
+        if (check.openParts() == part && !check.behind()) {
+            final int last = check.openChecks() - 1;
+            engine.applyStartCheckPass(8_401, check.checkTerm(last), check.checkTimeUs(last), part, 0L, now);
+        }
     }
 
     public void mark() {

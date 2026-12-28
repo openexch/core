@@ -5,14 +5,10 @@ import com.openexchange.core.domain.CoreOrderView;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.EventKind;
 import com.openexchange.core.domain.OrderJournalSink;
-import com.openexchange.core.infrastructure.Logger;
 import com.openexchange.core.infrastructure.generated.OrderEventEncoder;
 import com.openexchange.core.infrastructure.orderjournal.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.orderjournal.generated.OrderJournalEventEncoder;
 import com.openexchange.core.infrastructure.publisher.OrderEventRecordCodec;
-import org.agrona.concurrent.AgentTerminationException;
-import org.agrona.concurrent.BackoffIdleStrategy;
-import org.agrona.concurrent.IdleStrategy;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.agrona.concurrent.ringbuffer.OneToOneRingBuffer;
 import org.agrona.concurrent.ringbuffer.RingBufferDescriptor;
@@ -26,15 +22,16 @@ import java.util.function.IntUnaryOperator;
 
 /**
  * Service-thread half of the order journal: one record per order event into an in-memory SPSC ring, drained by
- * {@link OrderJournalWriterAgent} into a recorded publication on the member's own archive. A copy of the money
- * journal's shape ({@link MoneyJournal}): the money journal's classes are not shared on purpose.
+ * {@link OrderJournalWriterAgent} into a recorded publication on the member's own archive. It shares the money
+ * journal's writer ({@link JournalWriterAgent}) and its wait on a full ring ({@link JournalWait}).
  *
  * <p>Lossless: on a full ring the service thread waits, it never sheds, and logs an ERROR line every
- * {@code CORE_ORDER_JOURNAL_STALL_LOG_MS} while it waits. The wait backs off to a park and ends only when the ring
- * takes the record, or with an {@link AgentTerminationException} when the thread is interrupted or the journal is
- * closed (a member that is shutting down must be able to close). A full ring means the local archive has stalled; the
- * member then stops applying (on a follower it lags; on the leader order entry stops until the archive drains), and
- * its readiness reads false through the alarm ({@link #alarmed}).</p>
+ * {@code CORE_ORDER_JOURNAL_STALL_LOG_MS} while it waits. The wait ends when the ring takes the record, or with an
+ * {@link org.agrona.concurrent.AgentTerminationException} when the thread is interrupted or the journal is closed (a
+ * member that is shutting down must be able to close), or when the writer takes nothing from the full ring for
+ * {@link JournalWait#STUCK_LIMIT_MS}, which ends the member. A full ring means the local archive has stalled; the
+ * member then stops applying (on a follower it lags; on the leader order entry stops until the archive drains or
+ * another member leads), and its readiness reads false through the alarm ({@link #alarmed}).</p>
  *
  * <p>The record: the journal head (journalSeq = eventSeq, epoch = the recorded genesisId, the log position), the
  * OrderEvent body bytes 16..166 written by {@link OrderEventRecordCodec} (the one codec of the broadcast and the replay
@@ -64,8 +61,6 @@ public final class OrderJournal implements OrderJournalSink {
         return this;
     }
 
-    private static final Logger log = Logger.getLogger(OrderJournal.class);
-
     /** Ring message type id (journal-internal; the SBE header inside the payload is authoritative). */
     public static final int MSG_TYPE_ORDER_EVENT = 1;
     /** Bytes of one journal message: SBE header + the OrderJournalEvent block. */
@@ -83,7 +78,8 @@ public final class OrderJournal implements OrderJournalSink {
 
     private final OneToOneRingBuffer ringBuffer;
     private final int ringCapacity;
-    private final long stallLogNs;
+    private final JournalWait writerWait;
+    private final JournalStart start = new JournalStart("order journal");
     private final int alarmPct;
     private final long alarmNs;
 
@@ -105,7 +101,6 @@ public final class OrderJournal implements OrderJournalSink {
     private volatile long tailUnreadableTotal;
     private volatile long publicationLosses;
     private final List<String> holes = new ArrayList<>();
-    private volatile boolean closed;
 
     // the alarm windows, sampled from several threads one sample at a time (guarded by sampling)
     private final ReentrantLock sampling = new ReentrantLock();
@@ -119,12 +114,31 @@ public final class OrderJournal implements OrderJournalSink {
     Runnable afterObservation;
 
     public OrderJournal(final OrderJournalSettings settings) {
+        this(settings, JournalWait.STUCK_LIMIT_MS);
+    }
+
+    /** A journal with a stuck limit of its own (tests). */
+    OrderJournal(final OrderJournalSettings settings, final long stuckLimitMs) {
         this.ringCapacity = settings.ringBytes();
         this.ringBuffer = new OneToOneRingBuffer(new UnsafeBuffer(
                 ByteBuffer.allocateDirect(ringCapacity + RingBufferDescriptor.TRAILER_LENGTH)));
-        this.stallLogNs = TimeUnit.MILLISECONDS.toNanos(settings.stallLogMs());
+        this.writerWait = new JournalWait("ORDER JOURNAL", ringBuffer, stuckLimitMs, settings.stallLogMs(),
+                () -> ", recorded=" + recordedSeq);
         this.alarmPct = settings.ringAlarmPct();
         this.alarmNs = TimeUnit.MILLISECONDS.toNanos(settings.ringAlarmMs());
+    }
+
+    /**
+     * What the state this member starts from says: the number of the first record it will append (1 without a snapshot)
+     * and its genesis (0: none yet). Service thread, once, after the state is loaded and before the first append. The
+     * writer opens no recording before, because a recording's name says where it starts.
+     */
+    public void startsAt(final long firstJournalSeq, final long genesisId) {
+        start.at(firstJournalSeq, genesisId);
+    }
+
+    JournalStart start() {
+        return start;
     }
 
     /** The ring the writer agent drains. */
@@ -179,30 +193,40 @@ public final class OrderJournal implements OrderJournalSink {
             return;
         }
         backpressureEvents = backpressureEvents + 1;
-        final long startNs = System.nanoTime();
-        long nextLogNs = startNs + stallLogNs;
-        final IdleStrategy idle = new BackoffIdleStrategy(100, 10, 1_000, TimeUnit.MILLISECONDS.toNanos(1));
-        while (!ringBuffer.write(MSG_TYPE_ORDER_EVENT, scratch, 0, MESSAGE_BYTES)) {
-            final long nowNs = System.nanoTime();
-            if (closed || Thread.currentThread().isInterrupted()) {
-                throw new AgentTerminationException("order journal ring full at close: journalSeq=" + journalSeq
-                        + " not written after " + TimeUnit.NANOSECONDS.toMillis(nowNs - startNs) + " ms (recorded="
-                        + recordedSeq + ")");
-            }
-            if (nowNs - nextLogNs >= 0) {
-                nextLogNs = nowNs + stallLogNs;
-                log.error("ORDER JOURNAL STALLED: ring full for %d ms (journalSeq=%d, recorded=%d) - the journal archive"
-                                + " is not draining; this member stops applying until it does",
-                        TimeUnit.NANOSECONDS.toMillis(nowNs - startNs), journalSeq, recordedSeq);
-            }
-            idle.idle();
-        }
+        writerWait.write(MSG_TYPE_ORDER_EVENT, scratch, MESSAGE_BYTES, journalSeq);
         appendedSeq = journalSeq;
     }
 
-    /** Ends a full-ring wait on the service thread (it leaves with an {@link AgentTerminationException}). */
+    /**
+     * What ends this member when the writer takes nothing from a full ring for {@link JournalWait#STUCK_LIMIT_MS},
+     * given the reason. Set before the service starts.
+     */
+    public void onStuck(final java.util.function.Consumer<String> exit) {
+        writerWait.onStuck(exit);
+    }
+
+    /**
+     * At a snapshot, service thread: returns once the archive has recorded every record appended so far, with the
+     * nanoseconds it took. A writer without progress for {@link JournalWait#STUCK_LIMIT_MS} ends the member instead
+     * and this throws.
+     */
+    public long awaitRecorded() {
+        return writerWait.awaitRecorded(appendedSeq);
+    }
+
+    /** The writer's side of the waits. */
+    JournalWait writerWait() {
+        return writerWait;
+    }
+
+    /** The series of {@code /metrics} that says how long records have waited for the archive. Any thread. */
+    public String recordingMetrics() {
+        return writerWait.metrics("core_order_journal_recording_stalled_seconds");
+    }
+
+    /** Ends a wait for the writer on the service thread (it leaves with an {@code AgentTerminationException}). */
     public void close() {
-        closed = true;
+        writerWait.close();
     }
 
     // ------------------------------------------------------------------ readiness alarm (any thread)
@@ -351,7 +375,7 @@ public final class OrderJournal implements OrderJournalSink {
         connectFailures = connectFailures + 1;
     }
 
-    /** Called at every snapshot on the service thread: a read of two counters, never a wait. */
+    /** Called at every snapshot on the service thread: a read of two counters, before {@link #awaitRecorded}. */
     public void sampleLagAtSnapshot() {
         lagAtSnapshotEvents = Math.max(0L, appendedSeq - recordedSeq);
     }

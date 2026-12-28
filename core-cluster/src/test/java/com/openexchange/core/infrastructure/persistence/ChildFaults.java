@@ -2,7 +2,7 @@
 package com.openexchange.core.infrastructure.persistence;
 
 /**
- * And the 11.13 Q9 child leg: the {@code ShadowRestore.Faults} seams installed INSIDE a child engine JVM (the
+ * The {@code ShadowFaults} seams installed INSIDE a child engine JVM (the
  * production {@code Main} on an external media driver). The external-driver test calls these through JDWP at the
  * service's {@code onStart} breakpoint (the child's own service instance; the production entry point offers no other
  * handle). Test scope only; the production {@code Faults.NONE} is never touched.

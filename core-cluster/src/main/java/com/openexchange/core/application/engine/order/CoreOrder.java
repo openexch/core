@@ -40,8 +40,20 @@ public final class CoreOrder implements CoreOrderView {
      * quarantined again by a CONFLICT, and by the end of the order.
      */
     public static final int F_EXIT_WAITING = 1 << 9;
+    /**
+     * The cancel this order waits for came from an ADMIN (AdminCancelOrder), not from its owner: its CANCELLED event says
+     * so. Only with F_CANCEL_PENDING; it decides nothing else.
+     */
+    public static final int F_ADMIN_CANCEL = 1 << 10;
+    /**
+     * An operator's quarantine exit asked for the cancel this order waits for. When the match engine answers that cancel with
+     * UNKNOWN_LEG, the order may end although its leg's own end was never read; without this flag it may not. Set by an
+     * accepted exit that did not end the order. Cleared by every refusal of that cancel, by a CONFLICT and by the end of the
+     * order, so one exit is good for one answer. Only on a quarantined order with F_CANCEL_PENDING.
+     */
+    public static final int F_EXIT_ASKED = 1 << 11;
     /** Every state flag this build defines (a restored record carries no other bit). */
-    public static final int KNOWN_STATE_FLAGS = (1 << 10) - 1;
+    public static final int KNOWN_STATE_FLAGS = (1 << 12) - 1;
 
     // pending command kinds (byte)
     public static final int PK_NONE = 0;

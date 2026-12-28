@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.MemberProbe;
+import com.openexchange.cluster.member.SnapshotModeCounters;
+import com.openexchange.cluster.member.MemberShadowHousekeeping;
+import com.openexchange.cluster.member.MemberShadowProducer;
 import com.openexchange.cluster.NodeReadiness;
 import com.openexchange.cluster.SnapshotEnvelope;
 import org.agrona.ExpandableArrayBuffer;
@@ -172,6 +176,36 @@ public final class ServiceProbe {
     }
 
     /** Replaces the halt seam so a refusal is recorded instead of killing the surefire fork. */
+    /** MONEY_JOURNAL_ACCEPT_HOLE for the member's next start; null: not set. */
+    public static void acceptMoneyJournalHole(final CoreClusteredService service, final String value) {
+        service.acceptMoneyJournalHole(MoneyJournalRestoreRule.parseAccepted(value));
+    }
+
+    /** What {@code archiveDir} says about journals that were cut, as the archive boot hands it to the service. */
+    public static void journalCuts(final CoreClusteredService service, final java.io.File archiveDir) {
+        service.journalCut(new JournalCut(archiveDir));
+    }
+
+    /** The rule of a member that writes no journal: it accepts every state. */
+    static JournalBeyondLogRule noJournals() {
+        return new JournalBeyondLogRule(org.agrona.concurrent.SystemNanoClock.INSTANCE,
+                com.openexchange.cluster.journal.TailReadBudget.unbounded(), 0, new java.io.File("."), false, false);
+    }
+
+    /** The negative control of the comparison of the journals with a state above the member's own log. */
+    public static void journalsBeyondLogAccepted(final boolean accepted) {
+        JournalBeyondLogRule.off = accepted;
+    }
+
+    /** {@code core_money_journal_hole_records}. */
+    public static long moneyJournalHoleRecords(final CoreClusteredService service) {
+        return (long)field(service, "moneyJournalHoleRecords");
+    }
+
+    public static void swapFailFastIncompatible(final CoreClusteredService service, final Runnable failFast) {
+        service.failFastIncompatible = failFast;
+    }
+
     public static void swapFailFast(final CoreClusteredService service, final Runnable failFast) {
         service.failFast = failFast;
     }
@@ -185,7 +219,7 @@ public final class ServiceProbe {
     /** An counter by its metric name ({@code core_restore_path}, {@code core_virtual_genesis_total}, ...). */
     public static long rcs(final CoreClusteredService service, final String metricName) {
         for (final SnapshotModeCounters.C c : SnapshotModeCounters.C.values()) {
-            if (c.metricName().equals(metricName)) {
+            if (c.metricName("core").equals(metricName)) {
                 return counters(service).get(c);
             }
         }
@@ -207,14 +241,14 @@ public final class ServiceProbe {
     }
 
     /**
-     * Switches the named negative-control seams of {@code ShadowRestore.Faults} on (field names, e.g.
+     * Switches the named negative-control seams of {@code ShadowFaults} on (field names, e.g.
      * {@code tailIterationOff}); called before the container starts, so the next {@code onStart} sees them.
      */
     public static void faults(final CoreClusteredService service, final String... names) {
-        final ShadowRestore.Faults f = ShadowRestore.Faults.testing();
+        final ShadowFaults f = ShadowFaults.testing();
         for (final String name : names) {
             try {
-                final Field flag = ShadowRestore.Faults.class.getDeclaredField(name);
+                final Field flag = ShadowFaults.class.getDeclaredField(name);
                 flag.setAccessible(true);
                 flag.setBoolean(f, true);
             } catch (final ReflectiveOperationException e) {
@@ -231,9 +265,16 @@ public final class ServiceProbe {
      */
     public static void offBoxMode(final CoreClusteredService service,
                                   final com.openexchange.cluster.OffBoxWatermark.Mode mode) {
+        offBoxMode(service, mode,
+                Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("RETENTION_OFFBOX_MAX_HOLD_BYTES")));
+    }
+
+    /** As above, with this limit of the hold. */
+    public static void offBoxMode(final CoreClusteredService service,
+                                  final com.openexchange.cluster.OffBoxWatermark.Mode mode, final long maxHoldBytes) {
         service.offBoxOverride = new CoreClusteredService.OffBoxOverride(mode,
                 Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("RETENTION_OFFBOX_ALARM_BYTES")),
-                Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("RETENTION_OFFBOX_STALE_MS")));
+                Long.parseLong(com.openexchange.core.KitTestSettings.MEMBER.get("RETENTION_OFFBOX_STALE_MS")), maxHoldBytes);
     }
 
     /** The off-box watermark wired into this member's pruner; null while the pruner is not started. */
@@ -279,7 +320,7 @@ public final class ServiceProbe {
     /** D4: whether this node's housekeeping currently holds its archive's one purge owner ({@code ShadowRetention}). */
     public static boolean ownsPurge(final CoreClusteredService service) {
         final MemberShadowHousekeeping hk = (MemberShadowHousekeeping)field(service, "shadowHousekeeping");
-        return hk != null && hk.ownsRetention();
+        return hk != null && MemberProbe.ownsRetention(hk);
     }
 
     /**
@@ -380,21 +421,17 @@ public final class ServiceProbe {
 
     /** {@code {termId, base, recordingId, nextBase}} of every valid term entry, as the restore reads them (6.1). */
     public static java.util.List<long[]> restoreTerms(final java.io.File clusterDir) {
-        final java.util.List<long[]> out = new java.util.ArrayList<>();
-        for (final ShadowRestore.Term t : ShadowRestore.readTerms(clusterDir)) {
-            out.add(new long[] {t.termId(), t.base(), t.recordingId(), t.nextBase()});
-        }
-        return out;
+        return MemberProbe.terms(clusterDir);
     }
 
     /** The 6.4 single-recording precondition over the term entries of {@code clusterDir}: null or the refusal text. */
     public static String singleRecording(final java.io.File clusterDir, final long lo, final long hi) {
-        return ShadowRestore.singleRecording(ShadowRestore.readTerms(clusterDir), lo, hi);
+        return MemberProbe.singleRecording(clusterDir, lo, hi);
     }
 
     /** The 7.1 precondition over {@code clusterDir}'s term entries and a log start: null or why not. */
     public static String virtualGenesisPrecondition(final java.io.File clusterDir, final long logStart, final long pCm) {
-        return ShadowRestore.virtualGenesisPrecondition(ShadowRestore.readTerms(clusterDir), logStart, pCm);
+        return MemberProbe.virtualGenesisPrecondition(clusterDir, logStart, pCm);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -433,11 +470,11 @@ public final class ServiceProbe {
     }
 
     /**
-     * Review F8, contract 6.4: {@code ShadowRestore.Faults.afterTailFrames(n, hook)}; the next {@code onStart}'s tail
+     * {@code ShadowFaults.afterTailFrames(n, hook)}: the next {@code onStart}'s tail
      * runs {@code hook} on the service thread after its {@code n}-th applied frame.
      */
     public static void afterTailFrames(final CoreClusteredService service, final long n, final Runnable hook) {
-        service.shadowFaults = ShadowRestore.Faults.afterTailFrames(n, hook);
+        service.shadowFaults = ShadowFaults.afterTailFrames(n, hook);
     }
 
     /** Sessions with an egress queue on this service ({@code egressBySessionId.size()}). */
@@ -448,16 +485,16 @@ public final class ServiceProbe {
 
     /** 11.13 Q9 drill: {@code hook} runs on the service thread right after each {@code onTakeSnapshot} returns. */
     public static void afterTakeSnapshot(final CoreClusteredService service, final Runnable hook) {
-        final ShadowRestore.Faults f = service.shadowFaults == ShadowRestore.Faults.NONE
-                ? ShadowRestore.Faults.testing() : service.shadowFaults;
+        final ShadowFaults f = service.shadowFaults == ShadowFaults.NONE
+                ? ShadowFaults.testing() : service.shadowFaults;
         f.afterTakeSnapshot = hook;
         service.shadowFaults = f;
     }
 
     /** 11.2 100k leg: {@code observer} sees every applied tail frame (the egress-queue and heap sampler). */
     public static void tailObserver(final CoreClusteredService service, final java.util.function.LongConsumer observer) {
-        final ShadowRestore.Faults f = service.shadowFaults == ShadowRestore.Faults.NONE
-                ? ShadowRestore.Faults.testing() : service.shadowFaults;
+        final ShadowFaults f = service.shadowFaults == ShadowFaults.NONE
+                ? ShadowFaults.testing() : service.shadowFaults;
         f.tailFrameObserver = observer;
         service.shadowFaults = f;
     }
@@ -483,8 +520,8 @@ public final class ServiceProbe {
     /** {@code shadow_producer_skipped_total{reason}} by its label ({@code leader_unknown}, {@code capacity}, ...). */
     public static long producerSkipped(final CoreClusteredService service, final String label) {
         for (final MemberShadowProducer.Skip s : MemberShadowProducer.Skip.values()) {
-            if (s.label.equals(label)) {
-                return producer(service).skipped(s);
+            if (s.label().equals(label)) {
+                return MemberProbe.skipped(producer(service), s);
             }
         }
         throw new IllegalArgumentException("no producer skip reason " + label);
@@ -492,42 +529,42 @@ public final class ServiceProbe {
 
     /** {@code shadow_producer_written_total}. */
     public static long producerWritten(final CoreClusteredService service) {
-        return producer(service).written();
+        return MemberProbe.written(producer(service));
     }
 
     /** {@code shadow_producer_serialize_total}. */
     public static long producerSerialized(final CoreClusteredService service) {
-        return producer(service).serialized();
+        return MemberProbe.serialized(producer(service));
     }
 
     /** Serializes that ran at callback depth 0 (outside {@code onTakeSnapshot}); 0 in production. */
     public static long producerSerializedOutsideCallback(final CoreClusteredService service) {
-        return producer(service).serializedOutsideCallback();
+        return MemberProbe.serializedOutsideCallback(producer(service));
     }
 
     /** {@code shadow_producer_designated}: 1, 0 or -1 (leader unknown). */
     public static int producerDesignated(final CoreClusteredService service) {
-        return producer(service).designated();
+        return MemberProbe.designated(producer(service));
     }
 
     /** {@code shadow_producer_aborted_leader_total}. */
     public static long producerAbortedLeader(final CoreClusteredService service) {
-        return producer(service).abortedLeader();
+        return MemberProbe.abortedLeader(producer(service));
     }
 
     /** The last abort latency (role change to the writer's ABORTED result), ns; -1 none. */
     public static long producerAbortLatencyNs(final CoreClusteredService service) {
-        return producer(service).abortLatencyNsLast();
+        return MemberProbe.abortLatencyNsLast(producer(service));
     }
 
     /** {@code shadow_producer_deferred_window_total}. */
     public static long producerDeferredWindow(final CoreClusteredService service) {
-        return producer(service).deferredWindow();
+        return MemberProbe.deferredWindow(producer(service));
     }
 
     /** The guard's {@code W}: the log receiver window the producer read from the log channel URI. */
     public static long producerWindow(final CoreClusteredService service) {
-        return producer(service).receiverWindow();
+        return MemberProbe.receiverWindow(producer(service));
     }
 
     /**
@@ -540,9 +577,14 @@ public final class ServiceProbe {
                     (com.openexchange.cluster.shadow.ProducerWindowGuard)field(MemberShadowProducer.class,
                             producer(service), "guard");
             final long nowNs = System.nanoTime();
-            return guard != null && com.openexchange.cluster.shadow.ProducerWindowGuard.defer(
-                    guard.rateBytesPerSecond(nowNs), guard.lastSerializeNs(), guard.windowBytes(), guard.budgetPct())
-                    ? guard.describe(nowNs) : null;
+            final MemberShadowHousekeeping hk = (MemberShadowHousekeeping)field(service, "shadowHousekeeping");
+            if (guard == null || MemberProbe.writer(hk) == null) {
+                return null;
+            }
+            final long serializeNs = guard.serializeNs(MemberProbe.payloadCapacity(hk));
+            return com.openexchange.cluster.shadow.ProducerWindowGuard.defer(guard.rateBytesPerSecond(nowNs),
+                    serializeNs, guard.windowBytes(), guard.budgetPct())
+                    ? guard.describe(nowNs, serializeNs, guard.budgetPct()) : null;
         }, 10_000);
     }
 
@@ -550,14 +592,14 @@ public final class ServiceProbe {
     public static java.util.Map<String, Long> producerSkips(final CoreClusteredService service) {
         final java.util.Map<String, Long> out = new java.util.LinkedHashMap<>();
         for (final MemberShadowProducer.Skip s : MemberShadowProducer.Skip.values()) {
-            out.put(s.label, producer(service).skipped(s));
+            out.put(s.label(), MemberProbe.skipped(producer(service), s));
         }
         return out;
     }
 
     /** The log term event's leader as this process saw it: {@code {term, id}}, {@code {-1, -1}} before any frame. */
     public static long[] logTermLeader(final CoreClusteredService service) {
-        return producer(service).logTermLeader();
+        return MemberProbe.logTermLeader(producer(service));
     }
 
     /** The kit writer's {@code shadow_write_total{kind}} on this node. */
@@ -582,7 +624,7 @@ public final class ServiceProbe {
     /** Whether the member's writer is armed. */
     public static boolean producerArmed(final CoreClusteredService service) {
         final MemberShadowHousekeeping hk = (MemberShadowHousekeeping)field(service, "shadowHousekeeping");
-        return hk != null && hk.armedProducer() != null;
+        return hk != null && MemberProbe.armed(hk);
     }
 
     /** {@code applicationCallbackFailed}: a callback threw on this node. */
@@ -591,15 +633,15 @@ public final class ServiceProbe {
     }
 
     /**
-     * Sets one producer seam of the service's faults before its launch ({@code ShadowRestore.Faults} field name; a
+     * Sets one producer seam of the service's faults before its launch ({@code ShadowFaults} field name; a
      * boolean, int or long value). The production instance is never modified: a fresh one is installed first.
      */
     public static void producerFault(final CoreClusteredService service, final String name, final Object value) {
-        if (service.shadowFaults == ShadowRestore.Faults.NONE) {
-            service.shadowFaults = ShadowRestore.Faults.testing();
+        if (service.shadowFaults == ShadowFaults.NONE) {
+            service.shadowFaults = ShadowFaults.testing();
         }
         try {
-            final Field f = ShadowRestore.Faults.class.getDeclaredField(name);
+            final Field f = ShadowFaults.class.getDeclaredField(name);
             f.setAccessible(true);
             f.set(service.shadowFaults, value);
         } catch (final ReflectiveOperationException e) {
@@ -610,23 +652,18 @@ public final class ServiceProbe {
 
     /** The member's shadow writer has a write in flight. */
     public static boolean shadowWriteInFlight(final CoreClusteredService service) {
-        final MemberShadowProducer.Armed armed = armed(service);
-        return armed != null && !armed.thread().isIdle();
+        return MemberProbe.writeInFlight((MemberShadowHousekeeping)field(service, "shadowHousekeeping"));
     }
 
     /** Aborts the shadow write in flight, as a role change to LEADER does. */
     public static void abortShadowWrite(final CoreClusteredService service) {
-        armed(service).writer().requestAbort();
-    }
-
-    private static MemberShadowProducer.Armed armed(final CoreClusteredService service) {
-        return ((MemberShadowHousekeeping)field(service, "shadowHousekeeping")).armedProducer();
+        MemberProbe.writer((MemberShadowHousekeeping)field(service, "shadowHousekeeping")).requestAbort();
     }
 
     /** Asks the member's archive to end the shadow writer's control session, as the archive does to an unread one. */
     public static void endWriterArchiveSession(final CoreClusteredService service) {
-        final io.aeron.archive.client.AeronArchive archive = (io.aeron.archive.client.AeronArchive)field(
-                MemberShadowHousekeeping.class, field(service, "shadowHousekeeping"), "writerArchive");
+        final io.aeron.archive.client.AeronArchive archive = MemberProbe.writer(
+                (MemberShadowHousekeeping)field(service, "shadowHousekeeping")).archive();
         if (!archive.archiveProxy().closeSession(archive.controlSessionId())) {
             throw new AssertionError("the archive took no close request");
         }
@@ -650,13 +687,8 @@ public final class ServiceProbe {
         OrderJournalRestoreRule.detectionOff = off;
     }
 
-    /** Test seam: the order journal's tail reader counts recordings of every genesis (the epoch filter's control). */
-    public static void orderJournalEpochFilterOff(final boolean off) {
-        OrderJournalRestoreRule.epochFilterOff = off;
-    }
-
-    /** Test seam: the snapshot waits up to {@code ms} for the order journal to be recorded (a negative control). */
-    public static void snapshotWaitsOnOrderJournal(final long ms) {
-        CoreClusteredService.ncSnapshotWaitsOnOrderJournalMs = ms;
+    /** Test seam: a snapshot does not wait for the journals (a negative control, and the way to a hole to restore on). */
+    public static void snapshotIgnoresJournals(final boolean ignores) {
+        CoreClusteredService.ncSnapshotIgnoresJournals = ignores;
     }
 }

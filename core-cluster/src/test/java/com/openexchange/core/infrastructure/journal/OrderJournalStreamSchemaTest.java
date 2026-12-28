@@ -92,8 +92,7 @@ public class OrderJournalStreamSchemaTest {
             }
         }
         assertEquals("the recorded publications of the core: " + writers,
-                List.of("MoneyJournalWriterAgent.java:streamId", "OrderJournalWriterAgent.java:streamId").stream().sorted().toList(),
-                writers.stream().sorted().toList());
+                List.of("JournalWriterAgent.java:streamId"), writers); // one agent for both journals
         // each writer agent is built with its own journal's ring and stream id, and only there
         final String moneyRuntime = Files.readString(main.resolve("com/openexchange/core/infrastructure/journal/MoneyJournalRuntime.java"));
         final String orderRuntime = Files.readString(main.resolve("com/openexchange/core/infrastructure/journal/OrderJournalRuntime.java"));

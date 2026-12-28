@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.application.engine.feed.V3Rig;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.domain.CoreRejectReason;
@@ -115,7 +116,7 @@ public class OrderEventReplayTest {
     @Test
     public void controlRingCapacityZeroDoesNotReplay() {
         final V3Rig r = V3Rig.openAt(5);
-        r.engine.applyCoreLimitsSet(1L, 1L, 900_000L, 256, 0, r.now); // replay off before the first event
+        r.engine.applyCoreLimitsSet(1L, 1L, 60_000L, 900_000L, 0, V3Genesis.REMEMBERED, V3Genesis.USERS, V3Genesis.OPEN_ORDERS, r.now); // replay off before the first event
         r.twoParty();
         final List<String> liveEvents = live(r.sink.events());
         try {
@@ -231,7 +232,7 @@ public class OrderEventReplayTest {
     @Test
     public void anOverrunIsTheTerminatorAloneNamingWhereTheRingStarts() {
         final OrderRig r = OrderRig.open();
-        r.engine.applyCoreLimitsSet(1L, 1L, 900_000L, 256, 8, r.now);
+        r.engine.applyCoreLimitsSet(1L, 1L, 60_000L, 900_000L, 8, V3Genesis.REMEMBERED, V3Genesis.USERS, V3Genesis.OPEN_ORDERS, r.now);
         r.deposit(1, USD, 1_000_000 * ONE);
         for (int i = 0; i < 20; i++) {
             r.create(r.limit(1, 1, 0, ONE, ONE));
@@ -256,11 +257,11 @@ public class OrderEventReplayTest {
     public void aSmallerRingKeepsTheNewestAndALargerRingKeepsEverything() {
         final OrderRig r = withEvents(40);
         final List<String> liveEvents = live(r.sink.events());
-        r.engine.applyCoreLimitsSet(1L, 1L, 900_000L, 256, 10, r.now);
+        r.engine.applyCoreLimitsSet(1L, 1L, 60_000L, 900_000L, 10, V3Genesis.REMEMBERED, V3Genesis.USERS, V3Genesis.OPEN_ORDERS, r.now);
         final List<String> page = new ArrayList<>();
         assertEquals(new CoreEngineEvent.OrderEventsEnd(4_242L, 10, 31L, 40L, 40L), ask(r.orders, r.sink, 30, 1024, page));
         assertEquals("the newest ten survive the shrink", liveEvents.subList(30, 40), page);
-        r.engine.applyCoreLimitsSet(2L, 2L, 900_000L, 256, 1_000, r.now);
+        r.engine.applyCoreLimitsSet(2L, 2L, 60_000L, 900_000L, 1_000, V3Genesis.REMEMBERED, V3Genesis.USERS, V3Genesis.OPEN_ORDERS, r.now);
         page.clear();
         assertEquals("growing drops nothing", new CoreEngineEvent.OrderEventsEnd(4_242L, 10, 31L, 40L, 40L),
                 ask(r.orders, r.sink, 30, 1024, page));
@@ -273,7 +274,7 @@ public class OrderEventReplayTest {
         assertEquals(new CoreEngineEvent.OrderEventsEnd(4_242L, 35, 31L, 65L, 65L), ask(r.orders, r.sink, 30, 1024, page));
         assertEquals(after.subList(30, 65), page);
         // capacity 0 switches the replay off: nothing is kept and the ring starts after the head
-        r.engine.applyCoreLimitsSet(3L, 3L, 900_000L, 256, 0, r.now);
+        r.engine.applyCoreLimitsSet(3L, 3L, 60_000L, 900_000L, 0, V3Genesis.REMEMBERED, V3Genesis.USERS, V3Genesis.OPEN_ORDERS, r.now);
         page.clear();
         assertEquals(new CoreEngineEvent.OrderEventsEnd(4_242L, 0, 66L, 65L, 10L), ask(r.orders, r.sink, 10, 1024, page));
         assertEquals(new CoreEngineEvent.OrderEventsEnd(4_242L, 0, 66L, 65L, 65L), ask(r.orders, r.sink, 65, 1024, page));
@@ -294,7 +295,7 @@ public class OrderEventReplayTest {
                         }
                         broadcastHex.add(hex.toString());
                     }
-                }, () -> false);
+                });
         final V3Rig again = V3Rig.openAt(5);
         again.engine.setEventSink(publisher);
         again.twoParty();

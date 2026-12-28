@@ -14,6 +14,8 @@ public final class WithdrawCommand {
 
     private long requestIdLow;
 
+    /** The sender is an authenticated ADMIN session: the account's withdrawal lock does not stop it. */
+    private boolean admin;
 
     public void reset() {
         correlationId = 0L;
@@ -24,7 +26,12 @@ public final class WithdrawCommand {
         requestIdHigh = 0L;
 
         requestIdLow = 0L;
+
+        admin = false;
     }
+
+    public boolean isAdmin() { return admin; }
+    public void setAdmin(boolean admin) { this.admin = admin; }
 
     /** Client-chosen id echoed on the WithdrawAck / WithdrawReject (0 = fire-and-forget). */
     public long getCorrelationId() { return correlationId; }

@@ -144,10 +144,10 @@ public final class SessionRegistry {
      */
     public void restore(final long sessionId, final byte[] encodedPrincipal, final boolean registered,
                         final int channelMask, final boolean resumable, final int readerKind,
-                        final long identity, final long sourceEpoch) {
+                        final long identity, final long sourceEpoch, final boolean differs) {
         com.openexchange.cluster.auth.PrincipalGate.requireClass(encodedPrincipal, "restored session", sessionId, -1L);
         final SessionAuthority a = open(sessionId, encodedPrincipal);
-        a.restore(registered, channelMask, resumable, readerKind, identity, sourceEpoch);
+        a.restore(registered, channelMask, resumable, readerKind, identity, sourceEpoch, differs);
         if (registered) {
             registeredByClass[slot(a)]++;
         }

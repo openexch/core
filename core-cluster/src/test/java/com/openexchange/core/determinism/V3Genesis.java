@@ -38,6 +38,11 @@ public final class V3Genesis {
     /** The forwarder and the bridge of {@link #services}. */
     public static final long FORWARDER_SESSION = 9_000_001L;
     public static final long BRIDGE_SESSION = 9_000_002L;
+    /** The bound on remembered requests every test engine starts with. */
+    public static final int REMEMBERED = 1_000_000;
+    /** The bounds on users and on open orders every test engine starts with; the second is the highest {@link #ME_CAPACITY} allows. */
+    public static final int USERS = 1_000_000;
+    public static final int OPEN_ORDERS = 3_276;
 
     private V3Genesis() {
     }
@@ -88,6 +93,27 @@ public final class V3Genesis {
             throw new IllegalStateException("V3Genesis: the genesis CoreConfig was not recorded (behaviour "
                     + engine.coreConfig().behaviorVersion() + ")");
         }
+        boundRequests(engine, REMEMBERED);
+    }
+
+    /** Put a bound into the genesis limits record, which has none, below the bounds of the command too; no event, version 0. */
+    public static void boundRequests(final CoreEngine engine, final int remembered) {
+        final var l = engine.limits();
+        engine.restoreLimits(l.version(), l.orderRequestTtlMs(), l.moneyRequestTtlMs(), l.orderEventRingCapacity(), remembered,
+                remembered == 0 ? 0 : USERS, remembered == 0 ? 0 : OPEN_ORDERS);
+    }
+
+    /** The highest bound on open orders beside a table of {@code meCapacity} (at most the highest there is, 1 for a table below 2). */
+    public static int openOrders(final long meCapacity) {
+        return (int) Math.max(1L, Math.min(com.openexchange.core.application.engine.config.CoreLimits.MAX_OPEN_ORDERS,
+                (4 * meCapacity - 1) / 5));
+    }
+
+    /** The same for the bounds on users and open orders. */
+    public static void boundUsersAndOrders(final CoreEngine engine, final int users, final int openOrders) {
+        final var l = engine.limits();
+        engine.restoreLimits(l.version(), l.orderRequestTtlMs(), l.moneyRequestTtlMs(), l.orderEventRingCapacity(),
+                l.maxRememberedRequests(), users, openOrders);
     }
 
     /** The ME FRESH EngineConfig at journalSeq 1, egressSeq {@code egressSeq}. */

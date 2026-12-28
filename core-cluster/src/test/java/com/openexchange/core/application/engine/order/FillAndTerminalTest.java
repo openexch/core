@@ -273,8 +273,8 @@ public class FillAndTerminalTest {
         assertEquals(0, r.orders.orders().openCount(1));
         assertEquals(0, r.orders.orders().activeByClientId(1, 0, 77));
         assertEquals("GTD deadline removed with the record", 0, f.deadlines(DeadlineIndex.KIND_GTD, 1));
-        assertEquals(10 * ONE, r.orders.user(1).position[MKT]);
-        assertEquals(-10 * ONE, r.orders.user(2).position[MKT]);
+        assertEquals(10 * ONE, r.orders.user(1).position(MKT));
+        assertEquals(-10 * ONE, r.orders.user(2).position(MKT));
         assertNull("the sell filled to zero too", r.orders.orders().get(2));
         assertEquals(0, r.engine.account(2).locked(BTC));
         assertEquals(950 * ONE, r.engine.account(2).available(USD));

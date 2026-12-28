@@ -4,6 +4,7 @@ package com.openexchange.core.application.engine.order;
 import com.openexchange.core.application.engine.feed.V3Rig;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
 import com.openexchange.core.determinism.CoreEngineEvent;
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.OrderFaultKind;
@@ -23,8 +24,14 @@ public class MeCapacityGateTest {
 
     private static V3Rig rig(final long capacity) {
         final V3Rig r = V3Rig.openWithCapacity(capacity);
+        unbounded(r);
         r.deposit(1, V3Rig.USD, 100_000_000 * ONE);
         return r;
+    }
+
+    /** Creates alone close the gate here: more of them than a record beside so small a table allows. */
+    private static void unbounded(final V3Rig r) {
+        V3Genesis.boundUsersAndOrders(r.engine, V3Genesis.USERS, 1_000_000);
     }
 
     private static long create(final V3Rig r) {
@@ -107,7 +114,7 @@ public class MeCapacityGateTest {
     public void thresholdArithmetic() {
         // {C, highest e that does not close, lowest e that closes, highest e that clears, lowest e that keeps it high}
         final long max = (1L << 31) - 1;
-        final long[][] rows = {{1, 0, 1, 0, 1}, {5, 3, 4, 3, 4}, {100_000, 79_999, 80_000, 60_000, 60_001},
+        final long[][] rows = {{2, 1, 2, 1, 2}, {5, 3, 4, 3, 4}, {100_000, 79_999, 80_000, 60_000, 60_001},
             {max, 1_717_986_917L, 1_717_986_918L, 1_288_490_188L, 1_288_490_189L}};
         for (final long[] row : rows) {
             final V3Rig r = rig(row[0]);
@@ -150,7 +157,9 @@ public class MeCapacityGateTest {
             create(r);
         }
         assertTrue(globalHas(r, GateReason.ME_CAPACITY));
+        V3Genesis.boundUsersAndOrders(r.engine, V3Genesis.USERS, V3Genesis.openOrders(10));
         r.adminGate(OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN);
+        unbounded(r);
         assertFalse("ADMIN OPEN clears the bit", globalHas(r, GateReason.ME_CAPACITY));
         assertTrue("and leaves capacityHigh", r.engine.orders().capacityHigh());
         create(r);

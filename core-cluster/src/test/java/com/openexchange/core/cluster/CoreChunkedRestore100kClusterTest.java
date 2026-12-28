@@ -66,7 +66,7 @@ public class CoreChunkedRestore100kClusterTest {
     private static final long GTD_WINDOW_MS = 30_000;
     private static final long QUIET_AFTER_MS = 3_000;
     private static final long LEG = 77;
-    private static final Pattern TAKEN = Pattern.compile("\\[SNAPSHOT\\] accounts=(\\d+) bytes=(\\d+) chunks=(\\d+) maxMessageLength=(\\d+) serializeMs=(\\d+)");
+    private static final Pattern TAKEN = Pattern.compile("\\[SNAPSHOT\\] accounts=(\\d+) bytes=(\\d+) chunks=(\\d+) maxMessageLength=(\\d+) journalWaitUs=\\d+ serializeMs=(\\d+)");
     private static final Pattern REASSEMBLED = Pattern.compile("\\[SNAPSHOT\\] reassembled (\\d+) byte");
 
     @Before
@@ -288,6 +288,7 @@ public class CoreChunkedRestore100kClusterTest {
         CoreRestoreRig.await(l.sessions, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
                 System.currentTimeMillis() + OP_TIMEOUT_MS, "the genesis CoreConfig must be ADOPTED");
         CoreRestoreRig.bindMe(bridge, ShadowClusterRig.GENESIS, l.sessions);
+        CoreRestoreRig.offer(admin, enc.buf, enc.limits(0x77L), l.sessions);
         CoreRestoreRig.offer(admin, enc.buf, enc.gateOpen(0xAD1L), l.sessions);
         CoreRestoreRig.await(l.sessions, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0,
                 System.currentTimeMillis() + OP_TIMEOUT_MS, "the ADMIN gate open must be ACCEPTED");

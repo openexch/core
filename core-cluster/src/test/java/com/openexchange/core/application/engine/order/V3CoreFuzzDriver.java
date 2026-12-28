@@ -167,6 +167,10 @@ final class V3CoreFuzzDriver {
                 retryVerb();
                 continue;
             }
+            if (story && r.engine.startCheck().openParts() == com.openexchange.core.domain.StartCheckView.PART_OPERATOR
+                    && rng.nextInt(4) == 0) {
+                operatorPasses();
+            }
             if (story && r.engine.startCheck().openChecks() != 0 && rng.nextInt(100) < 25) {
                 duringACheck();
                 continue;
@@ -300,12 +304,12 @@ final class V3CoreFuzzDriver {
     private void quote() {
         final long bid = (95 + rng.nextInt(10)) * ONE;
         final long before = r.engine.orders().triggeredCount();
-        if (r.engine.startCheck().openChecks() == 0) {
+        if (opened()) {
             heldEnded += held().size();
         }
         core(() -> r.tick(++quotes, bid, bid + ONE, V3Rig.EPOCH));
         stopsFired += r.engine.orders().triggeredCount() - before;
-        if (r.engine.startCheck().openChecks() == 0) {
+        if (opened()) {
             assertTrue(tag() + ": the first tick after the opening ends them", held().isEmpty());
         }
     }
@@ -313,6 +317,7 @@ final class V3CoreFuzzDriver {
     private void leaderChange() {
         leaderChanges++;
         r.now += 1 + rng.nextInt(1_000);
+        moneyAtTerm.put(terms + 1, r.engine.getJournalSeq());
         core(() -> assertTrue(r.engine.onLeadershipTerm(++terms, position += 64, r.now,
                 com.openexchange.core.application.engine.config.TestBuilds.appVersion(0))));
         if (rng.nextBoolean()) {
@@ -341,7 +346,8 @@ final class V3CoreFuzzDriver {
             r.engine.startCheckEntry(0, check.checkTerm(last), check.checkTimeUs(last), r.jseq);
             r.engine.applyStartCheckReport(true, 1, r.now);
             if (check.checksDropped()) { // a ninth check: only the operator opens
-                r.engine.applyStartCheckPass(8_400, check.checkTerm(last), check.checkTimeUs(last), true, r.now);
+                r.engine.applyStartCheckPass(8_400, check.checkTerm(last), check.checkTimeUs(last),
+                        com.openexchange.core.domain.StartCheckView.PART_MATCH, check.unreadHead(), r.now);
             }
         });
     }
@@ -403,6 +409,9 @@ final class V3CoreFuzzDriver {
     // ---------------------------------------------------------------- the core side
 
     /** Run one core apply: mark, apply, then the invariant set, density and the inbox capture. */
+    /** The entry came while the exchange only cancels, or lifts a hold: it may forget a command without an answer. */
+    private boolean mayForget;
+
     private void core(final Runnable apply) {
         if (older) {
             apply.run();
@@ -415,8 +424,10 @@ final class V3CoreFuzzDriver {
                 flagged.add(o.orderId);
             }
         });
+        final boolean only = r.globalHas(GateReason.CANCELS_ONLY), held = r.engine.hold().held();
         r.mark();
         apply.run();
+        mayForget = only || r.globalHas(GateReason.CANCELS_ONLY) || held && r.engine.hold().open();
         final long after = r.engine.getDispatchSeq();
         final List<CoreEngineEvent.MeDispatch> out = r.all(CoreEngineEvent.MeDispatch.class);
         assertEquals(tag() + ": every dispatchSeq of the apply is broadcast once (dense dispatchSeq)", after - before, out.size());
@@ -435,6 +446,12 @@ final class V3CoreFuzzDriver {
         for (final long h : flagged) {
             if (r.engine.orders().orders().get(h) == null) {
                 diedFlagged.add(h);
+            }
+        }
+        if (!r.engine.hold().open()) {
+            for (final CoreEngineEvent.MeDispatch d : out) {
+                assertTrue(tag() + ": no create and no amend is minted while held: " + d.render(),
+                        d.kind() == DispatchKind.CANCEL || d.kind() == DispatchKind.RELEASE_ID);
             }
         }
         ReleaseTestSupport.checkInvariants(r, tag());
@@ -552,8 +569,8 @@ final class V3CoreFuzzDriver {
     private void retry(final CreateOrderCommand original) {
         final CreateOrderCommand c = copy(original);
         final RequestTable.Entry seen = r.engine.orders().requests().get(c.userId, c.requestIdHigh, c.requestIdLow);
-        if (seen == null) {
-            return; // forgotten (TTL or cap): a retry would be a new create, which the plain create verb already covers
+        if (seen == null || seen.expiresAtUs <= r.now) {
+            return; // forgotten: a retry would be a new create, which the plain create verb already covers
         }
         final long storedOrder = seen.orderId;
         final int storedReason = seen.reason & 0xFF;
@@ -637,7 +654,7 @@ final class V3CoreFuzzDriver {
         r.now += 1 + rng.nextInt(5_000);
         final int before = held().size();
         core(() -> r.engine.sweep(r.now));
-        if (story && r.engine.startCheck().openChecks() == 0) {
+        if (story && opened()) {
             heldEnded += before;
             assertTrue(tag() + ": the first sweep after the opening ends them", held().isEmpty());
         }
@@ -667,10 +684,22 @@ final class V3CoreFuzzDriver {
         resyncWanted = false;
         resyncs++;
         core(() -> r.engine.orders().applyRequestPendingDispatch(0x5E, 0L, 4096));
+        final Set<Long> given = new HashSet<>();
         for (final CoreEngineEvent.MeDispatchReply d : r.all(CoreEngineEvent.MeDispatchReply.class)) {
+            given.add(d.dispatchSeq());
             final CoreEngineEvent.MeDispatch m = minted.get(d.dispatchSeq());
             assertEquals(tag() + ": the reply equals the minted frame", m.render().replace("MEDISPATCH", "DISPATCHREPLY"), d.render());
             inbox.addLast(m);
+        }
+        final boolean only = r.globalHas(GateReason.CANCELS_ONLY);
+        for (final CoreOrder o : live()) {
+            if (o.has(CoreOrder.F_DISPATCH_PENDING)) {
+                final boolean entry = o.pendingKind != CoreOrder.PK_CANCEL;
+                final boolean back = entry && (only || forgotten.getOrDefault(o.orderId, -1L) >= minted.get(o.pendingDispatchSeq).commandIdLow());
+                assertEquals(tag() + ": given, order " + o.orderId + " kind " + o.pendingKind, !back, given.contains(o.pendingDispatchSeq));
+                keptBack += back ? 1 : 0;
+                keptBackAfterTheOpening += back && !only ? 1 : 0;
+            }
         }
     }
 
@@ -785,6 +814,14 @@ final class V3CoreFuzzDriver {
         final long h = d.commandIdHigh();
         for (final long[] id : mintedIds.getOrDefault(h, List.of())) {
             final boolean covered = d.releaseScope() == ReleaseScope.ORDER ? id[1] == 0 : id[0] <= d.commandIdLow();
+            final CoreOrder o = r.engine.orders().orders().get(h);
+            if (covered && d.releaseScope() == ReleaseScope.UP_TO && mayForget && o != null
+                    && o.has(CoreOrder.F_CANCEL_PENDING) && o.has(CoreOrder.F_DISPATCH_PENDING) && id[0] == d.commandIdLow()
+                    && id[0] == minted.get(o.pendingDispatchSeq).commandIdLow() && o.pendingKind != CoreOrder.PK_CANCEL) {
+                forgotten.put(h, id[0]); // the match engine is told to forget it, whatever became of it
+                forgets++;
+                continue;
+            }
             if (covered && !resolvedAtCore.contains(key(h, id[0]))) {
                 fail(tag() + ": release " + d.render() + " minted before the core applied a resolution of id " + key(h, id[0]));
             }
@@ -937,6 +974,9 @@ final class V3CoreFuzzDriver {
             v.ledgerCapacity = C;
             v.tombstoneRanges = tombstones;
             v.add(h, f, scope == ReleaseScope.ORDER ? 1 : 0, result, rm);
+            if (forgotten.getOrDefault(h, -1L) == f) {
+                resolvedAtCore.add(key(h, f)); // everything it did stands before this entry
+            }
             core(() -> r.apply(v));
         });
     }
@@ -1000,6 +1040,342 @@ final class V3CoreFuzzDriver {
         implicitEvidence(b);
     }
 
+    // ---------------------------------------------------------------- a held and a sealed exchange
+
+    /** Neither a start check nor a hold keeps an accepted cancel or expiry waiting. */
+    private boolean opened() {
+        return r.engine.startCheck().openChecks() == 0 && r.engine.hold().open();
+    }
+
+    /** Trades booked while held; holds in which a trade came after the last pending command had its answer. */
+    long tradesWhileHeld;
+    long holdsWithATradeAfterTheCommands;
+    long lifts;
+    long drains;
+    long refusedWhileHeld;
+    /** What the money database has from before each term. */
+    private final Map<Long, Long> moneyAtTerm = new HashMap<>();
+
+    void moneyJournalOn() {
+        final var c = new com.openexchange.core.domain.commands.SetMoneyJournalCommand();
+        c.reset();
+        c.setEnabled(true);
+        core(() -> r.engine.applyCommand(com.openexchange.core.application.engine.CoreEngine.CMD_SET_MONEY_JOURNAL, c, r.now));
+        r.deposit(1, V3Rig.USD, ONE); // the first movement writes the opening balances before it
+    }
+
+    private int missing() {
+        return r.engine.holdView().missing();
+    }
+
+    private int refusals() {
+        int n = 0;
+        for (final CoreEngineEvent.OrderReject x : r.all(CoreEngineEvent.OrderReject.class)) {
+            n += x.reason() == (r.engine.hold().sealed() ? com.openexchange.core.domain.CoreRejectReason.EXCHANGE_SEALED
+                    : com.openexchange.core.domain.CoreRejectReason.EXCHANGE_HELD) ? 1 : 0;
+        }
+        return n;
+    }
+
+    /** What users and operators go on sending; each is refused and changes nothing. */
+    private void refusedVerb() {
+        final byte[] before = ReleaseTestSupport.image(r.engine);
+        final long refused = r.engine.hold().refusedCount();
+        final int v = rng.nextInt(4);
+        final List<CoreOrder> l = live();
+        if (v == 0 || l.isEmpty()) {
+            core(() -> r.engine.orders().applyCreate(r.limit(1, 0, 100 * ONE, ONE), r.now));
+            assertEquals(tag(), 1, refusals());
+        } else if (v == 1) {
+            final CoreOrder o = l.get(rng.nextInt(l.size()));
+            final long user = o.userId, id = o.orderId;
+            core(() -> ReleaseTestSupport.cancel(r, user, id));
+            assertEquals(tag(), 1, refusals());
+        } else if (v == 2) {
+            final CoreOrder o = l.get(rng.nextInt(l.size()));
+            final long user = o.userId, id = o.orderId;
+            core(() -> r.amend(user, id, 0L, ONE));
+            assertEquals(tag(), 1, refusals());
+        } else {
+            core(() -> r.adminGate(OrderEntryGate.GLOBAL, GateState.OPEN, GateReason.ADMIN));
+        }
+        assertEquals(tag() + ": refused", refused + 1, r.engine.hold().refusedCount());
+        org.junit.Assert.assertArrayEquals(tag() + ": a refused command changes nothing", before, ReleaseTestSupport.image(r.engine));
+        refusedWhileHeld++;
+    }
+
+    /** What the operator does when nothing else is open. */
+    private void operatorPasses() {
+        core(r::operatorPasses);
+    }
+
+    /** Every part of the newest check, so that a hold can end it. */
+    private void checksAnswered() {
+        matchAnswers();
+        final var check = r.engine.startCheck();
+        final int n = check.openChecks();
+        if (n == 0) {
+            return;
+        }
+        core(() -> {
+            for (int i = 0; i < n; i++) {
+                r.engine.startCheckEntry(i, check.checkTerm(i), check.checkTimeUs(i), moneyAtTerm.get(check.checkTerm(i)));
+            }
+            r.engine.applyStartCheckReport(false, n, r.now);
+            if (check.openChecks() != 0 && check.checksDropped()) {
+                final int last = check.openChecks() - 1;
+                r.engine.applyStartCheckPass(8_401, check.checkTerm(last), check.checkTimeUs(last),
+                        com.openexchange.core.domain.StartCheckView.PART_MONEY, 0L, r.now);
+            }
+        });
+        operatorPasses();
+    }
+
+    /**
+     * Hold the exchange with whatever is on its way, let the match engine finish it in random steps, and check that nothing
+     * can come any more once nothing is missing: every trade the match engine ever made is booked, and what still lies in
+     * the forwarder's or the bridge's hands adds none. The match engine's {@link #meTrade} (two resting legs that cross) is
+     * left out: a real one trades inside a command only.
+     */
+    void holdUntilDrained(final String id) {
+        r.engine.setLogPosition(position += 64);
+        core(() -> r.engine.applyExchangeHold(8_700, false, id, r.now));
+        assertTrue(tag(), r.engine.hold().held());
+        final long tradesAtHold = r.engine.getLastAppliedTradeId();
+        long tradesWhenTheCommandsEnded = -1;
+        for (int i = 0; missing() != 0; i++) {
+            assertTrue(tag() + ": the hold drains, missing " + missing() + " commands " + r.engine.orders().pendingCommands()
+                    + " releases " + r.engine.orders().pendingReleases(), i < 20_000);
+            if (r.engine.orders().pendingCommands() == 0 && r.engine.orders().pendingReleases() != 0) {
+                if (tradesWhenTheCommandsEnded < 0) {
+                    tradesWhenTheCommandsEnded = r.engine.getLastAppliedTradeId();
+                }
+            }
+            final long money = r.engine.getJournalSeq();
+            final long trades = r.engine.getLastAppliedTradeId();
+            final int v = rng.nextInt(1_000);
+            if (v < 400) {
+                meProcess();
+            } else if (v < 750) {
+                deliver(1);
+            } else if (v < 800) {
+                resyncWanted = true;
+                resync();
+            } else if (v < 880) {
+                refusedVerb();
+            } else if (v < 910) {
+                sweep();
+            } else if (v < 940) {
+                quote();
+            } else if (v < 945) {
+                leaderChange();
+            } else if (v < 970) {
+                checksAnswered();
+            } else {
+                ReleaseTestSupport.roundTrip(r.engine, tag());
+                r = r.fork();
+            }
+            assertEquals(tag() + ": only a settled trade moves the money sequence", r.engine.getLastAppliedTradeId() - trades,
+                    r.engine.getJournalSeq() - money);
+        }
+        drains++;
+        tradesWhileHeld += r.engine.getLastAppliedTradeId() - tradesAtHold;
+        if (tradesWhenTheCommandsEnded >= 0 && r.engine.getLastAppliedTradeId() > tradesWhenTheCommandsEnded) {
+            holdsWithATradeAfterTheCommands++;
+        }
+        assertEquals(tag() + ": every trade the match engine made is booked", nextTrade - 1, r.engine.getLastAppliedTradeId());
+        final long money = r.engine.getJournalSeq();
+        while (!inbox.isEmpty() || !journal.isEmpty()) {
+            meProcess();
+            deliver(1);
+            assertEquals(tag() + ": nothing missing stays so", 0, missing());
+        }
+        assertEquals(tag() + ": no trade comes after it", money, r.engine.getJournalSeq());
+    }
+
+    /** A quiet exchange, one large order, and its first trade: the rest of its trades is still in the bridge's hands. */
+    void aTakerJustBegan() {
+        for (int i = 0; i < 4; i++) {
+            checksAnswered();
+            settle();
+        }
+        final int side = rng.nextInt(2);
+        core(() -> r.engine.orders().applyCreate(r.limit(1 + rng.nextInt(3), side, (side == 0 ? 110 : 90) * ONE, 20 * ONE), r.now));
+        final long trades = r.engine.getLastAppliedTradeId();
+        while (!inbox.isEmpty()) {
+            meProcess();
+        }
+        while (!journal.isEmpty() && r.engine.getLastAppliedTradeId() == trades) {
+            deliver(1);
+        }
+    }
+
+    void lift(final String id) {
+        core(() -> r.engine.applyExchangeHold(8_700, true, id, r.now));
+        assertTrue(tag(), r.engine.hold().open());
+        assertEquals(tag() + ": an operator opens it", GateState.SUSPENDED, r.engine.gate().state(OrderEntryGate.GLOBAL));
+        lifts++;
+        if (rng.nextBoolean()) {
+            sweep();
+        }
+        adminOpen();
+    }
+
+    /** Creates that were over when the exchange was opened, and what the forwarder was given beside them. */
+    long expiredWhileHeld;
+
+    /**
+     * Hold, lift and open while commands are still pending, without a sweep between: some of the creates are over by then.
+     * None of them is given, and the traffic goes on; the end of the run checks that each order ended.
+     */
+    void liftedAndOpenedAtOnce(final String id) {
+        for (int i = 0; i < 6; i++) {
+            userCreate();
+        }
+        r.engine.setLogPosition(position += 64);
+        core(() -> r.engine.applyExchangeHold(8_700, false, id, r.now));
+        for (int i = rng.nextInt(12); i > 0; i--) {
+            meProcess();
+            deliver(rng.nextInt(2));
+        }
+        inbox.clear(); // the forwarder of the held exchange was stopped
+        r.now += 1 + rng.nextInt(12_000);
+        core(() -> r.engine.applyExchangeHold(8_700, true, id, r.now));
+        assertTrue(tag(), r.engine.hold().open());
+        lifts++;
+        if (rng.nextBoolean()) {
+            for (int i = 0; r.engine.startCheck().openChecks() != 0; i++) {
+                assertTrue(tag(), i < 100);
+                checksAnswered();
+                deliver(rng.nextInt(3));
+            }
+            adminOpen();
+        }
+        core(() -> r.engine.orders().applyRequestPendingDispatch(0x5F, 0L, 4096));
+        final Set<Long> given = new HashSet<>();
+        for (final CoreEngineEvent.MeDispatchReply d : r.all(CoreEngineEvent.MeDispatchReply.class)) {
+            given.add(d.dispatchSeq());
+        }
+        for (final CoreOrder o : live()) {
+            if (o.has(CoreOrder.F_DISPATCH_PENDING) && o.pendingKind != CoreOrder.PK_CANCEL && o.expiresAtUs > 0
+                    && o.expiresAtUs <= r.now && !o.has(CoreOrder.F_QUARANTINED) && !o.has(CoreOrder.F_ME_RELEASED)) {
+                expiredWhileHeld++;
+                org.junit.Assert.assertFalse(tag() + ": given although it is over, order " + o.orderId, given.contains(o.pendingDispatchSeq));
+            }
+        }
+        resyncWanted = true;
+        resync();
+        adminOpen();
+    }
+
+    /** Seal it, then send everything again and go on for a while: nothing moves. */
+    void seal(final String id) {
+        r.engine.setLogPosition(position += 64);
+        core(() -> r.engine.applyExchangeSeal(8_800, id, "successor-0001", r.engine.getJournalSeq(), 0, r.now));
+        assertTrue(tag(), r.engine.hold().sealed());
+        final byte[] image = ReleaseTestSupport.image(r.engine);
+        for (final Runnable entry : delivered) {
+            entry.run(); // again, and then entries with the next numbers
+        }
+        for (int i = 0; i < 50; i++) {
+            final long o = 1 + rng.nextInt((int) Math.max(1, r.engine.getNextOrderId()));
+            switch (rng.nextInt(6)) {
+                case 0 -> refusedVerb();
+                case 1 -> r.trade(r.engine.getLastAppliedTradeId() + 1, o, 5_000 + i, 1, o + 1, 6_000 + i, 2, 100 * ONE, ONE, true);
+                case 2 -> r.terminal(o, 5_000 + i, 1, V3Rig.ME_CANCELLED, 0);
+                case 3 -> r.ack(o, 0, 5_000 + i);
+                case 4 -> r.releaseEntry(o, 0L, 0, ReleaseTestSupport.R_APPLIED);
+                default -> r.tick(++quotes, 90 * ONE, 91 * ONE, V3Rig.EPOCH);
+            }
+            r.engine.sweep(r.now);
+            org.junit.Assert.assertArrayEquals(tag() + ": sealed, entry " + i, image, ReleaseTestSupport.image(r.engine));
+        }
+        final long[] money = balances(r);
+        r.now += 86_400_000_000L;
+        r.engine.sweep(r.now);
+        assertTrue(tag() + ": a day later", java.util.Arrays.equals(money, balances(r)));
+        ReleaseTestSupport.roundTrip(r.engine, tag());
+    }
+
+    // ---------------------------------------------------------------- an exchange that only cancels
+
+    /** Creates and amends the match engine was told to forget: order -> commandIdLow. */
+    private final Map<Long, Long> forgotten = new HashMap<>();
+    long forgets;
+    long keptBack;
+    long keptBackAfterTheOpening;
+    long endedByTheConfirmation;
+
+    /**
+     * A new term, the marker, then what happens until an operator opens. With {@code quiet} no forwarder is there before the
+     * marker, as after a restore: the match engine makes no trade at all. Otherwise it still has commands in its hands, which
+     * race the releases.
+     */
+    void onlyCancels(final int steps, final boolean quiet) {
+        for (int i = 0; i < 6; i++) {
+            userCreate();
+            userAmend();
+            if (rng.nextInt(3) == 0) {
+                userCancel();
+            }
+        }
+        r.now += 1 + rng.nextInt(1_000);
+        moneyAtTerm.put(terms + 1, r.engine.getJournalSeq());
+        core(() -> assertTrue(r.engine.onLeadershipTerm(++terms, position += 64, r.now,
+                com.openexchange.core.application.engine.config.TestBuilds.appVersion(0))));
+        if (quiet) {
+            inbox.clear();
+            sweep();
+        }
+        core(() -> r.adminGate(OrderEntryGate.GLOBAL, GateState.SUSPENDED, GateReason.CANCELS_ONLY));
+        assertTrue(tag(), r.globalHas(GateReason.CANCELS_ONLY));
+        resyncWanted = true;
+        resync();
+        final long trades = nextTrade;
+        for (int i = 0; i < steps; i++) {
+            final int live = r.engine.orders().orders().size();
+            final int v = rng.nextInt(100);
+            if (v < 20) {
+                userCancel();
+            } else if (v < 28) {
+                sweep();
+            } else if (v < 55) {
+                meProcess();
+            } else if (v < 78) {
+                deliver(1);
+                endedByTheConfirmation += live - r.engine.orders().orders().size();
+            } else if (v < 86) {
+                resyncWanted = true;
+                resync();
+            } else if (v < 90) {
+                quote();
+            } else if (v < 92) {
+                leaderChange();
+            } else if (v < 95) {
+                checksAnswered();
+            } else if (v < 97) {
+                userCreate();
+            } else {
+                ReleaseTestSupport.roundTrip(r.engine, tag());
+                r = r.fork();
+            }
+            for (final CoreEngineEvent.MeDispatch d : r.all(CoreEngineEvent.MeDispatch.class)) {
+                assertTrue(tag() + ": " + d.render(), d.kind() == DispatchKind.CANCEL || d.kind() == DispatchKind.RELEASE_ID);
+            }
+            if (quiet) {
+                assertEquals(tag() + ": no trade before the opening", trades, nextTrade);
+            }
+        }
+        for (int i = 0; r.globalHas(GateReason.CANCELS_ONLY); i++) {
+            assertTrue(tag() + ": it opens", i < 100);
+            checksAnswered();
+            deliver(rng.nextInt(5));
+            adminOpen();
+        }
+        resyncWanted = true;
+        resync();
+    }
+
     // ---------------------------------------------------------------- a core that lost its tail
 
     enum Loss { PROVED, NOTHING_MISSED }
@@ -1060,7 +1436,9 @@ final class V3CoreFuzzDriver {
             } else {
                 assertEquals(tag() + ": the feed", com.openexchange.core.domain.FeedHaltReason.NONE, latch);
             }
+            r.operatorPasses();
         }
+        r.operatorPasses(); // without an entry in between
         assertEquals(tag() + ": the check ended well although a trade was skipped", 0L, skipped);
         assertEquals(tag() + ": the head is reached", head, r.cursor());
         assertEquals(tag() + ": the check ended", 0, r.engine.startCheck().openChecks());
@@ -1081,6 +1459,7 @@ final class V3CoreFuzzDriver {
             meProcess();
         }
         deliver(Integer.MAX_VALUE);
+        operatorPasses();
         resyncWanted = true;
         resync();
         adminOpen();
@@ -1125,7 +1504,12 @@ final class V3CoreFuzzDriver {
     void drainAndCheckLedger() {
         for (int round = 0; round < 400; round++) {
             adminOpen();
-            matchAnswers();
+            if (moneyAtTerm.isEmpty()) {
+                matchAnswers();
+                operatorPasses();
+            } else {
+                checksAnswered();
+            }
             if (story) {
                 quote(); // what a check held ends at the first tick after it
             }

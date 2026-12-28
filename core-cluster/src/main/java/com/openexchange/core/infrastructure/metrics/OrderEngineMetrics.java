@@ -11,8 +11,7 @@ import java.util.function.LongSupplier;
 /**
  * The order-core and feed series of a core node, registered on its
  * {@link CoreMetricsBody} by one appended {@code include} call (critic 1.2 seam 1). Every supplier reads a plain long of
- * {@link CoreMetricsView} that the service thread maintains; no supplier walks a table. The names are the ones
- * {@code grafana/alerts.yml} uses ({@code AlertsFileTest} checks them against this registrar).
+ * {@link CoreMetricsView} that the service thread maintains; no supplier walks a table.
  */
 public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
 
@@ -157,8 +156,12 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
         // Feed
          .counter("core_feed_duplicate_unverified_total", "Feed duplicates older than the digest window (not byte-checked)",
                  v::feedDuplicateUnverified)
-         .counter("core_feed_duplicate_mismatch_total", "Feed duplicates whose bytes differ from the applied entry",
-                 v::feedDuplicateMismatch)
+         .counter("core_feed_duplicate_mismatch_total", "Feed duplicates whose content differs from the applied entry;"
+                         + " replicated, so the same on every member and kept over a restart", v::feedDuplicateMismatch)
+         .gauge("core_feed_duplicate_mismatch_last_seq", "journalSeq of the last feed duplicate whose content differed; 0 = none",
+                 v::feedDuplicateMismatchLastSeq)
+         .counter("core_feed_lane_refused_total", "Feed entries refused because their session had delivered a differing duplicate"
+                 + " and has not yet proved that it knows", v::feedLaneRefused)
          .gauge("core_feed_cursor", "lastAppliedJournalSeq of the v3 feed", v::feedCursor)
          .gauge("core_feed_latch_reason", "0 when the feed is not latched, else the FeedHaltReason code", v::feedLatchReason)
          .gauge("core_order_entry_gate_reasons", "GLOBAL order-entry gate reason bitmask (0 = open)", v::gateReasonsGlobal)
@@ -180,9 +183,10 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
                  v::feedGapRejects)
          .counter("core_gate_auto_reopen_total", "GLOBAL order-entry gate OPENed by a GAP reach-clear (opens, not bit clears)",
                  v::gateAutoReopen)
-         .gauge("core_start_checks_open", "Open checks after a leader change; order entry and withdrawals wait while above 0",
+         .gauge("core_start_checks_open", "Open checks after a leader change; order entry and withdrawals wait while above 0, deposits until the money part passed",
                  v::startChecksOpen)
-         .gauge("core_start_check_open_parts", "Parts of the newest check that have not passed: 1 match, 2 money", v::startCheckOpenParts)
+         .gauge("core_start_check_open_parts", "Parts of the newest check that have not passed: 1 match, 2 money, 4 the operator's pass",
+                 v::startCheckOpenParts)
          .gauge("core_start_check_older_parts", "Missing parts whose latest answer is older than this core: 1 match, 2 money",
                  v::startCheckOlderParts)
          .gauge("core_start_checks_dropped", "1 when more checks came up than the list holds: only the operator can pass",
@@ -192,10 +196,20 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .labelledCounter("core_start_check_passes_total", "Operator passes of a start check part, by answer",
                  "result", new String[] {"accepted", "refused"},
                  new LongSupplier[] {v::startCheckPasses, v::startCheckPassesRefused})
+         .gauge("core_deposits_wait", "0, or why every new deposit is refused and has to be sent again: 1 nobody has answered for the"
+                 + " money database in a start check, 2 the money database is ahead of this core", v::depositsWait)
          .gauge("core_behind_cause", "0, or what proved that this core lost a part of its log: 1 unknown order, 2 a command of a"
-                 + " known order that this core has not sent, 3 money database ahead", v::coreBehindCause)
+                 + " known order that this core has not sent, 3 money database ahead, 4 a market that this core does not have or has with another row", v::coreBehindCause)
          .counter("core_feed_core_behind_refused_total", "Feed entries refused while the core is closed with CORE_BEHIND",
                  v::feedCoreBehindRefused)
+         .counter("core_feed_market_mismatch_total", "Markets added at the match engine that this core was not waiting for or"
+                 + " has with another row; a recorded one is closed with BOOK_PENDING and ADMIN", v::feedMarketMismatch)
+         .gauge("core_exchange_hold_state", "0 open, 1 held, 2 sealed", v::exchangeHoldState)
+         .gauge("core_exchange_hold_missing", "What a held exchange still lacks for a complete end, in bits: 1 commands, 2 releases,"
+                 + " 4 start check, 8 core behind, 16 feed halted, 32 money journal off; 0 when it is not held", v::exchangeHoldMissing)
+         .counter("core_exchange_hold_refused_total", "Commands refused because the exchange is held or sealed", v::exchangeHoldRefused)
+         .counter("core_exchange_seal_dropped_total", "Feed entries, quotes and outside prices dropped because the exchange is sealed",
+                 v::exchangeSealDropped)
          .gauge("core_order_id_skipped_ranges", "Order id ranges skipped at leader changes since the genesis", v::skippedIdRanges)
          .gauge("core_order_id_skipped_ranges_forgotten", "Skipped ranges older than the ones kept", v::skippedIdRangesForgotten)
          .gauge("core_feed_lane_halts", "Open GAP records in the replicated lane-halt table", v::feedLaneHalts)
@@ -238,6 +252,8 @@ public final class OrderEngineMetrics implements Consumer<CoreMetricsBody> {
          .gauge("core_me_ledger_size", "Last ME command-ledger size the core applied (clamped to the capacity)", v::meLedgerSize)
          .gauge("core_me_ledger_capacity", "Bound ME command-ledger capacity (0 while unbound)", v::meLedgerCapacity)
          .gauge("core_me_capacity_estimate", "meLedgerSize + pending commands (the 3.5 capacity estimate e)", v::capacityEstimate)
+         .gauge("core_dispatch_withheld", "Pending creates and amends the match engine is not given while the exchange only"
+                 + " cancels (gate reason CANCELS_ONLY)", v::dispatchWithheld)
          .gauge("core_pending_commands", "Pending ME commands (trading and orphan cancels)", v::pendingCommands)
          .gauge("core_release_backlog", "Release backlog entries (every stage)", v::backlog)
          .gauge("core_release_backlog_parked", "Release backlog entries parked (operator exit)", v::backlogParked)

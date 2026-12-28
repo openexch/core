@@ -1,0 +1,8 @@
+format=member-compat-manifest/1
+wire_floor=15
+wire_top=15
+behaviors=5
+layout=12 since_behavior=5
+journal=money-journal schema=3 version=3
+journal=money-schema schema=2 version=15
+journal=order-journal schema=5 version=2

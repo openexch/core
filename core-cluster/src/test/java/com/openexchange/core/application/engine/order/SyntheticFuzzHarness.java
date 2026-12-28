@@ -107,11 +107,8 @@ abstract class SyntheticFuzzHarness {
         external[asset] += amount;
     }
 
-    /** What admission must refuse for a structurally valid create, in chain order (requestId cap, slot, hold), or null. */
+    /** What admission must refuse for a structurally valid create, in chain order (slot, hold), or null. */
     CoreRejectReason predictReject(final long u, final int holdAsset, final long hold) {
-        if (r.orders.requests().countFor(u) >= RequestTable.DEFAULT_PER_USER_CAP) {
-            return CoreRejectReason.TOO_MANY_PENDING_REQUESTS;
-        }
         if (r.orders.orders().openCount(u) >= r.orders.market(MKT).maxOpenOrders) {
             return CoreRejectReason.OPEN_ORDER_LIMIT;
         }

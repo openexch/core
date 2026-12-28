@@ -130,7 +130,7 @@ public class AdversarialFrameFuzzTest {
      * The MUST_DROP judgement on a behaviour-5 replica, in a sandbox restored from F's image. A decode poison reaches the engine (5.4) and a 62 batch is judged entry by entry (3.5), so the rule is the reviewer's:
      * no exception; a single-frame template must move a drop counter (a 62 may not, when an earlier entry stopped the batch);
      * the only events allowed are the refusal and latch events (SettleRejected, AdmissionState, OrderFault FEED_HALT,
-     * FEEDLATCH, and the gate's OrderReject INVALID answer to a refused frame); with the latch slot and GLOBAL's bitmask put back, the image must equal the pre-image, or, when the
+     * FEEDLATCH, and the gate's OrderReject INVALID answer to a refused frame); with the latch slot, GLOBAL's bitmask and the count of differing duplicates put back, the image must equal the pre-image, or, when the
      * cursor moved (a well-formed exactly-next entry of a partly poisoned 62 applied, 3.5), every restore invariant must hold
      * and every per-asset total must be the pre-image's. A mutant that changes nothing is also dispatched into F; any other
      * stays out of F (its latch would shut a gate the reference never shuts).
@@ -224,10 +224,20 @@ public class AdversarialFrameFuzzTest {
         q.readHaltSection(halts, 0, haltsLength, 12);
         sandbox.engine.gate().setReasons(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL,
                 preReplica.engine.gate().reasons(com.openexchange.core.application.engine.gate.OrderEntryGate.GLOBAL));
+        // a corrupt copy of an applied entry is counted as a differing duplicate and blocks its session: put both back
+        if (q.duplicateMismatchCount() < p.duplicateMismatchCount()) {
+            return "the count of differing duplicates went down";
+        }
+        if (q.duplicateMismatchCount() > p.duplicateMismatchCount()) {
+            sandbox.engine.verifyRestoredInvariants();
+            q.restoreDuplicateMismatch(p.duplicateMismatchCount(), p.lastDuplicateMismatchSeq(), p.lastDuplicateMismatchIdentity());
+            preReplica.engine.sessions().forEachBySessionId(a -> sandbox.engine.sessions().get(a.sessionId()).differs(a.differs()));
+        }
         // a refused feed entry observes the log time (it is a log entry the core judged); put the pre-image's back too
         sandbox.engine.setLastLogTime(preReplica.engine.getLastLogTime());
         return Arrays.equals(pre, sandbox.image()) ? null
-                : "a refused or latched malformed frame changed more than the latch slot and the BRIDGE_HALT bit";
+                : "a refused or latched malformed frame changed more than the latch slot, the BRIDGE_HALT bit"
+                        + " and the count of differing duplicates";
     }
 
     private static long total(final FrameReplica r, final int asset) {

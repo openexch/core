@@ -161,12 +161,12 @@ public class OrderQueryAndSnapshotTest {
         cfg.maxOrdersPerMin = 10_000;
         r.setRisk(cfg);
         r.deposit(1, USD, 10_000 * ONE);
-        // 600 one-dollar orders; the per-user requestId cap (256) is respected by letting the TTLs expire between batches
+        // 600 one-dollar orders; the remembered requests expire between the batches
         for (final int batch : new int[] {250, 250, 100}) {
             for (int i = 0; i < batch; i++) {
                 r.create(r.limit(1, 1, 0, ONE, ONE));
             }
-            r.advanceMs(RequestTable.DEFAULT_TTL_MS + 1_000);
+            r.advanceMs(60_000);
             r.sweep();
         }
         assertEquals("rig precondition: 600 live orders for user 1", 600, r.orders.orders().openCount(1));

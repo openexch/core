@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.MemberProbe;
+import com.openexchange.cluster.member.ShadowRestore;
 import com.openexchange.cluster.MemberCompat;
 import org.junit.Assume;
 import org.junit.Test;
@@ -49,9 +51,9 @@ public class MemberCompatManifestTest {
             for (int g = 1; g < own.generation(); g++) {
                 final int version = MemberCompat.of(g, 0).appVersion();
                 org.junit.Assert.assertFalse(validator.isVersionCompatible(own.appVersion(), version));
-                org.junit.Assert.assertThrows(ShadowRestore.Halt.class, () -> ShadowRestore.checkTailVersion(version));
+                org.junit.Assert.assertThrows(ShadowRestore.Halt.class, () -> MemberProbe.checkTailVersion(own, version));
             }
-            ShadowRestore.checkTailVersion(own.appVersion());
+            MemberProbe.checkTailVersion(own, own.appVersion());
         } finally {
             java.nio.file.Files.deleteIfExists(MemberCompat.seenFile(directory));
             java.nio.file.Files.delete(directory.toPath());

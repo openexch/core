@@ -10,11 +10,11 @@ import org.agrona.DirectBuffer;
 @SuppressWarnings("all")
 public final class CoreConfigReportDecoder
 {
-    public static final int BLOCK_LENGTH = 59;
+    public static final int BLOCK_LENGTH = 75;
     public static final int TEMPLATE_ID = 118;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final CoreConfigReportDecoder parentMessage = this;
@@ -336,27 +336,27 @@ public final class CoreConfigReportDecoder
     }
 
 
-    public static int requestTtlMsId()
+    public static int orderRequestTtlMsId()
     {
         return 5;
     }
 
-    public static int requestTtlMsSinceVersion()
+    public static int orderRequestTtlMsSinceVersion()
     {
         return 0;
     }
 
-    public static int requestTtlMsEncodingOffset()
+    public static int orderRequestTtlMsEncodingOffset()
     {
         return 20;
     }
 
-    public static int requestTtlMsEncodingLength()
+    public static int orderRequestTtlMsEncodingLength()
     {
         return 8;
     }
 
-    public static String requestTtlMsMetaAttribute(final MetaAttribute metaAttribute)
+    public static String orderRequestTtlMsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -366,48 +366,48 @@ public final class CoreConfigReportDecoder
         return "";
     }
 
-    public static long requestTtlMsNullValue()
+    public static long orderRequestTtlMsNullValue()
     {
         return -9223372036854775808L;
     }
 
-    public static long requestTtlMsMinValue()
+    public static long orderRequestTtlMsMinValue()
     {
         return -9223372036854775807L;
     }
 
-    public static long requestTtlMsMaxValue()
+    public static long orderRequestTtlMsMaxValue()
     {
         return 9223372036854775807L;
     }
 
-    public long requestTtlMs()
+    public long orderRequestTtlMs()
     {
         return buffer.getLong(offset + 20, BYTE_ORDER);
     }
 
 
-    public static int requestPerUserCapId()
+    public static int moneyRequestTtlMsId()
     {
         return 6;
     }
 
-    public static int requestPerUserCapSinceVersion()
+    public static int moneyRequestTtlMsSinceVersion()
     {
         return 0;
     }
 
-    public static int requestPerUserCapEncodingOffset()
+    public static int moneyRequestTtlMsEncodingOffset()
     {
         return 28;
     }
 
-    public static int requestPerUserCapEncodingLength()
+    public static int moneyRequestTtlMsEncodingLength()
     {
-        return 4;
+        return 8;
     }
 
-    public static String requestPerUserCapMetaAttribute(final MetaAttribute metaAttribute)
+    public static String moneyRequestTtlMsMetaAttribute(final MetaAttribute metaAttribute)
     {
         if (MetaAttribute.PRESENCE == metaAttribute)
         {
@@ -417,24 +417,24 @@ public final class CoreConfigReportDecoder
         return "";
     }
 
-    public static int requestPerUserCapNullValue()
+    public static long moneyRequestTtlMsNullValue()
     {
-        return -2147483648;
+        return -9223372036854775808L;
     }
 
-    public static int requestPerUserCapMinValue()
+    public static long moneyRequestTtlMsMinValue()
     {
-        return -2147483647;
+        return -9223372036854775807L;
     }
 
-    public static int requestPerUserCapMaxValue()
+    public static long moneyRequestTtlMsMaxValue()
     {
-        return 2147483647;
+        return 9223372036854775807L;
     }
 
-    public int requestPerUserCap()
+    public long moneyRequestTtlMs()
     {
-        return buffer.getInt(offset + 28, BYTE_ORDER);
+        return buffer.getLong(offset + 28, BYTE_ORDER);
     }
 
 
@@ -450,7 +450,7 @@ public final class CoreConfigReportDecoder
 
     public static int orderEventRingCapacityEncodingOffset()
     {
-        return 32;
+        return 36;
     }
 
     public static int orderEventRingCapacityEncodingLength()
@@ -485,7 +485,160 @@ public final class CoreConfigReportDecoder
 
     public int orderEventRingCapacity()
     {
-        return buffer.getInt(offset + 32, BYTE_ORDER);
+        return buffer.getInt(offset + 36, BYTE_ORDER);
+    }
+
+
+    public static int maxRememberedRequestsId()
+    {
+        return 13;
+    }
+
+    public static int maxRememberedRequestsSinceVersion()
+    {
+        return 0;
+    }
+
+    public static int maxRememberedRequestsEncodingOffset()
+    {
+        return 40;
+    }
+
+    public static int maxRememberedRequestsEncodingLength()
+    {
+        return 4;
+    }
+
+    public static String maxRememberedRequestsMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static int maxRememberedRequestsNullValue()
+    {
+        return -2147483648;
+    }
+
+    public static int maxRememberedRequestsMinValue()
+    {
+        return -2147483647;
+    }
+
+    public static int maxRememberedRequestsMaxValue()
+    {
+        return 2147483647;
+    }
+
+    public int maxRememberedRequests()
+    {
+        return buffer.getInt(offset + 40, BYTE_ORDER);
+    }
+
+
+    public static int maxUsersId()
+    {
+        return 14;
+    }
+
+    public static int maxUsersSinceVersion()
+    {
+        return 0;
+    }
+
+    public static int maxUsersEncodingOffset()
+    {
+        return 44;
+    }
+
+    public static int maxUsersEncodingLength()
+    {
+        return 4;
+    }
+
+    public static String maxUsersMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static int maxUsersNullValue()
+    {
+        return -2147483648;
+    }
+
+    public static int maxUsersMinValue()
+    {
+        return -2147483647;
+    }
+
+    public static int maxUsersMaxValue()
+    {
+        return 2147483647;
+    }
+
+    public int maxUsers()
+    {
+        return buffer.getInt(offset + 44, BYTE_ORDER);
+    }
+
+
+    public static int maxOpenOrdersId()
+    {
+        return 15;
+    }
+
+    public static int maxOpenOrdersSinceVersion()
+    {
+        return 0;
+    }
+
+    public static int maxOpenOrdersEncodingOffset()
+    {
+        return 48;
+    }
+
+    public static int maxOpenOrdersEncodingLength()
+    {
+        return 4;
+    }
+
+    public static String maxOpenOrdersMetaAttribute(final MetaAttribute metaAttribute)
+    {
+        if (MetaAttribute.PRESENCE == metaAttribute)
+        {
+            return "required";
+        }
+
+        return "";
+    }
+
+    public static int maxOpenOrdersNullValue()
+    {
+        return -2147483648;
+    }
+
+    public static int maxOpenOrdersMinValue()
+    {
+        return -2147483647;
+    }
+
+    public static int maxOpenOrdersMaxValue()
+    {
+        return 2147483647;
+    }
+
+    public int maxOpenOrders()
+    {
+        return buffer.getInt(offset + 48, BYTE_ORDER);
     }
 
 
@@ -501,7 +654,7 @@ public final class CoreConfigReportDecoder
 
     public static int gateStateEncodingOffset()
     {
-        return 36;
+        return 52;
     }
 
     public static int gateStateEncodingLength()
@@ -521,12 +674,12 @@ public final class CoreConfigReportDecoder
 
     public short gateStateRaw()
     {
-        return ((short)(buffer.getByte(offset + 36) & 0xFF));
+        return ((short)(buffer.getByte(offset + 52) & 0xFF));
     }
 
     public GateState gateState()
     {
-        return GateState.get(((short)(buffer.getByte(offset + 36) & 0xFF)));
+        return GateState.get(((short)(buffer.getByte(offset + 52) & 0xFF)));
     }
 
 
@@ -542,7 +695,7 @@ public final class CoreConfigReportDecoder
 
     public static int gateReasonsEncodingOffset()
     {
-        return 37;
+        return 53;
     }
 
     public static int gateReasonsEncodingLength()
@@ -564,7 +717,7 @@ public final class CoreConfigReportDecoder
 
     public GateReasonsDecoder gateReasons()
     {
-        gateReasons.wrap(buffer, offset + 37);
+        gateReasons.wrap(buffer, offset + 53);
         return gateReasons;
     }
 
@@ -580,7 +733,7 @@ public final class CoreConfigReportDecoder
 
     public static int asOfLogPositionEncodingOffset()
     {
-        return 41;
+        return 57;
     }
 
     public static int asOfLogPositionEncodingLength()
@@ -615,7 +768,7 @@ public final class CoreConfigReportDecoder
 
     public long asOfLogPosition()
     {
-        return buffer.getLong(offset + 41, BYTE_ORDER);
+        return buffer.getLong(offset + 57, BYTE_ORDER);
     }
 
 
@@ -631,7 +784,7 @@ public final class CoreConfigReportDecoder
 
     public static int genesisIdEncodingOffset()
     {
-        return 49;
+        return 65;
     }
 
     public static int genesisIdEncodingLength()
@@ -671,7 +824,7 @@ public final class CoreConfigReportDecoder
             return -9223372036854775808L;
         }
 
-        return buffer.getLong(offset + 49, BYTE_ORDER);
+        return buffer.getLong(offset + 65, BYTE_ORDER);
     }
 
 
@@ -687,7 +840,7 @@ public final class CoreConfigReportDecoder
 
     public static int maxWireVersionEncodingOffset()
     {
-        return 57;
+        return 73;
     }
 
     public static int maxWireVersionEncodingLength()
@@ -727,7 +880,7 @@ public final class CoreConfigReportDecoder
             return 65535;
         }
 
-        return (buffer.getShort(offset + 57, BYTE_ORDER) & 0xFFFF);
+        return (buffer.getShort(offset + 73, BYTE_ORDER) & 0xFFFF);
     }
 
 
@@ -2241,14 +2394,23 @@ public final class CoreConfigReportDecoder
         builder.append("limitsVersion=");
         builder.append(this.limitsVersion());
         builder.append('|');
-        builder.append("requestTtlMs=");
-        builder.append(this.requestTtlMs());
+        builder.append("orderRequestTtlMs=");
+        builder.append(this.orderRequestTtlMs());
         builder.append('|');
-        builder.append("requestPerUserCap=");
-        builder.append(this.requestPerUserCap());
+        builder.append("moneyRequestTtlMs=");
+        builder.append(this.moneyRequestTtlMs());
         builder.append('|');
         builder.append("orderEventRingCapacity=");
         builder.append(this.orderEventRingCapacity());
+        builder.append('|');
+        builder.append("maxRememberedRequests=");
+        builder.append(this.maxRememberedRequests());
+        builder.append('|');
+        builder.append("maxUsers=");
+        builder.append(this.maxUsers());
+        builder.append('|');
+        builder.append("maxOpenOrders=");
+        builder.append(this.maxOpenOrders());
         builder.append('|');
         builder.append("gateState=");
         builder.append(this.gateState());

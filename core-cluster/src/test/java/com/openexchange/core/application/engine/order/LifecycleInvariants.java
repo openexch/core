@@ -206,11 +206,11 @@ final class LifecycleInvariants {
             seen.add(u.userId);
             final long[] expected = x.positionByUser == null ? null : x.positionByUser.get(u.userId);
             for (int m = 1; m < UserRisk.MARKET_SLOTS; m++) {
-                net[m] += u.position[m];
+                net[m] += u.position(m);
                 if (x.positionByUser != null) {
                     final long want = expected == null ? 0L : expected[m];
-                    if (u.position[m] != want) {
-                        fail(x, "I7", "user " + u.userId + " market " + m + " position " + u.position[m]
+                    if (u.position(m) != want) {
+                        fail(x, "I7", "user " + u.userId + " market " + m + " position " + u.position(m)
                                 + " but buys - sells of its fills is " + want);
                     }
                 }

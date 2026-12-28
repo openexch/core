@@ -225,15 +225,15 @@ public class FeedEdgeCasesTest {
         ack(r, 1, 101L);
         ack(r, 2, 202L);
         // Valid admissions can no longer reach this guard. Inject an invalid position after admission.
-        r.orders.user(1).position[1] = q;
+        r.orders.user(1).setPosition(1, q);
         r.markNow();
         trade(r, 1, 1, 2, 202L, 2, 1, 101L, 1, px, q, false);
         assertEquals("a wrapping fill is loud: one ORDERFAULT POSITION_OVERFLOW (3.1)", 1, r.count(CoreEngineEvent.OrderFault.class));
         final CoreEngineEvent.OrderFault fault = r.first(CoreEngineEvent.OrderFault.class);
         assertEquals(OrderFaultKind.POSITION_OVERFLOW, fault.kind());
         assertEquals("ORDERFAULT kind=POSITION_OVERFLOW order=1 u=1 market=1 trade=1 amount=" + q, fault.render());
-        assertEquals("the position is clamped, never wrapped", Long.MAX_VALUE, r.orders.user(1).position[1]);
-        assertEquals(-q, r.orders.user(2).position[1]);
+        assertEquals("the position is clamped, never wrapped", Long.MAX_VALUE, r.orders.user(1).position(1));
+        assertEquals(-q, r.orders.user(2).position(1));
         assertEquals(1, r.orders.orderFaultCount());
         assertEquals("money still settled", 1, r.count(CoreEngineEvent.Settled.class));
         assertEquals(0, r.count(CoreEngineEvent.SettleFault.class));

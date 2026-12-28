@@ -178,7 +178,7 @@ public class RiskChecksTest {
         final RiskConfigSetCommand c = r.riskConfig(1, 1);
         c.maxPositionPerMarket = 10 * ONE;
         r.setRisk(c);
-        r.orders.userOrCreate(1).position[1] = 8 * ONE;
+        r.orders.userOrCreate(1).setPosition(1, 8 * ONE);
         r.markNow();
         r.create(r.limit(1, 1, 0, ONE, 3 * ONE));
         assertEquals(CoreRejectReason.POSITION_LIMIT, r.reject().reason());
@@ -188,7 +188,7 @@ public class RiskChecksTest {
         r.markNow();
         r.create(r.limit(1, 1, 1, ONE, 19 * ONE));
         assertEquals(CoreRejectReason.POSITION_LIMIT, r.reject().reason());
-        r.orders.userOrCreate(1).position[1] = Long.MAX_VALUE - 1;
+        r.orders.userOrCreate(1).setPosition(1, Long.MAX_VALUE - 1);
         c.maxPositionPerMarket = Long.MAX_VALUE;
         c.configVersion = 2;
         r.setRisk(c);

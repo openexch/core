@@ -143,7 +143,7 @@ public class LeaderRemoteFloorClusterTest {
             rig.forgetAll();
             rig.kill(leader);
             final Member next = rig.awaitLeader(leader);
-            final com.openexchange.core.infrastructure.persistence.SnapshotModeSettings real = leader.settings;
+            final com.openexchange.cluster.member.SnapshotModeSettings real = leader.settings;
             leader.settings = ShadowClusterRig.shadowSettings("SHADOW_PULL_SOURCES", "localhost:" + (PORT_BASE + 990),
                     "SHADOW_PULL_PERIOD_MS", Long.toString(PERIOD_MS), "SHADOW_PULL_STARTUP_WAIT_MS", "5000");
             rig.tee.clear();

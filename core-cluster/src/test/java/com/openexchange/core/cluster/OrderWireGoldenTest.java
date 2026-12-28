@@ -5,7 +5,6 @@ import com.openexchange.core.application.engine.config.BehaviourTable;
 import com.openexchange.core.application.engine.config.CoreConfigStateMachine;
 import com.openexchange.core.application.engine.feed.V3Rig;
 import com.openexchange.core.application.engine.order.MarketRisk;
-import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.determinism.CoreScenarioRunner;
 import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.domain.commands.CoreConfigCommand;
@@ -30,7 +29,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * The order load generator's frames are the rigs' frames: CreateOrder, Deposit and the gate OPEN byte-equal to
  * {@link CoreRestoreRig.Encoders} for the same fields, RegisterSession byte-equal to {@link TestAuth}'s, CancelOrder
- * decoded field by field; the generator's user-count rule uses the core's requestId table constants, and its prices are valid
+ * decoded field by field; the generator's user-count rule uses the core's rate limit, and its prices are valid
  * on the rigs' catalog.
  */
 public class OrderWireGoldenTest {
@@ -82,9 +81,9 @@ public class OrderWireGoldenTest {
     }
 
     @Test
-    public void theUserCountRuleUsesTheCoreRequestTable() {
-        assertEquals(RequestTable.DEFAULT_TTL_MS, CoreOrderLoadGenerator.REQUEST_TTL_MS);
-        assertEquals(RequestTable.DEFAULT_PER_USER_CAP, CoreOrderLoadGenerator.REQUESTS_PER_USER_CAP);
+    public void theUserCountRuleUsesTheCoreRateLimit() {
+        assertEquals(new MarketRisk(1).maxOrdersPerSec, CoreOrderLoadGenerator.MAX_ORDERS_PER_SEC);
+        assertEquals(new MarketRisk(1).maxOrdersPerMin, CoreOrderLoadGenerator.MAX_ORDERS_PER_MIN);
     }
 
     /**
@@ -95,9 +94,9 @@ public class OrderWireGoldenTest {
     public void everyPriceOfTheGeneratorRestsOnTheRigsCatalog() {
         final CoreConfigCommand catalog = V3Genesis.config(1, BehaviourTable.CURRENT.oldest().behaviour());
         assertNull(CoreConfigStateMachine.catalogError(catalog));
-        assertEquals(CoreOrderLoadGenerator.PRICE_TICK, catalog.markets[0].tickSize());
+        final long tick = catalog.markets[0].tickSize();
         assertNotNull("a finer tick has too many levels", CoreConfigStateMachine.catalogError(CoreScenarioRunner.coreConfigFor(1,
-                BehaviourTable.CURRENT.oldest().behaviour(), CoreOrderLoadGenerator.PRICE_TICK / 2, CoreOrderLoadGenerator.PRICE_TICK,
+                BehaviourTable.CURRENT.oldest().behaviour(), tick / 2, tick,
                 catalog.markets[0].maxPrice(), 1, 1)));
 
         final V3Rig r = V3Rig.open();
@@ -110,7 +109,7 @@ public class OrderWireGoldenTest {
             for (int level = 0; level < CoreOrderLoadGenerator.PRICE_LEVELS; level++) {
                 for (final boolean buy : new boolean[] {true, false}) {
                     final String at = "market " + market + (buy ? " buy " : " sell ") + level;
-                    final long price = CoreOrderLoadGenerator.priceOf(market, buy, level);
+                    final long price = CoreOrderLoadGenerator.priceOf(market, buy, level, tick);
                     assertTrue(at + ": positive", price > 0);
                     assertTrue(at + ": rests", buy ? price < base : price > base);
                     assertTrue(at + ": inside the default collar", Math.abs(price - base) <= collar);

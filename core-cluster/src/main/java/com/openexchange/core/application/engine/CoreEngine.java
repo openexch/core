@@ -3,6 +3,10 @@ package com.openexchange.core.application.engine;
 
 import com.openexchange.core.application.engine.feed.FeedState;
 import com.openexchange.core.application.engine.gate.OrderEntryGate;
+import com.openexchange.core.application.engine.hold.ExchangeHold;
+import com.openexchange.core.application.engine.hold.HoldRules;
+import com.openexchange.core.application.engine.order.AccountTable;
+import com.openexchange.core.application.engine.order.CatalogAddition;
 import com.openexchange.core.application.engine.order.CoreMetricsView;
 import com.openexchange.core.application.engine.order.MeOutcomeView;
 import com.openexchange.core.application.engine.order.MeReleaseView;
@@ -22,9 +26,14 @@ import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.domain.Account;
+import com.openexchange.core.domain.AccountLock;
+import com.openexchange.core.domain.LedgerChanges;
 import com.openexchange.core.domain.CoreEventSink;
+import com.openexchange.core.domain.ExchangeHoldView;
 import com.openexchange.core.domain.FixedPoint;
+import com.openexchange.core.domain.commands.AddMarketCommand;
 import com.openexchange.core.domain.commands.CoreConfigCommand.MarketDef;
+import com.openexchange.core.domain.HaltState;
 import com.openexchange.core.domain.MoneyJournalSink;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.SettleRejectReason;
@@ -35,10 +44,9 @@ import com.openexchange.core.domain.commands.SettleCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
 import com.openexchange.core.infrastructure.Logger;
 import com.openexchange.cluster.time.ClusterTime;
-import org.agrona.collections.Long2ObjectHashMap;
 
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
@@ -81,7 +89,12 @@ public final class CoreEngine {
      */
     private volatile ClusterTime clusterTime;
 
-    private final Long2ObjectHashMap<Account> accounts = new Long2ObjectHashMap<>();
+    private final AccountTable accounts = new AccountTable();
+    private final LedgerChanges ledgerChanges = new LedgerChanges();
+    private final AccountOrder accountOrder = new AccountOrder();
+    private final LedgerPages ledgerPages = new LedgerPages(this, accountOrder, ledgerChanges);
+    /** The free holds of all accounts. */
+    private final com.openexchange.core.domain.HoldPool holdPool = new com.openexchange.core.domain.HoldPool();
     private final SettlementService settlement = new SettlementService();
     private CoreEventSink sink;
     private java.util.function.IntFunction<? extends CoreEventSink> eventSinks;
@@ -129,6 +142,8 @@ public final class CoreEngine {
     /** The replicated limits record: request TTL, per-user request cap, order-event ring capacity. Snapshotted. */
     private final com.openexchange.core.application.engine.config.CoreLimits limits =
             new com.openexchange.core.application.engine.config.CoreLimits();
+    private final com.openexchange.core.application.engine.config.LimitRefusals limitRefusals =
+            new com.openexchange.core.application.engine.config.LimitRefusals();
     /** Commands refused for session authority (class, scope, registration). Alarm target, not snapshotted. */
     private long unauthorisedCount = 0L;
     /** The log position of the entry being applied; set by the service, carried on control egress. Transient. */
@@ -161,12 +176,6 @@ public final class CoreEngine {
     // state on the first journaled apply while journalSeq == 0 and emitted only if that apply
     // succeeds. Used at most once per engine life; allocation here is off the steady-state path.
     private final ArrayList<long[]> epochScratch = new ArrayList<>();
-
-    // Reusable scratch behind forEachAccountByUserId (rare paths: snapshot + read-only queries, never
-    // the money path). Sorting by userId makes those traversals a pure function of *state* rather than
-    // of insertion/replay history, so they reproduce identically across replicas and across a restore.
-    private final ArrayList<Account> snapshotScratch = new ArrayList<>();
-    private boolean orderedTraversalActive;
 
     /** An engine of the stated cluster time unit (tests and tools; there is no default unit). */
     public CoreEngine(final ClusterTime clusterTime) {
@@ -356,9 +365,16 @@ public final class CoreEngine {
                     c.getUserId(), CoreRejectReason.INVALID, c.getUserId());
             return; // no account, no remembered request, no journal record
         }
+        if (limits.maxUsers() == 0 && hold.open()) {
+            // no CoreLimitsSet yet, so nothing bounds the users: the sender keeps the money and sends the same request again
+            // (nothing can have been decided yet, so a held or sealed exchange answers for itself below)
+            sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
+                    c.getAssetId(), c.getAmount(), RejectReason.LIMITS_MISSING);
+            return;
+        }
         final long fingerprint = OrderEngine.moneyFingerprint(c.getUserId(), c.getAssetId(), c.getAmount());
         if (c.hasRequestId()) {
-            final var seen = orders.requests().get(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
+            final var seen = orders.decided(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
             if (seen != null) {
                 if (!seen.matches(RequestTable.KIND_DEPOSIT, fingerprint)) {
                     sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
@@ -371,6 +387,18 @@ public final class CoreEngine {
                 return;
             }
         }
+        if (!hold.open()) {
+            hold.countRefused();
+            sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
+                    c.getAssetId(), c.getAmount(), heldMoneyReason());
+            return; // nothing is remembered: the same request may be sent again after the hold
+        }
+        final RejectReason wait = startCheck.depositWait();
+        if (wait != null) { // as above: after the stored decision, and nothing is booked, numbered or remembered
+            sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
+                    c.getAssetId(), c.getAmount(), wait);
+            return;
+        }
         if (c.getAmount() <= 0) {
             sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
                     c.getAssetId(), c.getAmount(), RejectReason.INVALID_AMOUNT);
@@ -380,6 +408,20 @@ public final class CoreEngine {
         if (known != null && c.getAmount() > known.headroom(c.getAssetId())) {
             sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
                     c.getAssetId(), c.getAmount(), RejectReason.BALANCE_OVERFLOW);
+            return;
+        }
+        if (known == null && accounts.size() >= limits.maxUsers()) {
+            // The first deposit of a new user at maxUsers. Nothing is booked or remembered: the money stays with the sender of
+            // the request, which holds it and sends the same request again
+            limitRefusals.user(timestamp);
+            sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
+                    c.getAssetId(), c.getAmount(), RejectReason.TOO_MANY_USERS);
+            return;
+        }
+        if (c.hasRequestId() && orders.noRoomFor(true)) { // it could not be answered again: nothing moves
+            limitRefusals.rememberedRequest(timestamp);
+            sink.onDepositReject(c.getCorrelationId(), c.getRequestIdHigh(), c.getRequestIdLow(), c.getUserId(),
+                    c.getAssetId(), c.getAmount(), RejectReason.TOO_MANY_PENDING_REQUESTS);
             return;
         }
         captureOpeningEpochIfArmed();
@@ -412,7 +454,7 @@ public final class CoreEngine {
         }
         final long fingerprint = OrderEngine.moneyFingerprint(c.getUserId(), c.getAssetId(), c.getAmount());
         if (c.hasRequestId()) {
-            final var seen = orders.requests().get(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
+            final var seen = orders.decided(c.getUserId(), c.getRequestIdHigh(), c.getRequestIdLow());
             if (seen != null) {
                 // money commands are remembered only when ACCEPTED (a refused one may be retried as-is)
                 if (!seen.matches(RequestTable.KIND_WITHDRAW, fingerprint)) {
@@ -424,6 +466,11 @@ public final class CoreEngine {
                 }
                 return;
             }
+        }
+        if (!hold.open()) {
+            hold.countRefused();
+            sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(), heldMoneyReason());
+            return;
         }
         // After the stored decision (a repeat of an accepted withdrawal keeps its answer) and before anything is read or
         // remembered: money that may already have moved in a lost part of the log must not leave
@@ -440,8 +487,31 @@ public final class CoreEngine {
                     c.getAmount() <= 0 ? RejectReason.INVALID_AMOUNT : RejectReason.INSUFFICIENT_FUNDS);
             return;
         }
+        // An ADMIN session books corrections under the lock; customers' withdrawals never come from one
+        final boolean throughLock = c.isAdmin() && a.withdrawalsBlocked();
+        if (throughLock && !c.hasRequestId()) {
+            // the money journal does not say who sent a record: the operator finds a correction again by its request id
+            rejectUnauthorised(com.openexchange.core.infrastructure.generated.WithdrawDecoder.TEMPLATE_ID, c.getCorrelationId(),
+                    c.getUserId(), CoreRejectReason.MISSING_REQUEST_ID, 0L);
+            return;
+        }
+        if (a.withdrawalsBlocked() && !throughLock) { // not remembered: the same request works once the lock is gone
+            sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(), RejectReason.ACCOUNT_LOCKED);
+            return;
+        }
+        if (c.hasRequestId() && orders.noRoomFor(true)) {
+            limitRefusals.rememberedRequest(timestamp);
+            sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(),
+                    RejectReason.TOO_MANY_PENDING_REQUESTS);
+            return;
+        }
         captureOpeningEpochIfArmed();
         RejectReason r = a.withdraw(c.getAssetId(), c.getAmount());
+        if (throughLock) {
+            LOG.warn("ADMIN WITHDRAW through the account lock: user=%d asset=%d amount=%d requestId=%d/%d lockVersion=%d lockReason=%d"
+                    + " correlationId=%d answer=%s", c.getUserId(), c.getAssetId(), c.getAmount(), c.getRequestIdHigh(),
+                    c.getRequestIdLow(), a.lock().version(), a.lock().reason(), c.getCorrelationId(), r);
+        }
         if (r.accepted()) {
             sink.onWithdrawAck(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(),
                     a.available(c.getAssetId()), false);
@@ -459,6 +529,18 @@ public final class CoreEngine {
         } else {
             sink.onWithdrawReject(c.getCorrelationId(), c.getUserId(), c.getAssetId(), c.getAmount(), r);
         }
+    }
+
+    /** A quarantined order whose leg the match engine does not have: that it ended, or what kept it (codes of the order engine). */
+    public void logOrderWithoutLeg(final long orderId, final long userId, final long legId, final int assetId, final long hold,
+                                   final int missing) {
+        LOG.warn("ORDER WITHOUT A LEG: the match engine does not have leg %d of the quarantined order %d of user %d: %s; hold %d of asset %d",
+                legId, orderId, userId, missing == 0 ? "ended, its hold is released under the account lock; compare with the match journal"
+                + " and correct before the unlock" : "it stays, missing:"
+                + ((missing & com.openexchange.core.application.engine.order.OrderEngine.NO_EXIT_ASKED) != 0 ? " a quarantine exit after the quarantine" : "")
+                + ((missing & com.openexchange.core.application.engine.order.OrderEngine.WITHDRAWALS_NOT_BLOCKED) != 0 ? " the block of withdrawals" : "")
+                + ((missing & com.openexchange.core.application.engine.order.OrderEngine.NEW_ORDERS_NOT_BLOCKED) != 0 ? " the block of new orders" : ""),
+                hold, assetId);
     }
 
     /**
@@ -621,20 +703,39 @@ public final class CoreEngine {
         epochScratch.clear();
     }
 
+    /** SetMoneyJournal off refused because the journal has a record; node-local, for the metrics. */
+    private volatile long moneyJournalOffRefused;
+
+    public long moneyJournalOffRefused() {
+        return moneyJournalOffRefused;
+    }
+
     /**
      * Arm or disarm the money journal cluster-wide. Applied from the log, so every replica flips at the
      * same position and a replay flips there too — the property that lets a bundle reproduce the ledger
      * it captured rather than a ledger that merely resembles it.
      *
-     * <p>Idempotent, emits no egress, and never touches {@code journalSeq}: re-arming a journal that has
-     * already written resumes at its high-water, so sequences are neither reused nor gapped across an
-     * off/on cycle. Logged at WARN with the value, since the absence of this line is how an operator learns
+     * <p>Off is refused once the journal has a record: a movement made while it is off takes no number, so nothing after
+     * it (the projector, a start check, a restore) could tell that the movement is missing.</p>
+     *
+     * <p>Idempotent, emits no egress, and never touches {@code journalSeq}. Logged at WARN with the value, since the absence of this line is how an operator learns
      * their command never reached the log.</p>
      */
     private void applySetMoneyJournal(SetMoneyJournalCommand c, long timestamp) {
+        if (refusedByHold(com.openexchange.core.infrastructure.generated.SetMoneyJournalDecoder.TEMPLATE_ID,
+                c.getCorrelationId(), timestamp)) {
+            return;
+        }
         if (journalEnabled == c.isEnabled()) {
             LOG.warn("SetMoneyJournal: already %s (journalSeq=%d) — no change",
                     journalEnabled ? "ENABLED" : "DISABLED", journalSeq);
+            return;
+        }
+        if (!c.isEnabled() && journalSeq > 0) {
+            moneyJournalOffRefused++;
+            LOG.warn("SetMoneyJournal REFUSED: the money journal stays ENABLED, it has records (journalSeq=%d,"
+                    + " correlationId=%d); a movement made while it is off would be in no record", journalSeq,
+                    c.getCorrelationId());
             return;
         }
         journalEnabled = c.isEnabled();
@@ -652,7 +753,9 @@ public final class CoreEngine {
     public void reportFeedPosition(long correlationId) {
         // The v7 tail is the FeedState (all zero before the bind: the initial 0, 0, FALSE, NONE)
         sink.onFeedPositionReport(correlationId, consumePosition, lastAppliedTradeId, journalEnabled, feed.boundMeEpoch(),
-                feed.lastAppliedJournalSeq(), feed.latched(), feed.haltReason()); // the lane-halt table's reported latch
+                feed.lastAppliedJournalSeq(), feed.latched(), feed.haltReason(), // the lane-halt table's reported latch
+                feed.duplicateMismatchCount(), feed.lastDuplicateMismatchSeq(), feed.lastDuplicateMismatchIdentity(),
+                feed.lastComparableJournalSeq());
     }
 
     /** Settle legs that faulted (drew from available / left an uncovered residue) since boot. */
@@ -671,40 +774,32 @@ public final class CoreEngine {
     }
 
     /**
-     * Stream one {@code onBalanceUpdate} per (user, asset) with a non-zero available or locked balance,
-     * then an {@code onBalanceSnapshotEnd} carrying the entry count. Deterministic: accounts are visited
-     * in ascending userId order and each account's assets in ascending assetId order, so the answer is a
-     * pure function of state (independent of insertion/replay history). Read-only — no mutation, no
-     * high-water change.
+     * Answer a {@code RequestLedgerPage} ({@link LedgerPages}): the balances and holds of the users above
+     * {@code afterUserId} that changed after {@code changedSince}. Read-only.
      */
-    public void requestBalanceSnapshot(long correlationId) {
-        final int[] entryCount = {0}; // mutable holder so the visitor lambda can tally (rare query, off hot path)
-        forEachAccountByUserId(a -> {
-            final long userId = a.userId();
-            // forEachNonZeroBalance visits assets in ascending id order (dense array) — deterministic.
-            a.forEachNonZeroBalance((assetId, available, locked) -> {
-                sink.onBalanceUpdate(userId, assetId, available, locked);
-                entryCount[0]++;
-            });
-        });
-        sink.onBalanceSnapshotEnd(correlationId, entryCount[0]);
+    public void requestLedgerPage(final long correlationId, final long changedSince, final long afterUserId,
+                                  final int maxRows) {
+        ledgerPages.answer(sink, correlationId, changedSince, afterUserId, maxRows);
     }
 
-    /**
-     * Stream one {@code onHoldSnapshotEntry} per outstanding hold, then an {@code onHoldSnapshotEnd}
-     * carrying the entry count. Deterministic: holds are visited in ascending (userId, orderId) order,
-     * so the answer is a pure function of state. Read-only.
-     */
-    public void requestHoldSnapshot(long correlationId) {
-        final int[] entryCount = {0};
-        forEachAccountByUserId(a -> {
-            final long userId = a.userId();
-            a.forEachHoldByOrderId((orderId, assetId, remaining) -> {
-                sink.onHoldSnapshotEntry(orderId, userId, assetId, remaining);
-                entryCount[0]++;
-            });
-        });
-        sink.onHoldSnapshotEnd(correlationId, entryCount[0]);
+    /** Answer a {@code RequestHaltState}: what stops the feed or the exchange, for the operator's two exits. Read-only. */
+    public void requestHaltState(final long correlationId) {
+        final List<HaltState.Gap> gaps = new ArrayList<>();
+        for (int i = 0; i < feed.laneHaltCount(); i++) {
+            gaps.add(new HaltState.Gap(feed.laneHaltIdentity(i), feed.laneHaltExpected(i), feed.laneHaltSeen(i),
+                    feed.laneHaltLogPosition(i)));
+        }
+        final List<HaltState.Check> checks = new ArrayList<>();
+        for (int i = 0; i < startCheck.openChecks(); i++) {
+            checks.add(new HaltState.Check(startCheck.checkTerm(i), startCheck.checkTimeUs(i), startCheck.checkCursor(i),
+                    startCheck.checkJournalSeq(i)));
+        }
+        sink.onHaltState(correlationId, new HaltState(gate.reasons(OrderEntryGate.GLOBAL), feed.lastAppliedJournalSeq(),
+                feed.latchReason(), feed.latchExpectedSeq(), feed.latchSeenSeq(), feed.latchSkipSeq(), feed.latchTradeId(),
+                feed.latchLogPosition(), feed.haltOverflow(), feed.overflowExpected(), feed.overflowSeen(),
+                startCheck.openParts(), startCheck.olderParts(), startCheck.checksDropped(), startCheck.matchHead(),
+                startCheck.moneyAnswered(), startCheck.behindCause(), startCheck.unreadHead(), startCheck.gaveUpHead(),
+                startCheck.gaveUpCursor(), startCheck.gaveUpAtUs(), gaps, checks), logPosition);
     }
 
     // ---- account access ----
@@ -712,8 +807,9 @@ public final class CoreEngine {
     public Account getOrCreateAccount(long userId) {
         Account a = accounts.get(userId);
         if (a == null) {
-            a = new Account(userId, coreConfig.assetCount());
-            accounts.put(userId, a);
+            a = new Account(userId, coreConfig::assetCount, ledgerChanges, holdPool);
+            accounts.add(a);
+            accountOrder.add(a);
         }
         return a;
     }
@@ -730,13 +826,13 @@ public final class CoreEngine {
     }
 
     /**
-     * Visit every account in hash-table order. Use only where the result is order-insensitive (sums,
+     * Visit every account in the order of its first touch. Use only where the result is order-insensitive (sums,
      * invariant checks): the order depends on the order users were first touched, not on state, so two
      * ledgers holding identical balances can traverse differently. Anything durable or client-visible
      * must use {@link #forEachAccountByUserId}.
      */
     public void forEachAccount(Consumer<Account> visitor) {
-        accounts.values().forEach(visitor);
+        accounts.forEach(visitor);
     }
 
     /**
@@ -745,27 +841,10 @@ public final class CoreEngine {
      * client-facing query go through this, because each place that sorted for itself was one more place
      * to forget to — and the place that forgot was the durable one.
      *
-     * <p>One shared scratch, so it is not reentrant. Enforced rather than documented: a visitor that
-     * started a second ordered traversal would clear the list being walked and silently drop accounts
-     * from a snapshot, which is precisely the kind of quiet wrong answer this method exists to prevent.</p>
+     * <p>Walks the accounts where they are, sorting and copying nothing; the visitor must not create an account.</p>
      */
     public void forEachAccountByUserId(Consumer<Account> visitor) {
-        if (orderedTraversalActive) {
-            throw new IllegalStateException(
-                    "nested forEachAccountByUserId: the ordered traversal shares one scratch list");
-        }
-        orderedTraversalActive = true;
-        try {
-            snapshotScratch.clear();
-            accounts.values().forEach(snapshotScratch::add);
-            snapshotScratch.sort(Comparator.comparingLong(Account::userId));
-            for (int i = 0; i < snapshotScratch.size(); i++) {
-                visitor.accept(snapshotScratch.get(i));
-            }
-        } finally {
-            snapshotScratch.clear();
-            orderedTraversalActive = false;
-        }
+        accountOrder.forEach(visitor);
     }
 
     public long getLastAppliedTradeId() {
@@ -809,17 +888,45 @@ public final class CoreEngine {
     }
 
     /**
-     * The deadline sweep (one cluster TimerEvent, applied on every replica): pop every entry due at or
-     * before the monotone log time and apply its expiry. One-shot per entry, so a sweep that fires twice
-     * at the same time applies nothing the second time (what makes re-arming after a restore safe).
-     * Expiry semantics per kind land with their slices (GTD/replace, requestId TTL); this
-     * build pops and counts.
+     * The deadline sweep (one cluster TimerEvent, applied on every replica): pop the entries due at or
+     * before the monotone log time, up to the limits of {@link DeadlineIndex#popDue}, and apply their expiry. A
+     * request that is due and still waits no longer answers ({@link OrderEngine#decided}); an order that is due and still
+     * waits is not expired yet. One-shot per entry, so a sweep that fires twice at the same time never applies an entry
+     * twice (what makes re-arming after a restore safe).
+     *
+     * <p>While the exchange is held or sealed every deadline stands still: an expiry would release a hold. The lift ends
+     * what became due.</p>
      *
      * @return entries popped
      */
     public int sweep(long timestamp) {
         observeLogTime(timestamp);
+        if (!hold.open()) {
+            return 0;
+        }
         return deadlines.popDue(lastLogTime, this::onDeadline);
+    }
+
+    /** Nothing is due however late it is, so no sweep has to be armed. */
+    public boolean deadlinesStandStill() {
+        return !hold.open();
+    }
+
+    /** The last sweep reached a limit: entries are still due at the log time. Never while the deadlines stand still. */
+    public boolean sweepIsBehind() {
+        return hold.open() && !deadlines.isEmpty() && deadlines.firstDeadline() <= lastLogTime;
+    }
+
+    /** Ends everything that is due, whatever the limit of one sweep: at a lift and an opening nothing that is over may be given. */
+    private void endAllDue() {
+        while (deadlines.popDue(lastLogTime, this::onDeadline) > 0) {
+            // a sweep stops at its limits
+        }
+    }
+
+    /** The log time that counts for a remembered request: it stands still from the begin of a hold to its lift. */
+    public long requestTime() {
+        return hold.open() ? lastLogTime : hold.heldAt();
     }
 
     private void onDeadline(long deadlineUs, long id, int kind) {
@@ -881,8 +988,8 @@ public final class CoreEngine {
      * journalSeq) and the log time.
      */
     public String virginBreach() {
-        if (!accounts.isEmpty()) {
-            return accounts.size() + " account(s), first user " + accounts.keySet().iterator().next();
+        if (accounts.size() != 0) {
+            return accounts.size() + " account(s), first user " + accountOrder.block(0).accounts[0].userId();
         }
         if (lastAppliedTradeId != 0L) {
             return "lastAppliedTradeId " + lastAppliedTradeId;
@@ -971,6 +1078,10 @@ public final class CoreEngine {
                 throw new IllegalStateException("restored gates fail their invariants: " + g);
             }
         }
+        if (!gate.has(OrderEntryGate.GLOBAL, GateReason.GENESIS) && limitAboveMatch(limits.maxOpenOrders())) {
+            throw new IllegalStateException("restored limits: maxOpenOrders " + limits.maxOpenOrders()
+                    + " of an opened exchange is not below 80 percent of the matching engine's table of " + feed.meLedgerCapacity());
+        }
         final String s = startCheckBreach();
         if (s != null) {
             throw new IllegalStateException("restored start check fails its invariants: " + s);
@@ -978,6 +1089,10 @@ public final class CoreEngine {
         final String n = noMatchingBreach();
         if (n != null) {
             throw new IllegalStateException("restored NO_MATCHING state fails its invariants: " + n);
+        }
+        final String held = holdBreach();
+        if (held != null) {
+            throw new IllegalStateException("restored exchange hold fails its invariants: " + held);
         }
         if (feed.boundMeEpoch() != 0 && !matchBehaviours.knows(feed.meBehaviorVersion())) {
             throw new IllegalStateException("restored match behaviour " + feed.meBehaviorVersion()
@@ -1107,6 +1222,12 @@ public final class CoreEngine {
             return; // a stop that returns (tests): nothing changed
         }
         observeLogTime(timestamp);
+        if (!hold.open() && (decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.ACCEPT
+                || decision == com.openexchange.core.application.engine.config.CoreConfigStateMachine.Decision.SWITCH)) {
+            hold.countRefused();
+            sink.onAdminAck(c.correlationId, 70, AdminResult.REJECTED, heldReason().code(), coreConfig.recorded().configVersion);
+            return; // the catalog stands still; an equal config, a stale and an invalid one keep their answers
+        }
         if (dirty != null) {
             // A genesis installs its behaviour on an empty ledger only: anything a money or order command leaves behind
             // here came from somewhere other than this log (a doctored or foreign image), so it is never adopted
@@ -1153,7 +1274,82 @@ public final class CoreEngine {
         }
     }
 
+    /**
+     * AddMarket (78), ADMIN class; refused with no reply before the genesis CoreConfig. Appends one market with its
+     * first risk record, and the assets it brings, to the recorded catalog. The market starts closed: BOOK_PENDING until
+     * the match engine reports its book ({@link #onMeMarketAdded}), and ADMIN until an operator opens it. Everything is
+     * judged before anything changes, and everything changes at this one log position.
+     */
+    public void applyAddMarket(final AddMarketCommand c, final long timestamp) {
+        if (refuseUnconfigured() || refusedByHold(78, c.correlationId(), timestamp)) {
+            return;
+        }
+        observeLogTime(timestamp);
+        final var recorded = coreConfig.recorded();
+        final int marketId = c.market().marketId();
+        if (recorded.behaviorVersion != com.openexchange.core.application.engine.config.CoreConfigStateMachine.CATALOG_BEHAVIOR_VERSION
+                || c.genesisId() != recorded.genesisId) {
+            refuseAddMarket(c, CoreRejectReason.INVALID, "behaviour " + recorded.behaviorVersion + ", genesisId "
+                    + c.genesisId() + " (recorded " + recorded.genesisId + ")");
+            return;
+        }
+        if (CatalogAddition.recorded(coreConfig, c)) {
+            sink.onAdminAck(c.correlationId(), 78, AdminResult.DUPLICATE, 0, recorded.configVersion);
+            return;
+        }
+        if (c.expectedConfigVersion() != recorded.configVersion) {
+            sink.onAdminAck(c.correlationId(), 78, AdminResult.STALE, 0, recorded.configVersion);
+            return;
+        }
+        if (catalogGenesisHeld()) {
+            refuseAddMarket(c, CoreRejectReason.GATE_CLOSED, "the exchange was never opened");
+            return;
+        }
+        final CoreRejectReason notNow = startCheck.behind() ? CoreRejectReason.CORE_BEHIND
+                : startCheck.matchOlder() ? CoreRejectReason.MATCH_BEHIND
+                : startCheck.openChecks() != 0 ? CoreRejectReason.START_CHECK
+                : feed.boundMeEpoch() == 0 ? CoreRejectReason.ME_LANE_INACTIVE
+                : feed.latched() ? CoreRejectReason.FEED_HALTED : null;
+        if (notNow != null) {
+            refuseAddMarket(c, notNow, "the core waits or its feed stands");
+            return;
+        }
+        if (!journalEnabled) {
+            refuseAddMarket(c, CoreRejectReason.INVALID, "the money journal is off");
+            return;
+        }
+        final CatalogAddition addition = CatalogAddition.judge(recorded, c);
+        if (addition.refusal() != null) {
+            refuseAddMarket(c, CoreRejectReason.INVALID, addition.refusal());
+            return;
+        }
+        captureOpeningEpochIfArmed();
+        final long version = coreConfig.appendMarket(addition.catalog());
+        orders.listMarket(marketId, c.risk());
+        gate.setReasons(marketId, 1 << GateReason.BOOK_PENDING.code() | 1 << GateReason.ADMIN.code());
+        LOG.info("AddMarket ACCEPTED: %s, %d new assets, configVersion=%d; closed until the match engine reports its book",
+                c.market(), c.newAssets().length, version);
+        sink.onAdminAck(c.correlationId(), 78, AdminResult.ACCEPTED, 0, version);
+        sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.CORE, 0, version, logPosition);
+        sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.RISK, marketId, c.risk().configVersion, logPosition);
+        admissionChanged(marketId);
+        emitOpeningEpochIfPending();
+        journal.onMarketAdded(++journalSeq, lastLogTime, logPosition, marketId, c.market().baseAssetId(),
+                c.market().quoteAssetId(), coreConfig.assetCount());
+        configApplied(timestamp);
+    }
+
+    private void refuseAddMarket(final AddMarketCommand c, final CoreRejectReason reason, final String why) {
+        LOG.warn("AddMarket REJECTED %s: marketId=%d: %s", reason, c.market().marketId(), why);
+        sink.onAdminAck(c.correlationId(), 78, AdminResult.REJECTED, reason.code(), coreConfig.recorded().configVersion);
+    }
+
     // ---- the limits record and the gateway queries ----
+
+    /** What the bounds of the limits record refused on this node since its start. Node-local. */
+    public com.openexchange.core.application.engine.config.LimitRefusals limitRefusals() {
+        return limitRefusals;
+    }
 
     /** The replicated limits record. */
     public com.openexchange.core.application.engine.config.CoreLimits limits() {
@@ -1161,18 +1357,33 @@ public final class CoreEngine {
     }
 
     /**
-     * CoreLimitsSet (77), ADMIN class; refused with no reply before the genesis CoreConfig. A structurally invalid record is REJECTED INVALID; an equal
-     * version with equal values is DUPLICATE; a version at or below the recorded one is STALE; otherwise the record is
-     * taken at this log position: the TTL for requests remembered from now on, the cap at once (nothing is evicted), and
-     * the ring is resized keeping its newest events. Reply AdminAck then ConfigApplied{LIMITS, market 0}.
+     * CoreLimitsSet (77), ADMIN class; refused with no reply before the genesis CoreConfig. A structurally invalid record is
+     * REJECTED INVALID; an equal version with equal values is DUPLICATE; a version at or below the recorded one is STALE.
+     * Before the opening a second record may only raise the three bounds (else REJECTED GATE_CLOSED), and never may one name
+     * fewer users or open orders than there are (REJECTED LIMIT_BELOW_USE), nor, once the matching engine is bound, more open
+     * orders than its table is for (REJECTED LIMIT_ABOVE_MATCH, {@link com.openexchange.core.application.engine.config.MatchTable});
+     * before that the opening asks ({@link #limitAboveMatch}). Otherwise the record is taken at this log
+     * position: the two times for requests remembered from now on, the three bounds at once (nothing is forgotten early), and
+     * the ring is resized keeping its newest events. While the exchange is held a record may only raise the three bounds (else
+     * REJECTED EXCHANGE_HELD): an exchange that is full gets its room before the lift. A sealed one takes none
+     * (REJECTED EXCHANGE_SEALED). Reply AdminAck then ConfigApplied{LIMITS, market 0}.
      */
-    public void applyCoreLimitsSet(final long correlationId, final long configVersion, final long requestTtlMs,
-                                   final int requestPerUserCap, final int orderEventRingCapacity, final long timestamp) {
-        if (refuseUnconfigured()) {
+    public void applyCoreLimitsSet(final long correlationId, final long configVersion, final long orderRequestTtlMs,
+                                   final long moneyRequestTtlMs, final int orderEventRingCapacity,
+                                   final int maxRememberedRequests, final int maxUsers, final int maxOpenOrders,
+                                   final long timestamp) {
+        if (refuseUnconfigured() || refusedByHold(77, correlationId, timestamp)) {
             return;
         }
         observeLogTime(timestamp);
-        final var decision = limits.decide(configVersion, requestTtlMs, requestPerUserCap, orderEventRingCapacity);
+        if (!hold.open() && !(limits.maxUsers() != 0 && limits.onlyRaises(orderRequestTtlMs, moneyRequestTtlMs,
+                orderEventRingCapacity, maxRememberedRequests, maxUsers, maxOpenOrders))) {
+            hold.countRefused(); // a hold takes more room and nothing else
+            sink.onAdminAck(correlationId, 77, AdminResult.REJECTED, heldReason().code(), 0L);
+            return;
+        }
+        final var decision = limits.decide(configVersion, orderRequestTtlMs, moneyRequestTtlMs, orderEventRingCapacity,
+                maxRememberedRequests, maxUsers, maxOpenOrders);
         switch (decision) {
             case INVALID:
                 sink.onAdminAck(correlationId, 77, AdminResult.REJECTED, CoreRejectReason.INVALID.code(), limits.version());
@@ -1186,21 +1397,122 @@ public final class CoreEngine {
             default:
                 break;
         }
-        if (limits.version() != 0 && catalogGenesisHeld()) {
+        if (limits.version() != 0 && catalogGenesisHeld() && !limits.onlyRaises(orderRequestTtlMs, moneyRequestTtlMs,
+                orderEventRingCapacity, maxRememberedRequests, maxUsers, maxOpenOrders)) {
             sink.onAdminAck(correlationId, 77, AdminResult.REJECTED, CoreRejectReason.GATE_CLOSED.code(), limits.version());
             return;
         }
-        limits.set(configVersion, requestTtlMs, requestPerUserCap, orderEventRingCapacity);
+        if (maxUsers < accounts.size() || maxOpenOrders < orders.openOrderPlaces()) {
+            sink.onAdminAck(correlationId, 77, AdminResult.REJECTED, CoreRejectReason.LIMIT_BELOW_USE.code(), limits.version());
+            return;
+        }
+        if (limitAboveMatch(maxOpenOrders)) {
+            sink.onAdminAck(correlationId, 77, AdminResult.REJECTED, CoreRejectReason.LIMIT_ABOVE_MATCH.code(), limits.version());
+            return;
+        }
+        limits.set(configVersion, orderRequestTtlMs, moneyRequestTtlMs, orderEventRingCapacity, maxRememberedRequests, maxUsers,
+                maxOpenOrders);
+        holdPool.keepAtMost(maxOpenOrders);
         orders.eventRing().resize(orderEventRingCapacity);
         sink.onAdminAck(correlationId, 77, AdminResult.ACCEPTED, 0, limits.version());
         sink.onConfigApplied(com.openexchange.core.domain.ConfigKind.LIMITS, 0, limits.version(), logPosition);
         configApplied(timestamp);
     }
 
+    /**
+     * Whether the matching engine is bound and its table is too small for {@code maxOpenOrders}. No exchange is open while the
+     * recorded bound is one: GENESIS closes the global gate from the start, and only an ADMIN OPEN takes it away, which needs
+     * the binding and asks this. From then on the binding and the size of the table stay, and every later record is asked.
+     * What opens the gate again by itself takes away its own reason and never GENESIS: the end of BRIDGE_HALT
+     * ({@link #reopen}), of ME_CAPACITY ({@link #clearGateInternally}), of a start check ({@link #startCheckChanged}), of
+     * NO_MATCHING ({@link #matchingChanged}) and of a hold ({@link #holdChanged}). A snapshot that says otherwise is refused
+     * ({@link #verifyRestoredInvariants}).
+     */
+    private boolean limitAboveMatch(final int maxOpenOrders) {
+        return feed.boundMeEpoch() != 0
+                && !com.openexchange.core.application.engine.config.MatchTable.holds(maxOpenOrders, feed.meLedgerCapacity());
+    }
+
     /** Restore the limits record (snapshot section); the ring section that follows carries its own capacity. */
-    public void restoreLimits(final long version, final long requestTtlMs, final int requestPerUserCap,
-                              final int orderEventRingCapacity) {
-        limits.set(version, requestTtlMs, requestPerUserCap, orderEventRingCapacity);
+    public void restoreLimits(final long version, final long orderRequestTtlMs, final long moneyRequestTtlMs,
+                              final int orderEventRingCapacity, final int maxRememberedRequests, final int maxUsers,
+                              final int maxOpenOrders) {
+        limits.set(version, orderRequestTtlMs, moneyRequestTtlMs, orderEventRingCapacity, maxRememberedRequests, maxUsers,
+                maxOpenOrders);
+        holdPool.keepAtMost(maxOpenOrders);
+    }
+
+    /** The accounts that ever had a lock, by user: a snapshot reads these, not every account. */
+    private final java.util.TreeMap<Long, Account> accountLocks = new java.util.TreeMap<>();
+    /** How many of them block something now. */
+    private int lockedAccounts;
+
+    public int lockedAccounts() {
+        return lockedAccounts;
+    }
+
+    /** Accounts with a lock record, an unlocked one included. */
+    public int accountLockCount() {
+        return accountLocks.size();
+    }
+
+    /** Every account with a lock record, ascending by user. */
+    public void forEachAccountLock(final java.util.function.Consumer<Account> visitor) {
+        accountLocks.values().forEach(visitor);
+    }
+
+    /** Also the restore's way to set a lock, so that the list and the count follow. */
+    public void putAccountLock(final Account account, final AccountLock lock) {
+        if (account.lock() != null && account.lock().locked()) {
+            lockedAccounts--;
+        }
+        account.lock(lock);
+        if (lock.locked()) {
+            lockedAccounts++;
+        }
+        accountLocks.put(account.userId(), account);
+    }
+
+    /**
+     * SetAccountLock (79), ADMIN: the whole lock state of one account. The flags and the reason are the raw wire values. A
+     * repeat of the last change is DUPLICATE; a command decided on another lock version is STALE, so a late repeat of an older
+     * one cannot undo a newer decision. Taken while the exchange is held; the table of the hold refuses it after the seal.
+     */
+    public void applySetAccountLock(final long correlationId, final long requestIdHigh, final long requestIdLow, final long userId,
+                                    final long expectedVersion, final int withdrawals, final int newOrders, final int reason,
+                                    final long timestamp) {
+        if (refuseUnconfigured() || refusedByHold(79, correlationId, timestamp)) {
+            return;
+        }
+        observeLogTime(timestamp);
+        final Account account = accounts.get(userId);
+        final AccountLock now = account == null ? null : account.lock();
+        final long version = now == null ? 0L : now.version();
+        if (!AccountLock.valid(requestIdHigh, requestIdLow, withdrawals, newOrders, reason)) {
+            sink.onAdminAck(correlationId, 79, AdminResult.REJECTED, CoreRejectReason.INVALID.code(), version);
+            return;
+        }
+        if (account == null) {
+            sink.onAdminAck(correlationId, 79, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_USER.code(), 0L);
+            return;
+        }
+        final AccountLock next = new AccountLock(expectedVersion + 1, requestIdHigh, requestIdLow, withdrawals == 1, newOrders == 1, reason);
+        if (now != null && now.requestIdHigh() == requestIdHigh && now.requestIdLow() == requestIdLow) {
+            final boolean same = now.equals(next);
+            sink.onAdminAck(correlationId, 79, same ? AdminResult.DUPLICATE : AdminResult.REJECTED,
+                    same ? 0 : CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH.code(), version);
+            return;
+        }
+        if (expectedVersion != version) {
+            sink.onAdminAck(correlationId, 79, AdminResult.STALE, 0, version);
+            return;
+        }
+        putAccountLock(account, next);
+        LOG.warn("ACCOUNT LOCK of user %d: withdrawals %s, new orders %s, reason %s, lockVersion %d, requestId=%d/%d; before:"
+                + " withdrawals %s, new orders %s", userId, next.withdrawals() ? "BLOCKED" : "open", next.newOrders() ? "BLOCKED" : "open",
+                com.openexchange.core.infrastructure.generated.AccountLockReason.get((short) reason), next.version(), requestIdHigh,
+                requestIdLow, now != null && now.withdrawals() ? "BLOCKED" : "open", now != null && now.newOrders() ? "BLOCKED" : "open");
+        sink.onAdminAck(correlationId, 79, AdminResult.ACCEPTED, 0, next.version());
     }
 
     /**
@@ -1231,9 +1543,12 @@ public final class CoreEngine {
         @Override public long configVersion() { return coreConfig.recorded() == null ? 0L : coreConfig.recorded().configVersion; }
         @Override public long behaviorVersion() { return coreConfig.behaviorVersion(); }
         @Override public long limitsVersion() { return limits.version(); }
-        @Override public long requestTtlMs() { return limits.requestTtlMs(); }
-        @Override public int requestPerUserCap() { return limits.requestPerUserCap(); }
+        @Override public long orderRequestTtlMs() { return limits.orderRequestTtlMs(); }
+        @Override public long moneyRequestTtlMs() { return limits.moneyRequestTtlMs(); }
         @Override public int orderEventRingCapacity() { return limits.orderEventRingCapacity(); }
+        @Override public int maxRememberedRequests() { return limits.maxRememberedRequests(); }
+        @Override public int maxUsers() { return limits.maxUsers(); }
+        @Override public int maxOpenOrders() { return limits.maxOpenOrders(); }
         @Override public long genesisId() { return recordedGenesisId(); }
         @Override public long maxWireVersion() { return coreConfig.recordedMaxWireVersion(); }
         @Override public int gateStateCode() { return gate.state(OrderEntryGate.GLOBAL).code(); }
@@ -1291,6 +1606,14 @@ public final class CoreEngine {
      * and a start check. A reader restored from an image can be handed an event the image already holds; that one
      * changes nothing.
      *
+     * <p>From the last log time to the event no command could come in, so that time does not count for the remembered
+     * request ids: here and not later, because a sweep may be the next entry. While requests are remembered a leader logs
+     * a sweep every 100 ms, so the last log time is when the cluster last ran. An election of two seconds counts like an
+     * outage of hours. With a limit below which nothing is given, a request sent shortly before an outage just under it
+     * would be forgotten when the cluster is back, and the client's repeat would be booked twice. It is one offset for all
+     * of them, so it costs the same at every term. A clock behind the last log time gives nothing. While the exchange is
+     * held no sweep forgets any; the lift gives back the whole time.</p>
+     *
      * @return true when the event was new
      */
     public boolean onLeadershipTerm(final long term, final long eventLogPosition, final long timestamp, final int appVersion) {
@@ -1298,12 +1621,18 @@ public final class CoreEngine {
             return false;
         }
         if (coreConfig.configured()) {
-            logPosition = eventLogPosition;
+            setLogPosition(eventLogPosition);
+            final long stoodStill = timestamp - lastLogTime;
+            if (hold.open() && stoodStill > 0L) {
+                orders.keepRequestsFor(stoodStill);
+            }
             observeLogTime(timestamp);
             final long nowUs = clusterTime.toMicros(lastLogTime);
+            final int before = heldMissing();
             nextOrderId = startCheck.skipIds(nextOrderId, nowUs);
             startCheck.open(term, nowUs, journalSeq, feed.lastAppliedJournalSeq(), journalEnabled);
             startCheckChanged(true);
+            announceMissing(before);
         }
         return true;
     }
@@ -1319,6 +1648,11 @@ public final class CoreEngine {
         return startCheck;
     }
 
+    /** The start check for a reader. */
+    public com.openexchange.core.domain.StartCheckView startCheckView() {
+        return startCheck;
+    }
+
     /** The number of open start checks. */
     public int openStartChecks() {
         return startCheck.openChecks();
@@ -1330,7 +1664,9 @@ public final class CoreEngine {
      */
     public void onOwnStartCheckPassed(final long term, final long timestamp) {
         observeLogTime(timestamp);
+        final int before = heldMissing();
         startCheckChanged(startCheck.closeOwn(term));
+        announceMissing(before);
     }
 
     /** Scratch for the entries of one report, oldest first; {@link #applyStartCheckReport} reads the first {@code count}. */
@@ -1343,6 +1679,7 @@ public final class CoreEngine {
     /** StartCheckReport (83): the match engine's or the money database's answer. No reply; what is dropped is counted. */
     public void applyStartCheckReport(final boolean match, final int count, final long timestamp) {
         observeLogTime(timestamp);
+        startCheck.cursorAt(feed.lastAppliedJournalSeq());
         final int before = startCheck.visible();
         final StartCheck.Report r = match ? startCheck.reportMatch(reportTerms, reportTimes, reportValues, count)
                 : startCheck.reportMoney(reportTerms, reportTimes, reportValues, count);
@@ -1352,37 +1689,102 @@ public final class CoreEngine {
         startCheckChanged(startCheck.visible() != before);
     }
 
-    /** StartCheckPass (84), ADMIN: pass a part of the newest check that does not answer. */
-    public void applyStartCheckPass(final long correlationId, final long term, final long checkTimeUs, final boolean match,
-                                    final long timestamp) {
+    /**
+     * StartCheckPass (84), ADMIN: pass a part of the newest check that does not answer, or the operator's own part, which
+     * is the last one and closes every check. While the match engine has reported
+     * entries this core has not read, the match part passes only with {@code neverReadHead} = the highest head it reported:
+     * the operator states that the entries up to it will never be read. That moves no cursor and applies nothing. 0 = an
+     * ordinary pass.
+     */
+    public void applyStartCheckPass(final long correlationId, final long term, final long checkTimeUs, final int part,
+                                    final long neverReadHead, final long timestamp) {
+        if (refusedByHold(84, correlationId, timestamp)) {
+            return;
+        }
         observeLogTime(timestamp);
+        startCheck.cursorAt(feed.lastAppliedJournalSeq());
+        final boolean match = part == com.openexchange.core.domain.StartCheckView.PART_MATCH;
+        final boolean last = part == com.openexchange.core.domain.StartCheckView.PART_OPERATOR;
         final CoreRejectReason refused = !startCheck.isNewest(term, checkTimeUs) ? CoreRejectReason.INVALID
-                : match && startCheck.matchOlder() ? CoreRejectReason.MATCH_BEHIND
-                : startCheck.behind() ? CoreRejectReason.CORE_BEHIND : null; // no part leads out of that state
+                : (match || last) && startCheck.matchOlder() ? CoreRejectReason.MATCH_BEHIND
+                : startCheck.behind() ? CoreRejectReason.CORE_BEHIND // no part leads out of that state
+                : match && neverReadHead != startCheck.unreadHead() && !startCheck.gaveUp(neverReadHead)
+                ? (startCheck.unreadHead() != 0 ? CoreRejectReason.START_CHECK : CoreRejectReason.INVALID)
+                : !match && neverReadHead != 0 ? CoreRejectReason.INVALID
+                : last && startCheck.openParts() != part ? CoreRejectReason.START_CHECK : null;
         if (refused != null) {
             startCheck.countPassRefused();
+            if (match && refused == CoreRejectReason.START_CHECK) {
+                LOG.warn("START CHECK of term %d: the pass of the part match, naming head %d, is refused (request %d): %s", term,
+                        neverReadHead, correlationId, missingMatchEntries());
+            }
             sink.onAdminAck(correlationId, 84, AdminResult.REJECTED, refused.code(), 0L);
             return;
         }
-        final int part = match ? com.openexchange.core.domain.StartCheckView.PART_MATCH
-                : com.openexchange.core.domain.StartCheckView.PART_MONEY;
         if ((startCheck.openParts() & part) == 0) {
             sink.onAdminAck(correlationId, 84, AdminResult.DUPLICATE, 0, 0L); // it has passed already
             return;
         }
-        startCheck.pass(part);
-        LOG.warn("START CHECK of term %d: the operator passed the part %s", term, match ? "match" : "money");
+        if (last) {
+            startCheck.passOperator();
+            LOG.warn("START CHECK of term %d, check time %d: the operator passed it, the exchange goes on (request %d)", term,
+                    checkTimeUs, correlationId);
+        } else if (neverReadHead != 0) {
+            startCheck.giveUp(clusterTime.toMicros(lastLogTime));
+            LOG.warn("START CHECK of term %d, check time %d: the operator passed the part match and stated that match journal"
+                    + " entries %d to %d will never be read (request %d): what they say, trades included, is missing in the books",
+                    term, checkTimeUs, startCheck.gaveUpCursor() + 1, neverReadHead, correlationId);
+        } else {
+            startCheck.pass(part);
+            LOG.warn("START CHECK of term %d, check time %d: the operator passed the part %s (request %d)", term, checkTimeUs,
+                    match ? "match" : "money", correlationId);
+        }
         sink.onAdminAck(correlationId, 84, AdminResult.ACCEPTED, 0, 0L);
         startCheckChanged(true);
     }
 
     /**
-     * After anything that can move a start check: close it when every part passed, set the three gate reasons from the
-     * state, announce the change. The order entry gate and the held withdrawals follow in the same entry.
+     * Which entries of the match engine's journal this core knows of and has not read, and what ends that, in words; null
+     * when there are none. The probe thread reads it too: its numbers can then be a few entries old.
+     */
+    public String missingMatchEntries() {
+        final long cursor = feed.lastAppliedJournalSeq();
+        final long seen = feed.nearestGapSeen();
+        final long head = startCheck.unreadHead();
+        final boolean gap = seen > cursor + 1;
+        if (!gap && head <= cursor) {
+            return null;
+        }
+        final StringBuilder what = new StringBuilder(640);
+        if (gap) {
+            what.append("match journal entries ").append(cursor + 1).append(" to ").append(seen - 1)
+                    .append(" are missing: the core has read up to ").append(cursor).append(" and was given ").append(seen);
+        }
+        if (head > cursor) {
+            final FeedHaltReason halt = feed.latchReason();
+            what.append(gap ? "; " : "").append("match journal entries ").append(cursor + 1).append(" to ").append(head)
+                    .append(" are not read yet: the match engine reported them")
+                    .append(startCheck.openChecks() == 0 ? "" : " and the start check waits for them")
+                    .append(halt == FeedHaltReason.NONE ? "" : "; the feed is halted (" + halt + ")");
+        }
+        what.append(". It ends by itself when they arrive. If the match engine's journal does not have them any more, the feed"
+                + " stops for good at the next entry after them: restore the core from a newer backup, or start again with a new"
+                + " genesis");
+        if (head > cursor) {
+            what.append(". Until they are read a start check passes the match part only when an operator names entry ").append(head)
+                    .append(" as one that will never be read (start-check-pass); the trades in those entries are then missing in"
+                            + " the books");
+        }
+        return what.toString();
+    }
+
+    /**
+     * After anything that can move a start check: set the three gate reasons from the state, announce the change. The order
+     * entry gate and the held withdrawals follow in the same entry.
      */
     private void startCheckChanged(final boolean changed) {
         startCheck.cursorAt(feed.lastAppliedJournalSeq());
-        if (!startCheck.closeIfPassed() && !changed) {
+        if (!changed) {
             return;
         }
         final boolean gates = setGlobal(GateReason.START_CHECK, startCheck.openChecks() != 0)
@@ -1413,7 +1815,9 @@ public final class CoreEngine {
             return false;
         }
         LOG.error("CORE BEHIND: %s, sequence %d, order %d: this core lost a part of its log that its match engine or its"
-                + " money database still has; the exchange is closed and the feed is stopped", cause, seq, orderId);
+                + " money database still has; the exchange is closed and the feed is stopped%s", cause, seq, orderId,
+                cause == CoreBehindCause.MONEY_AHEAD ? "; deposits wait too, as their numbers in the money journal are taken. It goes on through a restore only. A"
+                        + " PAYLOAD_CONFLICT of the money projector is expected; repair nothing in the database by hand" : "");
         final long next = Math.max(1L, feed.lastAppliedJournalSeq() + 1);
         writeLatch(FeedHaltReason.CORE_BEHIND, next, cause == CoreBehindCause.MONEY_AHEAD ? next : seq, 0L, 0L, 0L, 0L, 0L);
         startCheckChanged(true);
@@ -1424,7 +1828,8 @@ public final class CoreEngine {
     private String startCheckBreach() {
         if (!configured()) {
             return startCheck.genesisTimeUs() == 0 && startCheck.rangeCount() == 0 && startCheck.openChecks() == 0
-                    && !startCheck.behind() ? null : "it holds state before any CoreConfig";
+                    && !startCheck.behind() && startCheck.unreadHead() == 0 && startCheck.gaveUpHead() == 0
+                    ? null : "it holds state before any CoreConfig";
         }
         final String own = startCheck.restoreBreach(nextOrderId, clusterTime.toMicros(lastLogTime), journalSeq,
                 feed.lastAppliedJournalSeq());
@@ -1565,6 +1970,222 @@ public final class CoreEngine {
         return true;
     }
 
+    // ---- the hold and the seal of the whole exchange ----
+
+    private final ExchangeHold hold = new ExchangeHold();
+    private final ExchangeHoldView holdView = new HoldView();
+    private static final int NOT_HELD = -1;
+
+    public ExchangeHold hold() {
+        return hold;
+    }
+
+    /** The view the sink gets, live. */
+    public ExchangeHoldView holdView() {
+        return holdView;
+    }
+
+    private CoreRejectReason heldReason() {
+        return hold.sealed() ? CoreRejectReason.EXCHANGE_SEALED : CoreRejectReason.EXCHANGE_HELD;
+    }
+
+    private RejectReason heldMoneyReason() {
+        return hold.sealed() ? RejectReason.EXCHANGE_SEALED : RejectReason.EXCHANGE_HELD;
+    }
+
+    /** Why a held or sealed exchange refuses an order command, or null. */
+    public CoreRejectReason orderRefusal() {
+        if (hold.open()) {
+            return null;
+        }
+        hold.countRefused();
+        return heldReason();
+    }
+
+    /**
+     * {@link HoldRules} for one command: true when it was refused or dropped here, and nothing else may happen. The
+     * demuxer asks before it decodes a command, and the engine's own entry points ask again for every other caller.
+     */
+    public boolean refusedByHold(final int templateId, final long correlationId, final long timestamp) {
+        switch (HoldRules.verdict(hold.state(), templateId)) {
+            case SERVE:
+            case ENGINE:
+                return false;
+            case DROP:
+                hold.countDropped();
+                return true;
+            default:
+                break;
+        }
+        observeLogTime(timestamp);
+        hold.countRefused();
+        if (HoldRules.answeredByAdminAck(templateId)) {
+            sink.onAdminAck(correlationId, templateId, AdminResult.REJECTED, heldReason().code(), 0L);
+        } else {
+            sink.onOrderReject(correlationId, 0L, 0L, 0L, 0L, 0, templateId, heldReason(), 255, 0L, lastLogTime);
+        }
+        return true;
+    }
+
+    /** An entry of the match engine after the seal: nothing is read from it, the cursor stays. */
+    private boolean droppedBySeal() {
+        if (!hold.sealed()) {
+            return false;
+        }
+        hold.countDropped();
+        return true;
+    }
+
+    /**
+     * ExchangeHold (87), ADMIN. HOLD is taken in every state of a recorded exchange, a closed gate, an open start check,
+     * CORE_BEHIND and a stopped feed included. LIFT leaves the global gate closed with ADMIN, so customers can cancel
+     * before an operator opens it. The time of the hold does not count for the remembered request ids: a command that is
+     * repeated after it is still known. What expired meanwhile ends in the entry of the lift, before a forwarder can ask for
+     * it, and a command without an answer whose order was cancelled or is over is forgotten at the match engine, not given.
+     */
+    public void applyExchangeHold(final long correlationId, final boolean lift, final String restoreId, final long timestamp) {
+        if (refuseUnconfigured()) {
+            return;
+        }
+        observeLogTime(timestamp);
+        if (!ExchangeHold.validId(restoreId)) {
+            ackHold(correlationId, 87, AdminResult.REJECTED, CoreRejectReason.INVALID, 0L);
+            return;
+        }
+        if (hold.sealed()) {
+            ackHold(correlationId, 87, AdminResult.REJECTED, CoreRejectReason.EXCHANGE_SEALED, 0L);
+            return;
+        }
+        final boolean same = hold.held() && hold.restoreId().equals(restoreId);
+        final boolean lifted = hold.lastLiftedRestoreId().equals(restoreId);
+        if (lift ? hold.open() && lifted : same) {
+            ackHold(correlationId, 87, AdminResult.DUPLICATE, CoreRejectReason.NONE, 0L);
+            return;
+        }
+        if (lift ? !same : hold.held() || lifted) {
+            ackHold(correlationId, 87, AdminResult.REJECTED,
+                    !lift && hold.held() ? CoreRejectReason.EXCHANGE_HELD : CoreRejectReason.HOLD_MISMATCH, 0L);
+            return;
+        }
+        if (lift) {
+            orders.keepRequestsFor(Math.max(0L, lastLogTime - hold.heldAt()));
+            hold.lift();
+            gate.addReason(OrderEntryGate.GLOBAL, GateReason.ADMIN);
+        } else {
+            hold.hold(restoreId, lastLogTime, logPosition, journalSeq);
+        }
+        holdChanged(correlationId, 87);
+        if (lift) {
+            endAllDue();
+            orders.forgetCancelledCommands();
+        }
+    }
+
+    /** ExchangeSeal (88), ADMIN: the end of a held exchange. */
+    public void applyExchangeSeal(final long correlationId, final String restoreId, final String successorBranch,
+                                  final long expectedMoneySeq, final int acceptedMissing, final long timestamp) {
+        if (refuseUnconfigured()) {
+            return;
+        }
+        observeLogTime(timestamp);
+        if (hold.sealed()) {
+            final boolean same = hold.restoreId().equals(restoreId) && hold.successorBranch().equals(successorBranch)
+                    && hold.sealedMoneySeq() == expectedMoneySeq && hold.acceptedMissing() == acceptedMissing;
+            ackHold(correlationId, 88, same ? AdminResult.DUPLICATE : AdminResult.REJECTED,
+                    same ? CoreRejectReason.NONE : CoreRejectReason.EXCHANGE_SEALED, 0L);
+            return;
+        }
+        final int missing = missing();
+        final CoreRejectReason refused = hold.open() || !hold.restoreId().equals(restoreId) ? CoreRejectReason.HOLD_MISMATCH
+                : !ExchangeHold.validId(successorBranch) ? CoreRejectReason.INVALID
+                : expectedMoneySeq != journalSeq ? CoreRejectReason.MONEY_MOVED
+                : acceptedMissing != missing ? CoreRejectReason.SEAL_NOT_READY : null;
+        if (refused != null) {
+            ackHold(correlationId, 88, AdminResult.REJECTED, refused,
+                    refused == CoreRejectReason.SEAL_NOT_READY ? missing : 0L);
+            return;
+        }
+        hold.seal(successorBranch, missing, lastLogTime, logPosition, journalSeq, feed.lastAppliedJournalSeq());
+        holdChanged(correlationId, 88);
+    }
+
+    private void ackHold(final long correlationId, final int templateId, final AdminResult result, final CoreRejectReason reason,
+                         final long detail) {
+        sink.onAdminAck(correlationId, templateId, result, reason.code(), detail);
+    }
+
+    /** One entry: the gate reasons follow the state, the answer, the state for everybody, then what the gate moves. */
+    private void holdChanged(final long correlationId, final int templateId) {
+        setGlobal(GateReason.EXCHANGE_HELD, hold.held());
+        setGlobal(GateReason.EXCHANGE_SEALED, hold.sealed());
+        LOG.warn("EXCHANGE %s: restoreId=%s successorBranch=%s lastLifted=%s journalSeq=%d feedCursor=%d missing=0x%s",
+                hold.state(), hold.restoreId(), hold.successorBranch(), hold.lastLiftedRestoreId(), journalSeq,
+                feed.lastAppliedJournalSeq(), Integer.toHexString(missing()));
+        ackHold(correlationId, templateId, AdminResult.ACCEPTED, CoreRejectReason.NONE, 0L);
+        sink.onExchangeHoldState(0L, holdView, logPosition, false);
+        admissionChanged(OrderEntryGate.GLOBAL);
+    }
+
+    /** RequestExchangeHold (89), ORIGIN-only reply, read-only, served also before a CoreConfig. */
+    public void requestExchangeHold(final long correlationId) {
+        sink.onExchangeHoldState(correlationId, holdView, logPosition, true);
+    }
+
+    /**
+     * What a complete end still lacks. The match engine journals the trades of a command before its outcome, and a command
+     * the core closed at its first trade has minted a release in the same entry, which is confirmed after the command. So
+     * without a pending command and without a pending release every trade of every command this core sent is booked.
+     * Entries the match engine reported and the feed has not read count like an open start check, also when none is open:
+     * they can hold a trade, or prove that this core lost something, and after a seal nobody reads them any more.
+     */
+    private int missing() {
+        return (orders.pendingCommands() != 0 ? ExchangeHoldView.MISSING_COMMANDS : 0)
+                | (orders.pendingReleases() != 0 ? ExchangeHoldView.MISSING_RELEASES : 0)
+                | (startCheck.openChecks() != 0 || startCheck.unreadHead() != 0 ? ExchangeHoldView.MISSING_START_CHECK : 0)
+                | (startCheck.behind() ? ExchangeHoldView.MISSING_CORE_BEHIND : 0)
+                | (feed.latched() ? ExchangeHoldView.MISSING_FEED_HALTED : 0)
+                | (journalEnabled ? 0 : ExchangeHoldView.MISSING_MONEY_JOURNAL_OFF);
+    }
+
+    /** {@link #missing} of a held exchange before an entry, for {@link #announceMissing}. */
+    public int heldMissing() {
+        return hold.held() ? missing() : NOT_HELD;
+    }
+
+    /** After the entry: tell everybody when it changed what a held exchange still lacks. */
+    public void announceMissing(final int before) {
+        if (before != NOT_HELD && hold.held() && missing() != before) {
+            sink.onExchangeHoldState(0L, holdView, logPosition, false);
+        }
+    }
+
+    private String holdBreach() {
+        if (gate.has(OrderEntryGate.GLOBAL, GateReason.EXCHANGE_HELD) != hold.held()
+                || gate.has(OrderEntryGate.GLOBAL, GateReason.EXCHANGE_SEALED) != hold.sealed()) {
+            return hold.state() + " with the global gate reasons 0x" + Integer.toHexString(gate.reasons(OrderEntryGate.GLOBAL));
+        }
+        return hold.restoreBreach(lastLogTime, journalSeq, feed.lastAppliedJournalSeq());
+    }
+
+    private final class HoldView implements ExchangeHoldView {
+        @Override public com.openexchange.core.domain.ExchangeState state() { return hold.state(); }
+        @Override public String restoreId() { return hold.restoreId(); }
+        @Override public String lastLiftedRestoreId() { return hold.lastLiftedRestoreId(); }
+        @Override public String successorBranch() { return hold.successorBranch(); }
+        @Override public long heldAtUs() { return hold.open() ? 0L : clusterTime.toMicros(hold.heldAt()); }
+        @Override public long heldLogPosition() { return hold.heldLogPosition(); }
+        @Override public long heldMoneySeq() { return hold.heldMoneySeq(); }
+        @Override public long sealedAtUs() { return hold.sealed() ? clusterTime.toMicros(hold.sealedAt()) : 0L; }
+        @Override public long sealedLogPosition() { return hold.sealedLogPosition(); }
+        @Override public long sealedMoneySeq() { return hold.sealedMoneySeq(); }
+        @Override public long moneySeq() { return journalSeq; }
+        @Override public long feedCursor() { return feed.lastAppliedJournalSeq(); }
+        @Override public int pendingCommands() { return (int) orders.pendingCommands(); }
+        @Override public int pendingReleases() { return orders.pendingReleases(); }
+        @Override public int missing() { return CoreEngine.this.missing(); }
+        @Override public int acceptedMissing() { return hold.acceptedMissing(); }
+    }
+
     // ---- hold and gate effects owned by the order lifecycle (single release owner) ----
 
     /**
@@ -1603,6 +2224,7 @@ public final class CoreEngine {
     /** The service sets this before dispatching a log entry; control egress carries it as an ordering key. */
     public void setLogPosition(long position) {
         this.logPosition = position;
+        ledgerChanges.at(position);
     }
 
     public long getLogPosition() {
@@ -1758,7 +2380,7 @@ public final class CoreEngine {
     private boolean onMeTradeEntryCaused(int templateId, long egressSeq, long journalSeq, long tradeId, int marketId, long takerLegId,
                                   long takerUserId, long makerLegId, long makerUserId, long price, long quantity, boolean takerIsBuy,
                                   long meTimestamp, long takerOmsOrderId, long makerOmsOrderId, long meEpoch, long timestamp) {
-        if (refuseUnconfigured()) {
+        if (refuseUnconfigured() || droppedBySeal()) {
             return false;
         }
         observeLogTime(timestamp);
@@ -1779,6 +2401,12 @@ public final class CoreEngine {
         if (!orders.applyTradeV3(journalSeq, egressSeq, tradeId, marketId, takerLegId, takerUserId, makerLegId, makerUserId,
                 price, quantity, takerIsBuy, meTimestamp, takerOmsOrderId, makerOmsOrderId, meEpoch, timestamp)) {
             feed.countSettleRefused();
+            if (feed.latchSkipSeq() != journalSeq) { // the bridge sends a refused entry again and again
+                LOG.error("MATCH TRADE REFUSED: journalSeq %d tradeId %d marketId %d: taker user %d order %d, maker user %d order %d,"
+                        + " taker %s, price %d quantity %d; the feed stops here. Lock both accounts before anybody skips it",
+                        journalSeq, tradeId, marketId, takerUserId, takerOmsOrderId, makerUserId, makerOmsOrderId,
+                        takerIsBuy ? "buys" : "sells", price, quantity);
+            }
             latch(FeedHaltReason.SETTLE_REFUSED, journalSeq, journalSeq, journalSeq, nextTradeId, 0L, 0L, tradeId);
             return false;
         }
@@ -1800,7 +2428,7 @@ public final class CoreEngine {
 
     private boolean onMeTerminalCaused(long egressSeq, long journalSeq, long legId, long userId, int marketId, int statusCode,
                                 int meRejectReason, long meTimestamp, long omsOrderId, long meEpoch, long timestamp) {
-        if (refuseUnconfigured()) {
+        if (refuseUnconfigured() || droppedBySeal()) {
             return false;
         }
         observeLogTime(timestamp);
@@ -1861,7 +2489,7 @@ public final class CoreEngine {
     }
 
     private boolean onMeOutcomeViewCaused(final MeOutcomeView v, final long timestamp) {
-        if (refuseUnconfigured()) {
+        if (refuseUnconfigured() || droppedBySeal()) {
             return false;
         }
         observeLogTime(timestamp);
@@ -1898,7 +2526,7 @@ public final class CoreEngine {
 
     /** MeCommandRelease 67: D1 with the widened digest, then the content against the backlog. */
     public boolean onMeRelease(final MeReleaseView v, final long timestamp) {
-        if (refuseUnconfigured()) {
+        if (refuseUnconfigured() || droppedBySeal()) {
             return false;
         }
         observeLogTime(timestamp);
@@ -1906,6 +2534,11 @@ public final class CoreEngine {
         final int verdict = admit(67, v.journalSeq, v.meEpoch, v.egressSeq, 0L, 0, digest, false);
         if (verdict != V_APPLY) {
             return verdict == V_DUPLICATE;
+        }
+        final long unsent = orders.releaseOfNoCommand(v);
+        if (unsent != 0L) {
+            coreBehind(CoreBehindCause.NEWER_ATTEMPT, v.journalSeq, unsent);
+            return false;
         }
         orders.applyReleaseV3(v, timestamp);
         commit(v.journalSeq, v.egressSeq, digest);
@@ -1920,7 +2553,7 @@ public final class CoreEngine {
     public boolean onMeEngineConfig(long egressSeq, long journalSeq, long meEpoch, long configVersion, long behaviorVersion,
                                     long ledgerCapacity, int maxWireVersion, ConfigDecision decision, long timestamp,
                                     LongConsumer revokedSession) {
-        if (refuseUnconfigured()) {
+        if (refuseUnconfigured() || droppedBySeal()) {
             return false;
         }
         final boolean values = configVersion >= 1 && behaviorVersion >= 2 && ledgerCapacity >= 1
@@ -1979,15 +2612,75 @@ public final class CoreEngine {
     }
 
     /**
+     * MeMarketAdded 69: the match engine built the book of a market. When it is the market this core added and waits for,
+     * with the same row, BOOK_PENDING goes and an operator can open the market. Any other content closes a recorded market,
+     * also an open one, with BOOK_PENDING and ADMIN: a later matching report ends BOOK_PENDING only, and an operator who
+     * has looked at it opens the market. The feed goes on, because the other markets are not concerned. While a start
+     * check is open it is the proof of a lost log tail instead: the match engine gets the row from this core only.
+     */
+    public boolean onMeMarketAdded(final long egressSeq, final long journalSeq, final long meEpoch, final long configVersion,
+                                   final int marketId, final String symbol, final long minPrice, final long maxPrice,
+                                   final long tickSize, final long timestamp) {
+        if (refuseUnconfigured() || droppedBySeal()) {
+            return false;
+        }
+        observeLogTime(timestamp);
+        final long digest = marketDigest(egressSeq, journalSeq, meEpoch, configVersion, marketId, symbol, minPrice, maxPrice,
+                tickSize);
+        final int verdict = admit(69, journalSeq, meEpoch, egressSeq, 0L, marketId, digest, false);
+        if (verdict != V_APPLY) {
+            return verdict == V_DUPLICATE;
+        }
+        final MarketDef row = coreConfig.market(marketId);
+        final boolean same = row != null && row.symbol().equals(symbol) && row.minPrice() == minPrice
+                && row.maxPrice() == maxPrice && row.tickSize() == tickSize;
+        if (!same && startCheck.openChecks() != 0) {
+            logMarketRows(journalSeq, marketId, symbol, minPrice, maxPrice, tickSize, row);
+            coreBehind(CoreBehindCause.UNKNOWN_MARKET, journalSeq, 0L);
+            return false;
+        }
+        if (configVersion <= feed.meConfigVersion()) {
+            latch(FeedHaltReason.SOURCE_SCHEMA, journalSeq, journalSeq, journalSeq, 0L, 0L, 0L, 0L);
+            return false;
+        }
+        feed.recordMeConfig(configVersion, feed.meBehaviorVersion(), feed.meLedgerCapacity(), feed.meMaxWireVersion());
+        if (same && gate.has(marketId, GateReason.BOOK_PENDING)) {
+            clearGateInternally(marketId, GateReason.BOOK_PENDING);
+        } else {
+            feed.countMarketMismatch();
+            logMarketRows(journalSeq, marketId, symbol, minPrice, maxPrice, tickSize, row);
+            if (row != null) {
+                final boolean pending = gate.addReason(marketId, GateReason.BOOK_PENDING);
+                if (gate.addReason(marketId, GateReason.ADMIN) || pending) {
+                    admissionChanged(marketId);
+                }
+            }
+        }
+        commit(journalSeq, egressSeq, digest);
+        configApplied(timestamp);
+        return true;
+    }
+
+    private static void logMarketRows(final long journalSeq, final int marketId, final String symbol, final long minPrice,
+                                      final long maxPrice, final long tickSize, final MarketDef row) {
+        LOG.error("MATCH MARKET not the one this core waits for: journalSeq=%d marketId=%d: match has symbol=%s minPrice=%d"
+                + " maxPrice=%d tickSize=%d, core has %s", journalSeq, marketId, symbol, minPrice, maxPrice, tickSize, row);
+    }
+
+    /**
      * 5.4: a feed frame that passed the header, bounds and class gates but failed a value range. Returns true
      * when the frame latched (rows 1 and 2): a 62 batch stops there. {@code rawTradeId} is diagnostic only.
      */
     public boolean onFeedPoison(int templateId, long journalSeq, long meEpoch, long rawTradeId, long timestamp) {
-        if (refuseUnconfigured()) {
+        if (refuseUnconfigured() || droppedBySeal()) {
             return false;
         }
         // no observeLogTime: a frame that failed its value ranges is decode poison, it leaves no trace but the latch (5.4)
+        // or, at an applied journalSeq, the count of differing duplicates
         final long bound = feed.boundMeEpoch();
+        if (refusedFromLane(journalSeq, meEpoch, rawTradeId, 0)) {
+            return true;
+        }
         if (bound == 0 && journalSeq == 1 && !startCheck.behind()) {
             latch(FeedHaltReason.SOURCE_SCHEMA, 1L, 1L, 0L, 0L, 0L, 0L, rawTradeId);
             return true;
@@ -1998,6 +2691,9 @@ public final class CoreEngine {
             return true;
         }
         feed.countSourceSchema(); // a corrupt duplicate or gap entry does not stall the cursor
+        if (bound != 0 && meEpoch == bound && feed.appliedDigest(journalSeq) != 0) {
+            countDiffering(templateId, journalSeq, rawTradeId, 0); // what fails its value ranges was never applied there
+        }
         return false;
     }
 
@@ -2007,7 +2703,7 @@ public final class CoreEngine {
      */
     public void applyFeedHalt(long sessionId, long correlationId, FeedHaltReason reason, long meEpochSeen,
                               long expectedJournalSeq, long seenJournalSeq, long bridgeIdentity, long timestamp) {
-        if (refuseUnconfigured()) {
+        if (refuseUnconfigured() || refusedByHold(66, correlationId, timestamp)) {
             return;
         }
         observeLogTime(timestamp);
@@ -2070,10 +2766,11 @@ public final class CoreEngine {
 
     /**
      * FeedLatchClear 76 (D3b, total), ADMIN. {@code 76 {GAP, 0}} clears the whole lane-halt table and the overflow
-     * record and leaves the BRIDGE_HALT bit to the operator's OPEN.
+     * record and leaves the BRIDGE_HALT bit to the operator's OPEN. Skipping a refused MeMarketAdded (69) leaves its
+     * market closed with BOOK_PENDING for good, because the match engine reports a book once; the other markets go on.
      */
     public void applyFeedLatchClear(long correlationId, FeedHaltReason reason, long journalSeq, long timestamp) {
-        if (refuseUnconfigured()) {
+        if (refuseUnconfigured() || refusedByHold(76, correlationId, timestamp)) {
             return;
         }
         observeLogTime(timestamp);
@@ -2097,6 +2794,8 @@ public final class CoreEngine {
             }
             feed.clearGapTable();
             feed.countLatchClear();
+            LOG.warn("FEED LATCH CLEAR %d: an operator cleared the open gaps at feed cursor %d; nothing is skipped",
+                    correlationId, feed.lastAppliedJournalSeq());
             sink.onAdminAck(correlationId, 76, AdminResult.ACCEPTED, 0, 0L);
             sink.onOrderFault(OrderFaultKind.FEED_HALT, 0L, 0L, 0, journalSeq, 0L, logPosition);
             sink.onFeedLatchCleared(reason, journalSeq, false);
@@ -2109,22 +2808,32 @@ public final class CoreEngine {
         final long skip = feed.latchSkipSeq();
         final boolean clearOnly = journalSeq == 0 && skip == 0;
         final boolean skipIt = skip != 0 && journalSeq == skip;
+        final long skippedTradeId = feed.latchTradeId();
         if (!clearOnly && !skipIt) {
             sink.onAdminAck(correlationId, 76, AdminResult.REJECTED, CoreRejectReason.INVALID.code(), 0L);
             return;
         }
         if (skipIt) {
             // row 5: exactly the one entry the core refused or found poisoned at c + 1, and exactly one tradeId
-            final long tradeId = feed.latchTradeId();
             feed.advanceCursorTo(journalSeq);
             feed.recordDigest(journalSeq, 0L); // content unknown: a later copy of it cannot be byte-checked
-            if (tradeId != 0) {
-                lastAppliedTradeId = tradeId;
+            if (skippedTradeId != 0) {
+                lastAppliedTradeId = skippedTradeId;
             }
             feed.setLastSkippedJournalSeq(journalSeq);
         }
         feed.zeroLatch();
         feed.countLatchClear();
+        if (skipIt) {
+            LOG.warn("FEED LATCH CLEAR %d: an operator cleared %s and SKIPPED match journal entry %d, %s: this core"
+                    + " never applies it", correlationId, reason, journalSeq, skippedTradeId == 0
+                    ? "not a trade; it could not be read, or was a report on the match engine's settings or markets that this core refused"
+                    : (reason == FeedHaltReason.SETTLE_REFUSED ? "a trade this core read and refused" : "a trade that could not be read")
+                    + " (trade id " + skippedTradeId + " is used up)");
+        } else {
+            LOG.warn("FEED LATCH CLEAR %d: an operator cleared %s at feed cursor %d; nothing is skipped", correlationId,
+                    reason, feed.lastAppliedJournalSeq());
+        }
         sink.onAdminAck(correlationId, 76, AdminResult.ACCEPTED, 0, 0L);
         sink.onOrderFault(OrderFaultKind.FEED_HALT, 0L, 0L, 0, journalSeq, 0L, logPosition);
         sink.onFeedLatchCleared(reason, journalSeq, false);
@@ -2146,11 +2855,51 @@ public final class CoreEngine {
 
     // ---- D1, the commit, the latch slot ----
 
+    /** The session whose frame is being applied: its registration and its block are in the log and in the snapshot. */
+    private SessionAuthority sender = SessionAuthority.TRUSTED;
+
+    /** Set by the demuxer before every frame it applies. */
+    public void sender(final SessionAuthority authority) {
+        sender = authority;
+    }
+
+    private long senderIdentity() {
+        return sender.isRegistered() ? sender.identity() : 0L;
+    }
+
+    /**
+     * A QueryFeedPosition states the count of differing duplicates its session last saw. Only the present count ends the
+     * session's block: a query that was already on its way when the difference was found carries an older one.
+     */
+    public void differingDuplicatesSeen(final long seen) {
+        if (sender.differs() && seen == feed.duplicateMismatchCount()) {
+            sender.differs(false);
+            LOG.info("FEED LANE KNOWS: session %d (identity %d) has seen all %d differing duplicates; its entries are taken"
+                    + " again, at logPosition=%d", sender.sessionId(), senderIdentity(), seen, logPosition);
+        }
+    }
+
+    /** Whether this session is blocked and the entry would do more than be compared: refused, and nothing else moves. */
+    private boolean refusedFromLane(final long s, final long m, final long tradeId, final int marketId) {
+        if (!sender.differs() || (m == feed.boundMeEpoch() && s >= 1 && s <= feed.lastAppliedJournalSeq())) {
+            return false;
+        }
+        feed.countLaneRefused();
+        refuseFeed(tradeId, marketId, s, SettleRejectReason.LANE_DIFFERS, feed.duplicateMismatchCount());
+        return true;
+    }
+
+    /** Node-local: the log time of the last line of {@link #countDiffering}. */
+    private long differingLoggedAt;
+
     /** D1 (and D2 rows 2-3 for a non-binding entry while unbound). Every refusal latches through {@link #latch}. */
     private int admit(final int templateId, final long s, final long m, final long g, final long tradeId, final int marketId,
                       final long digest, final boolean freshRecord) {
         final long bound = feed.boundMeEpoch();
         final long c = feed.lastAppliedJournalSeq();
+        if (refusedFromLane(s, m, tradeId, marketId)) {
+            return V_REFUSED;
+        }
         if (s < 1 || m <= 0) {
             latch(FeedHaltReason.SOURCE_SCHEMA, Math.max(1L, c + 1), s, 0L, 0L, 0L, 0L, tradeId); // D1 row 1, decode-grade
             return V_REFUSED;
@@ -2178,10 +2927,11 @@ public final class CoreEngine {
         if (s <= c) {
             // 3.8 (the duplicate belt): an entry at or below the cursor must byte-match what was applied there. The FRESH
             // record is kept for the epoch's life, the last DIGEST_WINDOW entries in a ring; a 76-skipped entry is unknown.
-            final boolean held = s == 1 || feed.digestHeld(s);
-            final long applied = s == 1 ? feed.freshDigest() : held ? feed.digestAt(s) : 0L;
-            if (held && applied != 0 && applied != digest) {
-                feed.countDuplicateMismatch();
+            final long applied = feed.appliedDigest(s);
+            if (applied != 0 && applied != digest) {
+                if (countDiffering(templateId, s, tradeId, marketId)) {
+                    return V_REFUSED; // the lane was blocked already: its entries no longer move the latch
+                }
                 if (s == 1 && freshRecord) {
                     // another FRESH under the bound epoch: the ME was re-genesised (or restored) reusing the epoch, genesis only
                     // (belt: only a 68 FRESH; any other template labelled seq 1 is the SOURCE_SCHEMA row below)
@@ -2193,7 +2943,7 @@ public final class CoreEngine {
                 }
                 return V_REFUSED;
             }
-            if (!held) {
+            if (s != 1 && !feed.digestHeld(s)) {
                 feed.countDuplicateUnverified(); // older than the window: cannot be compared (counted, contract 3.8)
             }
             feed.countDuplicate(templateId);
@@ -2216,6 +2966,34 @@ public final class CoreEngine {
         return V_APPLY;
     }
 
+    /**
+     * An entry of the bound epoch at an applied journalSeq that is not the entry applied there. One line per second of log
+     * time at most: a lane that offers its whole journal again differs in every entry. The session is told and blocked;
+     * returns whether it was blocked before.
+     */
+    private boolean countDiffering(final int templateId, final long s, final long tradeId, final int marketId) {
+        final boolean before = sender.differs();
+        feed.countDuplicateMismatch(s, senderIdentity());
+        if (!sender.isTrusted()) {
+            sender.differs(true);
+            refuseFeed(tradeId, marketId, s, SettleRejectReason.LANE_DIFFERS, feed.duplicateMismatchCount());
+        }
+        logDiffering(templateId, s);
+        return before;
+    }
+
+    private void logDiffering(final int templateId, final long s) {
+        final long now = lastLogTime;
+        if (differingLoggedAt != 0 && now - differingLoggedAt < clusterTime.millis(1_000L)) {
+            return; // its count and journalSeq stand in the next line, the feed report and the metrics
+        }
+        differingLoggedAt = now;
+        LOG.warn("FEED DUPLICATE DIFFERS: template %d at journalSeq %d from identity %d is not the entry applied there"
+                + " (cursor %d): two copies of the match journal differ, and this does not say which one is right; nothing"
+                + " more is booked from that session until it has compared again; %d in all, at logPosition=%d", templateId,
+                s, senderIdentity(), feed.lastAppliedJournalSeq(), feed.duplicateMismatchCount(), logPosition);
+    }
+
     /** ORIGIN SettleRejected for a v3 feed refusal: journalPosition = journalSeq. */
     private void refuseFeed(final long tradeId, final int marketId, final long s, final SettleRejectReason reason, final long detail) {
         settleRejectCount++;
@@ -2235,7 +3013,7 @@ public final class CoreEngine {
 
     /** The feed cursor moved to {@code s}, by an applied entry or by a skip: it may have reached the match engine's head. */
     private void startCheckCursor(final long s) {
-        if (startCheck.openChecks() != 0) {
+        if (startCheck.openChecks() != 0 || startCheck.unreadHead() != 0) {
             final int before = startCheck.visible();
             startCheck.cursorAt(s);
             startCheckChanged(startCheck.visible() != before);
@@ -2419,6 +3197,7 @@ public final class CoreEngine {
     private static final long K_OUTCOME = 0x64L;
     private static final long K_RELEASE = 0x67L;
     private static final long K_CONFIG = 0x68L;
+    private static final long K_MARKET = 0x69L;
 
     // The digest definition is part of behaviour 3 (contract 3.8): pinned by DigestVectorTest. Behaviour 3 is in the
     // production; the digest and every v3 rule freeze at the first v3 log outside a test rig
@@ -2484,6 +3263,18 @@ public final class CoreEngine {
                 meEpoch), configVersion), behaviorVersion), ledgerCapacity), maxWireVersion), decision.code()), 0);
     }
 
+    /** Digest of a 69; the symbol goes in as its length and its characters. */
+    public static long marketDigest(final long egressSeq, final long journalSeq, final long meEpoch, final long configVersion,
+                             final int marketId, final String symbol, final long minPrice, final long maxPrice,
+                             final long tickSize) {
+        long h = digest(digest(digest(digest(digest(K_MARKET, egressSeq), journalSeq), meEpoch), configVersion), marketId);
+        h = digest(h, symbol.length());
+        for (int i = 0; i < symbol.length(); i++) {
+            h = digest(h, symbol.charAt(i));
+        }
+        return digest(digest(digest(h, minPrice), maxPrice), tickSize);
+    }
+
     /** One step of the deterministic 64-bit entry digest; never 0 (0 means "content unknown"). */
     static long digest(final long h, final long v) {
         long x = (h ^ 0x9E3779B97F4A7C15L) * 0xBF58476D1CE4E5B9L + v;
@@ -2495,7 +3286,8 @@ public final class CoreEngine {
 
     /**
      * Pin each initial risk and limits row until the first OPEN is applied to the replicated log.
-     * A later ADMIN write cannot replace a checked row between verification and that OPEN.
+     * A later ADMIN write cannot replace a checked row between verification and that OPEN. The one exception: the three bounds
+     * of the limits record may be raised, so that opening balances of more users than planned can still be booked.
      * A subsequent operational suspension does not set GENESIS again.
      */
     public boolean catalogGenesisHeld() {
@@ -2505,6 +3297,9 @@ public final class CoreEngine {
     /** OrderEntryGate (ADMIN, replicated): set one gate; DUPLICATE when unchanged; broadcast the new state. */
     public void applyOrderEntryGate(long correlationId, int marketId, GateState state, GateReason reason, long timestamp) {
         observeLogTime(timestamp);
+        if (refusedByHold(73, correlationId, timestamp)) {
+            return;
+        }
         if (!gate.validMarket(marketId) || state == null || reason == null) {
             sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.UNKNOWN_MARKET.code(), 0L);
             return;
@@ -2515,12 +3310,22 @@ public final class CoreEngine {
         // D4: ADMIN sets only ADMIN-owned bits; OPEN clears every bit once the two refusals pass
         final boolean changed;
         if (state == GateState.SUSPENDED) {
-            if (!OrderEntryGate.adminOwned(reason)) {
+            final boolean cancelsOnly = reason == GateReason.CANCELS_ONLY && marketId == OrderEntryGate.GLOBAL
+                    && (gate.has(marketId, reason) || startCheck.matchUnanswered());
+            if (!cancelsOnly && !OrderEntryGate.adminOwned(reason)) {
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.INVALID.code(), 0L);
                 return;
             }
             changed = gate.addReason(marketId, reason);
+            if (changed && cancelsOnly) {
+                orders.forgetCancelledCommands();
+            }
         } else {
+            if (!hold.open()) {
+                hold.countRefused(); // clearAll below would take the bit of the hold too; only its lift does
+                sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, heldReason().code(), 0L);
+                return;
+            }
             // CORE_BEHIND opens nothing at all; a start check ends by its parts, so only the global gate waits for it
             final CoreRejectReason held = startCheck.behind() ? CoreRejectReason.CORE_BEHIND
                     : marketId != OrderEntryGate.GLOBAL || startCheck.openChecks() == 0 ? null
@@ -2529,14 +3334,26 @@ public final class CoreEngine {
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, held.code(), 0L);
                 return;
             }
+            if (gate.has(marketId, GateReason.BOOK_PENDING)) {
+                sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.BOOK_NOT_READY.code(), 0L);
+                return; // clearAll below would take the bit too, and orders would reach a match engine without the book
+            }
             final int bits = gate.reasons(marketId);
             if ((bits & (1 << GateReason.BRIDGE_HALT.code())) != 0 && feed.latched()) {
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.FEED_HALTED.code(), 0L);
                 return;
             }
+            if (marketId == OrderEntryGate.GLOBAL && limits.maxRememberedRequests() == 0) {
+                sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.LIMITS_MISSING.code(), 0L);
+                return; // no CoreLimitsSet has named the bounds on remembered requests, users and open orders: no default
+            }
             if (marketId == OrderEntryGate.GLOBAL && (feed.boundMeEpoch() == 0 || feed.meBehaviorVersion() < 2)) {
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.ME_LANE_INACTIVE.code(), 0L);
                 return; // X13: GLOBAL stays closed until the ME epoch is bound
+            }
+            if (marketId == OrderEntryGate.GLOBAL && limitAboveMatch(limits.maxOpenOrders())) {
+                sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.LIMIT_ABOVE_MATCH.code(), 0L);
+                return; // the limits were recorded before the matching engine was bound
             }
             if (marketId == OrderEntryGate.GLOBAL && reason != GateReason.BRIDGE_HALT
                     && (feed.holders() & FeedState.HOLDER_NONGAP_AWAITING_OPEN) != 0) {
@@ -2545,6 +3362,10 @@ public final class CoreEngine {
                 // reason is a log entry, so the outcome is replicated and replay-safe.
                 sink.onAdminAck(correlationId, 73, AdminResult.REJECTED, CoreRejectReason.HALT_HOLDER_PENDING.code(), 0L);
                 return;
+            }
+            if (marketId == OrderEntryGate.GLOBAL && gate.has(marketId, GateReason.CANCELS_ONLY)) {
+                endAllDue(); // what is over by now is forgotten, not given by the opening
+                // and before the check below: this can be what closes the gate because nothing matches
             }
             if (marketId == OrderEntryGate.GLOBAL && gate.has(marketId, GateReason.NO_MATCHING)) {
                 // last: what an operator has to do first is answered first; this one ends by itself

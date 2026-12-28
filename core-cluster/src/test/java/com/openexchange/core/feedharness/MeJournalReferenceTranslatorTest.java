@@ -4,6 +4,7 @@ package com.openexchange.core.feedharness;
 import com.match.infrastructure.mejournal.generated.CommandOutcomeDecoder;
 import com.match.infrastructure.mejournal.generated.CommandReleaseDecoder;
 import com.match.infrastructure.mejournal.generated.EngineConfigDecoder;
+import com.match.infrastructure.mejournal.generated.MarketAddedDecoder;
 import com.match.infrastructure.mejournal.generated.TerminalDecoder;
 import com.match.infrastructure.mejournal.generated.TradeDecoder;
 import org.junit.After;
@@ -45,7 +46,7 @@ public class MeJournalReferenceTranslatorTest {
         return new RandomJournal(seed).generate(n);
     }
 
-    /** Every input class of 11.1: the six fixtures alone and together, every scripted case, 10^4 random records. */
+    /** Every input class of 11.1: the seven fixtures alone and together, every scripted case, 10^4 random records. */
     static List<ScriptedRecords.Case> allInputs() {
         final List<ScriptedRecords.Case> l = new ArrayList<>(TranslatorProofs.cases());
         l.add(new ScriptedRecords.Case("random", random(0x5_9AL, RANDOM_RECORDS), ScriptedRecords.InputClass.ARBITRARY,
@@ -84,6 +85,9 @@ public class MeJournalReferenceTranslatorTest {
         assertEquals(CommandOutcomeDecoder.BLOCK_LENGTH, ReferenceFrameGate.BLOCK[3]);
         assertEquals(CommandReleaseDecoder.BLOCK_LENGTH, ReferenceFrameGate.BLOCK[4]);
         assertEquals(EngineConfigDecoder.BLOCK_LENGTH, ReferenceFrameGate.BLOCK[5]);
+        assertEquals(MarketAddedDecoder.BLOCK_LENGTH, ReferenceFrameGate.BLOCK[6]);
+        assertEquals(MarketAddedDecoder.TEMPLATE_ID, ReferenceFrameGate.BLOCK.length - 1);
+        assertEquals(new MarketAddedDecoder().sbeSchemaVersion(), ReferenceFrameGate.SINCE[6]);
         assertEquals(CommandReleaseDecoder.ReleasesDecoder.sbeBlockLength(), ReferenceFrameGate.RELEASE_ENTRY_BLOCK);
         assertEquals(TradeDecoder.SCHEMA_ID, ReferenceFrameGate.SCHEMA_ID);
         assertEquals(TradeDecoder.SCHEMA_VERSION, ReferenceFrameGate.SCHEMA_VERSION);
@@ -94,8 +98,8 @@ public class MeJournalReferenceTranslatorTest {
     }
 
     @Test
-    public void sixFixturesMatchThePinnedSums() throws Exception {
-        assertEquals(6, TranslatorProofs.fixtures().size());
+    public void theFixturesMatchThePinnedSums() throws Exception {
+        assertEquals(7, TranslatorProofs.fixtures().size());
         // RED as a check: one byte flipped in a scratch copy is refused
         final Path copy = tmp.newFolder("fx").toPath();
         for (final Path p : Files.list(TranslatorProofs.fixtureDir()).toList()) {
@@ -157,8 +161,37 @@ public class MeJournalReferenceTranslatorTest {
             case 1 -> (r[8 + 84] & 0xFF) <= 1;
             case 3 -> (r[8 + 127] & 0xFF) <= 1;
             case 5 -> (r[8 + 38] & 0xFF) <= 3;
+            case 6 -> printable(r, 8 + 32);
             default -> true;
         };
+    }
+
+    private static boolean printable(final byte[] r, final int at) {
+        boolean ended = false;
+        for (int i = at; i < at + 16; i++) {
+            ended |= r[i] == 0;
+            if (ended ? r[i] != 0 : r[i] < '!' || r[i] > '~') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Version 2 frames of records 1 to 5 stay readable and give the same money frames. */
+    @Test
+    public void versionTwoFramesTranslateAsVersionThree() {
+        int n = 0;
+        for (final byte[] r : TranslatorProofs.recordsOf(random(0x2_3L, 2_000))) {
+            if (JournalRecords.templateId(r) == 6) {
+                continue;
+            }
+            final byte[] v2 = r.clone();
+            assertEquals("the records are written in version 3", 3, v2[6]);
+            v2[6] = 2;
+            assertArrayEquals(TranslatorProofs.single(r), TranslatorProofs.single(v2));
+            n++;
+        }
+        assertTrue("records: " + n, n > 1_000);
     }
 
     @Test

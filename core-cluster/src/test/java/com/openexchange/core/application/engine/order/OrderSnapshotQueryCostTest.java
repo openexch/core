@@ -14,9 +14,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * A measurement, not an acceptance row: what one user-scoped RequestOrderSnapshot costs the service thread at 10 000
- * and at 100 000 open orders. The query walks the whole order table in orderId order and filters by user, so its cost
- * follows the table, not the user's own orders. The numbers are printed for the decision they feed (whether the
- * open-orders query needs a per-user index); nothing here fails on a duration.
+ * and at 100 000 open orders. The query pages through the user's own orderIds, so its cost follows the page and not
+ * the table. Nothing here fails on a duration.
  */
 public class OrderSnapshotQueryCostTest {
 

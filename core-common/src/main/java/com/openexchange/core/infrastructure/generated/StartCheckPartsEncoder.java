@@ -7,8 +7,8 @@ import org.agrona.MutableDirectBuffer;
 public final class StartCheckPartsEncoder
 {
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final int ENCODED_LENGTH = 1;
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
@@ -81,5 +81,24 @@ public final class StartCheckPartsEncoder
     public static byte money(final byte bits, final boolean value)
     {
         return (byte)(value ? bits | (1 << 1) : bits & ~(1 << 1));
+    }
+    /**
+     * v15: set as long as a check is open. For a moment also at the leader change of a running core, which closes its own check: a person is asked only when it is the one part left
+     *
+     * @param value true if operatorPass is set or false if not.
+     * @return this for a fluent API.
+     */
+
+    public StartCheckPartsEncoder operatorPass(final boolean value)
+    {
+        byte bits = buffer.getByte(offset);
+        bits = (byte)(value ? bits | (1 << 2) : bits & ~(1 << 2));
+        buffer.putByte(offset, bits);
+        return this;
+    }
+
+    public static byte operatorPass(final byte bits, final boolean value)
+    {
+        return (byte)(value ? bits | (1 << 2) : bits & ~(1 << 2));
     }
 }

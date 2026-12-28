@@ -30,7 +30,7 @@ public class RefusalReplayEquivalenceTest {
     private static final long SCOPED_FORWARDER = 73;
     private static final long FORWARDER = 74;
     private static final long BRIDGE = 75;
-    private static final int ORDER_CAP = 3;
+    private static final int ORDERS_PER_SEC = 3;
 
     private final CoreFrameEncoders enc = new CoreFrameEncoders();
     private final List<CoreFrameStory.Step> log = new ArrayList<>();
@@ -67,30 +67,30 @@ public class RefusalReplayEquivalenceTest {
         frame(enc.meEngineConfig(1, 1, CoreFrameStory.GENESIS, 1, 0));
         service(SessionClass.FORWARDER, FORWARDER);
         service(SessionClass.BRIDGE, BRIDGE);
+        frame(enc.limits(4, 1, 60_000L, 900_000L, 1_024));
         frame(enc.gate(3, 0, true));
-        frame(enc.limits(4, 1, 900_000L, ORDER_CAP, 1_024));
+        frame(enc.riskConfig(5, 1, 1, ORDERS_PER_SEC, 500, 0));
         step(CoreFrameStory.Kind.OPEN_SESSION,
                 ClusterPrincipal.anyUser(CoreSessionClasses.toKit(SessionClass.ADMIN), 1).encode(), ADMIN);
         step(CoreFrameStory.Kind.OPEN_SESSION,
                 ClusterPrincipal.forUsers(CoreSessionClasses.toKit(SessionClass.ADMIN), 2, 1L).encode(), SCOPED_ADMIN);
         frame(enc.deposit(5, 0, 0, ONE, 0xD0L, 1));                            // no such user: refused
         frame(enc.deposit(6, -7, 0, ONE, 0xD0L, 2));                           // no such user: refused
-        money(10, 2 * ORDER_CAP);
+        money(10, 2 * ORDERS_PER_SEC);
         create(1);
         money(20, 2);
         create(2);
         frame(enc.withdraw(7, 1, 0, ONE, 0xD0L, 40));
         create(3);
-        create(4);                                                            // the fourth order: over the cap
+        create(4);                                                            // the fourth order: over the rate limit, not remembered
         for (final long session : new long[] {SCOPED_ADMIN, ADMIN}) {
-            step(CoreFrameStory.Kind.FRAME, enc.balanceSnapshot(8), session);
-            step(CoreFrameStory.Kind.FRAME, enc.holdSnapshot(9), session);
+            step(CoreFrameStory.Kind.FRAME, enc.ledgerPage(8, 0L, 0L, 4_096), session);
         }
         step(CoreFrameStory.Kind.OPEN_SESSION, ClusterPrincipal.forUsers(
                 CoreSessionClasses.toKit(SessionClass.FORWARDER), 3, 1L).encode(), SCOPED_FORWARDER);
         step(CoreFrameStory.Kind.FRAME, enc.register(10, SessionClass.FORWARDER), SCOPED_FORWARDER);
         step(CoreFrameStory.Kind.FRAME, enc.pendingDispatch(11, 0L, 16), SCOPED_FORWARDER);
-        now += 900_000_000L;                                                  // every remembered request expires
+        now += 900_000_000L;                                                  // every remembered request expires, orders and money
         step(CoreFrameStory.Kind.SWEEP, new byte[0], CoreFrameStory.TRUSTED);
         create(5);
         money(50, 1);
@@ -133,10 +133,9 @@ public class RefusalReplayEquivalenceTest {
         assertNull(reference.engine.account(0));
         assertNull(reference.engine.account(-7));
         assertNotNull(reference.engine.account(1));
-        assertEquals("two deposits, two snapshots and a pending dispatch replay refused", 5L, reference.engine.getUnauthorisedCount());
-        assertEquals("one order over the cap: " + events, 1, count(events, "TOO_MANY_PENDING_REQUESTS"));
+        assertEquals("two deposits, a ledger page and a pending dispatch replay refused", 4L, reference.engine.getUnauthorisedCount());
+        assertEquals("one order over the rate limit: " + events, 1, count(events, "RATE_LIMIT"));
         assertEquals("orders 1, 2, 3 and the one after the expiry", 4, reference.engine.orders().orders().size());
-        assertEquals(1, reference.engine.orders().requests().countFor(1));
         assertEquals(2, reference.engine.orders().requests().size());
         assertEquals(0L, reference.dropTotal());
 
@@ -146,9 +145,15 @@ public class RefusalReplayEquivalenceTest {
             for (int i = cut; i < steps.size(); i++) {
                 restored.apply(steps.get(i));
             }
-            assertEquals("events after cut " + cut, reference.rendered(eventsAt[cut]), restored.rendered(0));
+            assertEquals("events after cut " + cut, withoutChangedAt(reference.rendered(eventsAt[cut])),
+                    withoutChangedAt(restored.rendered(0)));
             assertArrayEquals("final bytes after cut " + cut, images[steps.size()], restored.image());
         }
         assertTrue("cuts on both sides of every rule", steps.size() > 25);
+    }
+
+    /** A restored member does not know when the ledger last changed before its snapshot: it may answer a later position. */
+    private static List<String> withoutChangedAt(final List<String> events) {
+        return events.stream().map(e -> e.replaceAll("changedAt=\\d+", "changedAt=*")).toList();
     }
 }

@@ -60,7 +60,8 @@ public class OrderEngineMetricsTest {
         "core_order_implicit_acks_total", "core_order_conflicts_total", "core_order_cancel_refused_total",
         "core_order_replace_slow_total", "core_order_trade_gaps_total", "core_order_faults_total",
         "core_order_leg_regressions_total", "core_order_quarantined", "core_feed_duplicate_unverified_total",
-        "core_feed_duplicate_mismatch_total", "core_feed_cursor", "core_feed_latch_reason", "core_order_entry_gate_reasons",
+        "core_feed_duplicate_mismatch_total", "core_feed_duplicate_mismatch_last_seq", "core_feed_lane_refused_total",
+        "core_feed_cursor", "core_feed_latch_reason", "core_order_entry_gate_reasons",
         "core_feed_lanes_behind", "core_release_minted_up_to_total", "core_release_minted_order_total",
         "core_release_superseded_total",
         "core_release_confirmed_total", "core_release_confirm_stale_total", "core_release_abandoned_total",
@@ -79,7 +80,7 @@ public class OrderEngineMetricsTest {
         "core_gate_auto_reopen_total", "core_feed_lane_halts", "core_feed_halt_table_overflow",
         // the start check
         "core_start_checks_open", "core_start_check_open_parts", "core_start_check_older_parts", "core_start_checks_dropped",
-        "core_behind_cause", "core_feed_core_behind_refused_total", "core_order_id_skipped_ranges",
+        "core_deposits_wait", "core_behind_cause", "core_feed_core_behind_refused_total", "core_feed_market_mismatch_total", "core_order_id_skipped_ranges",
         "core_order_id_skipped_ranges_forgotten",
     };
 

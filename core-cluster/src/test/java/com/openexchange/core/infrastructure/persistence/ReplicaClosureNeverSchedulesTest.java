@@ -155,9 +155,16 @@ public class ReplicaClosureNeverSchedulesTest {
     static final String ARCHIVE_ACCESS = "com/openexchange/cluster/auth/ArchiveAccess";
     static final String AUTHENTICATOR = "com/openexchange/cluster/auth/ClusterAuthenticator";
 
+    /**
+     * The archive of the off-box copy, which launches a driver: {@code ReplicaContexts} takes the text of its local
+     * control channel, a constant the compiler copies, and its name stays in the class file. {@link #noMemberIsCalled}
+     * proves no class of the closure calls one of its members.
+     */
+    static final String STAGING_ARCHIVE = "com/openexchange/cluster/StagingArchive";
+
     static boolean throughSettingsValue(final NeverSchedulesScan.Finding f) {
         return through(f, TIME_UNIT_SETTING) || through(f, ARCHIVE_DURABILITY)
-                || through(f, AUTHENTICATOR);
+                || through(f, AUTHENTICATOR) || through(f, STAGING_ARCHIVE);
     }
 
     private static boolean through(final NeverSchedulesScan.Finding f, final String type) {
@@ -226,7 +233,7 @@ public class ReplicaClosureNeverSchedulesTest {
             System.out.println("GREEN scan: closure from " + root + " = " + r.classesScanned() + " kit classes, findings "
                     + own.size() + " (" + viaProbe + " inside " + NODE_READINESS + ", reached as the Probe record's"
                     + " outer class, never called; " + viaSetting + " inside " + TIME_UNIT_SETTING + ", "
-                    + ARCHIVE_DURABILITY + " or " + AUTHENTICATOR
+                    + ARCHIVE_DURABILITY + ", " + STAGING_ARCHIVE + " or " + AUTHENTICATOR
                     + ", which the follower never calls into),"
                     + " root " + kitRoot().toUri());
             assertClean(root, r);
@@ -234,7 +241,8 @@ public class ReplicaClosureNeverSchedulesTest {
             noMemberIsCalled(root, all, TIME_UNIT_SETTING);
             // the boot's own family (the settings, the loss flag reader) aside: nothing in the closure calls the boot
             noMemberIsCalled(root, all, ARCHIVE_BOOT,
-                    Set.of(ARCHIVE_DURABILITY, "com/openexchange/cluster/ArchiveLossAck"));
+                    Set.of(ARCHIVE_DURABILITY, "com/openexchange/cluster/ArchiveLossAck", STAGING_ARCHIVE));
+            noMemberIsCalled(root, all, STAGING_ARCHIVE);
             noMemberIsCalled(root, all, AUTHENTICATOR, Set.of(ARCHIVE_ACCESS));
             noMemberIsCalled(root, all, ARCHIVE_ACCESS, Set.of(REPLICA_CONTEXTS),
                     Map.of("newOwnerCredential", "random bytes: no clock, no authenticator"));

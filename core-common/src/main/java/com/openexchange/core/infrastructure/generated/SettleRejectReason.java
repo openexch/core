@@ -38,6 +38,12 @@ public enum SettleRejectReason
      */
     FEED_UNBOUND((short)8),
 
+
+    /**
+     * v15: this session delivered an entry whose content is not that of the entry applied at its journalSeq (FeedPositionReport.differingDuplicates). The entry itself is refused with it, and so is every later one above the cursor: nothing is booked from this session and neither the cursor nor the halt moves. An entry at or below the cursor is still compared. It ends when the session sends QueryFeedPosition with the present count. detail = that count
+     */
+    LANE_DIFFERS((short)9),
+
     /**
      * To be used to represent not present or null.
      */
@@ -79,6 +85,7 @@ public enum SettleRejectReason
             case 6: return FEED_GAP;
             case 7: return ME_EPOCH_MISMATCH;
             case 8: return FEED_UNBOUND;
+            case 9: return LANE_DIFFERS;
             case 255: return NULL_VAL;
         }
 

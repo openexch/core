@@ -133,7 +133,7 @@ public class MoneyJournalRecordTest {
         final MoneyJournalRecord a = MoneyJournalRecord.settle(9L, 1L, 2, 3L, 4L, 5L, 6L, true, 7L, 8L, 9L, 10L, 11L, 12L);
         assertEquals(a, MoneyJournalRecord.settle(9L, 1L, 2, 3L, 4L, 5L, 6L, true, 7L, 8L, 9L, 10L, 11L, 12L));
         assertEquals(a, MoneyJournalRecord.stored(9L, 12L, MoneyJournalRecord.TYPE_SETTLE, 11L, null, null, null, null,
-                1L, 2, 3L, 4L, 5L, 6L, true, null, null, a.legs()));
+                1L, 2, 3L, 4L, 5L, 6L, true, null, null, null, null, null, a.legs()));
         assertNotEquals("a leg total", a,
                 MoneyJournalRecord.settle(9L, 1L, 2, 3L, 4L, 5L, 6L, true, 7L, 8L, 9L, 99L, 11L, 12L));
         assertNotEquals("the log position", a,
@@ -145,8 +145,18 @@ public class MoneyJournalRecordTest {
         assertNotEquals("the requestId high half", d, MoneyJournalRecord.deposit(1L, 2L, 3, 4L, 5L, 6L, 7L, 80L, 9L));
         assertNotEquals("the requestId low half", d, MoneyJournalRecord.deposit(1L, 2L, 3, 4L, 5L, 6L, 7L, 8L, 90L));
         assertEquals("a stored deposit row", d, MoneyJournalRecord.stored(1L, 7L, MoneyJournalRecord.TYPE_DEPOSIT, 6L, 2L,
-                3, 4L, 5L, null, null, null, null, null, null, null, 8L, 9L, d.legs()));
+                3, 4L, 5L, null, null, null, null, null, null, null, 8L, 9L, null, null,
+                null, d.legs()));
         assertNotEquals("no stored row", a, null);
+        final MoneyJournalRecord m = MoneyJournalRecord.marketAdded(1L, 6, 7, 0, 8, 9L, 10L);
+        assertTrue("a market moves no money", m.legs().isEmpty() && m.amount() == null && m.assetId() == null);
+        assertEquals("a stored market row", m, MoneyJournalRecord.stored(1L, 10L, MoneyJournalRecord.TYPE_MARKET_ADDED, 9L,
+                null, null, null, null, null, 6, null, null, null, null, null, null, null, 7, 0, 8, List.of()));
+        assertNotEquals("the market", m, MoneyJournalRecord.marketAdded(1L, 5, 7, 0, 8, 9L, 10L));
+        assertNotEquals("the base asset", m, MoneyJournalRecord.marketAdded(1L, 6, 6, 0, 8, 9L, 10L));
+        assertNotEquals("the quote asset", m, MoneyJournalRecord.marketAdded(1L, 6, 7, 1, 8, 9L, 10L));
+        assertNotEquals("the asset count", m, MoneyJournalRecord.marketAdded(1L, 6, 7, 0, 9, 9L, 10L));
+        assertNotEquals("the time", m, MoneyJournalRecord.marketAdded(1L, 6, 7, 0, 8, 90L, 10L));
     }
 
     private static void assertLeg(MoneyJournalRecord.Leg leg, short legNo, long userId, short role,

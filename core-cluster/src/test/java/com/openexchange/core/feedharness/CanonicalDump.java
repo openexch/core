@@ -2,11 +2,9 @@
 package com.openexchange.core.feedharness;
 
 import com.openexchange.core.determinism.CoreEngineEvent;
-import com.openexchange.core.infrastructure.generated.BalanceUpdateBatchDecoder;
-import com.openexchange.core.infrastructure.generated.BalanceUpdateDecoder;
 import com.openexchange.core.infrastructure.generated.FeedPositionReportDecoder;
-import com.openexchange.core.infrastructure.generated.HoldSnapshotBatchDecoder;
-import com.openexchange.core.infrastructure.generated.HoldSnapshotEntryDecoder;
+import com.openexchange.core.infrastructure.generated.LedgerPageDecoder;
+import com.openexchange.core.infrastructure.generated.LedgerPageEndDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.OrderSnapshotBatchDecoder;
 import com.openexchange.core.infrastructure.generated.OrderSnapshotEndDecoder;
@@ -20,7 +18,7 @@ import java.util.TreeSet;
 
 /**
  * {@code oracle}: the canonical money dump of a core, read through the core's own queries as ADMIN
- * (RequestBalanceSnapshot, RequestHoldSnapshot, RequestOrderSnapshot paged, QueryFeedPosition), one line per fact, sorted:
+ * (RequestLedgerPage, RequestOrderSnapshot paged, QueryFeedPosition), one line per fact, sorted:
  * {@code B user asset available locked}, {@code H order user asset remaining}, {@code O order user market status price
  * qty filled remaining holdAsset hold leg sliceSeq}, one {@code F consume lastTradeId epoch jseq} and one {@code L halted
  * reason} (the latch, reported, not part of the money comparison). No time
@@ -59,24 +57,34 @@ public final class CanonicalDump {
                 + " " + holdAsset + " " + hold + " " + leg + " " + slice;
     }
 
+    /** The most rows the core gives in one answer; the harness's ledgers are far smaller, so one page is all of it. */
+    private static final int LEDGER_ROWS = 262_144;
+
+    private static void onePage(final long nextUserId) {
+        if (nextUserId != 0L) {
+            throw new IllegalStateException("the ledger is more than one page: next user " + nextUserId);
+        }
+    }
+
     // ------------------------------------------------------------------ the in-process model
 
     public static List<String> of(final CoreApplyRunner r, final long t) {
         final CoreFrames enc = new CoreFrames();
         final TreeSet<String> lines = new TreeSet<>();
         int from = r.sink().events().size();
-        r.apply(CoreApplyRunner.ADMIN_SESSION, enc.balanceSnapshot(0x0BA1L), t);
-        r.apply(CoreApplyRunner.ADMIN_SESSION, enc.holdSnapshot(0x0BA2L), t);
+        r.apply(CoreApplyRunner.ADMIN_SESSION, enc.ledgerPage(0x0BA1L, 0L, 0L, LEDGER_ROWS), t);
         long next = 0;
         while (true) {
             r.apply(CoreApplyRunner.ADMIN_SESSION, enc.orderSnapshot(0x0BA3L, 0, next), t);
             long n = 0;
             for (int i = from; i < r.sink().events().size(); i++) {
                 final CoreEngineEvent e = r.sink().events().get(i);
-                if (e instanceof CoreEngineEvent.Balance b) {
+                if (e instanceof CoreEngineEvent.LedgerBalance b) {
                     lines.add("B " + b.userId() + " " + b.assetId() + " " + b.available() + " " + b.locked());
-                } else if (e instanceof CoreEngineEvent.HoldSnapshotEntry h) {
+                } else if (e instanceof CoreEngineEvent.LedgerHold h) {
                     lines.add("H " + h.orderId() + " " + h.userId() + " " + h.assetId() + " " + h.remaining());
+                } else if (e instanceof CoreEngineEvent.LedgerPageEnd end) {
+                    onePage(end.nextUserId());
                 } else if (e instanceof CoreEngineEvent.OrderSnapshotEntry s) {
                     lines.add(o(s.orderId(), s.userId(), s.marketId(), s.status() == null ? -1 : s.status().code(), s.price(),
                             s.quantity(), s.filledQty(), s.remainingQty(), s.holdAssetId(), s.holdAmount(), s.meOrderId(),
@@ -105,10 +113,9 @@ public final class CanonicalDump {
         final MessageHeaderDecoder h = new MessageHeaderDecoder();
         final TreeSet<String> lines = new TreeSet<>();
         admin.skipToEnd();
-        admin.offer(enc.balanceSnapshot(0x0BA1L));
-        collect(admin, h, lines, 18, 0x0BA1L);
-        admin.offer(enc.holdSnapshot(0x0BA2L));
-        collect(admin, h, lines, 20, 0x0BA2L);
+        admin.offer(enc.ledgerPage(0x0BA1L, 0L, 0L, LEDGER_ROWS));
+        final byte[] ledgerEnd = collect(admin, h, lines, LedgerPageEndDecoder.TEMPLATE_ID, 0x0BA1L);
+        onePage(new LedgerPageEndDecoder().wrapAndApplyHeader(new UnsafeBuffer(ledgerEnd), 0, h).nextUserId());
         long next = 0;
         while (true) {
             admin.offer(enc.orderSnapshot(0x0BA3L, 0, next));
@@ -142,23 +149,13 @@ public final class CanonicalDump {
             }
             final UnsafeBuffer b = new UnsafeBuffer(f);
             switch (T1Session.templateOf(f)) {
-                case 12 -> {
-                    final BalanceUpdateDecoder d = new BalanceUpdateDecoder().wrapAndApplyHeader(b, 0, h);
-                    lines.add("B " + d.userId() + " " + d.assetId() + " " + d.available() + " " + d.locked());
-                }
-                case 22 -> {
-                    for (final BalanceUpdateBatchDecoder.UpdatesDecoder d
-                            : new BalanceUpdateBatchDecoder().wrapAndApplyHeader(b, 0, h).updates()) {
+                case LedgerPageDecoder.TEMPLATE_ID -> {
+                    final LedgerPageDecoder p = new LedgerPageDecoder().wrapAndApplyHeader(b, 0, h);
+                    p.users().forEach(u -> { });
+                    for (final LedgerPageDecoder.BalancesDecoder d : p.balances()) {
                         lines.add("B " + d.userId() + " " + d.assetId() + " " + d.available() + " " + d.locked());
                     }
-                }
-                case 19 -> {
-                    final HoldSnapshotEntryDecoder d = new HoldSnapshotEntryDecoder().wrapAndApplyHeader(b, 0, h);
-                    lines.add("H " + d.orderId() + " " + d.userId() + " " + d.assetId() + " " + d.remaining());
-                }
-                case 25 -> {
-                    for (final HoldSnapshotBatchDecoder.HoldsDecoder d
-                            : new HoldSnapshotBatchDecoder().wrapAndApplyHeader(b, 0, h).holds()) {
+                    for (final LedgerPageDecoder.HoldsDecoder d : p.holds()) {
                         lines.add("H " + d.orderId() + " " + d.userId() + " " + d.assetId() + " " + d.remaining());
                     }
                 }

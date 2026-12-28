@@ -3,14 +3,12 @@ package com.openexchange.core.cluster;
 
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.FixedPoint;
-import com.openexchange.core.infrastructure.generated.BalanceSnapshotEndDecoder;
+import com.openexchange.core.infrastructure.generated.LedgerPageEndDecoder;
 import com.openexchange.core.infrastructure.generated.DepositAckDecoder;
 import com.openexchange.core.infrastructure.generated.DepositEncoder;
-import com.openexchange.core.infrastructure.generated.HoldSnapshotEndDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
-import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotEncoder;
-import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotEncoder;
+import com.openexchange.core.infrastructure.generated.RequestLedgerPageEncoder;
 import com.openexchange.core.infrastructure.generated.WithdrawEncoder;
 import com.openexchange.core.infrastructure.persistence.CoreClusteredService;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
@@ -48,8 +46,7 @@ import static org.junit.Assert.fail;
  * {@code offer()} threw inside the callback and the snapshot never became valid (the RED run of this
  * test). The log below the snapshot is then pruned by the engine's own cadence, so after the restart
  * the only source of the balances is the chunked snapshot plus the log tail; the restored ledger is
- * read back over the wire ({@code RequestBalanceSnapshot}, {@code RequestHoldSnapshot}, a
- * {@code DepositAck}'s {@code newAvailable}).</p>
+ * read back over the wire ({@code RequestLedgerPage}, a {@code DepositAck}'s {@code newAvailable}).</p>
  */
 public class SnapshotChunkedRestoreClusterTest {
 
@@ -71,17 +68,14 @@ public class SnapshotChunkedRestoreClusterTest {
     private final MessageHeaderEncoder headerEnc = new MessageHeaderEncoder();
     private final DepositEncoder depositEnc = new DepositEncoder();
     private final WithdrawEncoder withdrawEnc = new WithdrawEncoder();
-    private final RequestBalanceSnapshotEncoder balanceReqEnc = new RequestBalanceSnapshotEncoder();
-    private final RequestHoldSnapshotEncoder holdReqEnc = new RequestHoldSnapshotEncoder();
+    private final RequestLedgerPageEncoder ledgerReqEnc = new RequestLedgerPageEncoder();
 
-    /** Replies routed to this session: snapshot-end counts and deposit acks, keyed by correlationId. */
+    /** Replies routed to this session: ledger page counts and deposit acks, keyed by correlationId. */
     private static final class Replies implements EgressListener {
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
-        private final BalanceSnapshotEndDecoder balanceEnd = new BalanceSnapshotEndDecoder();
-        private final HoldSnapshotEndDecoder holdEnd = new HoldSnapshotEndDecoder();
+        private final LedgerPageEndDecoder pageEnd = new LedgerPageEndDecoder();
         private final DepositAckDecoder depositAck = new DepositAckDecoder();
-        long balanceEndCorrelation = -1; int balanceEntries = -1;
-        long holdEndCorrelation = -1; int holdEntries = -1;
+        long pageEndCorrelation = -1; int balanceEntries = -1; int holdEntries = -1; long nextUserId = -1;
         long depositAckCorrelation = -1; long depositAckNewAvailable = -1;
 
         @Override
@@ -94,15 +88,12 @@ public class SnapshotChunkedRestoreClusterTest {
             header.wrap(buffer, offset);
             final int body = offset + MessageHeaderDecoder.ENCODED_LENGTH;
             switch (header.templateId()) {
-                case BalanceSnapshotEndDecoder.TEMPLATE_ID:
-                    balanceEnd.wrap(buffer, body, header.blockLength(), header.version());
-                    balanceEndCorrelation = balanceEnd.correlationId();
-                    balanceEntries = balanceEnd.entryCount();
-                    break;
-                case HoldSnapshotEndDecoder.TEMPLATE_ID:
-                    holdEnd.wrap(buffer, body, header.blockLength(), header.version());
-                    holdEndCorrelation = holdEnd.correlationId();
-                    holdEntries = holdEnd.entryCount();
+                case LedgerPageEndDecoder.TEMPLATE_ID:
+                    pageEnd.wrap(buffer, body, header.blockLength(), header.version());
+                    pageEndCorrelation = pageEnd.correlationId();
+                    balanceEntries = pageEnd.balances();
+                    holdEntries = pageEnd.holds();
+                    nextUserId = pageEnd.nextUserId();
                     break;
                 case DepositAckDecoder.TEMPLATE_ID:
                     depositAck.wrap(buffer, body, header.blockLength(), header.version());
@@ -257,12 +248,10 @@ public class SnapshotChunkedRestoreClusterTest {
             client = connect(hosts, aeronDir, replies);
 
             // 4. Read the ledger back over the wire.
-            request(client, 42L, true);
-            awaitReply(client, replies, 42L, true);
+            requestLedger(client, 42L);
+            awaitLedger(client, replies, 42L);
+            assertEquals("one page", 0L, replies.nextUserId);
             assertEquals("non-zero (user, asset) balances after restart", USERS, replies.balanceEntries);
-
-            request(client, 43L, false);
-            awaitReply(client, replies, 43L, false);
             assertEquals("outstanding order holds after restart", HOLDERS, replies.holdEntries);
 
             // FILLER_USER (=1): deposited 1 + fillerDeposits units, withdrew 0.5, now deposits 1 more.
@@ -420,25 +409,18 @@ public class SnapshotChunkedRestoreClusterTest {
         offer(client, MessageHeaderEncoder.ENCODED_LENGTH + withdrawEnc.encodedLength());
     }
 
-    private void request(final AeronCluster client, final long correlationId, final boolean balances) {
-        final int length;
-        if (balances) {
-            balanceReqEnc.wrapAndApplyHeader(ingress, 0, headerEnc).correlationId(correlationId);
-            length = MessageHeaderEncoder.ENCODED_LENGTH + balanceReqEnc.encodedLength();
-        } else {
-            holdReqEnc.wrapAndApplyHeader(ingress, 0, headerEnc).correlationId(correlationId);
-            length = MessageHeaderEncoder.ENCODED_LENGTH + holdReqEnc.encodedLength();
-        }
-        offer(client, length);
+    private void requestLedger(final AeronCluster client, final long correlationId) {
+        ledgerReqEnc.wrapAndApplyHeader(ingress, 0, headerEnc).correlationId(correlationId).changedSince(0L).afterUserId(0L)
+                .maxRows(65_536);
+        offer(client, MessageHeaderEncoder.ENCODED_LENGTH + ledgerReqEnc.encodedLength());
     }
 
-    private static void awaitReply(final AeronCluster client, final Replies replies, final long correlationId,
-                                   final boolean balances) throws InterruptedException {
+    private static void awaitLedger(final AeronCluster client, final Replies replies, final long correlationId)
+            throws InterruptedException {
         final long deadline = System.currentTimeMillis() + 20_000;
-        while ((balances ? replies.balanceEndCorrelation : replies.holdEndCorrelation) != correlationId) {
+        while (replies.pageEndCorrelation != correlationId) {
             if (System.currentTimeMillis() > deadline) {
-                fail("no " + (balances ? "BalanceSnapshotEnd" : "HoldSnapshotEnd") + " for correlationId "
-                        + correlationId + " after restart");
+                fail("no LedgerPageEnd for correlationId " + correlationId + " after restart");
             }
             if (client.pollEgress() == 0) {
                 Thread.sleep(1);

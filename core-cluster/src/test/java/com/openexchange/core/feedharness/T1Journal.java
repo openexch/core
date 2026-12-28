@@ -37,6 +37,12 @@ import java.util.TreeSet;
  * is the production journal MTU), 1 MiB segments. Control lines arrive on stdin; each answers one line, {@code OK ...} or
  * {@code ERR ...}. Every write waits until the recording position covers it before answering OK.
  *
+ * <p>Every recording says in its channel's alias where it starts, as the ME writer's do:
+ * {@code alias=mej.v1.s<first journalSeq>.g<genesis id>}, {@code g0} only with start 1 while no record was written yet.
+ * A recording opened by the first record of a WRITE, RESTART or FILL takes that record's seq; one opened empty (RECORD,
+ * EMPTY) takes the last written seq + 1, and refuses another first record. {@code RECORD .. start=<n>} and
+ * {@code RECORD .. name=none} make a wrong and a missing name on purpose.</p>
+ *
  * <p>Records are addressed by journalSeq when the LOADed journal is dense from 1 (a story's), else by their 1-based
  * position in the file (an E1 member stream, whose seqs repeat across recordings and epochs).</p>
  */
@@ -75,6 +81,21 @@ public final class T1Journal {
         return FeedHarnessMain.OK;
     }
 
+    /** The alias of a recording whose first record is {@code start}. */
+    static String recordingName(final long start, final long epoch) {
+        if (start < 1 || epoch < 0 || (epoch == 0 && start != 1)) {
+            throw new IllegalArgumentException("no recording name for start " + start + " epoch " + epoch);
+        }
+        return "mej.v1.s" + start + ".g" + epoch;
+    }
+
+    /** The bytes a source writes for a record, with the seq and epoch it has before any corruption. */
+    record Rec(byte[] bytes, long seq, long epoch) {
+        static Rec of(final byte[] valid) {
+            return new Rec(valid, JournalRecords.journalSeq(valid), JournalRecords.meEpoch(valid));
+        }
+    }
+
     /** One journal archive (one ME member's journal). */
     static final class Source implements AutoCloseable {
         final int index;
@@ -91,6 +112,11 @@ public final class T1Journal {
         final Map<Long, String> corrupt = new TreeMap<>();
         final TreeMap<Long, Long> epochFrom = new TreeMap<>();
         long lastWritten;
+        /** The journalSeq and epoch of the last record offered on any recording of this source; 0 before the first. */
+        long lastSeq;
+        long lastEpoch;
+        /** The start the active recording's name promises until its first record; 0 = nothing to check. */
+        long promisedStart;
         /**
          * (lane A finding): seqs {@code <= writtenFloor} are already in the ACTIVE recording and WRITE skips them,
          * so a {@code WRITE all 1 ..} after {@code REGENESIS --fresh-only} does not append seq 1 a second time
@@ -117,6 +143,10 @@ public final class T1Journal {
         }
 
         void launch() {
+            if (!new File(dir, "archive").exists()) {
+                lastSeq = 0; // the disk was replaced: this member writes its journal from the start again
+                lastEpoch = 0;
+            }
             driver = MediaDriver.launch(new MediaDriver.Context().aeronDirectoryName(driverDir()).dirDeleteOnStart(true)
                     .dirDeleteOnShutdown(true).threadingMode(ThreadingMode.SHARED).sharedIdleStrategy(new BackoffIdleStrategy()));
             final Archive.Context ac = new Archive.Context().aeronDirectoryName(driverDir())
@@ -137,11 +167,23 @@ public final class T1Journal {
             return client != null;
         }
 
-        void startRecording(final int term) {
+        /** A recording opened before its first record: it continues after the last one written. */
+        void startEmptyRecording() {
+            startRecording(lastSeq + 1, lastEpoch);
+        }
+
+        void startRecording(final long start, final long epoch) {
+            startRecording(recordingName(start, epoch));
+            promisedStart = start;
+        }
+
+        /** {@code name}: the alias, or null for a recording without one. */
+        void startRecording(final String name) {
             stopRecording();
             writtenFloor = 0;
-            pub = client.addRecordedExclusivePublication(term == 64 * 1024 ? JOURNAL_CHANNEL
-                    : "aeron:ipc?term-length=" + term, JOURNAL_STREAM);
+            promisedStart = 0;
+            final String channel = termLength == 64 * 1024 ? JOURNAL_CHANNEL : "aeron:ipc?term-length=" + termLength;
+            pub = client.addRecordedExclusivePublication(name == null ? channel : channel + "|alias=" + name, JOURNAL_STREAM);
             final CountersReader counters = client.context().aeron().countersReader();
             final long deadline = System.currentTimeMillis() + 10_000;
             int id;
@@ -185,16 +227,19 @@ public final class T1Journal {
             }
         }
 
-        void write(final byte[] bytes) {
-            append(bytes);
-            awaitRecorded();
-        }
-
         /** Offers one record without waiting for the recording (WRITE awaits once after its range: a 10^6 record story). */
-        void append(final byte[] bytes) {
+        void append(final Rec rec) {
             if (pub == null) {
-                startRecording(termLength);
+                startRecording(rec.seq(), rec.epoch());
             }
+            if (promisedStart != 0 && promisedStart != rec.seq()) {
+                throw new IllegalStateException("source " + index + ": the recording is named to start at " + promisedStart
+                        + ", its first record is " + rec.seq());
+            }
+            promisedStart = 0;
+            lastSeq = rec.seq();
+            lastEpoch = rec.epoch();
+            final byte[] bytes = rec.bytes();
             final UnsafeBuffer b = new UnsafeBuffer(bytes);
             final long deadline = System.currentTimeMillis() + 10_000;
             while (pub.offer(b, 0, bytes.length) < 0) {
@@ -259,7 +304,7 @@ public final class T1Journal {
                     case "RECORD": return record(a);
                     case "STOP": return each(a[1], s -> s.stopRecording(), "stopped");
                     case "EMPTY": return each(a[1], s -> {
-                        s.startRecording(s.termLength);
+                        s.startEmptyRecording();
                         s.stopRecording();
                     }, "empty recording");
                     case "RESTART": return restart(a);
@@ -267,7 +312,7 @@ public final class T1Journal {
                     case "FILL": return fill(a);
                     case "PAD": return each(a[1], s -> {
                         if (s.pub == null) {
-                            s.startRecording(s.termLength);
+                            s.startEmptyRecording();
                         }
                         while (s.pub.appendPadding(Integer.parseInt(a[2])) < 0) {
                             Thread.onSpinWait();
@@ -360,7 +405,7 @@ public final class T1Journal {
 
         /**
          * {@code CORRUPT <src|all> <seq> <mode>}: the copy of record seq on that source is written as the mode's variant from
-         * now on (WRITE, RESTART and FILL all take it through {@link #bytesFor}). {@code poison} (R-K12c) needs a
+         * now on (WRITE, RESTART and FILL all take it through {@link #recordFor}). {@code poison} (R-K12c) needs a
          * loaded journal whose record seq is a Trade: anything else answers ERR and marks nothing. {@code none} removes the
          * mark, so a later RESTART or FILL writes the valid copy again (the R-K12 / R-K12c recovery: {@code CORRUPT all s
          * none}, then {@code RESTART all s}).
@@ -396,14 +441,15 @@ public final class T1Journal {
         static final byte POISON_VALUE = 2;
 
         /** The bytes of record {@code n} (seq or position) as source {@code s} writes it: epoch override and corruption. */
-        private byte[] bytesFor(final Source s, final long n) {
+        private Rec recordFor(final Source s, final long n) {
             byte[] r = journal.get((int) n - 1);
             final Map.Entry<Long, Long> ep = s.epochFrom.floorEntry(n);
             if (ep != null) {
                 r = JournalRecords.withHead(r, JournalRecords.journalSeq(r), ep.getValue(), JournalRecords.egressSeq(r));
             }
             final String mode = s.corrupt.get(n);
-            return mode == null ? r : corrupted(r, mode);
+            final Rec valid = Rec.of(r);
+            return mode == null ? valid : new Rec(corrupted(r, mode), valid.seq(), valid.epoch());
         }
 
         static byte[] corrupted(final byte[] r, final String mode) {
@@ -464,7 +510,7 @@ public final class T1Journal {
                             || (n <= s.writtenFloor && !FeedHarnessSeams.on(FeedHarnessSeams.FRESH_ONLY_REWRITES_SEQ1))) {
                         continue;
                     }
-                    s.append(bytesFor(s, n));
+                    s.append(recordFor(s, n));
                     s.lastWritten = Math.max(s.lastWritten, n);
                     written++;
                 }
@@ -477,17 +523,33 @@ public final class T1Journal {
 
         private String record(final String[] a) {
             int term = 64 * 1024;
+            long start = 0;
+            boolean named = true;
             for (int i = 2; i < a.length; i++) {
                 if (a[i].startsWith("term=")) {
                     final String v = a[i].substring(5).toLowerCase();
                     term = v.endsWith("m") ? Integer.parseInt(v.substring(0, v.length() - 1)) << 20
                             : v.endsWith("k") ? Integer.parseInt(v.substring(0, v.length() - 1)) << 10 : Integer.parseInt(v);
+                } else if (a[i].startsWith("start=")) {
+                    start = Long.parseLong(a[i].substring(6));
+                } else if (a[i].equals("name=none")) {
+                    named = false;
+                } else {
+                    throw new IllegalArgumentException("RECORD <src|all> [term=<n>] [start=<n>] [name=none]: " + a[i]);
                 }
             }
             final int t = term;
+            final long wrongStart = start;
+            final boolean withName = named;
             return each(a[1], s -> {
                 s.termLength = t;
-                s.startRecording(t);
+                if (!withName) {
+                    s.startRecording((String) null);
+                } else if (wrongStart != 0) {
+                    s.startRecording(recordingName(wrongStart, s.lastEpoch));
+                } else {
+                    s.startEmptyRecording();
+                }
             }, "recording term " + t);
         }
 
@@ -495,11 +557,14 @@ public final class T1Journal {
             final long from = Long.parseLong(a[2]);
             return each(a[1], s -> {
                 final long upTo = s.lastWritten;
-                s.startRecording(s.termLength);
+                s.stopRecording(); // the first record written opens the new one and names it
                 for (long n = from; n <= upTo; n++) {
                     if (!s.held.contains(n)) {
-                        s.append(bytesFor(s, n));
+                        s.append(recordFor(s, n));
                     }
+                }
+                if (s.pub == null) {
+                    s.startEmptyRecording();
                 }
                 s.awaitRecorded();
             }, "restarted from " + from);
@@ -531,8 +596,9 @@ public final class T1Journal {
                 if (!s.held.remove(n)) {
                     throw new IllegalStateException("seq " + n + " is not held on source " + s.index);
                 }
-                s.startRecording(s.termLength);
-                s.write(bytesFor(s, n));
+                s.stopRecording(); // the record opens the new one and names it
+                s.append(recordFor(s, n));
+                s.awaitRecorded();
             }, "filled " + n);
         }
 
@@ -567,9 +633,9 @@ public final class T1Journal {
                 }
             }
             return each(a[1], s -> {
-                s.startRecording(s.termLength);
+                s.stopRecording();
                 for (final byte[] r : fresh) {
-                    s.append(r);
+                    s.append(Rec.of(r));
                 }
                 s.awaitRecorded();
             }, "regenesis epoch " + a[2] + " " + fresh.size() + " records");
@@ -591,8 +657,9 @@ public final class T1Journal {
                     ? JournalRecords.withHead(journal.get(0), 1, epoch, JournalRecords.egressSeq(journal.get(0)))
                     : j.config(1, epoch, 1, 1, 2, 4096, 12, 0);
             return each(which, s -> {
-                s.startRecording(s.termLength);
-                s.write(fresh);
+                s.stopRecording();
+                s.append(Rec.of(fresh));
+                s.awaitRecorded();
                 s.epochFrom.clear();
                 s.epochFrom.put(1L, epoch);
                 s.lastWritten = 1;

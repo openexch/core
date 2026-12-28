@@ -5,7 +5,7 @@ import org.agrona.MutableDirectBuffer;
 
 
 /**
- * BRIDGE feed stream, no reply: the ME released command ids (cap 48 per frame). Served by RC2 S8.
+ * BRIDGE feed stream, no reply: the ME released command ids (cap 48 per frame).
  */
 @SuppressWarnings("all")
 public final class MeCommandReleaseEncoder
@@ -13,8 +13,8 @@ public final class MeCommandReleaseEncoder
     public static final int BLOCK_LENGTH = 44;
     public static final int TEMPLATE_ID = 67;
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
     private final MeCommandReleaseEncoder parentMessage = this;

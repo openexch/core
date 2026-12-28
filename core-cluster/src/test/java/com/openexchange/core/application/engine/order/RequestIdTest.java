@@ -2,6 +2,8 @@
 package com.openexchange.core.application.engine.order;
 
 import com.openexchange.core.application.engine.CoreEngine;
+import com.openexchange.core.application.engine.config.CoreLimits;
+import com.openexchange.core.application.engine.time.DeadlineIndex;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import com.openexchange.core.domain.CoreRejectReason;
 import com.openexchange.core.domain.RejectReason;
@@ -11,6 +13,7 @@ import org.junit.Test;
 
 import static com.openexchange.core.application.engine.order.OrderRig.ONE;
 import static com.openexchange.core.application.engine.order.OrderRig.USD;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -18,10 +21,14 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * (lifecycle B6/ /R-dep, critic D5): the replicated requestId table. A replay with the
- * same payload returns the stored decision (no second mutation); a different payload is a mismatch; the
- * table is bounded per user and swept by TTL on the single deadline index.
+ * same payload returns the stored decision (no second mutation); a different payload is a mismatch. A
+ * decision is over at its time exactly, one minute for an order request and fifteen for a money request, and the rows leave
+ * on the single deadline index. {@link RequestTableBoundTest} has what bounds the table.
  */
 public class RequestIdTest {
+
+    private static final long ORDER_TTL_US = CoreLimits.DEFAULT_ORDER_REQUEST_TTL_MS * 1_000L;
+    private static final long MONEY_TTL_US = CoreLimits.DEFAULT_MONEY_REQUEST_TTL_MS * 1_000L;
 
     @Test
     public void redC1b_sameRequestSamePayloadReplaysTheDecision() {
@@ -73,33 +80,112 @@ public class RequestIdTest {
         assertEquals(0, r.orders.orders().size());
     }
 
+    /** Whether this create is answered as a repeat; any other answer but a new acceptance fails. */
+    private static boolean repeats(final OrderRig r, final CreateOrderCommand c) {
+        r.markNow();
+        r.create(c);
+        return r.first(CoreEngineEvent.OrderAck.class).duplicate();
+    }
+
+    /** Restored members of the same image have to give the same answers and end in the same bytes. */
+    private static byte[] image(final CoreEngine engine) {
+        return RecordedCatalogTest.image(engine);
+    }
+
     @Test
-    public void perUserCapAndTtlSweep() {
-        final OrderRig r = OrderRig.open();
-        r.deposit(1, USD, 1_000_000 * ONE);
-        for (int i = 0; i < RequestTable.DEFAULT_PER_USER_CAP; i++) {
+    public void anOrderRequestIsNewAgainExactlyAMinuteLaterSweptOrNot() {
+        for (final boolean swept : new boolean[] {false, true}) {
+            final OrderRig r = OrderRig.open();
+            r.deposit(1, USD, 1_000 * ONE);
             final CreateOrderCommand c = r.limit(1, 1, 0, ONE, ONE);
-            c.requestIdLow = 10_000 + i;
-            c.clientOrderIdLow = 10_000 + i;
-            r.create(c);
-            r.advanceMs(1_000); // stay under the rate limit
+            final long start = r.now;
+            assertFalse(repeats(r, c));
+            r.now = start + ORDER_TTL_US - 1;
+            if (swept) {
+                r.sweep();
+            }
+            assertTrue("one microsecond before", repeats(r, c));
+            r.now = start + ORDER_TTL_US;
+            if (swept) {
+                r.sweep();
+            }
+            assertFalse("at the minute", repeats(r, c));
+            assertEquals("the old row is gone, the new one counts from its own time", 1, r.orders.requests().size());
+            assertEquals(1, r.engine.deadlines().size());
+            assertEquals(start + 2 * ORDER_TTL_US, r.engine.deadlines().firstDeadline());
+            r.now = start + 2 * ORDER_TTL_US - 1;
+            r.sweep();
+            assertTrue(repeats(r, c));
         }
-        assertEquals(RequestTable.DEFAULT_PER_USER_CAP, r.orders.requests().countFor(1));
-        r.markNow();
-        final CreateOrderCommand over = r.limit(1, 1, 0, ONE, ONE);
-        over.requestIdLow = 99_999;
-        r.create(over);
-        assertEquals(CoreRejectReason.TOO_MANY_PENDING_REQUESTS, r.reject().reason());
-        assertEquals(RequestTable.DEFAULT_PER_USER_CAP, r.orders.requests().countFor(1));
-        // every entry sits on the deadline index; the sweep at TTL drops them in order
-        assertTrue(r.engine.deadlines().size() >= RequestTable.DEFAULT_PER_USER_CAP);
-        r.advanceMs(RequestTable.DEFAULT_TTL_MS);
+    }
+
+    /** After an outage every row is due and one sweep takes only a part: the answers do not depend on how far it got. */
+    @Test
+    public void aBacklogOfDueRowsNeverShowsInAnAnswer() {
+        final OrderRig r = OrderRig.open();
+        final int n = DeadlineIndex.MOST_REQUESTS + 10;
+        for (int i = 0; i < n; i++) {
+            depositWithId(r, i);
+        }
+        r.advance(MONEY_TTL_US - 1);
+        assertTrue("a money request is remembered for all of its fifteen minutes", depositWithId(r, 0));
+        assertTrue(depositWithId(r, n - 1));
+        r.advance(1);
         r.sweep();
-        assertEquals(0, r.orders.requests().countFor(1));
-        assertNull(r.orders.requests().get(1, 0xABCDL, 10_000));
+        assertTrue("rows are left", r.engine.sweepIsBehind());
+        assertEquals(10, r.orders.requests().size());
+        assertFalse("swept", depositWithId(r, 0));
+        assertFalse("due and still in the table", depositWithId(r, n - 1));
+        final CoreEngine restored = RecordedCatalogTest.restore(image(r.engine));
+        r.sweep();
+        restored.sweep(r.now);
+        assertFalse(r.engine.sweepIsBehind());
+        assertEquals("the two new ones", 2, r.orders.requests().size());
+        assertArrayEquals("a member restored in the backlog", image(r.engine), image(restored));
+        assertTrue("the sweep of the old rows did not take the new one", depositWithId(r, n - 1));
+    }
+
+    /** One key space for all kinds: whichever came first holds the id for the time of its own kind. */
+    @Test
+    public void anOrderAndADepositUnderOneIdNeverPassForEachOther() {
+        final OrderRig r = OrderRig.open();
+        r.deposit(1, USD, 1_000 * ONE);
+        final CreateOrderCommand c = r.limit(1, 1, 0, ONE, ONE);
+        c.requestIdHigh = 1;
+        c.requestIdLow = 77;
+        assertFalse(repeats(r, c));
+        final long before = r.engine.account(1).available(USD);
+        r.advance(ORDER_TTL_US - 1);
         r.markNow();
-        r.create(over);
-        assertEquals("after the TTL the request is new again", 1, r.count(CoreEngineEvent.OrderAck.class));
+        r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, deposit(1, ONE, 77), r.now);
+        assertEquals(RejectReason.REQUEST_ID_MISMATCH, r.only(CoreEngineEvent.DepositReject.class).reason());
+        assertEquals("nothing credited", before, r.engine.account(1).available(USD));
+        r.advance(1);
+        r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, deposit(1, ONE, 77), r.now);
+        assertEquals("credited once the order's minute is over", before + ONE, r.engine.account(1).available(USD));
+        r.advance(MONEY_TTL_US - 1);
+        r.markNow();
+        r.create(c);
+        assertEquals("the deposit holds the id for fifteen minutes", CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH, r.reject().reason());
+        r.markNow();
+        r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, deposit(1, ONE, 77), r.now);
+        assertTrue(r.only(CoreEngineEvent.DepositAck.class).duplicate());
+        r.advance(1);
+        assertFalse(repeats(r, c));
+    }
+
+    /** @return whether the answer was a duplicate's */
+    private static boolean depositWithId(final OrderRig r, final int id) {
+        final DepositCommand d = new DepositCommand();
+        d.reset();
+        d.setUserId(1);
+        d.setAssetId(USD);
+        d.setAmount(1_000 * ONE);
+        d.setRequestIdHigh(5);
+        d.setRequestIdLow(1 + id);
+        r.markNow();
+        r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, d, r.now);
+        return r.first(CoreEngineEvent.DepositAck.class).duplicate();
     }
 
     @Test
@@ -154,12 +240,11 @@ public class RequestIdTest {
         return d;
     }
 
-    /** Deposits and withdrawals are remembered for the TTL, but only orders use up the per-user order cap. */
+    /** Money requests outlive the order requests around them, and orders and money never crowd each other out. */
     @Test
-    public void moneyRequestsTakeNothingFromTheOrderCap() {
+    public void moneyIsRememberedForItsOwnTime() {
         final OrderRig r = OrderRig.open();
-        final int cap = RequestTable.DEFAULT_PER_USER_CAP;
-        for (int i = 1; i <= cap; i++) {
+        for (int i = 1; i <= 300; i++) {
             r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, deposit(1, 10 * ONE, i), r.now);
         }
         final var w = new com.openexchange.core.domain.commands.WithdrawCommand();
@@ -168,26 +253,26 @@ public class RequestIdTest {
         w.setAssetId(USD);
         w.setAmount(ONE);
         w.setRequestIdHigh(1);
-        w.setRequestIdLow(cap + 1);
+        w.setRequestIdLow(301);
         r.engine.applyCommand(CoreEngine.CMD_WITHDRAW, w, r.now);
-        assertEquals("every money decision is remembered", cap + 1, r.orders.requests().size());
-        r.markNow();
-        r.create(r.limit(1, 1, 0, ONE, ONE));
-        assertEquals("the order is accepted: " + r.events(), 1, r.count(CoreEngineEvent.OrderAck.class));
-        assertEquals("one order request counted", 1, r.orders.requests().countFor(1));
-        // the count is derived from the rows, so a restored engine counts the same
-        assertEquals(1, RecordedCatalogTest.restore(RecordedCatalogTest.image(r.engine)).orders().requests().countFor(1));
-        // a money request is still replayed, not applied twice
+        assertFalse(repeats(r, r.limit(1, 1, 0, ONE, ONE)));
+        assertEquals(302, r.orders.requests().size());
+        r.advance(ORDER_TTL_US);
+        r.sweep();
+        assertEquals("the order's row is gone", 301, r.orders.requests().size());
+        r.advance(MONEY_TTL_US - ORDER_TTL_US - 1);
+        r.sweep();
         final long before = r.engine.account(1).available(USD);
         r.markNow();
         r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, deposit(1, 10 * ONE, 1), r.now);
         assertTrue(r.only(CoreEngineEvent.DepositAck.class).duplicate());
-        assertEquals(before, r.engine.account(1).available(USD));
-        // the TTL drops both kinds and the count ends at zero
-        r.advanceMs(RequestTable.DEFAULT_TTL_MS);
+        r.markNow();
+        r.engine.applyCommand(CoreEngine.CMD_WITHDRAW, w, r.now);
+        assertTrue(r.only(CoreEngineEvent.WithdrawAck.class).duplicate());
+        assertEquals("replayed, not applied twice", before, r.engine.account(1).available(USD));
+        r.advance(1);
         r.sweep();
         assertEquals(0, r.orders.requests().size());
-        assertEquals(0, r.orders.requests().countFor(1));
     }
 
     /** Users are positive: a deposit to any other id is answered and leaves the whole state as it was. */

@@ -112,7 +112,7 @@ public final class TranslatorProofs {
         try (InputStream s = loader.getResourceAsStream(FeedHarnessMain.JOURNAL_SCHEMA_RESOURCE)) {
             final String xml = new String(s.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             assertTrue("schema root id=\"4\"", xml.contains("id=\"4\""));
-            assertTrue("schema root version=\"2\"", xml.contains("version=\"2\""));
+            assertTrue("schema root version=\"3\"", xml.contains("version=\"3\""));
             assertTrue("package com.match.infrastructure.mejournal.generated",
                     xml.contains("package=\"com.match.infrastructure.mejournal.generated\""));
         } catch (IOException e) {
@@ -140,6 +140,8 @@ public final class TranslatorProofs {
     static final int[][] T67E = {{0, 0, 8}, {8, 8, 8}, {16, 16, 1}, {17, 17, 1}, {18, 18, 4}};
     static final int[][] T68 = {{0, 16, 8}, {8, 0, 8}, {16, 8, 8}, {24, 24, 4}, {28, 28, 4}, {32, 32, 4}, {36, 36, 2},
             {38, 38, 1}};
+    static final int[][] T69 = {{0, 16, 8}, {8, 0, 8}, {16, 8, 8}, {24, 24, 4}, {28, 28, 4}, {32, 32, 16}, {48, 48, 8},
+            {56, 56, 8}, {64, 64, 8}};
 
     /** The table covers every out byte of the block exactly once (and the source side likewise). */
     public static void tableIsComplete() {
@@ -149,6 +151,7 @@ public final class TranslatorProofs {
         coverage("67 root", T67, 44);
         coverage("67 entry", T67E, 22);
         coverage("68", T68, 39);
+        coverage("69", T69, 72);
     }
 
     private static void coverage(final String what, final int[][] table, final int block) {
@@ -212,6 +215,10 @@ public final class TranslatorProofs {
                     assertEquals(what + ": record 5 -> 68", 68, tout);
                     fields(what + " 68", p.frame(), 8, p.record(), 8, T68);
                 }
+                case 6 -> {
+                    assertEquals(what + ": record 6 -> 69", 69, tout);
+                    fields(what + " 69", p.frame(), 8, p.record(), 8, T69);
+                }
                 default -> fail(what + ": record template " + tin);
             }
         }
@@ -255,6 +262,7 @@ public final class TranslatorProofs {
                 case 64 -> 153;
                 case 67 -> 44;
                 case 68 -> 39;
+                case 69 -> 72;
                 default -> -1;
             };
             // the money wire version is this build's (the exact-version gate of the core it feeds)
@@ -301,7 +309,7 @@ public final class TranslatorProofs {
                     range(what + " 64 out[140,161) == in[140,161)", out, 140, in, 140, 21);
                     head(what + " 64", out, 8, 8 + 124, 8 + 116, in);
                 }
-                case 67, 68 -> {
+                case 67, 68, 69 -> {
                     range(what + " " + t + " out[32,end) == in[32,end)", out, 32, in, 32, out.length - 32);
                     assertEquals(what + " " + t + " same length", in.length, out.length);
                     head(what + " " + t, out, 8, 16, 24, in);
@@ -381,6 +389,11 @@ public final class TranslatorProofs {
         }
     }
 
+    static byte[] market(final JournalRecords j, final long seq) {
+        return j.market(seq, ScriptedRecords.FIXTURE_EPOCH, 700 + seq, 1 + seq, 2,
+                Arrays.copyOf("ETH-USD".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 16), 1L, 1_000L, 1L);
+    }
+
     static byte[] single(final byte[] record) {
         final List<byte[]> f = MeJournalReferenceTranslator.translate(List.of(FeedFiles.Entry.record(record)));
         assertEquals("one record, one frame", 1, f.size());
@@ -400,7 +413,7 @@ public final class TranslatorProofs {
         expected.put("trade_terminal_trade", "61 63 61");
         expected.put("flush_first", "62:2");
         expected.put("flush_flush", "61 61");
-        expected.put("fx_all", "68 61 63 64 64 67");
+        expected.put("fx_all", "68 61 63 64 64 67 69");
         expected.put("release_0", "67");
         for (final Map.Entry<String, String> e : expected.entrySet()) {
             assertEquals("staging of " + e.getKey(), e.getValue(), shape(named(e.getKey()).input()));
@@ -462,10 +475,18 @@ public final class TranslatorProofs {
         version1[6] = 1;
         bad.add(version1);
         names.add("SCHEMA version 1");
-        final byte[] template6 = trade.clone();
-        template6[2] = 6;
-        bad.add(template6);
-        names.add("TEMPLATE 6");
+        final byte[] version4 = trade.clone();
+        version4[6] = 4;
+        bad.add(version4);
+        names.add("SCHEMA version 4");
+        final byte[] template7 = trade.clone();
+        template7[2] = 7;
+        bad.add(template7);
+        names.add("TEMPLATE 7");
+        final byte[] marketV2 = market(j, 3);
+        marketV2[6] = 2;
+        bad.add(marketV2);
+        names.add("TEMPLATE 6 of version 2");
         final byte[] block = trade.clone();
         block[0] = 110;
         bad.add(block);

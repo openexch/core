@@ -29,7 +29,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * The money journal (version 2) on every member of a real three-member core, with the production ring and writer
+ * The money journal (version 3) on every member of a real three-member core, with the production ring and writer
  * agent on each: every record carries the log position of the entry that produced it (a frame end of the committed
  * log) and the requestId its deposit or withdrawal carried on the wire, and the members' journals are byte equal per journalSeq.
  *
@@ -54,7 +54,10 @@ public class MoneyJournalReplicationClusterTest {
                 final MoneyJournal[] ring = {null};
                 m.beforeLaunch = svc -> {
                     ring[0] = new MoneyJournal(16 * 1024 * 1024);
-                    svc.setMoneyJournalSink(memberLocal && m.id == 2 ? memberLocal(ring[0], m.id) : ring[0]);
+                    svc.setMoneyJournal(ring[0]);
+                    if (memberLocal && m.id == 2) {
+                        svc.setMoneyJournalSink(memberLocal(ring[0], m.id));
+                    }
                 };
                 m.beforeContainer = mm -> {
                     final AgentRunner w = new AgentRunner(new BackoffIdleStrategy(), Throwable::printStackTrace, null,
@@ -112,7 +115,7 @@ public class MoneyJournalReplicationClusterTest {
                 for (final byte[] r : journals.get(first.id).values()) {
                     final UnsafeBuffer b = new UnsafeBuffer(r);
                     final MessageHeaderDecoder h = new MessageHeaderDecoder().wrap(b, 0);
-                    assertEquals("version 2 on every record", 2, h.version());
+                    assertEquals("version 3 on every record", 3, h.version());
                     final long position;
                     if (h.templateId() == JournalWithdrawDecoder.TEMPLATE_ID) {
                         final JournalWithdrawDecoder w = new JournalWithdrawDecoder().wrapAndApplyHeader(b, 0, h);
@@ -151,7 +154,7 @@ public class MoneyJournalReplicationClusterTest {
     }
 
     /** One member's money journal: the union of its recordings, journalSeq -> record bytes. */
-    private static TreeMap<Long, byte[]> journal(final ShadowClusterRig rig, final ShadowClusterRig.Member m) {
+    static TreeMap<Long, byte[]> journal(final ShadowClusterRig rig, final ShadowClusterRig.Member m) {
         final io.aeron.archive.client.AeronArchive archive = rig.archive(m);
         final List<long[]> recs = new ArrayList<>();
         archive.listRecordingsForUri(0, 1_000, "aeron:ipc", InfrastructureConstants.MONEY_JOURNAL_STREAM_ID,
@@ -208,6 +211,12 @@ public class MoneyJournalReplicationClusterTest {
                 d.onSettle(seq, tradeId, marketId, price, quantity, buyerUserId, sellerUserId, takerIsBuy,
                         buyerBaseAfter, buyerQuoteAfter, sellerBaseAfter, sellerQuoteAfter, clusterTimeUs,
                         logPosition + memberId);
+            }
+
+            @Override
+            public void onMarketAdded(final long seq, final long clusterTimeUs, final long logPosition, final int marketId,
+                                      final int baseAssetId, final int quoteAssetId, final int assetCount) {
+                d.onMarketAdded(seq, clusterTimeUs, logPosition + memberId, marketId, baseAssetId, quoteAssetId, assetCount);
             }
         };
     }

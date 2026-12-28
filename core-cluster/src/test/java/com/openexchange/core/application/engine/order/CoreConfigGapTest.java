@@ -111,6 +111,7 @@ public class CoreConfigGapTest {
         assertEquals("an asset the code does not name is no reason to halt", 0, halts.get());
         assertNull(e.coreConfig().crossCheck());
         final com.openexchange.core.domain.commands.DepositCommand d = new com.openexchange.core.domain.commands.DepositCommand();
+        com.openexchange.core.determinism.V3Genesis.boundRequests(e, com.openexchange.core.determinism.V3Genesis.REMEMBERED);
         d.reset();
         d.setUserId(1);
         d.setAssetId(6);

@@ -12,7 +12,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * (hard rules 12.x: the restore never schedules, never publishes, never writes
- * {@code RecordingLog}, never purges), the closures over {@code ShadowRestore} and {@code MemberShadowHousekeeping}.
+ * {@code RecordingLog}, never purges), the closures over the core's half of a
+ * member's shadow mode, {@code CoreRestorableEngine} and {@code CoreMemberShadowEngine}; the kit scans its own half.
  * Both hold an Aeron and an archive client and a clock by design (they replay the local archive), so
  * the list of the applier closure does not apply; these rules name what they must never do. The closure follows
  * every core class they reach (the applier and the engine included); kit and Aeron classes are leaves. Control: the
@@ -21,8 +22,8 @@ import static org.junit.Assert.assertTrue;
 public class RestoreClosureNeverSchedulesTest {
 
     static final String PKG = "com/openexchange/core/infrastructure/persistence/";
-    static final String SR = PKG + "ShadowRestore";
-    static final String MSH = PKG + "MemberShadowHousekeeping";
+    static final String SR = PKG + "CoreRestorableEngine";
+    static final String MSH = PKG + "CoreMemberShadowEngine";
     static final String ACS = PKG + "CoreClusteredService";
 
     static NeverSchedulesScan.Rules restoreRules() {
@@ -89,7 +90,8 @@ public class RestoreClosureNeverSchedulesTest {
         System.out.println("GREEN scan: closure from " + MSH + " = " + r.classesScanned() + " classes, findings "
                 + r.findings().size());
         assertClean(MSH, r);
-        assertTrue("the closure reaches the restore (skipSafe)", r.classes().contains(SR));
+        assertTrue("the closure reaches the journal tail", r.classes().contains(
+                "com/openexchange/core/infrastructure/journal/MoneyJournalTail"));
         assertTrue("the service wrapper is not in the housekeeping closure", !r.classes().contains(ACS));
     }
 

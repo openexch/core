@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.publisher;
 
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.application.engine.feed.V3Rig;
 import com.openexchange.core.domain.GateReason;
@@ -51,7 +52,7 @@ public class GatewayQueryWireTest {
     /** A behaviour 5 core that publishes through the production publisher, with {@code orders} accepted creates. */
     private static V3Rig publishing(final Capture capture, final int orders) {
         final V3Rig r = V3Rig.openAt(5);
-        r.engine.setEventSink(new CoreEventPublisher(capture, () -> false));
+        r.engine.setEventSink(new CoreEventPublisher(capture));
         r.deposit(1, V3Rig.USD, 10_000_000 * V3Rig.ONE);
         for (int i = 0; i < orders; i++) {
             r.engine.orders().applyCreate(r.limit(1, 0, V3Rig.ONE, V3Rig.ONE), r.now);
@@ -169,7 +170,7 @@ public class GatewayQueryWireTest {
     public void theConfigReportCarriesTheRecordTheLimitsAndEveryMarketsGate() {
         final Capture capture = new Capture();
         final V3Rig r = publishing(capture, 0);
-        r.engine.applyCoreLimitsSet(1L, 7L, 30_000L, 12, 512, r.now);
+        r.engine.applyCoreLimitsSet(1L, 7L, 30_000L, 120_000L, 512, V3Genesis.REMEMBERED, 41, 42, r.now);
         r.adminGate(2, GateState.SUSPENDED, GateReason.ADMIN);
         r.engine.orders().applyCircuitBreaker(2L, 5, true, r.now);
         capture.frames.clear();
@@ -184,9 +185,12 @@ public class GatewayQueryWireTest {
         assertEquals(4L, d.configVersion());
         assertEquals(5L, d.behaviorVersion());
         assertEquals(7L, d.limitsVersion());
-        assertEquals(30_000L, d.requestTtlMs());
-        assertEquals(12, d.requestPerUserCap());
+        assertEquals(30_000L, d.orderRequestTtlMs());
+        assertEquals(120_000L, d.moneyRequestTtlMs());
         assertEquals(512, d.orderEventRingCapacity());
+        assertEquals(V3Genesis.REMEMBERED, d.maxRememberedRequests());
+        assertEquals(41, d.maxUsers());
+        assertEquals(42, d.maxOpenOrders());
         assertEquals(com.openexchange.core.infrastructure.generated.GateState.OPEN, d.gateState());
         assertTrue(d.gateReasons().isEmpty());
         assertEquals(8_192L, d.asOfLogPosition());

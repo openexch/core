@@ -43,6 +43,8 @@ public final class CoreMetricsView {
     // Feed
     public long feedDuplicateUnverified() { return engine.feed().duplicateUnverifiedCount(); }
     public long feedDuplicateMismatch() { return engine.feed().duplicateMismatchCount(); }
+    public long feedDuplicateMismatchLastSeq() { return engine.feed().lastDuplicateMismatchSeq(); }
+    public long feedLaneRefused() { return engine.feed().laneRefusedCount(); }
     public long feedCursor() { return engine.feed().lastAppliedJournalSeq(); }
     public long feedBoundEpoch() { return engine.feed().boundMeEpoch(); }
     public long feedLatchReason() { return engine.feed().haltReason().code(); }
@@ -75,10 +77,21 @@ public final class CoreMetricsView {
     }
     public long startCheckPasses() { return engine.startCheck().passes(); }
     public long startCheckPassesRefused() { return engine.startCheck().passesRefused(); }
+    public long depositsWait() {
+        final com.openexchange.core.domain.RejectReason why = engine.startCheck().depositWait();
+        return why == null ? 0L : why == com.openexchange.core.domain.RejectReason.START_CHECK ? 1L : 2L;
+    }
     public long coreBehindCause() { return engine.startCheck().behindCause().code(); }
+    public long feedMarketMismatch() { return engine.feed().marketMismatchCount(); }
     public long feedCoreBehindRefused() { return engine.feed().coreBehindCount(); }
     public long skippedIdRanges() { return engine.startCheck().rangeCount() + engine.startCheck().rangesDropped(); }
     public long skippedIdRangesForgotten() { return engine.startCheck().rangesDropped(); }
+
+    // The hold and the seal of the exchange
+    public long exchangeHoldState() { return engine.hold().state().code(); }
+    public long exchangeHoldMissing() { return Math.max(0, engine.heldMissing()); }
+    public long exchangeHoldRefused() { return engine.hold().refusedCount(); }
+    public long exchangeSealDropped() { return engine.hold().droppedCount(); }
 
     // Counters
     public long releaseMintedUpTo() { return o().releaseMintedUpToCount(); }
@@ -113,6 +126,7 @@ public final class CoreMetricsView {
     public long backlogParked() { return o().backlogParked(); }
     public long backlogOldestSeq() { return o().oldestReleaseSeq(); }
     public long capacityParked() { return o().capacityParked(); }
+    public long dispatchWithheld() { return o().dispatchWithheld(); }
     public long pendingOldestSeq() { return o().pendingOldestSeq(); }
     public long coreBehaviorVersion() { return engine.coreConfig().behaviorVersion(); }
 

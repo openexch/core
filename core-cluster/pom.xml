@@ -13,7 +13,7 @@
     <artifactId>core-cluster</artifactId>
     <packaging>jar</packaging>
     <name>Core Cluster</name>
-    <description>Core (OMS + ledger core): domain money model, deterministic engine, Aeron cluster service</description>
+    <description>Core (orders and ledger): domain money model, deterministic engine, Aeron cluster service</description>
 
     <properties>
         <!-- Overridden by the build with the short git sha. See the shade plugin's

@@ -117,7 +117,7 @@ public class ArchiveJournalSourceTest {
         source = connectSource();
         assertEquals(identity, source.identity());
         assertEquals(stopped, recording());
-        assertNull(new ArchiveJournalSource.Recording(0, 0, 160).incarnation());
+        assertTrue(active.originalChannel(), active.originalChannel().contains("term-length=64k"));
     }
 
     @Test
@@ -183,8 +183,27 @@ public class ArchiveJournalSourceTest {
         assertThrows(IllegalArgumentException.class, () -> source.openReplay(empty));
 
         final ArchiveJournalSource.Recording inverted = new ArchiveJournalSource.Recording(
-                empty.recordingId(), 32, 0, empty.incarnation());
+                empty.recordingId(), 32, 0, empty.incarnation(), empty.originalChannel());
         assertThrows(IllegalArgumentException.class, () -> source.openReplay(inverted));
+    }
+
+    @Test
+    public void closeEndsTheThreadThatReadsTheArchivesMessages() {
+        assertEquals("one for the source that is open", 1, controlThreads());
+        for (int i = 0; i < 100; i++) {
+            try (ArchiveJournalSource opened = connectSource()) {
+                assertTrue("an open source has its thread", controlThreads() >= 2);
+                assertEquals(endpoint, opened.endpoint());
+            }
+        }
+        await("the 100 threads to end", () -> controlThreads() == 1);
+        source.close();
+        await("the last thread to end", () -> controlThreads() == 0);
+    }
+
+    private static long controlThreads() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .filter(t -> ArchiveJournalSource.CONTROL_THREAD.equals(t.getName())).count();
     }
 
     private ArchiveJournalSource.Recording recording() {

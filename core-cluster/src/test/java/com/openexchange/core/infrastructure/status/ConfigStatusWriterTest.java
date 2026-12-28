@@ -40,7 +40,7 @@ public class ConfigStatusWriterTest {
                 List.of(new ConfigStatus.AssetRow(0, "USD", 8), new ConfigStatus.AssetRow(1, "BTC", 8)),
                 List.of(new ConfigStatus.MarketRow(1, "BTC-USD", 1, 0, 100, 100, 100_000_000_000_000L, 1_000)),
                 List.of(new ConfigStatus.RiskRow(1, 3, 1, Long.MAX_VALUE, 0, Long.MAX_VALUE, 2_000, 100,
-                        1_000, 500, Long.MAX_VALUE, 500)), 2, 900_000, 256, 65_536,
+                        1_000, 500, Long.MAX_VALUE, 500)), 2, 60_000, 900_000, 65_536, 1_000_000, 2_000_000, 3_000_000,
                 logPosition == null ? null : new ConfigStatus.MeBinding(0x5EEDL, 2, 2, 4_096, 12));
     }
 
@@ -73,8 +73,8 @@ public class ConfigStatusWriterTest {
                         + "\"maxQuantity\":\"9223372036854775807\",\"minNotional\":0,\"maxNotional\":\"9223372036854775807\","
                         + "\"priceCollarBps\":2000,\"maxOrdersPerSec\":100,\"maxOrdersPerMin\":1000,\"maxOpenOrders\":500,"
                         + "\"maxPositionPerMarket\":\"9223372036854775807\",\"marketBuySlippageBps\":500}],"
-                        + "\"limits\":{\"limitsVersion\":2,\"requestTtlMs\":900000,\"requestPerUserCap\":256,"
-                        + "\"orderEventRingCapacity\":65536},\"meBinding\":{\"boundMeEpoch\":24301,"
+                        + "\"limits\":{\"limitsVersion\":2,\"orderRequestTtlMs\":60000,\"moneyRequestTtlMs\":900000,"
+                        + "\"orderEventRingCapacity\":65536,\"maxRememberedRequests\":1000000,\"maxUsers\":2000000,\"maxOpenOrders\":3000000},\"meBinding\":{\"boundMeEpoch\":24301,"
                         + "\"meConfigVersion\":2,\"meBehaviorVersion\":2,\"meLedgerCapacity\":4096,\"meMaxWireVersion\":12}}",
                 ConfigStatusJson.render(status(7, 640L), 2, "b\"1\\x", 99));
         final String restored = ConfigStatusJson.render(status(7, null), 2, "b", 99);

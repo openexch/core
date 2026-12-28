@@ -18,9 +18,8 @@ import java.util.function.BooleanSupplier;
 /**
  * PostgreSQL-backed money-journal store: one batched, atomic transaction projects a run of
  * {@link MoneyJournalRecord}s into {@code money_journal} (header, one row per journalSeq) and
- * {@code money_journal_leg} (the exploded balance-after facts). Mirrors the OMS
- * PostgresBalanceReadModelStore batched-upsert idiom (setAutoCommit(false) + addBatch +
- * executeBatch + commit/rollback).
+ * {@code money_journal_leg} (the exploded balance-after facts) with
+ * setAutoCommit(false), addBatch, executeBatch and commit or rollback.
  *
  * One writer per database: {@link #project} runs only on the {@link WriterSession}, the connection that holds the
  * writer lock ({@link #awaitWriter}). A stored row is never overwritten and never passed over unread: a journalSeq that
@@ -47,8 +46,8 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
             INSERT INTO money_journal
                 (journal_seq, log_position, movement_type, cluster_time_us, user_id, asset_id, amount, balance_after,
                  trade_id, market_id, price, quantity, buyer_user_id, seller_user_id, taker_is_buy,
-                 request_id_high, request_id_low)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 request_id_high, request_id_low, base_asset_id, quote_asset_id, asset_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     private static final String INSERT_LEG = """
@@ -69,7 +68,8 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
     public static final Map<String, List<String>> CANONICAL_DUMP = Map.of(
             "money_journal", List.of("journal_seq", "log_position", "movement_type", "cluster_time_us", "user_id",
                     "asset_id", "amount", "balance_after", "trade_id", "market_id", "price", "quantity",
-                    "buyer_user_id", "seller_user_id", "taker_is_buy", "request_id_high", "request_id_low"),
+                    "buyer_user_id", "seller_user_id", "taker_is_buy", "request_id_high", "request_id_low",
+                    "base_asset_id", "quote_asset_id", "asset_count"),
             "money_journal_leg", List.of("journal_seq", "leg_no", "user_id", "asset_id", "asset_role",
                     "balance_after", "delta"));
     /** Table -> its primary key, the dump's order. */
@@ -85,7 +85,7 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
     private static final String LOAD = """
             SELECT j.journal_seq, j.log_position, j.movement_type, j.cluster_time_us, j.user_id, j.asset_id, j.amount,
                    j.balance_after, j.trade_id, j.market_id, j.price, j.quantity, j.buyer_user_id, j.seller_user_id,
-                   j.taker_is_buy, j.request_id_high, j.request_id_low,
+                   j.taker_is_buy, j.request_id_high, j.request_id_low, j.base_asset_id, j.quote_asset_id, j.asset_count,
                    l.leg_no, l.user_id, l.asset_id, l.asset_role, l.balance_after, l.delta
             FROM money_journal j LEFT JOIN money_journal_leg l ON l.journal_seq = j.journal_seq
             WHERE j.journal_seq = ANY (?) ORDER BY j.journal_seq, l.leg_no
@@ -176,6 +176,19 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
             super("journalSeq " + record.journalSeq() + " is stored with other contents");
             this.record = record;
             this.stored = stored;
+        }
+    }
+
+    /**
+     * A market record that does not fit the stored markets, or a settle of a market the database does not know at that
+     * point of the journal. Nothing of its batch was committed.
+     */
+    static final class MarketRefused extends Exception {
+        final MoneyJournalRecord record;
+
+        MarketRefused(final MoneyJournalRecord record, final String why) {
+            super(why);
+            this.record = record;
         }
     }
 
@@ -361,8 +374,12 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
      *
      * <p>A record that is already stored (a session without the lock wrote it) is compared: equal, it is left as it is;
      * different, the batch rolls back with {@link RowConflict}.
+     *
+     * <p>A market record puts its market into {@code money_market_asset} and raises the asset count in the same
+     * transaction. One that does not fit the stored markets, and a settle of a market that is not stored, roll the batch
+     * back with {@link MarketRefused}.
      */
-    public void project(final List<MoneyJournalRecord> records) throws SQLException, RowConflict {
+    public void project(final List<MoneyJournalRecord> records) throws SQLException, RowConflict, MarketRefused {
         if (records.isEmpty()) {
             return;
         }
@@ -387,7 +404,7 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
     }
 
     private void projectOnce(final Connection conn, final List<MoneyJournalRecord> records)
-            throws SQLException, RowConflict {
+            throws SQLException, RowConflict, MarketRefused {
         boolean committed = false;
         try {
             conn.setAutoCommit(false);
@@ -415,11 +432,105 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
                 }
                 leg.executeBatch();
             }
+            applyMarkets(conn, fresh);
             conn.commit();
             committed = true;
         } finally {
             endTransaction(conn, committed);
         }
+    }
+
+    /** A stored market; {@code journalSeq} is null when it came from the settings of the first start. */
+    private record StoredMarket(int base, int quote, Long journalSeq) {
+    }
+
+    /**
+     * Applies the market records of {@code records} in journal order, and checks that every settle names a market that
+     * is stored before it. Reads the markets inside the transaction: nothing is remembered between batches.
+     */
+    private static void applyMarkets(final Connection conn, final List<MoneyJournalRecord> records)
+            throws SQLException, MarketRefused {
+        Map<Integer, StoredMarket> markets = null;
+        for (final MoneyJournalRecord r : records) {
+            final boolean added = r.movementType() == MoneyJournalRecord.TYPE_MARKET_ADDED;
+            if (!added && r.movementType() != MoneyJournalRecord.TYPE_SETTLE) {
+                continue;
+            }
+            if (markets == null) {
+                markets = storedMarkets(conn);
+            }
+            if (added) {
+                addMarket(conn, markets, r);
+            } else if (!markets.containsKey(r.marketId())) {
+                throw new MarketRefused(r, "a settle of market " + r.marketId() + ", which the database does not know");
+            }
+        }
+    }
+
+    private static Map<Integer, StoredMarket> storedMarkets(final Connection conn) throws SQLException {
+        final Map<Integer, StoredMarket> out = new HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT market_id, base_asset_id, quote_asset_id, journal_seq FROM money_market_asset");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                out.put(rs.getInt(1), new StoredMarket(rs.getInt(2), rs.getInt(3), nullableLong(rs, 4)));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Stores the market of {@code r}: the next id after the stored ones. A market that is stored already (the settings
+     * of the first start named it, or the history was emptied and is rebuilt) is accepted only with the same assets and
+     * from no other journalSeq.
+     */
+    private static void addMarket(final Connection conn, final Map<Integer, StoredMarket> markets,
+                                  final MoneyJournalRecord r) throws SQLException, MarketRefused {
+        final int id = r.marketId();
+        final int base = r.baseAssetId();
+        final int quote = r.quoteAssetId();
+        final int assets = r.assetCount();
+        final StoredMarket stored = markets.get(id);
+        if (assets > ProjectorCatalog.MAX_ASSETS || base < 0 || quote < 0 || base == quote || base >= assets
+                || quote >= assets) {
+            throw new MarketRefused(r, "a market with base asset " + base + " and quote asset " + quote + " of " + assets
+                    + " assets");
+        }
+        if (stored != null) {
+            if (stored.base() != base || stored.quote() != quote
+                    || stored.journalSeq() != null && stored.journalSeq() != r.journalSeq()) {
+                throw new MarketRefused(r, "market " + id + " is stored as " + stored);
+            }
+        } else if (id != markets.size() + 1 || id > ProjectorCatalog.MAX_MARKETS) {
+            throw new MarketRefused(r, "market " + id + " is not the next one after the " + markets.size() + " stored");
+        }
+        final int assetsBefore;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT asset_count FROM money_catalog");
+             ResultSet rs = ps.executeQuery()) {
+            if (!rs.next()) {
+                throw new MarketRefused(r, "the database holds no catalog identity (money_catalog is empty)");
+            }
+            assetsBefore = rs.getInt(1);
+        }
+        if (stored == null && assets < assetsBefore) {
+            throw new MarketRefused(r, "the asset count would fall from " + assetsBefore + " to " + assets);
+        }
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO money_market_asset "
+                + "(market_id, base_asset_id, quote_asset_id, journal_seq) VALUES (?, ?, ?, ?) "
+                + "ON CONFLICT (market_id) DO UPDATE SET journal_seq = EXCLUDED.journal_seq")) {
+            ps.setInt(1, id);
+            ps.setInt(2, base);
+            ps.setInt(3, quote);
+            ps.setLong(4, r.journalSeq());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE money_catalog SET asset_count = ? WHERE asset_count < ?")) {
+            ps.setInt(1, assets);
+            ps.setInt(2, assets);
+            ps.executeUpdate();
+        }
+        markets.put(id, new StoredMarket(base, quote, r.journalSeq()));
     }
 
     /** The records not stored yet; every stored one equals its record, else {@link RowConflict}. */
@@ -504,18 +615,21 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
                     final Boolean takerIsBuy = rs.wasNull() ? null : taker;
                     final Long requestIdHigh = nullableLong(rs, 16);
                     final Long requestIdLow = nullableLong(rs, 17);
+                    final Integer baseAssetId = nullableInt(rs, 18);
+                    final Integer quoteAssetId = nullableInt(rs, 19);
+                    final Integer assetCount = nullableInt(rs, 20);
                     final List<MoneyJournalRecord.Leg> legs = new ArrayList<>(4);
                     do {
-                        final short legNo = rs.getShort(18);
+                        final short legNo = rs.getShort(21);
                         if (!rs.wasNull()) {
-                            legs.add(new MoneyJournalRecord.Leg(legNo, rs.getLong(19), nullableInt(rs, 20),
-                                    nullableShort(rs, 21), rs.getLong(22), nullableLong(rs, 23)));
+                            legs.add(new MoneyJournalRecord.Leg(legNo, rs.getLong(22), nullableInt(rs, 23),
+                                    nullableShort(rs, 24), rs.getLong(25), nullableLong(rs, 26)));
                         }
                         row = rs.next();
                     } while (row && rs.getLong(1) == seq);
                     out.put(seq, MoneyJournalRecord.stored(seq, logPosition, movementType, clusterTimeUs, userId,
                             assetId, amount, balanceAfter, tradeId, marketId, price, quantity, buyer, seller, takerIsBuy,
-                            requestIdHigh, requestIdLow, legs));
+                            requestIdHigh, requestIdLow, baseAssetId, quoteAssetId, assetCount, legs));
                 }
             }
         }
@@ -631,6 +745,9 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
         }
         setNullableLong(ps, 16, r.requestIdHigh());
         setNullableLong(ps, 17, r.requestIdLow());
+        setNullableInt(ps, 18, r.baseAssetId());
+        setNullableInt(ps, 19, r.quoteAssetId());
+        setNullableInt(ps, 20, r.assetCount());
     }
 
     private static Long nullableLong(final ResultSet rs, final int i) throws SQLException {

@@ -71,19 +71,14 @@ final class StampSink implements CoreEventSink {
         recording.onWithdrawReject(c, u, a, amt, r);
     }
 
-    public void onBalanceSnapshotEnd(long c, int n) {
+    public void onLedgerUser(long c, com.openexchange.core.domain.Account a, int b, int h) {
         call();
-        recording.onBalanceSnapshotEnd(c, n);
+        recording.onLedgerUser(c, a, b, h);
     }
 
-    public void onHoldSnapshotEntry(long o, long u, int a, long rem) {
+    public void onLedgerPageEnd(long c, int u, int b, int h, long n, long at, long ch, long p, long t, long j) {
         call();
-        recording.onHoldSnapshotEntry(o, u, a, rem);
-    }
-
-    public void onHoldSnapshotEnd(long c, int n) {
-        call();
-        recording.onHoldSnapshotEnd(c, n);
+        recording.onLedgerPageEnd(c, u, b, h, n, at, ch, p, t, j);
     }
 
     public void onFeedPositionReport(long c, long p, long t, boolean j) {

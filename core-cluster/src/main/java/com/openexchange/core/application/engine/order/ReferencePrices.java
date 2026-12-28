@@ -34,7 +34,7 @@ public final class ReferencePrices {
     }
 
     public void applyConfigSet(final ReferencePriceConfigSetCommand c, final long timestamp) {
-        if (engine.refuseUnconfigured()) {
+        if (engine.refuseUnconfigured() || engine.refusedByHold(82, c.correlationId, timestamp)) {
             return;
         }
         engine.observeLogTime(timestamp);

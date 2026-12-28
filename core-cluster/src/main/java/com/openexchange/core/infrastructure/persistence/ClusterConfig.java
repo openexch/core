@@ -16,6 +16,10 @@
  */
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.SnapshotModeCounters;
+import com.openexchange.cluster.member.SnapshotModeSettings;
+import com.openexchange.cluster.member.ShadowRestore;
+import com.openexchange.cluster.member.MemberShadowHousekeeping;
 import io.aeron.CommonContext;
 import io.aeron.archive.Archive;
 import io.aeron.archive.ArchiveThreadingMode;
@@ -24,7 +28,7 @@ import io.aeron.cluster.ConsensusModule;
 import io.aeron.cluster.service.ClusteredService;
 import io.aeron.cluster.service.ClusteredServiceContainer;
 import io.aeron.driver.MediaDriver;
-import io.aeron.driver.MinMulticastFlowControlSupplier;
+import io.aeron.driver.MaxMulticastFlowControlSupplier;
 import io.aeron.driver.ThreadingMode;
 import org.agrona.ErrorHandler;
 import org.agrona.concurrent.NoOpLock;
@@ -53,7 +57,8 @@ public final class ClusterConfig {
     public static final int LOG_PORT_OFFSET = com.openexchange.cluster.ClusterPorts.LOG_OFFSET;
     public static final int TRANSFER_PORT_OFFSET =
             com.openexchange.cluster.ClusterPorts.TRANSFER_OFFSET;
-    public static final String ARCHIVE_SUB_DIR = "archive";
+    public static final String ARCHIVE_SUB_DIR =
+            com.openexchange.core.infrastructure.InfrastructureConstants.ARCHIVE_SUB_DIR;
     public static final String CLUSTER_SUB_DIR = "cluster";
 
     private final int memberId;
@@ -140,6 +145,9 @@ public final class ClusterConfig {
         // (exit 78) before any Aeron component.
         final com.openexchange.cluster.time.ClusterTimeUnitSetting timeUnit =
                 com.openexchange.cluster.time.ClusterTimeUnitSetting.fromEnv();
+        // CORE_MAX_CLIENT_SESSIONS, no default: a missing or out-of-range value refuses here (exit 78) as well.
+        final int maxClientSessions = maxClientSessions(
+                com.openexchange.core.infrastructure.TransportConfig.settingFromEnv(MAX_CLIENT_SESSIONS_SETTING));
         // The node-local key table (CORE_AUTH_KEYS from env only), parsed once: a malformed table or a set
         // -Dcore.auth.keys refuses the boot before any launch (exit 78; the message never carries a value). Then this
         // member's own credential (CORE_AUTH_CREDENTIAL from env only, class REPLICA, required, a key of that table):
@@ -184,7 +192,8 @@ public final class ClusterConfig {
                 .senderIdleStrategy(new org.agrona.concurrent.BusySpinIdleStrategy())
                 .receiverIdleStrategy(new org.agrona.concurrent.BusySpinIdleStrategy())
                 .sharedIdleStrategy(new org.agrona.concurrent.BusySpinIdleStrategy())
-                .multicastFlowControlSupplier(new MinMulticastFlowControlSupplier())
+                // the log does not wait for its slowest follower: one that falls behind catches up from the leader's archive
+                .multicastFlowControlSupplier(new MaxMulticastFlowControlSupplier())
                 .publicationTermBufferLength(16 * 1024 * 1024)
                 .ipcTermBufferLength(16 * 1024 * 1024)
                 .socketSndbufLength(4 * 1024 * 1024)
@@ -258,7 +267,7 @@ public final class ClusterConfig {
                 .logFragmentLimit(64)
                 .wheelTickResolutionNs(1_000_000)
                 .ticksPerWheel(1024)
-                .maxConcurrentSessions(50)
+                .maxConcurrentSessions(maxClientSessions)
                 // The clock of the configured unit; the service binds the unit the log reports and cross-checks it.
                 .clusterClock(timeUnit.newClock());
         // Every session authenticates against the node-local key table (CORE_AUTH_KEYS); the minted principal rides
@@ -387,7 +396,7 @@ public final class ClusterConfig {
                     final java.util.function.LongSupplier genesisId, final org.agrona.ErrorHandler fatalErrors,
                     final com.openexchange.cluster.shadow.ShadowPullSettings pullSettings, final String responseHost,
                     final java.util.function.BooleanSupplier leaderNow, final String pullerThreadName) {
-                return new MemberShadowHousekeeping(clusterDir, archiveContext, clusterId, settings,
+                return new MemberShadowHousekeeping(CoreMemberShadowEngine.INSTANCE, clusterDir, archiveContext, clusterId, settings,
                         snapshotModeCounters, shadowCounters, verdicts, counters, genesisId, fatalErrors, pullSettings,
                         responseHost, credentials, leaderNow, pullerThreadName);
             }
@@ -581,8 +590,8 @@ public final class ClusterConfig {
     }
 
     /**
-     * One copy of the arithmetic, in cluster-kit, because OMS and the settlement bridge derive
-     * these same numbers independently. By default every member listens on the SAME ports;
+     * One copy of the arithmetic, in cluster-kit, because every client of the core derives these same
+     * numbers independently. By default every member listens on the SAME ports;
      * {@code CLUSTER_PORT_STRIDE=100} restores the several-members-per-host layout.
      */
     public static int calculatePort(final int nodeId, final int portBase, final int offset) {
@@ -591,6 +600,32 @@ public final class ClusterConfig {
 
     /** {@code CORE_NODE_PORT} (env, then {@code core.node.port}): accepted only when it names the computed port. */
     public static final String NODE_PORT_SETTING = "CORE_NODE_PORT";
+
+    /**
+     * How many client sessions the consensus module holds at once, the ones still connecting included; the leader
+     * refuses the next one. Every process that speaks to the core holds one: gateway, forwarder, bridge, projector,
+     * price sender, treasury client, operator tool. A process that died without a close keeps its session until the
+     * session timeout ({@code InfrastructureConstants.SESSION_TIMEOUT_NS}, 10 s), so a restart of everything needs
+     * twice that number for a moment.
+     */
+    public static final String MAX_CLIENT_SESSIONS_SETTING = "CORE_MAX_CLIENT_SESSIONS";
+    /** One process of each kind, doubled for the reconnect. */
+    static final int MIN_CLIENT_SESSIONS = 16;
+    /** The leader maps an egress publication per session: 12 MB each at the 4m term the clients ask for, 12 GB here. */
+    static final int MAX_CLIENT_SESSIONS = 1024;
+
+    /** The {@link #MAX_CLIENT_SESSIONS_SETTING} value; there is no default. */
+    static int maxClientSessions(final String raw) {
+        final String range = " (" + MIN_CLIENT_SESSIONS + ".." + MAX_CLIENT_SESSIONS + ")";
+        if (raw == null) {
+            throw new IllegalArgumentException(MAX_CLIENT_SESSIONS_SETTING + " is required" + range);
+        }
+        final int n = com.openexchange.core.config.IntegerSetting.parseInt(MAX_CLIENT_SESSIONS_SETTING, raw);
+        if (n < MIN_CLIENT_SESSIONS || n > MAX_CLIENT_SESSIONS) {
+            throw new IllegalArgumentException(MAX_CLIENT_SESSIONS_SETTING + "=" + n + ": out of range" + range);
+        }
+        return n;
+    }
 
     /**
      * The member's probe and metrics port: {@code portBase + nodeId x CLUSTER_PORT_STRIDE + 6} (kit

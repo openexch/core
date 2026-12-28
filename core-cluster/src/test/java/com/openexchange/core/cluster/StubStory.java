@@ -4,7 +4,7 @@ package com.openexchange.core.cluster;
 import com.openexchange.core.cluster.ShadowClusterRig.Client;
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
 import com.openexchange.core.infrastructure.generated.SessionClass;
-import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Who;
@@ -159,7 +159,7 @@ final class StubStory implements AutoCloseable {
 
     /** The {@code [SNAPSHOT] restored ...} line of the last boot, or null. */
     String pathLine() {
-        return line(rig.tee.lines, "restored ");
+        return line(rig.tee.lines, "[SNAPSHOT] restored ");
     }
 
     static String line(final List<String> lines, final String fragment) {

@@ -32,7 +32,7 @@ import static org.junit.Assume.assumeTrue;
  * <ul>
  *   <li>One member: 1 000 slots/s for 20 s after a ramp to 10 000 open orders over 10 000 prefunded users. Every
  *       command answered once ({@code ackFrames == creates + cancels + replayed}), no reject (no
- *       {@code TOO_MANY_PENDING_REQUESTS}), one per-second row per measured second, the commit position grew.</li>
+ *       {@code RATE_LIMIT}), one per-second row per measured second, the commit position grew.</li>
  *   <li>Three members, an election that strands commands by construction: the leader's service container is stopped
  *       first, so the leader answers nothing more while its consensus module still appends and, with the followers,
  *       commits what the generator offers; once commands were offered and the commit position moved on, the rest of the
@@ -150,7 +150,9 @@ public class CoreOrderLoadGeneratorSmokeTest {
         s.warmupSec = 2;
         s.openOrders = 2_000;
         s.prefund = true;
-        s.users = (int)s.minUsers();
+        // no match engine answers here, so a cancelled order stays live with its hold: 42 000 creates, 100 for each user,
+        // which is below the open order limit (500) and the prefund (200 buys of 5 000 USD)
+        s.users = 420;
         s.reoffer = !control;
         // the clients ride their own media driver, so any member can be stopped
         final java.io.File clientDir = new java.io.File(System.getProperty("java.io.tmpdir"), "loadgen-election-clients");

@@ -17,9 +17,9 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 /**
- * A record of the money journal that is not one of the four this projector writes, in exactly their layout, halts the
+ * A record of the money journal that is not one of the five this projector writes, in exactly their layout, halts the
  * projector naming the stream position the record ends at; nothing past it is projected. The money journal carries
- * templates 1 to 4 only (all written by {@code MoneyJournal}); no template is known and ignored. Covered: a foreign
+ * templates 1 to 5 only, the fifth from version 3 on (all written by {@code MoneyJournal}); no template is known and ignored. Covered: a foreign
  * schema id, an unknown template, a byte after the record's block, and a record shorter than its header.
  */
 public class ProjectorRecordRefusalTest {
@@ -81,9 +81,16 @@ public class ProjectorRecordRefusalTest {
     @Test
     public void anUnknownTemplateHaltsNamingThePosition() throws Exception {
         final byte[] r = JournalRecords.record(4);
-        new UnsafeBuffer(r).putShort(2, (short) 5, ByteOrder.LITTLE_ENDIAN);
-        refused(r, "template 5 (version " + ProjectorAgent.JOURNAL_VERSION
-                + "); the money journal holds templates 1..4 only");
+        new UnsafeBuffer(r).putShort(2, (short) 6, ByteOrder.LITTLE_ENDIAN);
+        refused(r, "template 6 (version " + ProjectorAgent.JOURNAL_VERSION
+                + "); the money journal holds templates 1..5 only");
+    }
+
+    /** The market record exists from version 3 on: the same bytes under version 2 are no record of that version. */
+    @Test
+    public void aMarketRecordOfVersion2HaltsNamingThePosition() throws Exception {
+        refused(JournalRecords.asVersion2(JournalRecords.marketAdded(4, 6, 6, 0, 7, 1_700_000_000_004L, 16_384L)),
+                "template 5 (version 2); the money journal holds templates 1..4 only");
     }
 
     @Test

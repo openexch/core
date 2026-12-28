@@ -397,7 +397,7 @@ public class ShadowRefusalTest {
         final org.agrona.concurrent.AgentRunner[] writer = {null};
         s.m.beforeLaunch = svc -> {
             ring[0] = new com.openexchange.core.infrastructure.journal.MoneyJournal(16 * 1024 * 1024);
-            svc.setMoneyJournalSink(ring[0]);
+            svc.setMoneyJournal(ring[0]);
         };
         s.m.beforeContainer = m -> {
             writer[0] = new org.agrona.concurrent.AgentRunner(new org.agrona.concurrent.BackoffIdleStrategy(),
@@ -430,6 +430,13 @@ public class ShadowRefusalTest {
     private static void journalGapRow(final int port, final boolean skipSafeOff) throws Exception {
         try (StubStory s = new StubStory(port, "rcs-s4-11.3-journalgap-" + skipSafeOff, StubStory.shadow())) {
             final org.agrona.concurrent.AgentRunner[] writer = journalRig(s);
+            final java.util.function.Consumer<com.openexchange.core.infrastructure.persistence.CoreClusteredService> wired =
+                    s.m.beforeLaunch;
+            final java.util.List<String> refusals = new java.util.concurrent.CopyOnWriteArrayList<>();
+            s.m.beforeLaunch = svc -> {
+                wired.accept(svc);
+                ServiceProbe.swapFailFastIncompatible(svc, () -> refusals.add("78"));
+            };
             s.start(true);
             s.rig.armMoneyJournal(s.admin);
             s.deposits(40);
@@ -457,24 +464,27 @@ public class ShadowRefusalTest {
             } else {
                 s.restart();
             }
+            if (skipSafeOff) {
+                // the SKIP is taken, and the comparison after the restore ends the member before it writes past the gap
+                s.rig.await(() -> !refusals.isEmpty(), 60_000, () -> "not refused: " + s.pathLine());
+                final String line = StubStory.line(s.rig.errTee.lines, "FATAL MONEY JOURNAL HOLE");
+                assertTrue(line, line != null && line.contains("(shadow SKIP) stands at " + seqAtPs)
+                        && line.contains("(" + durable + ", " + seqAtPs + "]"));
+                return;
+            }
             s.awaitReady();
+            assertEquals(java.util.List.of(), refusals);
             assertTrue(s.m.halts.toString(), s.m.halts.isEmpty());
             s.connect(false);
+            s.rig.passStartCheck(s.m); // it came from its own disk, and no projector answers
             s.deposits(5);
             awaitJournalDurable(s, "after the restart");
             final java.util.TreeSet<Long> seqs = journalSeqs(s);
-            if (skipSafeOff) {
-                assertTrue("the control took SKIP: " + s.pathLine(), s.pathLine() != null
-                        && s.pathLine().contains("restored path=SKIP P_s=" + pS + " "));
-                RestoreDrillDryRun.nc("11.3-skipSafeOff", "journal gap after SKIP: missing seq " + (durable + 1) + "..",
-                        () -> assertNoJournalGap(seqs));
-            } else {
-                assertTailFrom(s, q, "a SKIP over a journal that stops at " + durable + " below P_s's " + seqAtPs);
-                assertEquals("core_skip_unsafe_total", 1, s.counter("core_skip_unsafe_total"));
-                assertNoJournalGap(seqs);
-                System.out.println("GREEN 11.3 D7 journal stops below P_s: SKIP refused, " + s.pathLine()
-                        + "; journal " + seqs.first() + ".." + seqs.last() + " with no gap");
-            }
+            assertTailFrom(s, q, "a SKIP over a journal that stops at " + durable + " below P_s's " + seqAtPs);
+            assertEquals("core_skip_unsafe_total", 1, s.counter("core_skip_unsafe_total"));
+            assertNoJournalGap(seqs);
+            System.out.println("GREEN 11.3 D7 journal stops below P_s: SKIP refused, " + s.pathLine()
+                    + "; journal " + seqs.first() + ".." + seqs.last() + " with no gap");
         }
     }
 
@@ -484,7 +494,7 @@ public class ShadowRefusalTest {
     }
 
     @Test
-    public void controlSkipSafeOffLeavesAJournalGapAfterSkip() throws Exception {
+    public void controlSkipSafeOffLeavesTheGapToTheComparisonAfterTheRestore() throws Exception {
         journalGapRow(27500, true);
     }
 

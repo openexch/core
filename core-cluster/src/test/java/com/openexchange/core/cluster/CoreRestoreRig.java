@@ -60,7 +60,9 @@ final class CoreRestoreRig {
     static final int PORT_BASE = 20500;
     static final long ONE = FixedPoint.fromDouble(1.0);
     static final long OP_TIMEOUT_MS = 30_000;
-    /** The ME ledger capacity the rig's FRESH bind records: the widest the core admits (2^31 - 1). */
+    /** Of the limits record: the restore tests rest 100,000 orders. Fits {@link #ME_CAPACITY}, which the rig's FRESH bind
+     * records as the ME ledger capacity (the widest the core admits, 2^31 - 1), not a small table. */
+    static final int OPEN_ORDERS = 1_000_000;
     static final int ME_CAPACITY = Integer.MAX_VALUE;
     /** The ME wire version the rig's FRESH bind records: the lowest a core admits on a 68 (12). */
     static final int ME_WIRE = 12;
@@ -107,7 +109,10 @@ final class CoreRestoreRig {
      * before launch) so a refused restore is recorded instead of killing the surefire fork.
      */
     static Node boot(final File baseDir, final String aeronDir, final Runnable failFast) {
-        final CoreClusteredService service = new CoreClusteredService();
+        return boot(baseDir, aeronDir, failFast, new CoreClusteredService());
+    }
+
+    static Node boot(final File baseDir, final String aeronDir, final Runnable failFast, final CoreClusteredService service) {
         try {
             final Field f = CoreClusteredService.class.getDeclaredField("failFast");
             f.setAccessible(true);
@@ -304,8 +309,8 @@ final class CoreRestoreRig {
 
     /**
      * The behaviour-5 genesis for a test that drives its own raw clients: a short-lived ADMIN session through the
-     * driver {@code aeronDir} and {@code ingressEndpoints} offers the CoreConfig ADOPT of {@code genesis}, waits for
-     * ADOPTED and closes (nothing moves money before the genesis).
+     * driver {@code aeronDir} and {@code ingressEndpoints} offers the CoreConfig ADOPT of {@code genesis} and the
+     * limits record, waits for both and closes (nothing moves money before them).
      */
     static void adoptOnce(final String aeronDir, final String ingressEndpoints, final long genesis) throws InterruptedException {
         final Listener in = new Listener();
@@ -315,8 +320,10 @@ final class CoreRestoreRig {
             final List<Session> all = List.of(admin);
             final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
             offer(admin, buf, Encoders.coreConfig(buf, 0x70L, 1, genesis), all);
-            await(all, () -> in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
-                    System.currentTimeMillis() + OP_TIMEOUT_MS, "the genesis CoreConfig must be ADOPTED");
+            offer(admin, buf, limits(buf, 0x77L), all);
+            await(all, () -> in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0
+                            && in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > 0,
+                    System.currentTimeMillis() + OP_TIMEOUT_MS, "the genesis CoreConfig and the limits record must be taken");
         } finally {
             CloseHelper.quietClose(client);
         }
@@ -343,10 +350,18 @@ final class CoreRestoreRig {
     }
 
     /**
-     * What an operator does after a cold start without a match engine and a money projector: passes both parts of the
-     * start check through a short-lived ADMIN session. Returns once no check is open; at once when none was.
+     * What an operator does after a cold start without a match engine and a money projector: passes the three parts of
+     * the start check through a short-lived ADMIN session. Returns once no check is open; at once when none was.
      */
     static void passStartCheck(final String aeronDir, final String ingressEndpoints) throws InterruptedException {
+        passStartCheck(aeronDir, ingressEndpoints, com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH,
+                com.openexchange.core.infrastructure.generated.StartCheckPart.MONEY,
+                com.openexchange.core.infrastructure.generated.StartCheckPart.OPERATOR);
+    }
+
+    /** Some of the parts, in this order. Without the last one, OPERATOR, the check stays open. */
+    static void passStartCheck(final String aeronDir, final String ingressEndpoints,
+                               final com.openexchange.core.infrastructure.generated.StartCheckPart... parts) throws InterruptedException {
         final Listener in = new Listener();
         final AeronCluster client = rawConnect(aeronDir, ingressEndpoints, SessionClass.ADMIN, in);
         try {
@@ -359,16 +374,16 @@ final class CoreRestoreRig {
                     "the registration must be told the start check");
             final long[] check = in.newestStartCheck;
             if (check.length != 0) {
-                for (final var part : List.of(com.openexchange.core.infrastructure.generated.StartCheckPart.MATCH,
-                        com.openexchange.core.infrastructure.generated.StartCheckPart.MONEY)) {
+                for (final var part : parts) {
                     offer(admin, buf, MessageHeaderEncoder.ENCODED_LENGTH
                             + new com.openexchange.core.infrastructure.generated.StartCheckPassEncoder()
                                     .wrapAndApplyHeader(buf, 0, new MessageHeaderEncoder()).correlationId(0x84L)
-                                    .term(check[0]).checkTimeUs(check[1]).part(part).encodedLength(), all);
+                                    .term(check[0]).checkTimeUs(check[1]).part(part).neverReadHead(0L).encodedLength(), all);
                 }
             }
-            await(all, () -> in.newestStartCheck.length == 0, System.currentTimeMillis() + OP_TIMEOUT_MS,
-                    "the operator's passes must end the start check");
+            final boolean ends = parts[parts.length - 1] == com.openexchange.core.infrastructure.generated.StartCheckPart.OPERATOR;
+            await(all, () -> in.newestStartCheck.length == 0 || !ends && in.count(f -> f.startsWith("ADMINACK ref=84 ")) == parts.length,
+                    System.currentTimeMillis() + OP_TIMEOUT_MS, "the operator's passes must end the start check");
         } finally {
             CloseHelper.quietClose(client);
         }
@@ -397,6 +412,14 @@ final class CoreRestoreRig {
     }
 
     // ---------------------------------------------------------------- encoders
+
+    /** {@link Encoders#limits(long)} in the caller's own buffer. */
+    static int limits(final org.agrona.MutableDirectBuffer into, final long corr) {
+        final Encoders enc = new Encoders();
+        final int length = enc.limits(corr);
+        into.putBytes(0, enc.buf, 0, length);
+        return length;
+    }
 
     static final class Encoders {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[512]);
@@ -444,11 +467,24 @@ final class CoreRestoreRig {
         }
 
         /** The ADMIN limits record. */
-        int limits(final long corr, final long version, final long ttlMs, final int perUserCap, final int ringCapacity) {
+        int limits(final long corr, final long version, final long orderTtlMs, final long moneyTtlMs,
+                   final int ringCapacity) {
+            return limits(corr, version, orderTtlMs, moneyTtlMs, ringCapacity, com.openexchange.core.determinism.V3Genesis.REMEMBERED);
+        }
+
+        /** The limits record a genesis needs before the first deposit. */
+        int limits(final long corr) {
+            return limits(corr, 1, 60_000L, 900_000L, 65_536);
+        }
+
+        int limits(final long corr, final long version, final long orderTtlMs, final long moneyTtlMs,
+                   final int ringCapacity, final int maxRemembered) {
             final com.openexchange.core.infrastructure.generated.CoreLimitsSetEncoder e =
                     new com.openexchange.core.infrastructure.generated.CoreLimitsSetEncoder().wrapAndApplyHeader(buf, 0, header)
-                            .correlationId(corr).configVersion(version).requestTtlMs(ttlMs).requestPerUserCap(perUserCap)
-                            .orderEventRingCapacity(ringCapacity);
+                            .correlationId(corr).configVersion(version).orderRequestTtlMs(orderTtlMs).moneyRequestTtlMs(moneyTtlMs)
+                            .orderEventRingCapacity(ringCapacity).maxRememberedRequests(maxRemembered)
+                            .maxUsers(com.openexchange.core.determinism.V3Genesis.USERS)
+                            .maxOpenOrders(OPEN_ORDERS);
             return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
         }
 
@@ -566,6 +602,42 @@ final class CoreRestoreRig {
         long lastDepositAckCorr = -1;
         /** The highest deposit ack correlation id (a replayed ack of an older deposit does not lower it). */
         long maxDepositAckCorr = -1;
+        /** Deposits refused with START_CHECK and not answered otherwise since: nothing was booked, their sender sends them again. */
+        final java.util.Set<Long> waitingDeposits = new java.util.LinkedHashSet<>();
+        /** Refused ones that were sent again and have no answer yet. */
+        private final java.util.Set<Long> sentAgain = new java.util.HashSet<>();
+        private long sentAgainNs;
+        private long waitingSinceNs;
+
+        /**
+         * After a leader change, or a start from its own disk, the core refuses deposits until the start check's money
+         * part passed. The refused ones go out again by correlation id, each only after its answer came, so none is ever
+         * booked twice. These stories have no projector: when nobody answered for three seconds, {@code operator} passes
+         * the check. False once every refused deposit is booked.
+         */
+        boolean depositsWait(final java.util.function.LongConsumer send, final Runnable operator) {
+            if (waitingDeposits.isEmpty() && sentAgain.isEmpty()) {
+                waitingSinceNs = 0;
+                return false;
+            }
+            final long now = System.nanoTime();
+            if (waitingSinceNs == 0) {
+                waitingSinceNs = now;
+            } else if (now - waitingSinceNs > 3_000_000_000L) {
+                System.out.println("[rig] " + (waitingDeposits.size() + sentAgain.size())
+                        + " deposits wait for the start check: the operator passes it");
+                operator.run();
+                waitingSinceNs = System.nanoTime();
+            }
+            if (!waitingDeposits.isEmpty() && now - sentAgainNs > 20_000_000L) {
+                final List<Long> again = new ArrayList<>(waitingDeposits);
+                waitingDeposits.clear();
+                sentAgain.addAll(again);
+                again.stream().sorted().forEach(send::accept);
+                sentAgainNs = System.nanoTime();
+            }
+            return true;
+        }
         int depositAcks;
         /** Deposit acks with the replay flag: the stored decision of a requestId already applied. */
         int depositDuplicates;
@@ -642,11 +714,22 @@ final class CoreRestoreRig {
                     frames.add("ADMINACK ref=" + adminAck.refTemplateId() + " result=" + adminAck.result() + " reason="
                             + adminAckReason(adminAck.reason()));
                     break;
+                case com.openexchange.core.infrastructure.generated.DepositRejectDecoder.TEMPLATE_ID: {
+                    final var refused = new com.openexchange.core.infrastructure.generated.DepositRejectDecoder()
+                            .wrapAndApplyHeader(buffer, offset, header);
+                    if (refused.reason() == com.openexchange.core.infrastructure.generated.RejectReason.START_CHECK) {
+                        sentAgain.remove(refused.correlationId());
+                        waitingDeposits.add(refused.correlationId());
+                    }
+                    break;
+                }
                 case DepositAckDecoder.TEMPLATE_ID:
                     depositAck.wrapAndApplyHeader(buffer, offset, header);
                     if (depositAck.correlationId() != 0) {
                         lastDepositAckCorr = depositAck.correlationId();
                     }
+                    sentAgain.remove(depositAck.correlationId());
+                    waitingDeposits.remove(depositAck.correlationId());
                     depositAcks++;
                     if (depositAck.duplicate() == com.openexchange.core.infrastructure.generated.BoolFlag.TRUE) {
                         depositDuplicates++;
@@ -711,22 +794,21 @@ final class CoreRestoreRig {
     static final class Tee extends PrintStream {
         final List<String> lines = new CopyOnWriteArrayList<>();
         final List<Long> at = new CopyOnWriteArrayList<>();
-        private final String marker;
-        /** A second marker (null: none), so one tee can record two line families. */
-        private final String also;
+        /** A line with any of them is recorded. */
+        private final String[] markers;
 
-        Tee(final PrintStream target, final String marker) {
-            this(target, marker, null);
-        }
-
-        Tee(final PrintStream target, final String marker, final String also) {
+        Tee(final PrintStream target, final String... markers) {
             super(target, true);
-            this.marker = marker;
-            this.also = also;
+            this.markers = markers;
         }
 
         private boolean marked(final String x) {
-            return x.contains(marker) || (also != null && x.contains(also));
+            for (final String marker : markers) {
+                if (x.contains(marker)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         @Override

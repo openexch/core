@@ -66,6 +66,7 @@ public class CoreInterfacesTest {
         expected.put("config-status", Integer.parseInt(ConfigStatusJson.FORMAT.replace("oe-config-status/", "")));
         expected.put("engine-http", CoreInterfaces.ENGINE_HTTP);
         expected.put("market-worst-price-sent", 1);
+        expected.put("egress-total-bound", 1);
         assertEquals(expected, CoreInterfaces.provides());
     }
 
@@ -165,6 +166,17 @@ public class CoreInterfacesTest {
 
         // the matching engine must keep to the worst price this core sends
         assertArrayEquals(new int[]{1, 1}, requires.get("market-worst-price-bound"));
+    }
+
+    /** egress-total-bound 1: a setting with this name bounds what all queues hold together, and the bound is served. */
+    @Test
+    public void egressTotalBoundIsTheSettingAndItsMetric() throws Exception {
+        assertEquals(1, CoreInterfaces.EGRESS_TOTAL_BOUND);
+        assertEquals("core.egress.total.capacity.bytes", com.openexchange.core.infrastructure.publisher.EgressMemory.TOTAL_SETTING);
+        assertEquals("what the memory limit of a member holds for them", 256L << 20,
+                com.openexchange.core.infrastructure.publisher.EgressMemory.TOTAL_DEFAULT);
+        assertTrue(Files.readString(Path.of("src", "main", "java", "com", "openexchange", "core", "infrastructure", "persistence",
+                "CoreClusteredService.java")).contains("\"core_egress_held_limit_bytes\""));
     }
 
     /** market-worst-price-sent 1: a MARKET create on the wire carries its worst price, 5 % beyond the quote it takes. */

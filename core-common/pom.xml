@@ -39,7 +39,7 @@
         <!-- Full Aeron (archive client + subscription) for the shared ArchiveJournalSource follow
              helper. Scoped provided: the helper only ever runs inside a daemon (settlement bridge,
              money projector) that already ships aeron-all, so keeping it non-transitive preserves
-             core-common's aeron-client-only footprint for library consumers (e.g. the OMS client). -->
+             core-common's aeron-client-only footprint for library consumers. -->
         <dependency>
             <groupId>io.aeron</groupId>
             <artifactId>aeron-all</artifactId>

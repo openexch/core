@@ -38,7 +38,6 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -193,7 +192,7 @@ public class AmendEdgeCasesTest {
         r.setRisk(cfg);
         assertEquals("precondition: config applied", 50_000_000L, r.orders.market(1).minQuantity);
         final int secBefore = r.orders.user(1).secCount;
-        final int stored = r.orders.requests().countFor(1);
+        final int stored = r.orders.requests().size();
         r.markNow();
         s.amend(1, 1, 0, 40_000_000L); // newQty 0.4 < 0.5
         assertEquals(CoreRejectReason.SIZE_TOO_SMALL, s.rejectOnly("newQty 0.4 under minQuantity 0.5"));
@@ -212,7 +211,7 @@ public class AmendEdgeCasesTest {
         assertEquals("detail = the leg notional", 300 * ONE, r.first(CoreEngineEvent.OrderReject.class).detail());
         assertUntouched(s, "size/notional rejects");
         assertEquals("decided after the rate check: four units consumed", secBefore + 4, r.orders.user(1).secCount);
-        assertEquals("stored from the rate check on: four decisions remembered", stored + 4, r.orders.requests().countFor(1));
+        assertEquals("stored from the rate check on: four decisions remembered", stored + 4, r.orders.requests().size());
         // the notional is the NEW LEG's (newPrice x (newQty - filled)), not the total's: fill 0.4, then raise the floor
         s.sellSide();
         s.fillBase(40_000_000L);
@@ -272,39 +271,6 @@ public class AmendEdgeCasesTest {
         assertTrue(s.order(1).has(CoreOrder.F_CANCEL_PENDING));
         assertEquals("create, its UP_TO release, the cancel", 3, r.engine.getDispatchSeq());
         assertEquals("a cancel is free of rate budget", secBefore + 1, r.orders.user(1).secCount);
-    }
-
-    // contract 3.4 "per-user cap": 256 stored decisions, then a fresh requestId is TOO_MANY_PENDING_REQUESTS (before UNKNOWN_ORDER)
-    @Test
-    public void perUserRequestCapRejectsTheNextAmendWithAFreshRequestId() {
-        final OrderRig r = OrderRig.open();
-        final RiskConfigSetCommand cfg = r.riskConfig(1, 1);
-        cfg.maxOrdersPerSec = 1_000; // the rate check must never be what fills the table
-        cfg.maxOrdersPerMin = 1_000;
-        cfg.minNotional = 50 * ONE;
-        r.setRisk(cfg);
-        final AmendSupport s = new AmendSupport(r).buyBase(true); // decision 1 of 256: the accepted create
-        assertEquals(1, r.orders.requests().countFor(1));
-        for (int i = 1; i < RequestTable.DEFAULT_PER_USER_CAP; i++) {
-            r.markNow();
-            r.create(r.limit(1, 1, 0, ONE, ONE)); // 1 x 1 = notional 1 < 50: refused after the rate check, so stored
-            assertEquals("create " + i + " is a stored NOTIONAL_TOO_SMALL", CoreRejectReason.NOTIONAL_TOO_SMALL, r.reject().reason());
-        }
-        assertEquals("the table is full", RequestTable.DEFAULT_PER_USER_CAP, r.orders.requests().countFor(1));
-        assertEquals("the rejects created no order", 1, r.orders.orders().size());
-        final int secBefore = r.orders.user(1).secCount;
-        r.markNow();
-        final AmendOrderCommand c = s.amend(1, 1, PRICE, 2 * ONE); // fresh requestId
-        assertEquals(CoreRejectReason.TOO_MANY_PENDING_REQUESTS, s.rejectOnly("amend over a full request table"));
-        assertEquals("detail = the user's count", RequestTable.DEFAULT_PER_USER_CAP, r.first(CoreEngineEvent.OrderReject.class).detail());
-        assertUntouched(s, "per-user cap");
-        assertNull("not stored: the cap reject is decided before the rate check", r.orders.requests().get(1, c.requestIdHigh, c.requestIdLow));
-        assertEquals(RequestTable.DEFAULT_PER_USER_CAP, r.orders.requests().countFor(1));
-        assertEquals("no rate unit consumed", secBefore, r.orders.user(1).secCount);
-        r.markNow();
-        s.amend(1, 42, PRICE, 2 * ONE);
-        assertEquals("the cap is decided before UNKNOWN_ORDER", CoreRejectReason.TOO_MANY_PENDING_REQUESTS,
-                s.rejectOnly("amend of an unknown order over a full table"));
     }
 
     // contract 3.4 requestId replay of a stored reject: the stored reason comes back, nothing is re-evaluated

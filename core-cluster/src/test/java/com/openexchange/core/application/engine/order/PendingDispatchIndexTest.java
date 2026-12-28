@@ -46,9 +46,8 @@ public class PendingDispatchIndexTest {
         public void onBalanceUpdate(long a, int b, long c, long d) { }
         public void onSettlementApplied(long a, long b, long c) { }
         public void onWithdrawReject(long a, long b, int c, long d, RejectReason e) { }
-        public void onBalanceSnapshotEnd(long a, int b) { }
-        public void onHoldSnapshotEntry(long a, long b, int c, long d) { }
-        public void onHoldSnapshotEnd(long a, int b) { }
+        public void onLedgerUser(long c, com.openexchange.core.domain.Account a, int b, int h) { }
+        public void onLedgerPageEnd(long c, int u, int b, int h, long n, long at, long ch, long p, long t, long j) { }
         public void onFeedPositionReport(long a, long b, long c, boolean d) { }
         public void onSettleFault(long a, long b, long c, int d, long e, long f) { }
         public void onSettleRejected(long a, int b, long c, SettleRejectReason d, long e) { }

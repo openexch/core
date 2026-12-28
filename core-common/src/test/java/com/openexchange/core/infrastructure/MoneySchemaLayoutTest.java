@@ -233,14 +233,45 @@ public class MoneySchemaLayoutTest {
         assertEquals(-1, MoneySchemaLayout.entryLength(33, 10, 11));
     }
 
+    /** AddMarket 78, MeMarketAdded 69 and the money journal's JournalMarketAdded 5: blocks, field order and codes. */
+    @Test
+    public void theMarketListingLayoutsAreFrozen() throws Exception {
+        assertEquals(-1, MoneySchemaLayout.blockLength(69, 14));
+        assertEquals(72, MoneySchemaLayout.blockLength(69, 15));
+        assertEquals(-1, MoneySchemaLayout.blockLength(78, 14));
+        assertEquals(156, MoneySchemaLayout.blockLength(78, 15));
+        assertEquals(13, MoneySchemaLayout.entryLength(78, 30, 15));
+        assertEquals(12, com.openexchange.core.infrastructure.generated.GateReason.BOOK_PENDING.value());
+        assertEquals(49, com.openexchange.core.infrastructure.generated.CoreRejectReason.BOOK_NOT_READY.value());
+        assertTrue(com.openexchange.core.infrastructure.generated.GateReasonsDecoder.bookPending(1 << 12));
+
+        final String journal = "com.openexchange.core.infrastructure.journal.generated.";
+        assertEquals(3, Class.forName(journal + "MessageHeaderDecoder").getField("SCHEMA_VERSION").getInt(null));
+        // a record that version 2 wrote has the block it has now
+        final Object[][] blocks = {{"JournalOpeningBalance", 1, 36}, {"JournalDeposit", 2, 68}, {"JournalWithdraw", 3, 68},
+            {"JournalSettle", 4, 101}, {"JournalMarketAdded", 5, 40}};
+        for (final Object[] row : blocks) {
+            final Class<?> c = Class.forName(journal + row[0] + "Decoder");
+            assertEquals(row[0] + " template", row[1], c.getField("TEMPLATE_ID").getInt(null));
+            assertEquals(row[0] + " block", row[2], c.getField("BLOCK_LENGTH").getInt(null));
+            assertEquals(row[0] + " starts with journalSeq", 0, call(c, "journalSeqEncodingOffset"));
+        }
+        final Class<?> added = Class.forName(journal + "JournalMarketAddedDecoder");
+        final String[] names = {"clusterTimeUs", "logPosition", "marketId", "baseAssetId", "quoteAssetId", "assetCount"};
+        final int[] offsets = {8, 16, 24, 28, 32, 36};
+        for (int i = 0; i < names.length; i++) {
+            assertEquals(names[i], offsets[i], call(added, names[i] + "EncodingOffset"));
+        }
+    }
+
     /** Negative control: one table entry off by one fails naming the template, against both sources. */
     @Test
     public void negativeControlAnEntryOffByOneIsNamed() throws Exception {
-        final Lookup off = (b, v) -> TABLE.length(b, v) + (b.templateId() == 52 && b.group() == null && v == 14 ? 1 : 0);
+        final Lookup off = (b, v) -> TABLE.length(b, v) + (b.templateId() == 52 && b.group() == null && v == 15 ? 1 : 0);
         final List<String> xml = xmlViolations(off);
-        assertEquals(List.of("AmendOrder (52) root at v14: table 73, schema 72"), xml);
+        assertEquals(List.of("AmendOrder (52) root at v15: table 73, schema 72"), xml);
         final List<String> codec = codecViolations(off);
-        assertEquals(List.of("AmendOrder (52) root at v14: table 73, compiled 72",
-                "AmendOrder (52) root at v14: table 73, generated 72"), codec);
+        assertEquals(List.of("AmendOrder (52) root at v15: table 73, compiled 72",
+                "AmendOrder (52) root at v15: table 73, generated 72"), codec);
     }
 }

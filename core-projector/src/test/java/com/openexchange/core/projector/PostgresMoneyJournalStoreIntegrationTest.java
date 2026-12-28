@@ -18,7 +18,7 @@ import static org.junit.Assume.assumeTrue;
 
 /**
  * Real-Postgres round-trip for {@link PostgresMoneyJournalStore}: header + leg insert and the
- * re-projection of equal rows, which changes nothing. GATED like the OMS marketdata_test integration tests: it
+ * re-projection of equal rows, which changes nothing. GATED: it
  * runs only when {@code PROJECTOR_PG_TEST_URL} is set (pointing at a database that already has the
  * V001 money_journal schema and V004 applied by hand), and is otherwise skipped, so the default
  * {@code mvn test} on a box without Postgres stays green.

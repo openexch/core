@@ -8,11 +8,13 @@ public enum CoreBehindCause {
     UNKNOWN_ORDER(1),
     /**
      * The match engine executed a command of a known order that this core has not sent: an outcome carries a higher attempt,
-     * or the last one with another kind, or a trade names a newer leg while no create or amend of the order is pending.
+     * or its last attempt with another kind, or a trade names a newer leg while no create or amend of the order is pending.
      */
     NEWER_ATTEMPT(2),
     /** The money database holds a record from before a check that this core never wrote. */
-    MONEY_AHEAD(3);
+    MONEY_AHEAD(3),
+    /** The match engine reports the book of a market that this core does not have, or has with another row. */
+    UNKNOWN_MARKET(4);
 
     private final int code;
 

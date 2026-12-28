@@ -2,6 +2,7 @@
 package com.openexchange.core.application.engine.startcheck;
 
 import com.openexchange.core.domain.CoreBehindCause;
+import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.StartCheckView;
 import org.agrona.DirectBuffer;
 import org.agrona.MutableDirectBuffer;
@@ -20,8 +21,14 @@ import java.util.Arrays;
  * <p><b>Open checks.</b> Every term event after the genesis opens one. The leader of that term closes its own check at
  * once when its process already ran in an earlier term, because then nothing can be lost. Otherwise the newest check
  * waits for two answers: the match engine's journal head, which the feed cursor has to reach, and the money database's
- * highest sequence from before each check, which must not be above the money sequence this core had then. When every
- * part passed, every check closes.</p>
+ * highest sequence from before each check, which must not be above the money sequence this core had then. When both
+ * passed, the check still waits for the operator: nothing answers for him, and his pass closes every check. A pass is for
+ * the newest check, so a newer one asks again.</p>
+ *
+ * <p><b>Unread entries.</b> The highest head the match engine ever reported above the feed cursor is kept until the cursor
+ * reaches it, across checks and also with none open: the entries up to it can still prove that this core lost something.
+ * While it stands no answer and no ordinary pass of the operator ends the match part. An operator who knows that those
+ * entries will never come says so by naming that head; the last such statement is kept for good.</p>
  *
  * <p>All of it is replicated and in the snapshot; the counters at the end are node-local. Times are microseconds of
  * the monotone log time. This class decides nothing about gates or the feed: the engine reads it and acts.</p>
@@ -69,9 +76,22 @@ public final class StartCheck implements StartCheckView {
     private boolean matchByOperator;
     private boolean moneyAnswered;
     private boolean moneyByOperator;
-    /** The latest answer of the part was older; it stays until a newer answer says otherwise. */
+    /** The latest answer of the match engine was older; it stays until a newer answer says otherwise. */
     private boolean matchOlder;
+    /**
+     * The money database was ahead of a check. It stays for good, also when the check closes: the numbers it has are
+     * taken, and a lower answer after it is another database or a restored one.
+     */
     private boolean moneyOlder;
+
+    /** The highest match journal head reported in any check that the feed cursor has not reached; 0 = none. */
+    private long unreadHead;
+    /** The operator passed the match part of the newest check by naming {@link #gaveUpHead}. */
+    private boolean matchByHead;
+    /** The last head an operator gave up, the feed cursor and the log time then; 0 = never. */
+    private long gaveUpHead;
+    private long gaveUpCursor;
+    private long gaveUpAtUs;
 
     private CoreBehindCause cause = CoreBehindCause.NONE;
     private long behindSeq;
@@ -147,18 +167,22 @@ public final class StartCheck implements StartCheckView {
 
     // ---------------------------------------------------------------- the checks
 
-    /** A term event after the genesis. A ninth open check is not listed: from then on only the operator can pass. */
+    /**
+     * A term event after the genesis. A ninth open check takes the place of the eighth, so the newest one is always listed
+     * and an answer or a pass can only name that one; from then on only the operator can pass.
+     */
     public void open(final long newTerm, final long nowUs, final long moneySeq, final long feedCursor, final boolean moneyOn) {
         forgetAnswers();
         if (count == MAX_CHECKS) {
             dropped = true;
-            return;
+            count--;
         }
+        final boolean moneyBefore = dropped && money[count];
         term[count] = newTerm;
         timeUs[count] = nowUs;
         journalSeq[count] = moneySeq;
         cursor[count] = feedCursor;
-        money[count] = moneyOn;
+        money[count] = moneyOn || moneyBefore; // the money part of the check it replaces still applies
         count++;
     }
 
@@ -181,10 +205,14 @@ public final class StartCheck implements StartCheckView {
         return true;
     }
 
-    /** Another check is the newest now: the answers and passes were for the one before. "Older" stays until an answer. */
+    /**
+     * Another check is the newest now: the answers and passes were for the one before. "Older" of the match part stays
+     * until an answer, that of the money part for good, and the unread head until the feed cursor reaches it.
+     */
     private void forgetAnswers() {
         matchHead = NO_ANSWER;
         matchByOperator = false;
+        matchByHead = false;
         moneyAnswered = false;
         moneyByOperator = false;
     }
@@ -192,15 +220,15 @@ public final class StartCheck implements StartCheckView {
     /** The feed cursor moved, or a check opened: the match part is judged against it. */
     public void cursorAt(final long feedCursor) {
         this.cursorNow = feedCursor;
+        if (feedCursor >= unreadHead) {
+            unreadHead = 0L;
+        }
     }
 
-    /** Close every check when every part passed. @return whether they closed */
-    public boolean closeIfPassed() {
-        if (count == 0 || openParts() != 0) {
-            return false;
-        }
+    /** The operator passes the last part, and every check closes; the caller refused it while another part was open. */
+    public void passOperator() {
         closeAll();
-        return true;
+        passCount++;
     }
 
     private void closeAll() {
@@ -211,7 +239,6 @@ public final class StartCheck implements StartCheckView {
         dropped = false;
         forgetAnswers();
         matchOlder = false;
-        moneyOlder = false;
     }
 
     private void clearCheck(final int i) {
@@ -225,8 +252,40 @@ public final class StartCheck implements StartCheckView {
     /** The feed cursor as the engine last gave it ({@link #cursorAt}); derived, not part of the image. */
     private long cursorNow;
 
+    /** A check is open and nobody has answered for the match engine: no forwarder has asked this core for its commands since. */
+    public boolean matchUnanswered() {
+        return count > 0 && matchHead == NO_ANSWER && !matchByOperator;
+    }
+
     private boolean matchPassed() {
-        return matchByOperator || (!dropped && !matchOlder && matchHead != NO_ANSWER && cursorNow >= matchHead);
+        return matchByOperator || (!dropped && !matchOlder && matchHead != NO_ANSWER && unreadHead == 0L);
+    }
+
+    /**
+     * The highest head the match engine reported, in this check or an earlier one, that this core has not read up to; 0 =
+     * none. An ordinary pass of the match part is refused while it stands, and a pass from before such an answer ends.
+     */
+    public long unreadHead() {
+        return unreadHead;
+    }
+
+    /** The match part of the newest check is passed, and the operator named {@code head} for it. */
+    public boolean gaveUp(final long head) {
+        return matchByHead && gaveUpHead == head;
+    }
+
+    /** The last head an operator gave up ({@link #giveUp}); 0 = never. */
+    public long gaveUpHead() {
+        return gaveUpHead;
+    }
+
+    /** The feed cursor when he did: the entries above it, up to the head, are the ones given up. */
+    public long gaveUpCursor() {
+        return gaveUpCursor;
+    }
+
+    public long gaveUpAtUs() {
+        return gaveUpAtUs;
     }
 
     private boolean moneyPassed() {
@@ -269,7 +328,9 @@ public final class StartCheck implements StartCheckView {
 
     /**
      * The match engine's journal head for the newest check. Older = the highest head reported for this check is below
-     * the cursor this core had when the check opened; judged again on every report.
+     * the cursor this core had when the check opened; judged again on every report. A head above the cursor of now
+     * ({@link #cursorAt}, given by the caller) stands until the cursor reaches it, unless the operator gave it up in this
+     * check.
      */
     public Report reportMatch(final long[] terms, final long[] times, final long[] values, final int n) {
         Report r = names(terms, times, n, true);
@@ -279,8 +340,12 @@ public final class StartCheck implements StartCheckView {
         if (r == Report.TAKEN) {
             matchHead = Math.max(matchHead, values[0]);
             matchOlder = matchHead < cursor[count - 1];
-            if (matchOlder) {
+            if (values[0] > cursorNow && !(matchByHead && values[0] <= gaveUpHead)) {
+                unreadHead = Math.max(unreadHead, values[0]);
+            }
+            if (matchOlder || unreadHead != 0L) {
                 matchByOperator = false;
+                matchByHead = false;
             }
         }
         reportCount[r.ordinal()]++;
@@ -303,8 +368,8 @@ public final class StartCheck implements StartCheckView {
                 }
             }
             moneyAnswered = true;
-            moneyOlder = moneyAhead != 0L;
-            if (moneyOlder) {
+            if (moneyAhead != 0L) {
+                moneyOlder = true;
                 moneyByOperator = false;
                 r = Report.MONEY_AHEAD;
             }
@@ -324,7 +389,10 @@ public final class StartCheck implements StartCheckView {
         return count > 0 && term[count - 1] == ofTerm && timeUs[count - 1] == checkTimeUs;
     }
 
-    /** The operator passes a part of the newest check; the caller refused a part whose latest answer is older. */
+    /**
+     * The operator passes the match or the money part of the newest check; the caller refused what {@link #matchOlder} and
+     * {@link #unreadHead} say.
+     */
     public void pass(final int part) {
         if (part == PART_MATCH) {
             matchByOperator = true;
@@ -332,6 +400,19 @@ public final class StartCheck implements StartCheckView {
             moneyByOperator = true;
         }
         passCount++;
+    }
+
+    /**
+     * The operator passes the match part of the newest check by naming {@link #unreadHead}: the entries up to it will never
+     * be read. The caller refused every other number.
+     */
+    public void giveUp(final long nowUs) {
+        gaveUpHead = unreadHead;
+        gaveUpCursor = cursorNow;
+        gaveUpAtUs = nowUs;
+        unreadHead = 0L;
+        matchByHead = true;
+        pass(PART_MATCH);
     }
 
     public void countPassRefused() {
@@ -364,6 +445,20 @@ public final class StartCheck implements StartCheckView {
         return cause != CoreBehindCause.NONE;
     }
 
+    /**
+     * Why a deposit waits, or null. The next number of the money journal may belong to a movement of a lost part that the
+     * money database has: while nobody has answered for the database it is not known ({@link RejectReason#START_CHECK}),
+     * and once the database is ahead it is certain ({@link RejectReason#CORE_BEHIND}, for good). A deposit booked under it
+     * would give one number two contents; one that waits is sent again. With another proof the money part decides alone.
+     */
+    @Override
+    public RejectReason depositWait() {
+        if (cause == CoreBehindCause.MONEY_AHEAD || moneyOlder) {
+            return RejectReason.CORE_BEHIND;
+        }
+        return count != 0 && !moneyPassed() ? RejectReason.START_CHECK : null;
+    }
+
     // ---------------------------------------------------------------- the view
 
     @Override
@@ -381,6 +476,16 @@ public final class StartCheck implements StartCheckView {
         return timeUs[index];
     }
 
+    /** The highest match journal head reported for the newest check; -1 = no answer yet. */
+    public long matchHead() {
+        return matchHead;
+    }
+
+    /** The money database answered for the newest check. */
+    public boolean moneyAnswered() {
+        return moneyAnswered;
+    }
+
     public long checkJournalSeq(final int index) {
         return journalSeq[index];
     }
@@ -391,7 +496,7 @@ public final class StartCheck implements StartCheckView {
 
     @Override
     public int openParts() {
-        return count == 0 ? 0 : (matchPassed() ? 0 : PART_MATCH) | (moneyPassed() ? 0 : PART_MONEY);
+        return count == 0 ? 0 : PART_OPERATOR | (matchPassed() ? 0 : PART_MATCH) | (moneyPassed() ? 0 : PART_MONEY);
     }
 
     @Override
@@ -426,7 +531,7 @@ public final class StartCheck implements StartCheckView {
 
     /** Everything the view shows besides the list itself, in one word: a change of it is announced. */
     public int visible() {
-        return openParts() | olderParts() << 2 | (dropped ? 16 : 0) | cause.code() << 5;
+        return openParts() | olderParts() << 3 | (dropped ? 64 : 0) | cause.code() << 7;
     }
 
     public long reports(final Report r) {
@@ -444,7 +549,7 @@ public final class StartCheck implements StartCheckView {
     // ---------------------------------------------------------------- the image
 
     /** The fixed head: see {@link #write}. */
-    public static final int HEAD_BYTES = 72;
+    public static final int HEAD_BYTES = 96;
     public static final int RANGE_BYTES = 16;
     public static final int CHECK_BYTES = 40;
     private static final int FLAG_DROPPED = 1;
@@ -453,7 +558,8 @@ public final class StartCheck implements StartCheckView {
     private static final int FLAG_MONEY_BY_OPERATOR = 8;
     private static final int FLAG_MATCH_OLDER = 16;
     private static final int FLAG_MONEY_OLDER = 32;
-    private static final int KNOWN_FLAGS = 63;
+    private static final int FLAG_MATCH_BY_HEAD = 64;
+    private static final int KNOWN_FLAGS = 127;
 
     public int imageLength() {
         return HEAD_BYTES + rangeCount * RANGE_BYTES + count * CHECK_BYTES;
@@ -462,7 +568,7 @@ public final class StartCheck implements StartCheckView {
     /**
      * Native byte order: {@code genesisTimeUs i64 @0, rangesDropped i64 @8, matchHead i64 @16, behindSeq i64 @24,
      * behindOrderId i64 @32, behindSinceUs i64 @40, rangeCount i32 @48, checkCount i32 @52, flags i32 @56,
-     * cause i32 @60, reserved i64 @64}, then the ranges {from, to} and the checks {term, timeUs, journalSeq, cursor,
+     * cause i32 @60, unreadHead i64 @64, gaveUpHead i64 @72, gaveUpCursor i64 @80, gaveUpAtUs i64 @88}, then the ranges {from, to} and the checks {term, timeUs, journalSeq, cursor,
      * money i64 0/1}, each oldest first.
      */
     public int write(final MutableDirectBuffer dst, final int at) {
@@ -476,9 +582,13 @@ public final class StartCheck implements StartCheckView {
         dst.putInt(at + 52, count);
         dst.putInt(at + 56, (dropped ? FLAG_DROPPED : 0) | (matchByOperator ? FLAG_MATCH_BY_OPERATOR : 0)
                 | (moneyAnswered ? FLAG_MONEY_ANSWERED : 0) | (moneyByOperator ? FLAG_MONEY_BY_OPERATOR : 0)
-                | (matchOlder ? FLAG_MATCH_OLDER : 0) | (moneyOlder ? FLAG_MONEY_OLDER : 0));
+                | (matchOlder ? FLAG_MATCH_OLDER : 0) | (moneyOlder ? FLAG_MONEY_OLDER : 0)
+                | (matchByHead ? FLAG_MATCH_BY_HEAD : 0));
         dst.putInt(at + 60, cause.code());
-        dst.putLong(at + 64, 0L);
+        dst.putLong(at + 64, unreadHead);
+        dst.putLong(at + 72, gaveUpHead);
+        dst.putLong(at + 80, gaveUpCursor);
+        dst.putLong(at + 88, gaveUpAtUs);
         int p = at + HEAD_BYTES;
         for (int i = 0; i < rangeCount; i++, p += RANGE_BYTES) {
             dst.putLong(p, rangeFrom[i]);
@@ -509,9 +619,9 @@ public final class StartCheck implements StartCheckView {
             throw new IllegalStateException("balance snapshot START_CHECK section: " + ranges + " ranges and " + checks
                     + " checks in " + length + " bytes");
         }
-        if ((flags & ~KNOWN_FLAGS) != 0 || why == null || src.getLong(at + 64) != 0) {
+        if ((flags & ~KNOWN_FLAGS) != 0 || why == null) {
             throw new IllegalStateException("balance snapshot START_CHECK section: flags 0x" + Integer.toHexString(flags)
-                    + ", cause " + src.getInt(at + 60) + " or a reserved byte this build does not know");
+                    + ", cause " + src.getInt(at + 60) + " this build does not know");
         }
         genesisTimeUs = src.getLong(at);
         rangesDropped = src.getLong(at + 8);
@@ -527,6 +637,11 @@ public final class StartCheck implements StartCheckView {
         moneyByOperator = (flags & FLAG_MONEY_BY_OPERATOR) != 0;
         matchOlder = (flags & FLAG_MATCH_OLDER) != 0;
         moneyOlder = (flags & FLAG_MONEY_OLDER) != 0;
+        matchByHead = (flags & FLAG_MATCH_BY_HEAD) != 0;
+        unreadHead = src.getLong(at + 64);
+        gaveUpHead = src.getLong(at + 72);
+        gaveUpCursor = src.getLong(at + 80);
+        gaveUpAtUs = src.getLong(at + 88);
         cause = why;
         Arrays.fill(rangeFrom, 0L);
         Arrays.fill(rangeTo, 0L);
@@ -583,7 +698,7 @@ public final class StartCheck implements StartCheckView {
             return "match head " + matchHead;
         }
         if (count == 0 && (dropped || matchHead != NO_ANSWER || matchByOperator || moneyAnswered || moneyByOperator
-                || matchOlder || moneyOlder)) {
+                || matchOlder)) {
             return "answers without an open check";
         }
         if (dropped && count != MAX_CHECKS) {
@@ -592,18 +707,32 @@ public final class StartCheck implements StartCheckView {
         if ((matchOlder && matchByOperator) || (moneyOlder && moneyByOperator)) {
             return "an older part passed by the operator";
         }
+        if (unreadHead != 0L && unreadHead <= feedCursor) {
+            return "unread match entries up to " + unreadHead + " with the feed at " + feedCursor;
+        }
+        if (matchByOperator && unreadHead != 0L) {
+            return "the match part passed by the operator with the match head at " + unreadHead + " and the feed at " + feedCursor;
+        }
+        if (matchHead > feedCursor && matchHead > (matchByHead ? gaveUpHead : unreadHead)) {
+            return "match head " + matchHead + " with the feed at " + feedCursor + " is not kept as unread";
+        }
+        if (matchByHead && (!matchByOperator || gaveUpHead == 0L)) {
+            return "a head given up without a pass of the match part";
+        }
+        if (gaveUpHead == 0L ? gaveUpCursor != 0L || gaveUpAtUs != 0L : gaveUpCursor < 0L || gaveUpHead <= gaveUpCursor
+                || gaveUpCursor > feedCursor || gaveUpAtUs < genesisTimeUs || gaveUpAtUs > nowUs) {
+            return "match entries given up {" + gaveUpHead + ", " + gaveUpCursor + ", " + gaveUpAtUs + "}";
+        }
         if (matchHead != NO_ANSWER && matchOlder != matchHead < cursor[count - 1]) {
             return "match head " + matchHead + " with the cursor at " + cursor[count - 1] + " says older = " + matchOlder;
         }
         if (moneyOlder && cause == CoreBehindCause.NONE) {
             return "a money database ahead without CORE_BEHIND";
         }
-        if (count > 0 && openParts() == 0) {
-            return "every part passed and " + count + " checks open";
-        }
         final boolean record = behindSeq != 0 || behindOrderId != 0 || behindSinceUs != 0;
         if (cause == CoreBehindCause.NONE ? record : behindSeq < 1 || behindSinceUs < genesisTimeUs || behindSinceUs > nowUs
-                || (cause == CoreBehindCause.MONEY_AHEAD) != (behindOrderId == 0) || behindOrderId < 0) {
+                || (cause == CoreBehindCause.MONEY_AHEAD || cause == CoreBehindCause.UNKNOWN_MARKET) != (behindOrderId == 0)
+                || (cause == CoreBehindCause.UNKNOWN_MARKET && behindSeq <= feedCursor) || behindOrderId < 0) {
             return "CORE_BEHIND " + cause + " {" + behindSeq + ", " + behindOrderId + ", " + behindSinceUs + "}";
         }
         return null;

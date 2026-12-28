@@ -2,9 +2,9 @@
 <sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
                    package="com.openexchange.core.infrastructure.generated"
                    id="2"
-                   version="14"
-                   semanticVersion="0.14"
-                   description="OMS + ledger core schema (money-schema v14): balances, holds, settlement, order lifecycle, ME feed, admin, session, gateway queries, the genesis id on the query replies, the replicated wire ceiling, fill economics on the order event, a new clientOrderId on amend; v12 removes the manual hold and release commands and the legacy settle templates; v14 adds the outside price per market (81, 82, 119), who halted a market, and the check a core makes after a leader change before it takes orders (83, 84, 120). There is no v13. All amounts are 8dp fixed-point int64. Every instant is epoch microseconds of cluster time (a name ending in Us); a duration is named in its unit (requestTtlMs). One schema, one demuxer, one version range gate under the recorded ceiling."
+                   version="15"
+                   semanticVersion="0.15"
+                   description="Orders and ledger schema of the core (money-schema v15): balances, holds, settlement, order lifecycle, ME feed, admin, session, gateway queries, the genesis id on the query replies, the replicated wire ceiling, fill economics on the order event, a new clientOrderId on amend; v12 removes the manual hold and release commands and the legacy settle templates; v14 adds the outside price per market (81, 82, 119), who halted a market, and the check a core makes after a leader change before it takes orders (83, 84, 120); v15 adds a market added to the recorded catalog of a running core (78) with the matching engine's record of its book (69), what stops the feed or the exchange (85, 122) with the pass that names a match journal head nobody will read (84), and the balances and holds in pages (86, 121, 123), and an exchange that is held, then sealed for good (87 to 89, 124), or opened for cancels only, keeps one time for order requests and one for money requests in the limits record with three bounds for the whole engine in place of a cap per user (77, 118), adds the lock of one account (79, 117), an ADMIN's cancel of a user's order while only cancels are taken (90), and removes the unpaged snapshots (8, 9, 18, 19, 20, 25), the settlement confirmations (13, 24), Subscribe (31) and RequestRiskConfig (75). There is no v13. All amounts are 8dp fixed-point int64. Every instant is epoch microseconds of cluster time (a name ending in Us); a duration is named in its unit (orderRequestTtlMs). One schema, one demuxer, one version range gate under the recorded ceiling."
 >
     <types>
         <composite name="messageHeader" description="Message identifiers and length of message root">
@@ -30,6 +30,12 @@
             <validValue name="REQUEST_ID_MISMATCH">5</validValue>
             <validValue name="START_CHECK" description="v14: a withdrawal while the start check runs; nothing was recorded for the requestId, send it again" sinceVersion="14">6</validValue>
             <validValue name="CORE_BEHIND" description="v14: a withdrawal while the core is closed with CORE_BEHIND; nothing was recorded for the requestId. A repeat of an accepted withdrawal is still answered as its duplicate" sinceVersion="14">7</validValue>
+            <validValue name="EXCHANGE_HELD" description="v15: a deposit or a withdrawal while the exchange is held (gate reason EXCHANGE_HELD); nothing was recorded for the requestId, send it again after the hold. A repeat of an accepted one is still answered as its duplicate" sinceVersion="15">9</validValue>
+            <validValue name="EXCHANGE_SEALED" description="v15: a deposit or a withdrawal of a sealed exchange; nothing was recorded for the requestId and nothing ever will be. FINAL: do not send it here again. A repeat of an accepted one is still answered as its duplicate" sinceVersion="15">10</validValue>
+            <validValue name="TOO_MANY_PENDING_REQUESTS" description="v15: a deposit or a withdrawal with a requestId while the engine remembers as many requests as the limits record allows, the reserve included; nothing was recorded, send it again later" sinceVersion="15">8</validValue>
+            <validValue name="TOO_MANY_USERS" description="v15: the first deposit of a new user while the engine holds as many users as the limits record allows (maxUsers). Nothing was booked and nothing was recorded: the money stays with the sender of the request (treasury or custody), which must hold it and send the same request again once the limit is raised. No request of an existing user gets it" sinceVersion="15">11</validValue>
+            <validValue name="LIMITS_MISSING" description="v15: any deposit before a CoreLimitsSet named maxRememberedRequests, maxUsers and maxOpenOrders. Nothing was booked and nothing was recorded: record the limits, then send the same request again" sinceVersion="15">12</validValue>
+            <validValue name="ACCOUNT_LOCKED" description="v15: a withdrawal of an account whose withdrawals are blocked (SetAccountLock 79). Nothing was booked and nothing was recorded for the requestId; the same request works once the lock is gone. A repeat of an accepted withdrawal is still answered as its duplicate" sinceVersion="15">13</validValue>
         </enum>
         <!-- Boolean-as-uint8 for taker side on a settlement (1 = taker is the buyer). -->
         <enum name="BoolFlag" encodingType="uint8">
@@ -44,8 +50,8 @@
         <set name="EgressChannels" encodingType="uint32">
             <choice name="acks"        description="responses to this client's own commands: hold/deposit/withdraw acks and rejects, feed position">0</choice>
             <choice name="balances"    description="the BalanceUpdate firehose: one per changed (user, asset) line">1</choice>
-            <choice name="settlements" description="SettlementApplied and SettleFault">2</choice>
-            <choice name="snapshots"   description="balance/hold snapshot streams and their terminators">3</choice>
+            <choice name="settlements" description="SettleFault">2</choice>
+            <choice name="snapshots"   description="ledger pages (balances and holds) and their terminators">3</choice>
             <!-- v6 (RC1): the three core streams. NOT part of the never-registered default (CH_ALL stays
                  bits 0-3): a v5 bridge or tool must not receive the OrderEvent/MeDispatch firehose. -->
             <choice name="orders"      description="OrderEvent / OrderEventBatch (gateways)">4</choice>
@@ -103,7 +109,7 @@
             <validValue name="QUARANTINED">11</validValue>
         </enum>
         <!-- One reject vocabulary for every ORIGIN-replyable ingress (critic C3). 1..10, 15 map one-to-one onto
-             today's OMS RiskRejectReason strings; 23..26 carry an ME outcome (the ME's own reason rides in
+             the gateway's reject strings; 23..26 carry an ME outcome (the ME's own reason rides in
              OrderReject.meReason). OVERFLOW is reported as NOTIONAL_TOO_LARGE; MARKET_HALTED was dropped. -->
         <enum name="CoreRejectReason" encodingType="uint8">
             <validValue name="NONE">0</validValue>
@@ -136,7 +142,7 @@
             <validValue name="UNSUPPORTED_FLAGS">29</validValue>
             <validValue name="NO_REFERENCE_PRICE">30</validValue>
             <validValue name="AMEND_PENDING">31</validValue>
-            <validValue name="TOO_MANY_PENDING_REQUESTS">32</validValue>
+            <validValue name="TOO_MANY_PENDING_REQUESTS" description="v15: the engine remembers as many requests as the limits record allows (before v15: a cap per user). Nothing changed and nothing was recorded; the same requestId works once there is room">32</validValue>
             <validValue name="STOP_WOULD_TRIGGER_IMMEDIATELY">33</validValue>
             <validValue name="UNSUPPORTED_TIF">34</validValue>
             <validValue name="UNREGISTERED_SESSION">35</validValue>
@@ -151,11 +157,24 @@
             <validValue name="ME_RELEASED" description="v7 (RC2 S8, appended D-S8-1): terminal REJECTED or the REPLACED abort after RELEASED 7 on a pending command" sinceVersion="7">43</validValue>
             <validValue name="DUPLICATE_IDENTITY" description="named in v14, sent before: AdminAck only. A BRIDGE RegisterSession whose identity a different live session holds" sinceVersion="14">44</validValue>
             <validValue name="HALT_HOLDER_PENDING" description="named in v14, sent before: AdminAck only. An OPEN of GLOBAL that does not name BRIDGE_HALT while a halt holder awaits the operator" sinceVersion="14">45</validValue>
-            <validValue name="START_CHECK" description="v14: the start check after a leader change runs. On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not end the check" sinceVersion="14">46</validValue>
+            <validValue name="START_CHECK" description="v14: the start check after a leader change runs. On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not end the check, and StartCheckPass does not pass MATCH before the core has read the entries the match engine reported, unless it names the last of them, nor OPERATOR before the other parts" sinceVersion="14">46</validValue>
             <validValue name="CORE_BEHIND" description="v14: the core is behind its match engine or its money database (gate reason CORE_BEHIND). Create, amend, ADMIN OPEN and FeedLatchClear are refused; a FeedHalt is not" sinceVersion="14">47</validValue>
             <validValue name="MATCH_BEHIND" description="v14: the match engine is older than the core (gate reason MATCH_BEHIND); also StartCheckPass for a part whose latest answer is older" sinceVersion="14">48</validValue>
-            <!-- 49 is reserved. -->
+            <validValue name="BOOK_NOT_READY" description="v15: AdminAck only. ADMIN OPEN of a market while its gate holds BOOK_PENDING; nothing changed" sinceVersion="15">49</validValue>
             <validValue name="NO_MATCHING" description="v14: no forwarder or no bridge has been registered for 5 seconds, and nothing else closes the gate (gate reason NO_MATCHING). On a create or an amend: nothing was recorded, send it again. On AdminAck: ADMIN OPEN does not clear it, it ends by itself" sinceVersion="14">50</validValue>
+            <validValue name="EXCHANGE_HELD" description="v15: the exchange is held (gate reason EXCHANGE_HELD). On an order command: nothing was recorded, send it again after the hold. On AdminAck: only the lift of the hold ends it" sinceVersion="15">52</validValue>
+            <validValue name="EXCHANGE_SEALED" description="v15: the exchange is sealed (gate reason EXCHANGE_SEALED). FINAL: nothing was recorded and no command changes this exchange again" sinceVersion="15">53</validValue>
+            <validValue name="HOLD_MISMATCH" description="v15: AdminAck to ExchangeHold and ExchangeSeal only: the restoreId is not the one of the hold, or it is the one of a hold that was lifted" sinceVersion="15">54</validValue>
+            <validValue name="SEAL_NOT_READY" description="v15: AdminAck to ExchangeSeal only: acceptedMissing is not what is missing; AdminAck.configVersion carries the ExchangeMissing bits" sinceVersion="15">55</validValue>
+            <validValue name="MONEY_MOVED" description="v15: AdminAck to ExchangeSeal only: expectedMoneySeq is not the money journal sequence of the core" sinceVersion="15">56</validValue>
+            <validValue name="LIMITS_MISSING" description="v15: AdminAck only. ADMIN OPEN of the global gate before a CoreLimitsSet named maxRememberedRequests, maxUsers and maxOpenOrders; nothing changed" sinceVersion="15">51</validValue>
+            <validValue name="TOO_MANY_OPEN_ORDERS" description="v15: a create while the engine holds as many open orders of all users as the limits record allows (maxOpenOrders); an order that has ended counts until the matching engine has confirmed its release. Nothing changed and nothing was recorded; the same requestId works once there is room. OPEN_ORDER_LIMIT is the limit of one user" sinceVersion="15">57</validValue>
+            <validValue name="LIMIT_BELOW_USE" description="v15: AdminAck only. A CoreLimitsSet whose maxUsers or maxOpenOrders is below the number of users or open orders (ended ones with an unconfirmed release included) there are; nothing changed" sinceVersion="15">58</validValue>
+            <validValue name="LIMIT_ABOVE_MATCH" description="v15: AdminAck only. maxOpenOrders is not below 80 percent of commandLedgerCapacity, the table of the matching engine (5 x maxOpenOrders &lt; 4 x commandLedgerCapacity is needed). To a CoreLimitsSet: nothing changed. To an ADMIN OPEN of the global gate: the limits were recorded before the matching engine was known; no record lowers a bound before the opening, so start again with a new genesis" sinceVersion="15">59</validValue>
+            <validValue name="ACCOUNT_LOCKED" description="v15: a create or an amend of an account whose new orders are blocked (SetAccountLock 79). Nothing was recorded; the same requestId works once the lock is gone. Cancels are always taken" sinceVersion="15">60</validValue>
+            <validValue name="UNKNOWN_USER" description="v15: AdminAck only. A SetAccountLock for a user without an account; nothing changed" sinceVersion="15">61</validValue>
+            <validValue name="CANCELLED_BY_ADMIN" description="v15: only on an OrderEvent CANCELLED (and its order journal record): an ADMIN cancelled the order with AdminCancelOrder 90, not its owner" sinceVersion="15">62</validValue>
+            <validValue name="NOT_CANCELS_ONLY" description="v15: an AdminCancelOrder while the global gate does not have the reason CANCELS_ONLY; nothing changed and nothing was recorded" sinceVersion="15">63</validValue>
         </enum>
         <!-- Session classes (K6; critic C5 + D10). The authoritative class comes from the authenticator's principal;
              RegisterSession.sessionClass is an assertion checked against it. -->
@@ -191,13 +210,16 @@
             <validValue name="ME_CAPACITY">4</validValue>
             <validValue name="GENESIS">5</validValue>
             <validValue name="APPLY_FAULT">6</validValue>
-            <validValue name="ME_LEG_LIVE" description="v7: set by RC2 S8; bitmask semantics land in S7" sinceVersion="7">7</validValue>
-            <validValue name="ME_BEHAVIOR" description="v7: set by RC2 S8; bitmask semantics land in S7" sinceVersion="7">8</validValue>
+            <validValue name="ME_LEG_LIVE" description="v7: a reason bit of its own" sinceVersion="7">7</validValue>
+            <validValue name="ME_BEHAVIOR" description="v7: a reason bit of its own" sinceVersion="7">8</validValue>
             <validValue name="START_CHECK" description="v14: global gate only: a check after a leader change is open" sinceVersion="14">9</validValue>
             <validValue name="CORE_BEHIND" description="v14: global gate only: proven that the core lost a part of its log that its match engine or its money database still has. ADMIN OPEN is refused" sinceVersion="14">10</validValue>
             <validValue name="MATCH_BEHIND" description="v14: global gate only: the match engine reports a journal head below the cursor this core had when the check opened. Ends by itself when a higher head is reported" sinceVersion="14">11</validValue>
-            <!-- 12 is reserved. -->
+            <validValue name="BOOK_PENDING" description="v15: market gate only: a market added to a running core whose book the match engine has not reported yet (MeMarketAdded 69). Set and cleared by the core only, an ADMIN command can do neither" sinceVersion="15">12</validValue>
             <validValue name="NO_MATCHING" description="v14: global gate only: no FORWARDER or no BRIDGE session has been registered for 5 seconds of log time. Ends by itself when both are registered. ADMIN OPEN is refused" sinceVersion="14">13</validValue>
+            <validValue name="EXCHANGE_HELD" description="v15: global gate only: ExchangeHold closed the exchange for order entry, cancels and money. Only its lift ends it; ADMIN OPEN is refused" sinceVersion="15">14</validValue>
+            <validValue name="EXCHANGE_SEALED" description="v15: global gate only: ExchangeSeal closed the exchange for good" sinceVersion="15">15</validValue>
+            <validValue name="CANCELS_ONLY" description="v15: global gate only: no create and no amend is given to the match engine, a cancel makes it forget the command first. Set by OrderEntryGate 73 while a start check waits for the match engine; ended by an ordinary OPEN" sinceVersion="15">16</validValue>
         </enum>
         <enum name="BreakerAction" encodingType="uint8">
             <validValue name="RESET">0</validValue>
@@ -249,6 +271,7 @@
             <validValue name="FEED_GAP" description="v7" sinceVersion="7">6</validValue>
             <validValue name="ME_EPOCH_MISMATCH" description="v7" sinceVersion="7">7</validValue>
             <validValue name="FEED_UNBOUND" description="v7" sinceVersion="7">8</validValue>
+            <validValue name="LANE_DIFFERS" description="v15: this session delivered an entry whose content is not that of the entry applied at its journalSeq (FeedPositionReport.differingDuplicates). The entry itself is refused with it, and so is every later one above the cursor: nothing is booked from this session and neither the cursor nor the halt moves. An entry at or below the cursor is still compared. It ends when the session sends QueryFeedPosition with the present count. detail = that count" sinceVersion="15">9</validValue>
         </enum>
         <!-- v7 (RC2 S1): why the feed is latched (B 2.5). NONE is legal only on FeedPositionReport.haltReason while
              feedHalted = FALSE; a FeedHalt (66) with reason 0 is a decode reject. -->
@@ -291,8 +314,11 @@
             <choice name="startCheck"      sinceVersion="14">9</choice>
             <choice name="coreBehind"      sinceVersion="14">10</choice>
             <choice name="matchBehind"     sinceVersion="14">11</choice>
-            <!-- 12 is reserved. -->
+            <choice name="bookPending"     sinceVersion="15">12</choice>
             <choice name="noMatching"      sinceVersion="14">13</choice>
+            <choice name="exchangeHeld"    sinceVersion="15">14</choice>
+            <choice name="exchangeSealed"  sinceVersion="15">15</choice>
+            <choice name="cancelsOnly"     sinceVersion="15">16</choice>
         </set>
         <!-- All 32 bits RESERVED in v6; a nonzero value is rejected UNSUPPORTED_FLAGS. -->
         <set name="OrderFlags" encodingType="uint32">
@@ -329,19 +355,48 @@
         <enum name="StartCheckPart" encodingType="uint8" sinceVersion="14">
             <validValue name="MATCH" sinceVersion="14">0</validValue>
             <validValue name="MONEY" sinceVersion="14">1</validValue>
+            <validValue name="OPERATOR" description="v15: nobody answers it, only a StartCheckPass passes it, after the other parts" sinceVersion="15">2</validValue>
         </enum>
         <set name="StartCheckParts" encodingType="uint8" sinceVersion="14">
             <choice name="match" sinceVersion="14">0</choice>
             <choice name="money" sinceVersion="14">1</choice>
+            <choice name="operatorPass" description="v15: set as long as a check is open. For a moment also at the leader change of a running core, which closes its own check: a person is asked only when it is the one part left" sinceVersion="15">2</choice>
         </set>
         <enum name="CoreBehindCause" encodingType="uint8" sinceVersion="14">
             <validValue name="NONE" sinceVersion="14">0</validValue>
             <validValue name="UNKNOWN_ORDER" description="an outcome, terminal or trade for an order id this core does not know, in a skipped range or at or above its next id" sinceVersion="14">1</validValue>
-            <validValue name="NEWER_ATTEMPT" description="an outcome for a known order with a higher attempt than this core has sent, or a trade on a leg of a known order that no command of this core can have made" sinceVersion="14">2</validValue>
+            <validValue name="NEWER_ATTEMPT" description="an outcome for a known order with a higher attempt than this core has sent, or with its last attempt and another kind, or a trade on a leg of a known order that no command of this core can have made" sinceVersion="14">2</validValue>
             <validValue name="MONEY_AHEAD" description="the money database holds entries from before the check that this core does not have" sinceVersion="14">3</validValue>
+            <validValue name="UNKNOWN_MARKET" description="a MeMarketAdded for a market this core does not have, or has with another row, while a start check was open" sinceVersion="15">4</validValue>
         </enum>
         <type name="Symbol" primitiveType="char" length="16" characterEncoding="ASCII" description="market symbol, as the ME's Symbol"/>
         <type name="AssetCode" primitiveType="char" length="8" characterEncoding="ASCII"/>
+        <!-- v15: an exchange that is held and then sealed. -->
+        <type name="ExchangeId" primitiveType="char" length="64" characterEncoding="ASCII" sinceVersion="15" description="8 to 64 of a-z 0-9 and -, the first a letter or a digit, the rest of the field zero"/>
+        <enum name="ExchangeHoldAction" encodingType="uint8" sinceVersion="15">
+            <validValue name="HOLD" sinceVersion="15">1</validValue>
+            <validValue name="LIFT" sinceVersion="15">2</validValue>
+        </enum>
+        <enum name="AccountLockReason" encodingType="uint8" sinceVersion="15" description="why an account is locked">
+            <validValue name="NONE" description="exactly when nothing is blocked" sinceVersion="15">0</validValue>
+            <validValue name="UNSETTLED_DEBT" description="the customer owes the exchange" sinceVersion="15">1</validValue>
+            <validValue name="SUSPECTED_ABUSE" sinceVersion="15">2</validValue>
+            <validValue name="OPERATOR" description="any other decision of a person" sinceVersion="15">3</validValue>
+        </enum>
+        <enum name="ExchangeState" encodingType="uint8" sinceVersion="15">
+            <validValue name="OPEN" description="neither held nor sealed; the order entry gate says whether orders are taken" sinceVersion="15">0</validValue>
+            <validValue name="HELD" sinceVersion="15">1</validValue>
+            <validValue name="SEALED" sinceVersion="15">2</validValue>
+        </enum>
+        <!-- What a held exchange still waits for before the money journal is complete. -->
+        <set name="ExchangeMissing" encodingType="uint32" sinceVersion="15">
+            <choice name="commands"        description="a trading command or an orphan cancel has no answer" sinceVersion="15">0</choice>
+            <choice name="releases"        description="a release has no confirmation, so more trades of an answered command may come" sinceVersion="15">1</choice>
+            <choice name="startCheck"      description="a start check is open, or the match engine reported journal entries the core has not read (HaltState.unreadHead)" sinceVersion="15">2</choice>
+            <choice name="coreBehind"      description="the core lost a part of its log" sinceVersion="15">3</choice>
+            <choice name="feedHalted"      description="the feed is latched or has an open gap" sinceVersion="15">4</choice>
+            <choice name="moneyJournalOff" description="the money journal is not written" sinceVersion="15">5</choice>
+        </set>
     </types>
 
     <!-- ============================ Ingress commands (client -> core) ============================ -->
@@ -364,34 +419,27 @@
         <field name="requestIdLow"  id="6" type="int64" sinceVersion="6"/>
     </sbe:message>
 
-    <sbe:message name="QueryFeedPosition" id="7" description="read-only: answered with FeedPositionReport; deterministic no-op on state">
+    <sbe:message name="QueryFeedPosition" id="7" description="answered with FeedPositionReport; changes nothing but the block of the sending session, see differingDuplicatesSeen">
         <field name="correlationId" id="1" type="int64"/>
+        <field name="differingDuplicatesSeen" id="2" type="int64" sinceVersion="15" description="FeedPositionReport.differingDuplicates as the sender last saw it, -1 = it states nothing. When it equals the present count, the block of this session (SettleRejectReason LANE_DIFFERS) ends before the report is written; with any other value it stays. Send a higher count than before only after the session has stopped for it and will compare its copy again"/>
     </sbe:message>
 
-    <sbe:message name="RequestBalanceSnapshot" id="8" description="read-only: leader streams BalanceUpdate per (user,asset) then BalanceSnapshotEnd">
-        <field name="correlationId" id="1" type="int64"/>
-    </sbe:message>
-
-    <sbe:message name="RequestHoldSnapshot" id="9" description="read-only: leader streams HoldSnapshotEntry per hold then HoldSnapshotEnd">
-        <field name="correlationId" id="1" type="int64"/>
-    </sbe:message>
+    <!-- 8, 9, 18, 19, 20 and 25 are reserved: they were the unpaged balance and hold snapshots
+         (RequestBalanceSnapshot, RequestHoldSnapshot, BalanceSnapshotEnd, HoldSnapshotEntry, HoldSnapshotEnd,
+         HoldSnapshotBatch); RequestLedgerPage (86) reads both in pages. -->
 
     <sbe:message name="SetMoneyJournal" id="32" sinceVersion="4" description="Arm or disarm the money journal. This is REPLICATED STATE, not node configuration: journalSeq is snapshotted, so whether it advances has to be a property of the log rather than of a node's environment. Sent through the log, every replica flips at the same position, and a replay of that log flips there too -- which is what makes a bundle reproduce the ledger it captured. Whether a given node also WRITES its journal to disk is a separate, node-local matter.">
         <field name="correlationId" id="1" type="int64"/>
         <field name="enabled"       id="2" type="BoolFlag"/>
     </sbe:message>
 
-    <sbe:message name="Subscribe" id="31" sinceVersion="3" description="Set this session's egress filter. Transport-level, NOT money state: it is never snapshotted, so a session that survives a leader change or a snapshot restore falls back to receiving everything (safe direction) and should re-subscribe.">
-        <field name="correlationId" id="1" type="int64"/>
-        <field name="channels"      id="2" type="EgressChannels"/>
-    </sbe:message>
+    <!-- 31 is reserved: it was Subscribe, and a session names its channels in RegisterSession (80). -->
 
     <!-- ============================ v6 (RC1) order ingress 50-59, GATEWAY class ============================ -->
     <!-- Validation order inside apply (wire-v6.md 2.4.1): class, gate, enum/field validity, requestId replay, rate
          limit, circuit breaker, size, notional, collar, open-order slot, clientOrderId, position, hold. All before
-         any mutation (K5). Handlers land in RC1 S4-S6; in S1 the demuxer knows the block lengths and the class
-         table and counts these templates as unhandled. -->
-    <sbe:message name="CreateOrder" id="50" sinceVersion="6" description="Place an order in the core (replaces the OMS REST create). budget: MARKET BUY quote cap, 0 = core default from the last MarketTick; must be 0 otherwise. expiresAtUs: GTD deadline, epoch microseconds of the core cluster time.">
+         any mutation (K5). -->
+    <sbe:message name="CreateOrder" id="50" sinceVersion="6" description="Place an order in the core. budget: MARKET BUY quote cap, 0 = core default from the last MarketTick; must be 0 otherwise. expiresAtUs: GTD deadline, epoch microseconds of the core cluster time.">
         <field name="correlationId"      id="1"  type="int64"/>
         <field name="userId"             id="2"  type="int64"/>
         <field name="clientOrderIdHigh"  id="3"  type="int64"/>
@@ -482,7 +530,6 @@
         <field name="takerOmsOrderId" id="12" type="int64"/>
         <field name="makerOmsOrderId" id="13" type="int64"/>
         <field name="meEpoch"         id="14" type="int64"/>
-        <!-- v7 (RC2 S1): decoded, not passed to the engine (S7). -->
         <field name="journalSeq"      id="15" type="int64" sinceVersion="7"/>
     </sbe:message>
 
@@ -515,7 +562,7 @@
         <field name="meTimestampUs" id="6" type="int64" description="epoch microseconds of the ME cluster time of the journal record"/>
         <field name="omsOrderId"   id="7" type="int64"/>
         <field name="meEpoch"      id="8" type="int64"/>
-        <!-- v7 (RC2 S1): decoded, not passed (S7). rejectReason is the ME OrderRejectReason verbatim, 0 = NONE on FILLED/CANCELLED; 255 is never written by the bridge and is a decode reject at the core. -->
+        <!-- v7: rejectReason is the ME OrderRejectReason verbatim, 0 = NONE on FILLED/CANCELLED; 255 is never written by the bridge and is a decode reject at the core. -->
         <field name="journalSeq"   id="9" type="int64" sinceVersion="7"/>
         <field name="rejectReason" id="10" type="uint8" sinceVersion="7"/>
     </sbe:message>
@@ -542,7 +589,7 @@
         <field name="oldCancelled"    id="19" type="uint8"/>
         <field name="result"          id="20" type="int32"/>
         <field name="meEpoch"         id="21" type="int64"/>
-        <!-- v7 (RC2 S1): decoded, not passed (S8). timeInForce 0..2. -->
+        <!-- v7: timeInForce 0..2. -->
         <field name="journalSeq"          id="22" type="int64"  sinceVersion="7"/>
         <field name="timeInForce"         id="23" type="uint8"  sinceVersion="7"/>
         <field name="expectedOldRemaining" id="24" type="int64" sinceVersion="7"/>
@@ -561,7 +608,7 @@
         <field name="bridgeIdentity"      id="6" type="int64"/>
     </sbe:message>
 
-    <sbe:message name="MeCommandRelease" id="67" sinceVersion="7" description="BRIDGE feed stream, no reply: the ME released command ids (cap 48 per frame). Served by RC2 S8.">
+    <sbe:message name="MeCommandRelease" id="67" sinceVersion="7" description="BRIDGE feed stream, no reply: the ME released command ids (cap 48 per frame).">
         <field name="egressSeq"       id="1" type="int64"/>
         <field name="journalSeq"      id="2" type="int64"/>
         <field name="meEpoch"         id="3" type="int64"/>
@@ -578,7 +625,7 @@
         </group>
     </sbe:message>
 
-    <sbe:message name="MeEngineConfig" id="68" sinceVersion="7" description="BRIDGE feed stream, no reply: the ME engine configuration record as journalled. Served by RC2 S7 (meBehaviorVersion, epoch binding on journalSeq == 1).">
+    <sbe:message name="MeEngineConfig" id="68" sinceVersion="7" description="BRIDGE feed stream, no reply: the ME engine configuration record as journalled (meBehaviorVersion, epoch binding on journalSeq == 1).">
         <field name="egressSeq"       id="1" type="int64"/>
         <field name="journalSeq"      id="2" type="int64"/>
         <field name="meEpoch"         id="3" type="int64"/>
@@ -587,6 +634,18 @@
         <field name="ledgerCapacity"  id="6" type="uint32"/>
         <field name="maxWireVersion"  id="7" type="uint16"/>
         <field name="decision"        id="8" type="ConfigDecision"/>
+    </sbe:message>
+
+    <sbe:message name="MeMarketAdded" id="69" sinceVersion="15" description="BRIDGE feed stream, no reply: the ME's journal record of a market whose book now exists. configVersion is the ME's config version after the addition. The core compares the row with the one it recorded for marketId: the same row ends BOOK_PENDING, another one closes the market with BOOK_PENDING and ADMIN.">
+        <field name="egressSeq"     id="1" type="int64"/>
+        <field name="journalSeq"    id="2" type="int64"/>
+        <field name="meEpoch"       id="3" type="int64"/>
+        <field name="configVersion" id="4" type="uint32"/>
+        <field name="marketId"      id="5" type="int32"/>
+        <field name="symbol"        id="6" type="Symbol"/>
+        <field name="minPrice"      id="7" type="int64"/>
+        <field name="maxPrice"      id="8" type="int64"/>
+        <field name="tickSize"      id="9" type="int64"/>
     </sbe:message>
 
     <sbe:message name="RequestPendingDispatch" id="65" sinceVersion="6" description="read-only (FORWARDER): every pending MeDispatch with dispatchSeq above fromDispatchSeq, in order, then PendingDispatchEnd. maxEntries (frozen v7; behaviour lands in S8): 0 = head probe, reply is PendingDispatchEnd{0, headDispatchSeq} with no entries and no scan; 1..4096 = page size; above 4096 clamped to 4096.">
@@ -600,7 +659,7 @@
         <field name="correlationId"   id="1" type="int64"/>
         <field name="configVersion"   id="2" type="uint32"/>
         <field name="behaviorVersion" id="3" type="uint32"/>
-        <!-- v7 (RC2 S1): decoded into CoreConfigCommand.genesisId; excluded from the DUPLICATE equality and NOT recorded in S1 (S7 records it and adds it to the equality). -->
+        <!-- v7: recorded; another id than the recorded one is refused. -->
         <field name="genesisId"       id="4" type="int64" sinceVersion="7"/>
         <!-- v10: the wire ceiling. Recorded as sent at ADOPT, only rises later; a frame whose header version is above the recorded value is dropped by every member from the header alone. Valid range [10, 65534]. -->
         <field name="maxWireVersion"  id="5" type="uint16" sinceVersion="10"/>
@@ -651,31 +710,72 @@
         <field name="reason"        id="4" type="GateReason"/>
     </sbe:message>
 
-    <sbe:message name="QuarantineOrder" id="74" sinceVersion="6" description="RESERVED (K5 item 7): deterministic neutralisation of a poisoned order after a fix. Fields are fixed in RC1 S5; this build drops the frame as unhandled.">
+    <sbe:message name="QuarantineOrder" id="74" sinceVersion="6" description="ADMIN: takes a poisoned order out of the matching path on every member; the hold stays locked until an operator exits it (CancelOrder from an ADMIN session).">
         <field name="correlationId" id="1" type="int64"/>
         <field name="orderId"       id="2" type="int64"/>
     </sbe:message>
 
-    <sbe:message name="RequestRiskConfig" id="75" sinceVersion="6" description="read-only (ADMIN): the effective risk record for a market (0 = the default row), answered with ConfigApplied-style RiskConfigSet echo in S4.">
-        <field name="correlationId" id="1" type="int64"/>
-        <field name="marketId"      id="2" type="int32"/>
-    </sbe:message>
+    <!-- 75 is reserved: it was RequestRiskConfig; CoreConfigReport (118) carries every market's risk record. -->
 
-    <sbe:message name="FeedLatchClear" id="76" sinceVersion="7" description="ADMIN: the latch exit (RC2 S1 4.3a). haltReason is the latched reason being cleared (1..5; 0 is a decode reject); journalSeq is the entry to skip: the cursor becomes journalSeq, so the next accepted entry is journalSeq + 1 (0 = clear without moving the cursor, legal for GAP and for a latch with nothing skippable). ORIGIN AdminAck{refTemplateId 76, ACCEPTED | DUPLICATE (not latched, or a different reason) | REJECTED reason INVALID} + BROADCAST OrderFault{FEED_HALT, orderId 0, tradeId = journalSeq, amount = 0}. GAP clears automatically when the cursor passes haltSeenSeq - 1 or by 76; EPOCH_MISMATCH and SOURCE_UNBOUND clear only by a new genesis; SETTLE_REFUSED and SOURCE_SCHEMA clear only by 76 naming the refused journalSeq. Served by S7.">
+    <sbe:message name="FeedLatchClear" id="76" sinceVersion="7" description="ADMIN: the latch exit (RC2 S1 4.3a). haltReason is the latched reason being cleared (1..5; 0 is a decode reject); journalSeq is the entry to skip: the cursor becomes journalSeq, so the next accepted entry is journalSeq + 1 (0 = clear without moving the cursor, legal for GAP and for a latch with nothing skippable). ORIGIN AdminAck{refTemplateId 76, ACCEPTED | DUPLICATE (not latched, or a different reason) | REJECTED reason INVALID} + BROADCAST OrderFault{FEED_HALT, orderId 0, tradeId = journalSeq, amount = 0}. GAP clears automatically when the cursor passes haltSeenSeq - 1 or by 76; EPOCH_MISMATCH and SOURCE_UNBOUND clear only by a new genesis; SETTLE_REFUSED and SOURCE_SCHEMA clear only by 76 naming the refused journalSeq. Skipping a refused MeMarketAdded (69) leaves its market closed with BOOK_PENDING for good; the other markets go on. Served by S7.">
         <field name="correlationId" id="1" type="int64"/>
         <field name="haltReason"    id="2" type="FeedHaltReason"/>
         <field name="journalSeq"    id="3" type="int64"/>
     </sbe:message>
 
-    <sbe:message name="CoreLimitsSet" id="77" sinceVersion="8" description="ADMIN: the core limits record, replicated and snapshotted, monotonic configVersion (equal version and equal values = DUPLICATE, a version at or below the recorded one = STALE). requestTtlMs: how long a requestId decision is remembered; applies to entries recorded after this record. requestPerUserCap: remembered requests per user above which CreateOrder and AmendOrder are TOO_MANY_PENDING_REQUESTS; applies at once and evicts nothing. orderEventRingCapacity: events kept for RequestOrderEvents; a smaller ring keeps the newest events at the apply, 0 switches replay off. requestTtlMs below 1, requestPerUserCap below 1, a negative orderEventRingCapacity, or one above 11184810 (the most one snapshot section's 32-bit length field can describe; this bounds that field only and does not mean an image holding that many events can be written) is REJECTED reason INVALID. Genesis record: version 0, 900000 ms, 256, 65536. Reply ORIGIN AdminAck{refTemplateId 77} and BROADCAST ConfigApplied{LIMITS, marketId 0}.">
+    <sbe:message name="CoreLimitsSet" id="77" sinceVersion="8" description="ADMIN: the core limits record, replicated and snapshotted, monotonic configVersion (equal version and equal values = DUPLICATE, a version at or below the recorded one = STALE). orderRequestTtlMs: how long the decision on an order request (create, cancel, amend, quarantine exit) is remembered under its requestId; moneyRequestTtlMs: the same for a deposit or a withdrawal. Both are cluster time and apply to decisions recorded after this record. At the end of its time a requestId is new again; the time in which the exchange was held or the cluster had no leader does not count. orderEventRingCapacity: events kept for RequestOrderEvents; a smaller ring keeps the newest events at the apply, 0 switches replay off. maxRememberedRequests: requests of all users and of both kinds the engine remembers at once; applies at once and forgets nothing early. At it CreateOrder, and an AmendOrder that does not only reduce, are TOO_MANY_PENDING_REQUESTS, and nothing is recorded for them; CancelOrder, a reducing AmendOrder, Deposit and Withdraw have a reserve of a quarter of it on top. maxUsers: user ids with an account, which is never removed; at it the first Deposit of a new user is TOO_MANY_USERS, nothing is booked or recorded, and the sender of the request holds the money and sends it again. No request of an existing user is refused by it. maxOpenOrders: open orders of all users, each counted once from its create until it has ended and the matching engine has confirmed its release (armed stops, icebergs, orders waiting for the matching engine, for a cancel or in quarantine included); at it only CreateOrder is TOO_MANY_OPEN_ORDERS, and it ends nothing. Both apply at once and may be raised at any time. Between the first record and the first ADMIN OPEN of the global gate a further record may only raise the three bounds: one that lowers a bound or changes a time or the ring is REJECTED reason GATE_CLOSED. While the exchange is held the same records pass, so that a full one gets room before the lift, and any other is REJECTED reason EXCHANGE_HELD; a sealed exchange takes none (EXCHANGE_SEALED). A value below the number there is is REJECTED reason LIMIT_BELOW_USE. orderRequestTtlMs outside 10000 to 900000, moneyRequestTtlMs outside 60000 to 86400000, maxRememberedRequests outside 1000 to 16000000, maxUsers outside 1 to 10000000, maxOpenOrders outside 1 to 5000000 (these three have no default: a record without one is refused), a negative orderEventRingCapacity, or one above 11184810 (the most one snapshot section's 32-bit length field can describe; this bounds that field only and does not mean an image holding that many events can be written) is REJECTED reason INVALID. Genesis record: version 0, 60000 ms, 900000 ms, 65536 and none of the three bounds: until a CoreLimitsSet is recorded every Deposit is rejected with LIMITS_MISSING and ADMIN OPEN of the global gate is REJECTED reason LIMITS_MISSING. Reply ORIGIN AdminAck{refTemplateId 77} and BROADCAST ConfigApplied{LIMITS, marketId 0}.">
         <field name="correlationId"          id="1" type="int64"/>
         <field name="configVersion"          id="2" type="uint32"/>
-        <field name="requestTtlMs"           id="3" type="int64"/>
-        <field name="requestPerUserCap"      id="4" type="int32"/>
+        <field name="orderRequestTtlMs"      id="3" type="int64"/>
+        <field name="moneyRequestTtlMs"      id="4" type="int64"/>
         <field name="orderEventRingCapacity" id="5" type="int32"/>
+        <field name="maxRememberedRequests"  id="6" type="int32"/>
+        <field name="maxUsers"               id="7" type="int32"/>
+        <field name="maxOpenOrders"          id="8" type="int32"/>
+    </sbe:message>
+
+    <sbe:message name="AddMarket" id="78" sinceVersion="15" description="ADMIN: append one market, its first risk record and up to two new assets to the recorded catalog. Reply AdminAck{78}.">
+        <field name="correlationId"         id="1"  type="int64"/>
+        <field name="genesisId"             id="2"  type="int64"/>
+        <field name="expectedConfigVersion" id="3"  type="uint32"/>
+        <field name="marketId"              id="4"  type="int32"/>
+        <field name="symbol"                id="5"  type="Symbol"/>
+        <field name="baseAssetId"           id="6"  type="int32"/>
+        <field name="quoteAssetId"          id="7"  type="int32"/>
+        <field name="tickSize"              id="8"  type="int64"/>
+        <field name="minPrice"              id="9"  type="int64"/>
+        <field name="maxPrice"              id="10" type="int64"/>
+        <field name="lotSize"               id="11" type="int64"/>
+        <field name="minQuantity"           id="12" type="int64"/>
+        <field name="maxQuantity"           id="13" type="int64"/>
+        <field name="minNotional"           id="14" type="int64"/>
+        <field name="maxNotional"           id="15" type="int64"/>
+        <field name="priceCollarBps"        id="16" type="uint32"/>
+        <field name="maxOrdersPerSec"       id="17" type="int32"/>
+        <field name="maxOrdersPerMin"       id="18" type="int32"/>
+        <field name="maxOpenOrders"         id="19" type="int32"/>
+        <field name="maxPositionPerMarket"  id="20" type="int64"/>
+        <field name="marketBuySlippageBps"  id="21" type="uint32"/>
+        <field name="examplePrice"          id="22" type="int64" description="one order that passes every limit; checked, never placed"/>
+        <field name="exampleQuantity"       id="23" type="int64"/>
+        <group name="newAssets" id="30" dimensionType="groupSizeEncoding">
+            <field name="assetId" id="1" type="int32"/>
+            <field name="code"    id="2" type="AssetCode"/>
+            <field name="scale"   id="3" type="uint8"/>
+        </group>
     </sbe:message>
 
     <!-- ============================ v6 (RC1) session 80-89 ============================ -->
+    <sbe:message name="SetAccountLock" id="79" sinceVersion="15" description="ADMIN: the whole lock state of one account; both flags FALSE unlocks it. blockWithdrawals refuses withdrawals, blockNewOrders refuses creates and amends, both with ACCOUNT_LOCKED. Deposits and cancels are always taken, resting orders stay and may fill, and a withdrawal accepted before keeps its answer. Taken while the exchange is held. Reply ORIGIN AdminAck{refTemplateId 79}, configVersion = the lockVersion after it: the requestId of the last change with equal values = DUPLICATE, an expectedLockVersion that is not the recorded one = STALE (a late repeat never undoes a newer decision). REJECTED: INVALID (a value outside its enum, a reason without a block or a block without a reason, no requestId), UNKNOWN_USER, REQUEST_ID_PAYLOAD_MISMATCH.">
+        <field name="correlationId"       id="1" type="int64"/>
+        <field name="requestIdHigh"       id="2" type="int64"/>
+        <field name="requestIdLow"        id="3" type="int64"/>
+        <field name="userId"              id="4" type="int64"/>
+        <field name="expectedLockVersion" id="5" type="uint32" description="UserBalances.lockVersion the decision was made on; 0 = never locked"/>
+        <field name="blockWithdrawals"    id="6" type="BoolFlag"/>
+        <field name="blockNewOrders"      id="7" type="BoolFlag"/>
+        <field name="reason"              id="8" type="AccountLockReason"/>
+    </sbe:message>
     <sbe:message name="RegisterSession" id="80" sinceVersion="6" description="Transport + log: asserts the session class (checked against the authenticator principal), sets the egress mask (replaces Subscribe) and the resumable mark (replaces the QueryFeedPosition peek), names the R03 reader kind (0 = not a retention reader) and the producer epoch. Reply AdminAck + ORIGIN AdmissionState.">
         <field name="correlationId" id="1" type="int64"/>
         <field name="sessionClass"  id="2" type="SessionClass"/>
@@ -726,11 +826,48 @@
         </group>
     </sbe:message>
 
-    <sbe:message name="StartCheckPass" id="84" sinceVersion="14" description="ADMIN: passes one part of the newest open check that does not answer. It names the check as StartCheckState does; a check that is no longer the newest is REJECTED reason INVALID. A part whose latest answer is older cannot be passed: MATCH_BEHIND or CORE_BEHIND. Reply ORIGIN AdminAck{refTemplateId 84}.">
+    <sbe:message name="StartCheckPass" id="84" sinceVersion="14" description="ADMIN: passes one part of the newest open check that does not answer, or OPERATOR, which only this command passes. It names the check as StartCheckState does; a check that is no longer the newest is REJECTED reason INVALID. A part whose latest answer is older cannot be passed: MATCH_BEHIND or CORE_BEHIND. While the match engine has reported entries this core has not read, in this check or an earlier one, MATCH passes only when neverReadHead names the highest head it reported, HaltState.unreadHead; otherwise START_CHECK. A report like that also takes back a pass given before it, unless that pass named a head at least as high. OPERATOR (v15) is the last part and closes every open check: it is refused with START_CHECK while MATCH or MONEY is open, and with MATCH_BEHIND or CORE_BEHIND; a pass of another part does not pass it. Reply ORIGIN AdminAck{refTemplateId 84}.">
         <field name="correlationId" id="1" type="int64"/>
         <field name="term"          id="2" type="int64"/>
         <field name="checkTimeUs"   id="3" type="int64"/>
         <field name="part"          id="4" type="StartCheckPart"/>
+        <field name="neverReadHead" id="5" type="int64" sinceVersion="15" description="0 = an ordinary pass. Otherwise, with MATCH only: the operator states that the match journal entries up to this one will never be read, and what they say is missing in the books. The feed cursor does not move. Another number than HaltState.unreadHead is refused: START_CHECK, or INVALID when nothing is unread or the part is another one"/>
+    </sbe:message>
+
+    <sbe:message name="RequestHaltState" id="85" sinceVersion="15" description="ADMIN, read-only: what stops the feed or the exchange now. Answered by one HaltState. An operator reads it before a FeedLatchClear or a StartCheckPass">
+        <field name="correlationId" id="1" type="int64"/>
+    </sbe:message>
+
+    <sbe:message name="RequestLedgerPage" id="86" sinceVersion="15" description="ADMIN or TOOL with every user in scope, read-only: the balances and holds of the users above afterUserId whose balances or holds changed after log position changedSince, in ascending userId, answered with LedgerPage frames and one LedgerPageEnd. A page always ends at the end of a user. To read the whole ledger at one position: read every page with changedSince 0; then ask from the start with changedSince = the asOfLogPosition of the first page and replace the users it names, and repeat that, each time with the position of the round before, until one answer holds every changed user (nextUserId 0 on the first page). The ledger read is then the ledger at that answer's asOfLogPosition.">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="changedSince"  id="2" type="int64" description="0 = every user"/>
+        <field name="afterUserId"   id="3" type="int64" description="0 = from the first user"/>
+        <field name="maxRows"       id="4" type="int32" description="1 to 262144; anything else is OrderReject INVALID with detail = maxRows. A row is a user, a balance or a hold. A user with more rows than maxRows is a page of its own; one with more than 262144 rows is OrderReject INVALID with its userId and detail = its rows"/>
+    </sbe:message>
+
+    <sbe:message name="ExchangeHold" id="87" sinceVersion="15" description="ADMIN: HOLD closes the exchange for every command that changes a balance, a hold or an order, cancels and deposits included; trades of commands sent before it are still booked. LIFT ends it and leaves the global gate SUSPENDED with ADMIN, so orders need an OPEN. Deadlines stand still while it lasts. Reply ORIGIN AdminAck{refTemplateId 87}: a repeat is DUPLICATE; another id, or the id of a hold that was lifted, is REJECTED.">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="action"        id="2" type="ExchangeHoldAction"/>
+        <field name="restoreId"     id="3" type="ExchangeId" description="names the hold; its lift and its seal carry the same id"/>
+    </sbe:message>
+
+    <sbe:message name="ExchangeSeal" id="88" sinceVersion="15" description="ADMIN: closes a held exchange for good. No command leaves this state, and no entry changes a balance, an order or the money journal after it. Reply ORIGIN AdminAck{refTemplateId 88}: a repeat with equal values is DUPLICATE. REJECTED: HOLD_MISMATCH, INVALID (successorBranch), MONEY_MOVED, SEAL_NOT_READY, judged in this order.">
+        <field name="correlationId"    id="1" type="int64"/>
+        <field name="restoreId"        id="2" type="ExchangeId" description="the id of the hold"/>
+        <field name="successorBranch"  id="3" type="ExchangeId" description="the branch that takes over"/>
+        <field name="expectedMoneySeq" id="4" type="int64" description="the money journal sequence the sender compared; it must be the core's"/>
+        <field name="acceptedMissing"  id="5" type="ExchangeMissing" description="must equal what is missing, bit for bit; 0 for a complete end"/>
+    </sbe:message>
+
+    <sbe:message name="RequestExchangeHold" id="89" sinceVersion="15" description="ADMIN, read-only: ORIGIN ExchangeHoldState.">
+        <field name="correlationId" id="1" type="int64"/>
+    </sbe:message>
+    <sbe:message name="AdminCancelOrder" id="90" sinceVersion="15" description="ADMIN: cancels a user's order as the user's own CancelOrder would, only while the global gate has the reason CANCELS_ONLY (else NOT_CANCELS_ONLY). Never for a quarantined order (NOT_OPEN): its exit is CancelOrder 51 from an ADMIN session, which in turn never cancels any other order. userId is the owner (else NOT_OWNER), under whom the requestId is remembered; 0/0 = MISSING_REQUEST_ID. Reply ORIGIN OrderAck PENDING_CANCEL or OrderReject{refTemplateId 90}; the order's CANCELLED event carries the reason CANCELLED_BY_ADMIN. Refused while the exchange is held or sealed.">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="userId"        id="2" type="int64"/>
+        <field name="orderId"       id="3" type="int64"/>
+        <field name="requestIdHigh" id="4" type="int64"/>
+        <field name="requestIdLow"  id="5" type="int64"/>
     </sbe:message>
 
     <!-- 90-99 reserved for the R03 reader protocol (ReaderRegister, ReaderCheckpoint, ReaderUnregister, StrandReader,
@@ -747,11 +884,8 @@
         <field name="locked"    id="4" type="int64"/>
     </sbe:message>
 
-    <sbe:message name="SettlementApplied" id="13" description="A trade was settled (idempotency confirmation)">
-        <field name="tradeId"       id="1" type="int64"/>
-        <field name="buyerUserId"   id="2" type="int64"/>
-        <field name="sellerUserId"  id="3" type="int64"/>
-    </sbe:message>
+    <!-- 13 and 24 are reserved: they were SettlementApplied and SettlementAppliedBatch, a confirmation of every trade that no
+         client used. The balances and the order events of a trade say the same; SettleFault (21) stays. -->
 
     <sbe:message name="WithdrawReject" id="14" description="A withdrawal was rejected">
         <field name="correlationId" id="1" type="int64"/>
@@ -788,23 +922,16 @@
              SetMoneyJournal command has no observable effect, and an operator would be left grepping
              three nodes' logs to find out whether the money journal is armed. -->
         <field name="journalEnabled"      id="4" type="BoolFlag" sinceVersion="4"/>
-        <!-- Appended in v7 (RC2 S1). S1 writes 0, 0, FALSE, NONE; S7 fills them from FeedState. -->
+        <!-- Appended in v7, from FeedState. -->
         <field name="meEpoch"               id="5" type="int64"           sinceVersion="7"/>
         <field name="lastAppliedJournalSeq" id="6" type="int64"           sinceVersion="7"/>
         <field name="feedHalted"            id="7" type="BoolFlag"        sinceVersion="7"/>
         <field name="haltReason"            id="8" type="FeedHaltReason"  sinceVersion="7"/>
-    </sbe:message>
-
-    <sbe:message name="BalanceSnapshotEnd" id="18" description="Terminates the BalanceUpdate stream answering RequestBalanceSnapshot">
-        <field name="correlationId" id="1" type="int64"/>
-        <field name="entryCount"    id="2" type="int32"/>
-    </sbe:message>
-
-    <sbe:message name="HoldSnapshotEntry" id="19" description="One outstanding hold, streamed in answer to RequestHoldSnapshot">
-        <field name="orderId"    id="1" type="int64"/>
-        <field name="userId"     id="2" type="int64"/>
-        <field name="assetId"    id="3" type="int32"/>
-        <field name="remaining"  id="4" type="int64"/>
+        <!-- Appended in v15, from FeedState: the latch can clear before a lane reads it, these never do. -->
+        <field name="differingDuplicates"       id="9"  type="int64" sinceVersion="15" description="How often a journal entry at or below lastAppliedJournalSeq came with other content than the one this core applied there, from any lane, one with a value out of range included. Every delivery counts, so the same entry sent twice counts twice: compare with an earlier value, a rise says that another copy of the journal differs. Never goes down in one log; a restore from an older image brings the count of that image. Not counted: an entry an operator skipped with FeedLatchClear, one older than the last 65536 entries, one of another meEpoch. A trade batch stops at its first differing entry and counts one. It does not say which copy is right"/>
+        <field name="lastDifferingDuplicateSeq" id="10" type="int64" sinceVersion="15" description="The journalSeq of the last delivery differingDuplicates counted; 0 while the count is 0"/>
+        <field name="lastDifferingDuplicateIdentity" id="11" type="int64" sinceVersion="15" description="The identity in the RegisterSession of the session that sent it; 0 while the count is 0"/>
+        <field name="lastComparableJournalSeq" id="12" type="int64" sinceVersion="15" description="The highest journalSeq at or below lastAppliedJournalSeq whose content this core can still compare: neither skipped by an operator (FeedLatchClear) nor older than the last 65536 entries. 0 = none. Only an offer of the entry at this journalSeq says anything about a copy of the journal: a copy of an entry above it is taken as a duplicate without being compared, and the count does not move"/>
     </sbe:message>
 
     <sbe:message name="SettleFault" id="21" description="A settle leg could not draw fully from its order hold (reconciler race / invariant breach): drawnFromAvailable was recovered from the user's available balance; uncovered could not be moved at all -- the counterparty was credited only what was debited, so conservation holds; nonzero uncovered demands operator action. MUST alert on this event.">
@@ -816,16 +943,10 @@
         <field name="uncovered"          id="6" type="int64"/>
     </sbe:message>
 
-    <sbe:message name="HoldSnapshotEnd" id="20" description="Terminates the HoldSnapshotEntry stream answering RequestHoldSnapshot">
-        <field name="correlationId" id="1" type="int64"/>
-        <field name="entryCount"    id="2" type="int32"/>
-    </sbe:message>
-
     <!-- v5 egress batches: the publisher coalesces consecutive same-type events of one drain cycle
          into one frame per session. Entries are in emission order; per-entry fields are identical to
          the single form. DepositAck/WithdrawAck/WithdrawReject/SettleFault stay single
-         (low rate; SettleFault must remain a loud standalone event). Snapshot replies stream as
-         BalanceUpdateBatch / HoldSnapshotBatch chunks; the *End terminators are unchanged. -->
+         (low rate; SettleFault must remain a loud standalone event). -->
 
     <sbe:message name="BalanceUpdateBatch" id="22" sinceVersion="5" description="A run of BalanceUpdate events (id=12), in emission order">
         <group name="updates" id="10" dimensionType="groupSizeEncoding">
@@ -833,23 +954,6 @@
             <field name="assetId"   id="2" type="int32"/>
             <field name="available" id="3" type="int64"/>
             <field name="locked"    id="4" type="int64"/>
-        </group>
-    </sbe:message>
-
-    <sbe:message name="SettlementAppliedBatch" id="24" sinceVersion="5" description="A run of SettlementApplied events (id=13), in emission order">
-        <group name="settlements" id="10" dimensionType="groupSizeEncoding">
-            <field name="tradeId"      id="1" type="int64"/>
-            <field name="buyerUserId"  id="2" type="int64"/>
-            <field name="sellerUserId" id="3" type="int64"/>
-        </group>
-    </sbe:message>
-
-    <sbe:message name="HoldSnapshotBatch" id="25" sinceVersion="5" description="A run of HoldSnapshotEntry events (id=19) answering RequestHoldSnapshot; HoldSnapshotEnd (id=20) still terminates the stream">
-        <group name="holds" id="10" dimensionType="groupSizeEncoding">
-            <field name="orderId"    id="1" type="int64"/>
-            <field name="userId"     id="2" type="int64"/>
-            <field name="assetId"    id="3" type="int32"/>
-            <field name="remaining"  id="4" type="int64"/>
         </group>
     </sbe:message>
 
@@ -915,7 +1019,7 @@
         <field name="clientOrderIdLow"  id="25" type="int64"/>
         <field name="createdAtUs"       id="26" type="int64" description="epoch microseconds of the core cluster time"/>
         <field name="updatedAtUs"       id="27" type="int64" description="epoch microseconds of the core cluster time"/>
-        <!-- v7 (RC2 S1): 255 = not ME-sourced; S7 writes the ME code verbatim from 63/64 (0 = NONE allowed). S1 always writes 255. -->
+        <!-- v7: 255 = not ME-sourced; otherwise the ME code verbatim from 63/64 (0 = NONE allowed). -->
         <field name="meReason"          id="28" type="uint8" sinceVersion="7"/>
         <!-- v11: liquidity first so the three int64 fields after it are 8-byte aligned. -->
         <field name="liquidity"         id="29" type="Liquidity" sinceVersion="11" description="TAKER or MAKER on a fill with tradeId above 0, NONE on every other event"/>
@@ -977,7 +1081,7 @@
         <field name="quantity"      id="12" type="int64"/>
         <field name="budget"        id="13" type="int64"/>
         <field name="timeInForce"   id="14" type="uint8"/>
-        <!-- v7 (RC2 S1): 0, 0 in S1. releaseScope is read only when kind == RELEASE_ID (written 0 otherwise); expectedOldRemaining is the old leg's remainingQty at mint on AMEND (S8). -->
+        <!-- v7: releaseScope is read only when kind == RELEASE_ID (written 0 otherwise); expectedOldRemaining is the old leg's remainingQty at mint on AMEND. -->
         <field name="releaseScope"         id="15" type="ReleaseScope" sinceVersion="7"/>
         <field name="expectedOldRemaining" id="16" type="int64"        sinceVersion="7"/>
         <field name="executeBeforeUs"      id="17" type="int64"        sinceVersion="14" description="v14: epoch microseconds of the core's cluster time. The match engine does not execute the command when its own cluster time is above it, and answers REJECTED with reason 19 (TOO_LATE). 0 = no limit: every command but the CREATE of a MARKET, IOC or FOK order, and the CREATE that a fired stop sends"/>
@@ -1057,7 +1161,7 @@
         <field name="circuitBreaker" id="4" type="BoolFlag"/>
         <field name="atUs"           id="5" type="int64" description="epoch microseconds of the core cluster time"/>
         <field name="logPosition"    id="6" type="int64"/>
-        <!-- v7 (RC2 S1): OPEN -> 0, SUSPENDED -> 1 << gateReason; gateReason keeps the single value (S7: the lowest set bit). -->
+        <!-- v7: OPEN -> 0, SUSPENDED -> 1 << gateReason; gateReason keeps the single value (the lowest set bit). -->
         <field name="gateReasons"    id="7" type="GateReasons" sinceVersion="7"/>
         <field name="haltedBy"       id="8" type="HaltedBy" sinceVersion="14" description="who halted this market: NONE exactly when circuitBreaker is FALSE"/>
     </sbe:message>
@@ -1159,6 +1263,10 @@
         <field name="userId"          id="2" type="int64"/>
         <field name="known"           id="3" type="BoolFlag"/>
         <field name="asOfLogPosition" id="4" type="int64"/>
+        <field name="lockVersion"        id="5" type="uint32" sinceVersion="15" description="number of changes of the account's lock; 0 = never locked"/>
+        <field name="withdrawalsBlocked" id="6" type="BoolFlag" sinceVersion="15"/>
+        <field name="newOrdersBlocked"   id="7" type="BoolFlag" sinceVersion="15"/>
+        <field name="lockReason"         id="8" type="AccountLockReason" sinceVersion="15"/>
         <group name="balances" id="20" dimensionType="groupSizeEncoding">
             <field name="assetId"   id="1" type="int32"/>
             <field name="available" id="2" type="int64"/>
@@ -1171,9 +1279,12 @@
         <field name="configVersion"          id="2"  type="uint32"/>
         <field name="behaviorVersion"        id="3"  type="uint32"/>
         <field name="limitsVersion"          id="4"  type="uint32"/>
-        <field name="requestTtlMs"           id="5"  type="int64"/>
-        <field name="requestPerUserCap"      id="6"  type="int32"/>
+        <field name="orderRequestTtlMs"      id="5"  type="int64"/>
+        <field name="moneyRequestTtlMs"      id="6"  type="int64"/>
         <field name="orderEventRingCapacity" id="7"  type="int32"/>
+        <field name="maxRememberedRequests"  id="13" type="int32" description="0 = the genesis record, which has none"/>
+        <field name="maxUsers"               id="14" type="int32" description="0 = the genesis record, which has none"/>
+        <field name="maxOpenOrders"          id="15" type="int32" description="open orders of all users; the field of the same name in markets is the limit of one user. 0 = the genesis record, which has none"/>
         <field name="gateState"              id="8"  type="GateState"/>
         <field name="gateReasons"            id="9"  type="GateReasons"/>
         <field name="asOfLogPosition"        id="10" type="int64"/>
@@ -1213,19 +1324,112 @@
         <field name="firstReason"          id="5" type="ReferencePriceRefusal"/>
     </sbe:message>
 
-    <sbe:message name="StartCheckState" id="120" sinceVersion="14" description="BROADCAST control on every change of a start check or of CORE_BEHIND; ORIGIN on RegisterSession of a session with the control channel, and of every PROJECTOR session. No entry in checks = no check is open. openParts: the parts that have not passed for the newest check; olderParts: those of them whose latest answer is older than this core, which StartCheckPass cannot pass.">
+    <sbe:message name="StartCheckState" id="120" sinceVersion="14" description="BROADCAST control on every change of a start check or of CORE_BEHIND; ORIGIN on RegisterSession of a session with the control channel, and of every PROJECTOR session. No entry in checks = no check is open. openParts: the parts that have not passed for the newest check; olderParts: those of them whose latest answer is older than this core, which StartCheckPass cannot pass. operatorPass is set as long as a check is open.">
         <field name="atUs"           id="1" type="int64" description="epoch microseconds of the core cluster time"/>
         <field name="logPosition"    id="2" type="int64"/>
         <field name="openParts"      id="3" type="StartCheckParts"/>
         <field name="olderParts"     id="4" type="StartCheckParts"/>
-        <field name="checksDropped"  id="5" type="BoolFlag" description="TRUE = more than 8 checks came up at once; the reports cannot cover them all and only the operator can pass"/>
+        <field name="checksDropped"  id="5" type="BoolFlag" description="TRUE = more than 8 checks came up at once: the newest took the place of the one before it in checks, the reports cannot cover them all and only the operator can pass"/>
         <field name="behindCause"    id="6" type="CoreBehindCause" description="NONE = the core is not in CORE_BEHIND, and the next three are 0"/>
         <field name="behindSeq"      id="7" type="int64" description="the journalSeq of the match entry that proved it; with MONEY_AHEAD the journalSeq of the money database"/>
-        <field name="behindOrderId"  id="8" type="int64" description="0 with MONEY_AHEAD"/>
+        <field name="behindOrderId"  id="8" type="int64" description="0 with MONEY_AHEAD and UNKNOWN_MARKET"/>
         <field name="behindSinceUs"  id="9" type="int64" description="epoch microseconds of the core cluster time"/>
         <group name="checks" id="20" dimensionType="groupSizeEncoding">
             <field name="term"        id="1" type="int64"/>
             <field name="checkTimeUs" id="2" type="int64" description="the log time of the term's first entry, epoch microseconds of the core cluster time"/>
         </group>
+    </sbe:message>
+
+    <sbe:message name="LedgerPage" id="121" sinceVersion="15" description="ORIGIN reply chunk to RequestLedgerPage, one fragment at most. users names every user of the page, also one with nothing left; the balances and holds of a user follow its entry, in the same frame or a later one of the same page.">
+        <field name="correlationId" id="1" type="int64"/>
+        <group name="users" id="20" dimensionType="groupSizeEncoding">
+            <field name="userId"   id="1" type="int64"/>
+            <field name="balances" id="2" type="int32" description="how many balances this user has in the page"/>
+            <field name="holds"    id="3" type="int32" description="how many holds this user has in the page"/>
+        </group>
+        <group name="balances" id="21" dimensionType="groupSizeEncoding">
+            <field name="userId"    id="1" type="int64"/>
+            <field name="assetId"   id="2" type="int32"/>
+            <field name="available" id="3" type="int64"/>
+            <field name="locked"    id="4" type="int64"/>
+        </group>
+        <group name="holds" id="22" dimensionType="groupSizeEncoding">
+            <field name="orderId"   id="1" type="int64"/>
+            <field name="userId"    id="2" type="int64"/>
+            <field name="assetId"   id="3" type="int32"/>
+            <field name="remaining" id="4" type="int64"/>
+        </group>
+    </sbe:message>
+
+    <sbe:message name="HaltState" id="122" sinceVersion="15" description="ORIGIN reply to RequestHaltState: the core's state at asOfLogPosition">
+        <field name="correlationId"       id="1"  type="int64"/>
+        <field name="asOfLogPosition"     id="2"  type="int64"/>
+        <field name="gateReasons"         id="3"  type="GateReasons" description="of the global order entry gate; 0 = open"/>
+        <field name="feedCursor"          id="4"  type="int64" description="the last journalSeq applied from the match journal"/>
+        <field name="latchReason"         id="5"  type="FeedHaltReason" description="NONE = no latch; never GAP, an open gap is in gaps. NONE with an empty gaps and gapOverflow FALSE = the feed runs"/>
+        <field name="latchExpectedSeq"    id="6"  type="int64"/>
+        <field name="latchSeenSeq"        id="7"  type="int64"/>
+        <field name="skipSeq"             id="8"  type="int64" description="the one entry a FeedLatchClear of latchReason must name and skips; 0 = it skips nothing"/>
+        <field name="skipTradeId"         id="9"  type="int64" description="not 0 = the entry is a trade, and this is the trade id the core expects next, which the skip uses up; an entry refused for its trade id carries another. 0 = not a trade"/>
+        <field name="latchLogPosition"    id="10" type="int64"/>
+        <field name="gapOverflow"         id="11" type="BoolFlag" description="TRUE = more gaps than the list holds; the next two are the lowest expected and the highest seen of those"/>
+        <field name="overflowExpectedSeq" id="12" type="int64"/>
+        <field name="overflowSeenSeq"     id="13" type="int64"/>
+        <field name="openParts"           id="14" type="StartCheckParts" description="as in StartCheckState"/>
+        <field name="olderParts"          id="15" type="StartCheckParts" description="as in StartCheckState"/>
+        <field name="checksDropped"       id="16" type="BoolFlag" description="as in StartCheckState"/>
+        <field name="matchHead"           id="17" type="int64" description="the highest match journal head reported for the newest check; -1 = no answer"/>
+        <field name="moneyAnswered"       id="18" type="BoolFlag" description="TRUE = the money database answered for the newest check"/>
+        <field name="behindCause"         id="19" type="CoreBehindCause"/>
+        <field name="unreadHead"          id="22" type="int64" description="the highest match journal head reported in any start check that feedCursor has not reached; 0 = none. It stands across checks, also with none open; a pass of MATCH must name it"/>
+        <field name="gaveUpHead"          id="23" type="int64" description="the last head an operator stated will never be read (StartCheckPass.neverReadHead); 0 = never, and the next two are 0"/>
+        <field name="gaveUpCursor"        id="24" type="int64" description="feedCursor when he did"/>
+        <field name="gaveUpAtUs"          id="25" type="int64" description="epoch microseconds of the core cluster time"/>
+        <group name="gaps" id="20" dimensionType="groupSizeEncoding">
+            <field name="bridgeIdentity" id="1" type="int64" description="0 = the core found the gap itself"/>
+            <field name="expectedSeq"    id="2" type="int64"/>
+            <field name="seenSeq"        id="3" type="int64"/>
+            <field name="logPosition"    id="4" type="int64"/>
+        </group>
+        <group name="checks" id="21" dimensionType="groupSizeEncoding">
+            <field name="term"        id="1" type="int64"/>
+            <field name="checkTimeUs" id="2" type="int64"/>
+            <field name="feedCursor"  id="3" type="int64" description="feedCursor when the check opened"/>
+            <field name="moneySeq"    id="4" type="int64" description="the money journal's last sequence when the check opened"/>
+        </group>
+    </sbe:message>
+
+    <sbe:message name="LedgerPageEnd" id="123" sinceVersion="15" description="Terminates a RequestLedgerPage reply. The three counts are the rows of the page; a reader that holds another number has lost a frame. Every field is the core's state at asOfLogPosition.">
+        <field name="correlationId"      id="1"  type="int64"/>
+        <field name="users"              id="2"  type="int32"/>
+        <field name="balances"           id="3"  type="int32"/>
+        <field name="holds"              id="4"  type="int32"/>
+        <field name="nextUserId"         id="5"  type="int64" description="afterUserId of the next page; 0 = this was the last"/>
+        <field name="asOfLogPosition"    id="6"  type="int64"/>
+        <field name="ledgerChangedAt"    id="7"  type="int64" description="the log position of the last entry that changed any balance or hold. A member restored from a snapshot does not know it until the next change and answers the position of the first ledger page it served, which is later"/>
+        <field name="consumePosition"    id="8"  type="int64"/>
+        <field name="lastAppliedTradeId" id="9"  type="int64"/>
+        <field name="journalSeq"         id="10" type="int64" description="the money journal's last sequence"/>
+    </sbe:message>
+
+    <sbe:message name="ExchangeHoldState" id="124" sinceVersion="15" description="BROADCAST control (correlationId 0) at a hold, its lift, a seal, and when missing changes while held; ORIGIN reply to RequestExchangeHold.">
+        <field name="correlationId"        id="1"  type="int64"/>
+        <field name="state"                id="2"  type="ExchangeState"/>
+        <field name="restoreId"            id="3"  type="ExchangeId" description="empty while OPEN"/>
+        <field name="lastLiftedRestoreId"  id="4"  type="ExchangeId" description="empty when no hold was lifted"/>
+        <field name="successorBranch"      id="5"  type="ExchangeId" description="empty unless SEALED"/>
+        <field name="heldAtUs"             id="6"  type="int64" description="epoch microseconds of the core cluster time"/>
+        <field name="heldLogPosition"      id="7"  type="int64"/>
+        <field name="heldMoneySeq"         id="8"  type="int64"/>
+        <field name="sealedAtUs"           id="9"  type="int64" description="epoch microseconds of the core cluster time"/>
+        <field name="sealedLogPosition"    id="10" type="int64"/>
+        <field name="sealedMoneySeq"       id="11" type="int64"/>
+        <field name="moneySeq"             id="12" type="int64" description="the money journal sequence now"/>
+        <field name="feedCursor"           id="13" type="int64" description="the journalSeq of the last match entry applied"/>
+        <field name="pendingCommands"      id="14" type="int32"/>
+        <field name="pendingReleases"      id="15" type="int32"/>
+        <field name="missing"              id="16" type="ExchangeMissing" description="now; judged in every state"/>
+        <field name="acceptedMissing"      id="17" type="ExchangeMissing" description="what the seal accepted; 0 unless SEALED"/>
+        <field name="asOfLogPosition"      id="18" type="int64"/>
     </sbe:message>
 </sbe:messageSchema>

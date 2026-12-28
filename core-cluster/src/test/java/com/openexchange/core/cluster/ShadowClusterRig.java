@@ -109,8 +109,8 @@ final class ShadowClusterRig implements AutoCloseable {
         volatile boolean killed = true;
         int starts;
         /** The settings this member boots with (null: the process environment, as before). */
-        com.openexchange.core.infrastructure.persistence.SnapshotModeSettings settings;
-        /** Negative-control seams switched on at the next boot ({@code ShadowRestore.Faults} field names). */
+        com.openexchange.cluster.member.SnapshotModeSettings settings;
+        /** Negative-control seams switched on at the next boot ({@code ShadowFaults} field names). */
         String[] faults = new String[0];
         /** (11.6 runtime net): a pruner watermark other than the ShadowFloor at the next boot. */
         java.util.function.LongSupplier watermarkOverride;
@@ -161,6 +161,9 @@ final class ShadowClusterRig implements AutoCloseable {
 
     /** A client session with its listener; every rig wait pumps all of them so none times out. */
     final class Client {
+        /** Deposits between two waits for the followers on a short log: about 14 KiB of log, a multiple of the 5 users. */
+        private static final int SHORT_LOG_BATCH = 100;
+
         final Session session;
         final Listener in;
         long corr = 1;
@@ -198,9 +201,21 @@ final class ShadowClusterRig implements AutoCloseable {
          * {@link #REOFFER_TOTAL_MS}. The core answers a deposit it already applied with its stored decision (the replay
          * flag) and credits nothing, so a re-offer never doubles money; an election drops uncommitted ingress, so
          * without it the tail would never be answered.
+         *
+         * <p>On a {@link #SHORT_LOG_TERM} log it sends in batches below a follower's receiver window (32 KiB) and lets
+         * every member read each one before the next: the leader does not wait for a slow follower, and one burst past
+         * the window makes a follower on a small machine lose the log for the image timeout (10 s), a snapshot in that
+         * time included. {@link #deposits(int, Runnable)} never waits for them.</p>
          */
         void deposits(final int n) {
-            deposits(n, null);
+            if (!logCopied && !SHORT_LOG_TERM.equals(logTermLength)) {
+                deposits(n, null);
+                return;
+            }
+            for (int done = 0; done < n; done += SHORT_LOG_BATCH) {
+                deposits(Math.min(SHORT_LOG_BATCH, n - done), null);
+                awaitFollowersLevel();
+            }
         }
 
         /** This client's deposits carry identity from now on (rows with elections under load). */
@@ -229,8 +244,9 @@ final class ShadowClusterRig implements AutoCloseable {
             }
             if (!identityOn()) {
                 final long target = last;
-                await(() -> in.lastDepositAckCorr >= target, OP_TIMEOUT_MS, () -> "deposit ack for corr " + target
-                        + " (last " + in.lastDepositAckCorr + "; roles " + roles()
+                await(() -> !depositsWait(enc) && in.maxDepositAckCorr >= target, OP_TIMEOUT_MS, () -> "deposit ack for corr "
+                        + target + " (last " + in.lastDepositAckCorr + "; refused with START_CHECK "
+                        + in.waitingDeposits.size() + "; roles " + roles()
                         + ": an election drops uncommitted ingress)");
                 return;
             }
@@ -276,6 +292,26 @@ final class ShadowClusterRig implements AutoCloseable {
                     : enc.deposit(c, user, Asset.USD.id(), ONE, requestHigh, c);
         }
 
+        /** The refused ones of this client go out again ({@link CoreRestoreRig.Listener#depositsWait}). */
+        private boolean depositsWait(final CoreRestoreRig.Encoders enc) {
+            return in.depositsWait(c -> {
+                for (int i = depositLog.size() - 1; i >= 0; i--) {
+                    final long[] d = depositLog.get(i);
+                    if (d[0] == c) {
+                        offer(enc.buf, encodeDeposit(enc, d[0], d[1]));
+                        return;
+                    }
+                }
+            }, () -> {
+                try {
+                    passStartCheck(live().get(0));
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            });
+        }
+
         private void awaitDepositAcks(final CoreRestoreRig.Encoders enc, final int fromIndex, final long target) {
             final long windowMs = leaderHeartbeatTimeoutMs + ELECTION_TIMEOUT_MS;
             final long[] lastSeen = {in.maxDepositAckCorr};
@@ -283,6 +319,10 @@ final class ShadowClusterRig implements AutoCloseable {
             final int[] rounds = {0};
             final String[] waiting = {null};
             await(() -> {
+                if (depositsWait(enc)) {
+                    progressAt[0] = System.currentTimeMillis();
+                    return false;
+                }
                 if (in.maxDepositAckCorr >= target) {
                     return true;
                 }
@@ -383,6 +423,8 @@ final class ShadowClusterRig implements AutoCloseable {
     final List<String> hosts;
     /** The log channel's term length (a recording's segment can never be smaller than its term). */
     final String logTermLength;
+    /** The shortest term Aeron takes: a test uses it to see the log purged after little load. */
+    static final String SHORT_LOG_TERM = "64k";
     /** The archive segment length; 0 keeps ClusterConfig's (64 MiB). */
     final int segmentLength;
     /**
@@ -404,6 +446,8 @@ final class ShadowClusterRig implements AutoCloseable {
     final Tee tee;
     private final PrintStream originalOut;
     private final List<Client> clients = new ArrayList<>();
+    /** A live copy follows a member's log ({@link #liveLogCopy}): deposits keep the followers level. */
+    private boolean logCopied;
     /**
      * Steps run on every iteration of {@link #await} before the clients are polled (an in-JVM load generator's tick, a
      * lag sampler): they run on the thread that polls the clients' egress, so a step and the egress listeners never
@@ -439,10 +483,11 @@ final class ShadowClusterRig implements AutoCloseable {
             System.setProperty(SNAPSHOT_TERM_LENGTH_PROPERTY, RIG_SNAPSHOT_TERM_LENGTH);
         }
         this.originalOut = System.out;
-        this.tee = new Tee(originalOut, "[SNAPSHOT]", "[shadow restore]");
+        this.tee = new Tee(originalOut, "[SNAPSHOT]", "[shadow restore]", "[money journal]");
         System.setOut(tee);
         this.originalErr = System.err;
-        this.errTee = new Tee(originalErr, "shadow restore", "SNAPSHOT_MODE");
+        this.errTee = new Tee(originalErr, "shadow restore", "SNAPSHOT_MODE", "MONEY JOURNAL HOLE", "JOURNAL CUT",
+                "money journal on this member", "JOURNAL OF ANOTHER HISTORY", "Cluster log must be contiguous");
         System.setErr(errTee);
         this.tmp = new File(System.getProperty("java.io.tmpdir"), name + "-" + portBase);
         IoUtil.delete(tmp, true);
@@ -794,6 +839,12 @@ final class ShadowClusterRig implements AutoCloseable {
         CoreRestoreRig.passStartCheck(host.driverDir, ingressEndpoints());
     }
 
+    /** The same with some of the parts. */
+    void passStartCheck(final Member host, final com.openexchange.core.infrastructure.generated.StartCheckPart... parts)
+            throws InterruptedException {
+        CoreRestoreRig.passStartCheck(host.driverDir, ingressEndpoints(), parts);
+    }
+
     /** {@link CoreRestoreRig#registerServices} through {@code host}, for a story that places orders after a restart. */
     void services(final Member host) throws InterruptedException {
         final Client forwarder = connect(SessionClass.FORWARDER, host);
@@ -872,19 +923,20 @@ final class ShadowClusterRig implements AutoCloseable {
     static final int RING_ORDERS = 20;
 
     /**
-     * The limits record (a ring of {@link #SMALL_EVENT_RING}, a 10 min TTL, a cap of 200), the global gate opened, and
+     * The global gate opened, a second limits record (a ring of {@link #SMALL_EVENT_RING}, a 10 min TTL), and
      * {@link #RING_ORDERS} accepted creates from a registered GATEWAY session, one event each: the ring holds the newest
      * {@link #SMALL_EVENT_RING} and has wrapped. Users 1 to 5 must hold USD already (the rig's deposits fund them).
      */
     Client wrapEventRing(final Client admin, final Member host) throws InterruptedException {
         final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
-        admin.offer(enc.buf, enc.limits(0x77L, 1, 600_000L, 200, SMALL_EVENT_RING));
-        await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > 0, OP_TIMEOUT_MS,
-                () -> "the limits record must be ACCEPTED; frames " + admin.in.frames);
         bindMe(host);
         admin.offer(enc.buf, enc.gateOpen(0x73L));
         await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=73 result=ACCEPTED")) > 0, OP_TIMEOUT_MS,
                 () -> "the ADMIN OPEN must be ACCEPTED; frames " + admin.in.frames);
+        final long records = admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED"));
+        admin.offer(enc.buf, enc.limits(0x78L, 2, 600_000L, 900_000L, SMALL_EVENT_RING)); // the ring changes after the opening
+        await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > records, OP_TIMEOUT_MS,
+                () -> "the second limits record must be ACCEPTED; frames " + admin.in.frames);
         final Client gateway = connect(SessionClass.GATEWAY, host);
         CoreRestoreRig.register(gateway.session, SessionClass.GATEWAY, false, false, sessions());
         final long one = 100_000_000L;
@@ -975,8 +1027,27 @@ final class ShadowClusterRig implements AutoCloseable {
     /** The nonce {@link #adopt} ADOPTs: {@link #GENESIS} unless a re-genesis test sets another. */
     long adoptGenesis = GENESIS;
 
-    /** ADMIN CoreConfig version 1 at behaviour 5: the ADOPT of the genesis nonce (A7); nothing moves money before it. */
+    /** The genesis: the CoreConfig ADOPT (version 1, behaviour 5), then the limits record; no deposit is taken before both. */
     void adopt(final Client admin) {
+        adoptConfig(admin);
+        recordLimits(admin, 60_000L, 65_536);
+    }
+
+    /** {@link #adopt} with an order request time of ten minutes and a ring of {@code eventRing}. */
+    void adopt(final Client admin, final int eventRing) {
+        adoptConfig(admin);
+        recordLimits(admin, 600_000L, eventRing);
+    }
+
+    private void recordLimits(final Client admin, final long orderTtlMs, final int eventRing) {
+        final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+        admin.offer(enc.buf, enc.limits(0x77L, 1, orderTtlMs, 900_000L, eventRing));
+        await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > 0, OP_TIMEOUT_MS,
+                () -> "the limits record must be ACCEPTED; frames " + admin.in.frames);
+    }
+
+    /** ADMIN CoreConfig version 1 at behaviour 5 alone: the ADOPT of the genesis nonce (A7); no deposit is taken yet. */
+    void adoptConfig(final Client admin) {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
         admin.offer(buf, encodeAdopt(buf, adoptGenesis));
         await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0, OP_TIMEOUT_MS,
@@ -1198,13 +1269,26 @@ final class ShadowClusterRig implements AutoCloseable {
         return new TestShadowProducer.MemberArchive(m.producerAeron, m.producerArchive);
     }
 
+    /** Every live member has read the log up to the leader's present commit position. */
+    void awaitFollowersLevel() {
+        final long commit = awaitLeader(null).cfg.consensusModuleContext().commitPositionCounter().get();
+        await(() -> live().stream().allMatch(
+                        m -> m.cfg.consensusModuleContext().commitPositionCounter().get() >= commit),
+                OP_TIMEOUT_MS, "a live member never reached the commit position " + commit);
+    }
+
     /**
      * A live replication of {@code src}'s log recording into {@code dst}'s archive (from 0, following the log); the
      * members' own log purges (the pruner after a snapshot, {@link #purgeLogTo}) never touch it, so
      * {@link #captureCopy} reads the log from 0 at any time. Holds one replay of {@code src}'s archive. Returns the
      * copy's recording id (the active recording on {@code dst} that is neither its own log nor a shadow).
+     *
+     * <p>The copy ends for good when {@code src}'s log recording stops, which it does when {@code src} loses the
+     * leader's log: the leader does not wait for a slow follower. So from here on {@link Client#deposits(int)} lets
+     * every member read each batch before the next, as it does on a {@link #SHORT_LOG_TERM} log from the start.
      */
     long liveLogCopy(final Member src, final Member dst) {
+        logCopied = true;
         final AeronArchive a = archive(dst);
         final long own = logRecordingId(dst);
         a.replicate(logRecordingId(src), Aeron.NULL_VALUE, AeronArchive.Configuration.controlStreamId(),
@@ -1251,17 +1335,17 @@ final class ShadowClusterRig implements AutoCloseable {
     }
 
     /** Shadow-mode settings with {@code extra} on top ({@code Key} name, value pairs). */
-    static com.openexchange.core.infrastructure.persistence.SnapshotModeSettings shadowSettings(final String... extra) {
-        final java.util.Map<com.openexchange.core.infrastructure.persistence.SnapshotModeSettings.Key, String> m =
+    static com.openexchange.cluster.member.SnapshotModeSettings shadowSettings(final String... extra) {
+        final java.util.Map<com.openexchange.cluster.member.SnapshotModeSettings.Key, String> m =
                 new java.util.HashMap<>();
-        m.put(com.openexchange.core.infrastructure.persistence.SnapshotModeSettings.Key.SNAPSHOT_MODE, "shadow");
+        m.put(com.openexchange.cluster.member.SnapshotModeSettings.Key.SNAPSHOT_MODE, "shadow");
         // the restore and puller rows stand the test producer in for the follower: the real one is opted in by name
-        m.put(com.openexchange.core.infrastructure.persistence.SnapshotModeSettings.Key.SHADOW_PRODUCER, "none");
+        m.put(com.openexchange.cluster.member.SnapshotModeSettings.Key.SHADOW_PRODUCER, "none");
         for (int i = 0; i < extra.length; i += 2) {
-            m.put(com.openexchange.core.infrastructure.persistence.SnapshotModeSettings.Key.valueOf(extra[i]),
+            m.put(com.openexchange.cluster.member.SnapshotModeSettings.Key.valueOf(extra[i]),
                     extra[i + 1]);
         }
-        return com.openexchange.core.infrastructure.persistence.SnapshotModeSettings.with(m);
+        return com.openexchange.cluster.member.SnapshotModeSettings.with(m);
     }
 
     /** One local catalog scan of {@code m}'s archive (genesis {@link #adoptGenesis}), through the rig's client. */

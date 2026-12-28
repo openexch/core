@@ -16,6 +16,19 @@ import com.openexchange.core.application.engine.config.BehaviourTable;
 public final class CoreMemberCompat {
 
     /**
+     * g10.0 speaks money schema 15 and money journal 3 only: a market can be added to the running core. It keeps the
+     * highest match journal head reported in a start check until the feed has read up to it, and lets only a pass that
+     * names it end the match part; a ninth check takes the place of the eighth. It refuses a deposit until the
+     * money part of a start check has passed, and for good when the money database is ahead. A start check
+     * that waited for its answers closes only with an operator's pass (StartCheckPart OPERATOR). The START_CHECK section of
+     * the snapshot grew by what it keeps. An account can be locked against withdrawals and new orders (section
+     * ACCOUNT_LOCKS, one account-lock record for each account that was ever locked), and an ADMIN can cancel a user's
+     * order while the exchange only cancels (order flag bit 10, request kind 7). A quarantined order whose leg the match
+     * engine does not have ends when a quarantine exit asked for its cancel (order flag bit 11) and the account is locked
+     * against withdrawals and new orders; a Withdraw from an ADMIN session passes the withdrawal lock. A g9 member would
+     * drop every frame of that version, and would open the exchange where a g10
+     * member keeps it closed, so g10 requires a clean genesis and cannot share a cluster, log or snapshot with g9, also
+     * where both name behaviour 5.
      * g9.0 records behaviour 5 at the genesis, the only one it runs, and speaks money schema 14 and snapshot layout 12
      * only. Every frame and journal record is written in the version of the recorded behaviour. The log now says which
      * build leads each term, as replicated state, and a behaviour switch or a wire ceiling is judged by it; a pending
@@ -102,6 +115,8 @@ public final class CoreMemberCompat {
      */
     static String recordSizes() {
         return "format=snapshot-record-sizes/1\n"
+                + "record=account-lock bytes=" + BalanceSnapshotCodec.ACCOUNT_LOCK_BYTES + "\n"
+                + "record=exchange-hold bytes=" + com.openexchange.core.application.engine.hold.ExchangeHold.IMAGE_BYTES + "\n"
                 + "record=feed-state bytes=" + com.openexchange.core.application.engine.feed.FeedState.SNAPSHOT_BYTES + "\n"
                 + "record=hold bytes=" + BalanceSnapshotCodec.HOLD_BYTES + "\n"
                 + "record=limits bytes=" + BalanceSnapshotCodec.LIMITS_BYTES + "\n"

@@ -57,8 +57,8 @@ public class ProjectorPayloadCompareTest {
             assertTrue("the dump carries the log position: " + a,
                     a.contains("-- money_journal journal_seq,log_position,") && a.contains("\n9\t36864\t"));
             assertTrue("the dump carries a deposit's and a withdrawal's requestId (0x5EED, journalSeq): " + a,
-                    a.contains(",request_id_high,request_id_low\n") && a.contains("\t\\N\t24301\t9\n")
-                            && a.contains("\t\\N\t24301\t6\n"));
+                    a.contains(",request_id_high,request_id_low,") && a.contains("\t\\N\t24301\t9\t")
+                            && a.contains("\t\\N\t24301\t6\t"));
         }
     }
 

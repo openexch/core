@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.core.infrastructure.archive.JournalRecordings;
+import com.openexchange.cluster.journal.JournalTail;
 import com.openexchange.cluster.journal.RecordingTail;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.SystemNanoClock;
@@ -87,6 +89,11 @@ public class JournalTailEquivalenceTest {
         abstract long seqOf(Object result);
     }
 
+    /** A new recording of {@code j} whose first record is {@code firstSeq}. */
+    private JournalTailRig.Writer writer(final Journal j, final int stream, final long firstSeq) {
+        return rig.writer(stream, j == money ? JournalRecordings.MONEY : JournalRecordings.ORDER, firstSeq, EPOCH);
+    }
+
     private final Journal money = new Journal("money", 109, 60, 8) {
         @Override
         DirectBuffer message(final long seq, final int length) {
@@ -138,22 +145,22 @@ public class JournalTailEquivalenceTest {
 
         @Override
         Object known(final long seq, final int recordings, final int active) {
-            return new MoneyJournalTail.Known(seq, recordings, active);
+            return new JournalTail.Known(seq, recordings, active);
         }
 
         @Override
         Object noJournal(final int recordings) {
-            return new MoneyJournalTail.NoJournal(recordings);
+            return new JournalTail.NoJournal(recordings);
         }
 
         @Override
         boolean isUnknown(final Object result) {
-            return result instanceof MoneyJournalTail.Unknown;
+            return result instanceof JournalTail.Unknown;
         }
 
         @Override
         long seqOf(final Object result) {
-            return result instanceof MoneyJournalTail.Known k ? k.seq() : Long.MIN_VALUE;
+            return result instanceof JournalTail.Known k ? k.seq() : Long.MIN_VALUE;
         }
     };
 
@@ -283,7 +290,7 @@ public class JournalTailEquivalenceTest {
             final int stream = nextStream++;
             final Supplier<Object> follower = j.follower(stream);
             assertEquals(j.noJournal(0), same("no recording", j, stream, follower));
-            final JournalTailRig.Writer w = rig.writer(stream);
+            final JournalTailRig.Writer w = writer(j, stream, 1);
             assertEquals("an active recording without a byte", j.noJournal(1),
                     same("an empty active recording", j, stream, follower));
             assertEquals(0, w.stop());
@@ -298,7 +305,7 @@ public class JournalTailEquivalenceTest {
             for (final int length : new int[] {j.full, j.small}) {
                 final int stream = nextStream++;
                 final Supplier<Object> follower = j.follower(stream);
-                final JournalTailRig.Writer w = rig.writer(stream).append(j.message(41, length)).awaitRecorded();
+                final JournalTailRig.Writer w = writer(j, stream, 41).append(j.message(41, length)).awaitRecorded();
                 assertEquals(j.known(41, 1, 1), same("one record, active", j, stream, follower));
                 w.stop();
                 assertEquals(j.known(41, 1, 0), same("one record, stopped", j, stream, follower));
@@ -313,7 +320,7 @@ public class JournalTailEquivalenceTest {
         for (final Journal j : journals()) {
             final int stream = nextStream++;
             final Supplier<Object> follower = j.follower(stream);
-            final JournalTailRig.Writer w = rig.writer(stream);
+            final JournalTailRig.Writer w = writer(j, stream, 1);
             final long next = appendAll(j, w, 1, j.exactTerm());
             assertEquals(j.name + ": the records fill the term", TERM, w.position());
             w.awaitRecorded();
@@ -338,7 +345,7 @@ public class JournalTailEquivalenceTest {
         for (final Journal j : journals()) {
             final int stream = nextStream++;
             final Supplier<Object> follower = j.follower(stream);
-            final JournalTailRig.Writer w = rig.writer(stream);
+            final JournalTailRig.Writer w = writer(j, stream, 1);
             final long next = appendAll(j, w, 1, j.almostATerm());
             w.awaitRecorded();
             assertEquals(j.known(next - 1, 1, 1), same("before the padding", j, stream, follower));
@@ -361,7 +368,7 @@ public class JournalTailEquivalenceTest {
         for (final Journal j : journals()) {
             int stream = nextStream++;
             Supplier<Object> follower = j.follower(stream);
-            JournalTailRig.Writer w = rig.writer(stream).append(j.message(1, j.full)).append(j.message(2, j.small))
+            JournalTailRig.Writer w = writer(j, stream, 1).append(j.message(1, j.full)).append(j.message(2, j.small))
                     .awaitRecorded();
             assertEquals(j.known(2, 1, 1), same("two records", j, stream, follower));
             w.append(j.message(3, j.tooShort)).awaitRecorded();
@@ -374,7 +381,7 @@ public class JournalTailEquivalenceTest {
             // only a too-short message in the term that holds the end: no tail, the result is Unknown
             stream = nextStream++;
             follower = j.follower(stream);
-            w = rig.writer(stream);
+            w = writer(j, stream, 1);
             final long next = appendAll(j, w, 1, j.exactTerm());
             w.awaitRecorded();
             assertEquals(j.known(next - 1, 1, 1), same("a full term", j, stream, follower));
@@ -399,7 +406,7 @@ public class JournalTailEquivalenceTest {
             final int stream = nextStream++;
             final Random random = new Random(20261127L + j.full);
             // an earlier run: 30 records, stopped
-            final JournalTailRig.Writer earlier = rig.writer(stream);
+            final JournalTailRig.Writer earlier = writer(j, stream, 1);
             long seq = 1;
             for (int i = 0; i < 30; i++) {
                 earlier.append(j.message(seq++, i % 3 == 0 ? j.full : j.small));
@@ -409,7 +416,7 @@ public class JournalTailEquivalenceTest {
             final RecordingTail<Long> tail = j == money ? lastFollowerTail : null;
             assertEquals(j.known(30, 1, 0), same("the earlier run", j, stream, follower));
 
-            final JournalTailRig.Writer w = rig.writer(stream);
+            final JournalTailRig.Writer w = writer(j, stream, 31);
             long lastCounted = 30;
             int unchanged = 0;
             int termsCrossed = 0;
@@ -467,7 +474,7 @@ public class JournalTailEquivalenceTest {
     public void readsWhileTheRecordingGrows() throws InterruptedException {
         for (final Journal j : journals()) {
             final int stream = nextStream++;
-            final JournalTailRig.Writer w = rig.writer(stream).append(j.message(1, j.full)).awaitRecorded();
+            final JournalTailRig.Writer w = writer(j, stream, 1).append(j.message(1, j.full)).awaitRecorded();
             final AtomicLong written = new AtomicLong(1);
             final AtomicBoolean stop = new AtomicBoolean();
             final AtomicReference<Throwable> failed = new AtomicReference<>();
@@ -525,26 +532,26 @@ public class JournalTailEquivalenceTest {
     }
 
     /**
-     * Several recordings of earlier runs and an active one: the tail is the maximum over them, also when the
-     * largest journalSeq is in a recording that is not the newest (a run that wrote further and was followed by
-     * a run that started lower), and a reader built afterwards agrees.
+     * Several recordings of earlier runs and an active one: the tail is the maximum over them, but for what a newer one
+     * replaced: a run that wrote further and was followed by one that started lower wrote numbers that never happened.
+     * A reader built afterwards agrees.
      */
     @Test
-    public void severalRecordingsTheMaximumOverThem() {
+    public void severalRecordingsTheMaximumOverWhatStillHolds() {
         for (final Journal j : journals()) {
             final int stream = nextStream++;
             final Supplier<Object> follower = j.follower(stream);
-            rig.writer(stream).append(j.message(5, j.full)).append(j.message(6, j.small)).stop();
-            final JournalTailRig.Writer high = rig.writer(stream);
+            writer(j, stream, 5).append(j.message(5, j.full)).append(j.message(6, j.small)).stop();
+            final JournalTailRig.Writer high = writer(j, stream, 100);
             appendAll(j, high, 100, j.exactTerm());
             high.append(j.message(9_000, j.full)).stop();
             assertEquals(j.known(9_000, 2, 0), same("two stopped recordings", j, stream, follower));
-            final JournalTailRig.Writer lower = rig.writer(stream).append(j.message(50, j.full)).awaitRecorded();
-            assertEquals("the largest seq is in an older recording", j.known(9_000, 3, 1),
+            final JournalTailRig.Writer lower = writer(j, stream, 50).append(j.message(50, j.full)).awaitRecorded();
+            assertEquals("the largest seq is in a recording a newer one replaced", j.known(50, 2, 1),
                     same("an active recording below an older one", j, stream, follower));
-            lower.append(j.message(9_001, j.small)).stop();
-            assertEquals(j.known(9_001, 3, 0), same("the newest passes it", j, stream, follower));
-            assertEquals(j.known(9_001, 3, 0), same("a new reader", j, stream, j.follower(stream)));
+            lower.append(j.message(51, j.small)).stop();
+            assertEquals(j.known(51, 2, 0), same("the newest goes on", j, stream, follower));
+            assertEquals(j.known(51, 2, 0), same("a new reader", j, stream, j.follower(stream)));
         }
     }
 
@@ -557,18 +564,18 @@ public class JournalTailEquivalenceTest {
         final int stream = nextStream++;
         final long other = EPOCH + 1;
         final Supplier<Object> follower = order.follower(stream);
-        final JournalTailRig.Writer foreign = rig.writer(stream);
+        final JournalTailRig.Writer foreign = rig.writer(stream, JournalRecordings.ORDER, 700, other);
         foreign.append(orderMessage(700, other)).append(orderMessage(701, other)).stop();
         assertEquals(new OrderJournalTail.NoJournal(1, 1), same("only a foreign recording", order, stream, follower));
-        rig.writer(stream).append(orderMessage(3, EPOCH)).stop();
+        writer(order, stream, 3).append(orderMessage(3, EPOCH)).stop();
         assertEquals("the foreign recording's larger seq does not count", new OrderJournalTail.Known(3, 1, 0, 1),
                 same("a foreign and an own recording", order, stream, follower));
         // the last record decides: a recording of the expected genesis whose last record is foreign is foreign
-        rig.writer(stream).append(orderMessage(4, EPOCH)).append(orderMessage(900, other)).stop();
+        writer(order, stream, 4).append(orderMessage(4, EPOCH)).append(orderMessage(900, other)).stop();
         assertEquals(new OrderJournalTail.Known(3, 1, 0, 2), same("a recording ending foreign", order, stream,
                 follower));
         // and one that ends on the expected genesis counts, whatever came before it
-        rig.writer(stream).append(orderMessage(901, other)).append(orderMessage(5, EPOCH)).stop();
+        writer(order, stream, 901).append(orderMessage(901, other)).append(orderMessage(5, EPOCH)).stop();
         assertEquals(new OrderJournalTail.Known(5, 2, 0, 2), same("a recording ending own", order, stream, follower));
     }
 
@@ -588,7 +595,7 @@ public class JournalTailEquivalenceTest {
         final int stream = nextStream++;
         final Supplier<Object> follower = money.follower(stream);
         final RecordingTail<Long> tail = lastFollowerTail;
-        final JournalTailRig.Writer w = rig.writer(stream);
+        final JournalTailRig.Writer w = writer(money, stream, 1);
         long next = appendAll(money, w, 1, money.exactTerm());
         next = appendAll(money, w, next, java.util.Arrays.copyOf(money.almostATerm(), 300));
         w.awaitRecorded();
@@ -613,7 +620,7 @@ public class JournalTailEquivalenceTest {
 
         // the order journal, read the way production reads it, over the same kind of purge
         final int orderStream = nextStream++;
-        final JournalTailRig.Writer o = rig.writer(orderStream);
+        final JournalTailRig.Writer o = writer(order, orderStream, 1);
         long seq = appendAll(order, o, 1, order.exactTerm());
         seq = appendAll(order, o, seq, order.exactTerm());
         seq = appendAll(order, o, seq, java.util.Arrays.copyOf(order.exactTerm(), 10));
@@ -632,12 +639,12 @@ public class JournalTailEquivalenceTest {
         final int stream = nextStream++;
         final Supplier<Object> follower = money.follower(stream);
         final RecordingTail<Long> tail = lastFollowerTail;
-        final JournalTailRig.Writer a = rig.writer(stream);
+        final JournalTailRig.Writer a = writer(money, stream, 10);
         a.append(money.message(10, money.full)).stop();
-        final JournalTailRig.Writer b = rig.writer(stream);
-        b.append(money.message(20, money.full)).stop();
-        final JournalTailRig.Writer c = rig.writer(stream);
+        final JournalTailRig.Writer c = writer(money, stream, 15);
         c.append(money.message(15, money.full)).stop();
+        final JournalTailRig.Writer b = writer(money, stream, 20);
+        b.append(money.message(20, money.full)).stop();
         assertEquals(money.known(20, 3, 0), same("three recordings", money, stream, follower));
         assertTrue(tail.resumePosition(b.recordingId) > 0);
         rig.archive().purgeRecording(b.recordingId);
@@ -663,8 +670,8 @@ public class JournalTailEquivalenceTest {
         final RecordingTail<Long> tail = MoneyJournalTail.newTail();
         final Supplier<Object> follower = () -> new MoneyJournalTail(rig.aeron(), rig.archive(),
                 SystemNanoClock.INSTANCE, "aeron:ipc", stream, tail).read(T);
-        rig.writer(stream).append(money.message(7, money.full)).stop();
-        final JournalTailRig.Writer w = rig.writer(stream);
+        writer(money, stream, 7).append(money.message(7, money.full)).stop();
+        final JournalTailRig.Writer w = writer(money, stream, 100);
         long next = appendAll(money, w, 100, java.util.Arrays.copyOf(money.almostATerm(), 200));
         w.awaitRecorded();
         assertEquals(money.known(next - 1, 2, 1), same("before the reconnect", money, stream, follower));

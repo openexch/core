@@ -14,8 +14,15 @@ import java.util.List;
  * The journal genesis a money history belongs to and its markets, in market ID order from 1; asset IDs are dense from 0.
  * Without PROJECTOR_MARKET_ASSETS the markets are the compiled ones ({@link Market#ALL}). Either way both are stored
  * before the first movement and checked at every start, so a projector never continues another journal's history.
+ *
+ * <p>A market the running core adds later comes from its money journal, not from these settings: the store writes it with
+ * the journalSeq of its record ({@code money_market_asset.journal_seq}). So at a start the markets of the settings are the
+ * first stored ones, and every stored market after them must carry a journalSeq.
  */
 record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
+    static final int MAX_MARKETS = 64;
+    static final int MAX_ASSETS = 64;
+
     record Pair(int base, int quote) {}
 
     static ProjectorCatalog fromEnv() {
@@ -73,12 +80,14 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
         try (var sql = db.createStatement()) {
             sql.execute("LOCK TABLE money_catalog, money_market_asset IN SHARE ROW EXCLUSIVE MODE");
             boolean bound;
+            int storedAssets = assetCount;
             try (var rs = sql.executeQuery("SELECT genesis_id, asset_count FROM money_catalog")) {
                 bound = rs.next();
-                if (bound && (genesisId != rs.getLong(1) || assetCount != rs.getInt(2))) {
-                    throw new ProjectorSchema.Refused("money history belongs to a different catalog: the database "
-                            + "holds genesis " + rs.getLong(1) + " with " + rs.getInt(2) + " assets, this projector is "
-                            + "set to genesis " + genesisId + " with " + assetCount);
+                if (bound) {
+                    storedAssets = rs.getInt(2);
+                    if (genesisId != rs.getLong(1)) {
+                        throw otherCatalog(rs.getLong(1), storedAssets);
+                    }
                 }
             }
             if (!bound) {
@@ -109,7 +118,7 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
                     insert.executeBatch();
                 }
             }
-            try (var rs = sql.executeQuery("SELECT market_id, base_asset_id, quote_asset_id "
+            try (var rs = sql.executeQuery("SELECT market_id, base_asset_id, quote_asset_id, journal_seq "
                     + "FROM money_market_asset ORDER BY market_id")) {
                 for (int i = 0; i < pairs.size(); i++) {
                     if (!rs.next() || rs.getInt(1) != i + 1 || rs.getInt(2) != pairs.get(i).base()
@@ -117,9 +126,25 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
                         throw new ProjectorSchema.Refused("market asset mismatch for market " + (i + 1));
                     }
                 }
-                if (rs.next()) {
-                    throw new ProjectorSchema.Refused("extra market in money history");
+                int market = pairs.size();
+                while (rs.next()) {
+                    rs.getLong(4);
+                    if (rs.wasNull()) {
+                        throw new ProjectorSchema.Refused("extra market in money history: market " + rs.getInt(1)
+                                + " is stored, the settings do not name it and no journal record added it");
+                    }
+                    if (rs.getInt(1) != ++market) {
+                        throw new ProjectorSchema.Refused("market " + market + " is missing in money history");
+                    }
                 }
+            }
+            boolean listed;
+            try (var rs = sql.executeQuery("SELECT EXISTS (SELECT FROM money_market_asset WHERE journal_seq IS NOT NULL)")) {
+                listed = rs.next() && rs.getBoolean(1);
+            }
+            // only a journal record raises the count above the settings'
+            if (listed ? storedAssets < assetCount : storedAssets != assetCount) {
+                throw otherCatalog(genesisId, storedAssets);
             }
             db.commit();
         } catch (SQLException | RuntimeException e) {
@@ -128,5 +153,11 @@ record ProjectorCatalog(long genesisId, int assetCount, List<Pair> pairs) {
         } finally {
             db.setAutoCommit(true);
         }
+    }
+
+    private ProjectorSchema.Refused otherCatalog(final long storedGenesis, final int storedAssets) {
+        return new ProjectorSchema.Refused("money history belongs to a different catalog: the database holds genesis "
+                + storedGenesis + " with " + storedAssets + " assets, this projector is set to genesis " + genesisId
+                + " with " + assetCount);
     }
 }

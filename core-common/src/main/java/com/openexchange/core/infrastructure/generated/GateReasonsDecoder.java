@@ -7,8 +7,8 @@ import org.agrona.DirectBuffer;
 public final class GateReasonsDecoder
 {
     public static final int SCHEMA_ID = 2;
-    public static final int SCHEMA_VERSION = 14;
-    public static final String SEMANTIC_VERSION = "0.14";
+    public static final int SCHEMA_VERSION = 15;
+    public static final String SEMANTIC_VERSION = "0.15";
     public static final int ENCODED_LENGTH = 4;
     public static final java.nio.ByteOrder BYTE_ORDER = java.nio.ByteOrder.LITTLE_ENDIAN;
 
@@ -181,6 +181,16 @@ public final class GateReasonsDecoder
         return 0 != (value & (1 << 11));
     }
 
+    public boolean bookPending()
+    {
+        return 0 != (buffer.getInt(offset, BYTE_ORDER) & (1 << 12));
+    }
+
+    public static boolean bookPending(final int value)
+    {
+        return 0 != (value & (1 << 12));
+    }
+
     public boolean noMatching()
     {
         return 0 != (buffer.getInt(offset, BYTE_ORDER) & (1 << 13));
@@ -189,6 +199,36 @@ public final class GateReasonsDecoder
     public static boolean noMatching(final int value)
     {
         return 0 != (value & (1 << 13));
+    }
+
+    public boolean exchangeHeld()
+    {
+        return 0 != (buffer.getInt(offset, BYTE_ORDER) & (1 << 14));
+    }
+
+    public static boolean exchangeHeld(final int value)
+    {
+        return 0 != (value & (1 << 14));
+    }
+
+    public boolean exchangeSealed()
+    {
+        return 0 != (buffer.getInt(offset, BYTE_ORDER) & (1 << 15));
+    }
+
+    public static boolean exchangeSealed(final int value)
+    {
+        return 0 != (value & (1 << 15));
+    }
+
+    public boolean cancelsOnly()
+    {
+        return 0 != (buffer.getInt(offset, BYTE_ORDER) & (1 << 16));
+    }
+
+    public static boolean cancelsOnly(final int value)
+    {
+        return 0 != (value & (1 << 16));
     }
 
     public String toString()
@@ -313,6 +353,15 @@ public final class GateReasonsDecoder
             builder.append("matchBehind");
             atLeastOne = true;
         }
+        if (bookPending())
+        {
+            if (atLeastOne)
+            {
+                builder.append(',');
+            }
+            builder.append("bookPending");
+            atLeastOne = true;
+        }
         if (noMatching())
         {
             if (atLeastOne)
@@ -320,6 +369,33 @@ public final class GateReasonsDecoder
                 builder.append(',');
             }
             builder.append("noMatching");
+            atLeastOne = true;
+        }
+        if (exchangeHeld())
+        {
+            if (atLeastOne)
+            {
+                builder.append(',');
+            }
+            builder.append("exchangeHeld");
+            atLeastOne = true;
+        }
+        if (exchangeSealed())
+        {
+            if (atLeastOne)
+            {
+                builder.append(',');
+            }
+            builder.append("exchangeSealed");
+            atLeastOne = true;
+        }
+        if (cancelsOnly())
+        {
+            if (atLeastOne)
+            {
+                builder.append(',');
+            }
+            builder.append("cancelsOnly");
             atLeastOne = true;
         }
         builder.append('}');

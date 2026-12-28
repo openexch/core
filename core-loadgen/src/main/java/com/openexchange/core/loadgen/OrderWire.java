@@ -12,6 +12,7 @@ import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.OrderEntryGateEncoder;
 import com.openexchange.core.infrastructure.generated.OrderType;
 import com.openexchange.core.infrastructure.generated.RegisterSessionEncoder;
+import com.openexchange.core.infrastructure.generated.RequestCoreConfigEncoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.Side;
 import com.openexchange.core.infrastructure.generated.TimeInForce;
@@ -19,7 +20,7 @@ import org.agrona.MutableDirectBuffer;
 
 /**
  * The v7 frames the order load generator may send: the ones a GATEWAY, TOOL or ADMIN client sends (CreateOrder,
- * CancelOrder, Deposit, RegisterSession, OrderEntryGate). It never encodes a forwarder, bridge or replica frame. Each
+ * CancelOrder, Deposit, RegisterSession, RequestCoreConfig, OrderEntryGate). It never encodes a forwarder, bridge or replica frame. Each
  * method encodes at offset 0 of {@code buf} and returns the frame length.
  */
 public final class OrderWire {
@@ -29,6 +30,7 @@ public final class OrderWire {
     private final CancelOrderEncoder cancel = new CancelOrderEncoder();
     private final DepositEncoder deposit = new DepositEncoder();
     private final RegisterSessionEncoder register = new RegisterSessionEncoder();
+    private final RequestCoreConfigEncoder config = new RequestCoreConfigEncoder();
     private final OrderEntryGateEncoder gate = new OrderEntryGateEncoder();
 
     /** A resting LIMIT create with a client order id and a request id. */
@@ -75,6 +77,12 @@ public final class OrderWire {
         ch.acks(true).balances(false).settlements(settlements).snapshots(false).orders(false).dispatch(dispatch)
                 .control(false);
         return MessageHeaderEncoder.ENCODED_LENGTH + register.encodedLength();
+    }
+
+    /** The read of the recorded config: the reply is a CoreConfigReport. */
+    public int requestCoreConfig(final MutableDirectBuffer buf, final long corr) {
+        config.wrapAndApplyHeader(buf, 0, header).correlationId(corr);
+        return MessageHeaderEncoder.ENCODED_LENGTH + config.encodedLength();
     }
 
     /** The ADMIN global order entry gate OPEN. */

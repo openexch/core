@@ -2,6 +2,7 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.infrastructure.TransportConfig.DriverMode;
+import com.openexchange.cluster.AgentExit;
 import com.openexchange.cluster.EngineLifecycle;
 import io.aeron.ErrorCode;
 import io.aeron.archive.client.ArchiveEvent;

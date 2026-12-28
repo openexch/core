@@ -75,11 +75,11 @@ public class TermRuleTest {
     private static Member recorded(final BehaviourTable build) {
         final Member m = new Member(build);
         TestBuilds.term(m.sm(), 0);
-        assertEquals(AdminResult.ADOPTED, m.apply(config(1, 5, 14)));
+        assertEquals(AdminResult.ADOPTED, m.apply(config(1, 5, 15)));
         return m;
     }
 
-    private static final List<CoreConfigCommand> STEPS = List.of(config(2, 6, 14), config(2, 5, 15), config(2, 6, 15));
+    private static final List<CoreConfigCommand> STEPS = List.of(config(2, 6, 15), config(2, 5, 16), config(2, 6, 16));
 
     @Test
     public void underTheOldLeaderBothBuildsRefuseTheStepAndNobodyStops() {
@@ -98,8 +98,8 @@ public class TermRuleTest {
     public void underTheNewLeaderTheNewBuildTakesItAndTheOldOneStopsBeforeAnythingChanges() {
         for (final CoreConfigCommand step : STEPS) {
             final Member old = recorded(BehaviourTable.CURRENT);
-            // 6 stays at wire 14 in one next release; in the other it needs the ceiling raised with it or before
-            final Member next = recorded(step.maxWireVersion == 14 ? TestBuilds.NEXT : TestBuilds.NEXT_WIRE);
+            // 6 stays at wire 15 in one next release; in the other it needs the ceiling raised with it or before
+            final Member next = recorded(step.maxWireVersion == 15 ? TestBuilds.NEXT : TestBuilds.NEXT_WIRE);
             TestBuilds.term(old.sm(), 1);
             TestBuilds.term(next.sm(), 1);
             final byte[] before = old.image();
@@ -122,10 +122,10 @@ public class TermRuleTest {
             for (final int level : new int[] {0, 1}) {
                 final Member m = recorded(build);
                 TestBuilds.term(m.sm(), level);
-                for (final CoreConfigCommand bad : List.of(config(2, 4, 14), config(2, 7, 14), config(2, 5, 13), config(2, 5, 16))) {
+                for (final CoreConfigCommand bad : List.of(config(2, 4, 15), config(2, 7, 15), config(2, 5, 14), config(2, 5, 17))) {
                     assertEquals(AdminResult.REJECTED, m.apply(bad));
                 }
-                assertEquals(AdminResult.STALE, m.apply(config(1, 6, 14)));
+                assertEquals(AdminResult.STALE, m.apply(config(1, 6, 15)));
                 assertEquals(0, m.stops);
             }
         }
@@ -134,22 +134,22 @@ public class TermRuleTest {
     @Test
     public void aKnownStepNeedsTheLevelThatBroughtItNotTheNewest() {
         // a build two releases on: 6 came with level 1, 7 with level 2
-        final BehaviourTable later = new BehaviourTable(2, row(5, 0, 14), row(6, 1, 14), row(7, 2, 15));
+        final BehaviourTable later = new BehaviourTable(2, row(5, 0, 15), row(6, 1, 15), row(7, 2, 16));
         final Member m = recorded(later);
         TestBuilds.term(m.sm(), 1);
-        assertEquals("6 needs level 1", AdminResult.ACCEPTED, m.apply(config(2, 6, 14)));
-        assertEquals("7 needs level 2", AdminResult.REJECTED, m.apply(config(3, 7, 15)));
-        assertEquals("wire 15 needs level 2", AdminResult.REJECTED, m.apply(config(3, 6, 15)));
+        assertEquals("6 needs level 1", AdminResult.ACCEPTED, m.apply(config(2, 6, 15)));
+        assertEquals("7 needs level 2", AdminResult.REJECTED, m.apply(config(3, 7, 16)));
+        assertEquals("wire 16 needs level 2", AdminResult.REJECTED, m.apply(config(3, 6, 16)));
         TestBuilds.term(m.sm(), 2);
-        assertEquals(AdminResult.ACCEPTED, m.apply(config(3, 7, 15)));
+        assertEquals(AdminResult.ACCEPTED, m.apply(config(3, 7, 16)));
     }
 
     private static void assertRefusedUnchanged(final Member m, final CoreConfigCommand c) {
-        assertEquals("sets the log time", AdminResult.REJECTED, m.apply(config(0, 5, 14)));
+        assertEquals("sets the log time", AdminResult.REJECTED, m.apply(config(0, 5, 15)));
         final byte[] before = m.image();
         final long behaviour = m.sm().behaviorVersion();
         final long ceiling = m.sm().recordedMaxWireVersion();
-        assertEquals("behaviour 6 writes money wire 15, above its maxWireVersion 14", m.sm().termReason(c));
+        assertEquals("behaviour 6 writes money wire 16, above its maxWireVersion 15", m.sm().termReason(c));
         assertEquals(AdminResult.REJECTED, m.apply(c));
         assertEquals(behaviour, m.sm().behaviorVersion());
         assertEquals(ceiling, m.sm().recordedMaxWireVersion());
@@ -157,49 +157,49 @@ public class TermRuleTest {
         assertArrayEquals("nothing changed", before, m.image());
     }
 
-    /** The build that knows behaviour 6 knows that it writes wire 15, and would refuse frames of that version itself. */
+    /** The build that knows behaviour 6 knows that it writes wire 16, and would refuse frames of that version itself. */
     @Test
     public void aBehaviourIsRecordedOnlyUnderACeilingThatCoversWhatItWrites() {
         final Member together = recorded(TestBuilds.NEXT_WIRE);
         TestBuilds.term(together.sm(), 1);
-        assertRefusedUnchanged(together, config(2, 6, 14));
-        assertEquals("with the raise in the same command", AdminResult.ACCEPTED, together.apply(config(2, 6, 15)));
+        assertRefusedUnchanged(together, config(2, 6, 15));
+        assertEquals("with the raise in the same command", AdminResult.ACCEPTED, together.apply(config(2, 6, 16)));
         assertEquals(6L, together.sm().behaviorVersion());
 
         final Member after = recorded(TestBuilds.NEXT_WIRE);
         TestBuilds.term(after.sm(), 1);
-        assertEquals("the raise alone", AdminResult.ACCEPTED, after.apply(config(2, 5, 15)));
-        assertEquals("then the switch", AdminResult.ACCEPTED, after.apply(config(3, 6, 15)));
+        assertEquals("the raise alone", AdminResult.ACCEPTED, after.apply(config(2, 5, 16)));
+        assertEquals("then the switch", AdminResult.ACCEPTED, after.apply(config(3, 6, 16)));
         assertEquals(6L, after.sm().behaviorVersion());
 
         final Member fresh = new Member(TestBuilds.NEXT_WIRE);
         TestBuilds.term(fresh.sm(), 1);
-        assertRefusedUnchanged(fresh, config(1, 6, 14));
+        assertRefusedUnchanged(fresh, config(1, 6, 15));
         assertFalse("no genesis", fresh.engine.configured());
-        assertEquals(AdminResult.ADOPTED, fresh.apply(config(1, 6, 15)));
-        assertEquals("a behaviour of wire 14 needs no raise", AdminResult.ADOPTED, recordedAnswer());
+        assertEquals(AdminResult.ADOPTED, fresh.apply(config(1, 6, 16)));
+        assertEquals("a behaviour of wire 15 needs no raise", AdminResult.ADOPTED, recordedAnswer());
     }
 
     @Test
     public void beforeAConfigFramesAndJournalsHaveTheVersionsOfTheOldestRow() {
-        final BehaviourTable table = new BehaviourTable(1, new BehaviourTable.Row(5, 0, 14, 2, 2),
-                new BehaviourTable.Row(6, 1, 15, 3, 3));
+        final BehaviourTable table = new BehaviourTable(1, new BehaviourTable.Row(5, 0, 15, 2, 2),
+                new BehaviourTable.Row(6, 1, 16, 3, 3));
         final Member m = new Member(table);
         assertEquals(table.oldest(), m.sm().versions());
-        assertEquals("what it decodes stays the newest", 15, m.sm().supportedMaxWireVersion());
+        assertEquals("what it decodes stays the newest", 16, m.sm().supportedMaxWireVersion());
     }
 
     private static AdminResult recordedAnswer() {
         final Member m = new Member(TestBuilds.NEXT_WIRE);
         TestBuilds.term(m.sm(), 1);
-        return m.apply(config(1, 5, 14));
+        return m.apply(config(1, 5, 15));
     }
 
     @Test
     public void anImageWhoseBehaviourWritesAboveItsCeilingStopsTheNode() {
         final Member m = recorded(TestBuilds.NEXT_WIRE);
         TestBuilds.term(m.sm(), 1);
-        assertEquals(AdminResult.ACCEPTED, m.apply(config(2, 6, 15)));
+        assertEquals(AdminResult.ACCEPTED, m.apply(config(2, 6, 16)));
         final byte[] image = m.image();
         final Member good = new Member(TestBuilds.NEXT_WIRE);
         BalanceSnapshotCodec.deserialize(new org.agrona.concurrent.UnsafeBuffer(image), 0, image.length, good.engine);
@@ -208,23 +208,23 @@ public class TermRuleTest {
         final org.agrona.concurrent.UnsafeBuffer b = new org.agrona.concurrent.UnsafeBuffer(image);
         final int at = com.openexchange.core.infrastructure.persistence.SnapshotSections.body(b, 0,
                 BalanceSnapshotCodec.SECTION_CATALOG) + CEILING_IN_CATALOG;
-        assertEquals("fixture", 15L, b.getLong(at));
-        b.putLong(at, 14L);
+        assertEquals("fixture", 16L, b.getLong(at));
+        b.putLong(at, 15L);
         final Member bad = new Member(TestBuilds.NEXT_WIRE);
         BalanceSnapshotCodec.deserialize(b, 0, image.length, bad.engine);
         assertEquals(1, bad.stops);
-        assertEquals("recorded behaviour 6 writes money wire 15, above its maxWireVersion 14", bad.sm().crossCheck());
+        assertEquals("recorded behaviour 6 writes money wire 16, above its maxWireVersion 15", bad.sm().crossCheck());
     }
 
     @Test
     public void aGenesisIsJudgedTheSameWayAndAUsedLedgerRefusesItFirst() {
         final Member old = new Member(BehaviourTable.CURRENT);
-        assertEquals("before any term event the level counts as 0", AdminResult.REJECTED, old.apply(config(1, 6, 14)));
+        assertEquals("before any term event the level counts as 0", AdminResult.REJECTED, old.apply(config(1, 6, 15)));
         TestBuilds.term(old.sm(), 1);
-        assertNull(old.apply(config(1, 6, 14)));
+        assertNull(old.apply(config(1, 6, 15)));
         assertEquals(1, old.stops);
         old.engine.getOrCreateAccount(9).deposit(0, 1L);
-        assertEquals("every build refuses a genesis on a used ledger", AdminResult.REJECTED, old.apply(config(1, 6, 14)));
+        assertEquals("every build refuses a genesis on a used ledger", AdminResult.REJECTED, old.apply(config(1, 6, 15)));
         assertEquals(1, old.stops);
     }
 
@@ -244,8 +244,8 @@ public class TermRuleTest {
             assertArrayEquals(image, m.image());
         }
         // restored in mid-term, it judges as the member that saw the event
-        assertEquals(AdminResult.ACCEPTED, restored.apply(config(2, 6, 14)));
-        assertEquals(AdminResult.ACCEPTED, next.apply(config(2, 6, 14)));
+        assertEquals(AdminResult.ACCEPTED, restored.apply(config(2, 6, 15)));
+        assertEquals(AdminResult.ACCEPTED, next.apply(config(2, 6, 15)));
         assertArrayEquals(next.image(), restored.image());
     }
 
@@ -254,6 +254,6 @@ public class TermRuleTest {
         final CoreConfigStateMachine sm = new CoreConfigStateMachine();
         assertThrows(IllegalStateException.class, () -> sm.restoreLeadershipTerm(-2, 0));
         assertThrows(IllegalStateException.class, () -> sm.restoreLeadershipTerm(CoreConfigStateMachine.NO_TERM_EVENT, 1));
-        assertEquals(Decision.INVALID, sm.decide(config(1, 6, 14)));
+        assertEquals(Decision.INVALID, sm.decide(config(1, 6, 15)));
     }
 }

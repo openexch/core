@@ -16,7 +16,6 @@ import com.openexchange.core.infrastructure.generated.RequestPendingDispatchDeco
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalDecoder;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalEncoder;
-import com.openexchange.core.infrastructure.generated.SubscribeDecoder;
 import com.openexchange.core.infrastructure.persistence.ApplierParityRig.ApplierArm;
 import com.openexchange.core.infrastructure.publisher.CoreEventPublisher;
 import org.agrona.concurrent.UnsafeBuffer;
@@ -33,14 +32,14 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Before a CoreConfig is recorded every build takes the generation's lowest wire version and no other: this build and
- * the next one (money schema 15) apply one log, so the genesis, a registration, a Subscribe, the journal switch or a
+ * the next one (money schema 16) apply one log, so the genesis, a registration, the journal switch or a
  * query that one of them dropped and the other applied would split them.
  */
 public class WireBeforeGenesisTest {
 
     private static final int HEADER = MessageHeaderEncoder.ENCODED_LENGTH;
-    private static final int LOWEST = 14;
-    private static final int NEXT = 15;
+    private static final int LOWEST = 15;
+    private static final int NEXT = 16;
     private static final long NEW_SESSION = 700L;
     private static final long TS = CoreFrameStory.T0 + 5;
 
@@ -80,18 +79,17 @@ public class WireBeforeGenesisTest {
     }
 
     private static long sender(final int template) {
-        return template == RegisterSessionDecoder.TEMPLATE_ID || template == SubscribeDecoder.TEMPLATE_ID ? NEW_SESSION
+        return template == RegisterSessionDecoder.TEMPLATE_ID ? NEW_SESSION
                 : SessionedLog.sessionOf(template == RequestPendingDispatchDecoder.TEMPLATE_ID ? SessionClass.FORWARDER
                         : SessionClass.ADMIN);
     }
 
-    /** @return whether it was an engine frame (a well-formed Subscribe is not) */
-    private static boolean send(final ApplierArm arm, final int template, final int version) {
+    private static void send(final ApplierArm arm, final int template, final int version) {
         final byte[] frame = frame(template, version);
-        return arm.applier.onSessionMessage(sender(template), 10_000L, TS, new UnsafeBuffer(frame), 0, frame.length);
+        arm.applier.onSessionMessage(sender(template), 10_000L, TS, new UnsafeBuffer(frame), 0, frame.length);
     }
 
-    /** The egress writers of {@code arm}: the production writer; the next build's one writes the same under 15. */
+    /** The egress writers of {@code arm}: the production writer; the next build's one writes the same under 16. */
     private static List<byte[]> egress(final ApplierArm arm) {
         final List<byte[]> frames = new ArrayList<>();
         arm.applier.setEventSinks(version -> new CoreEventPublisher((buffer, offset, length, channel, routing) -> {
@@ -99,7 +97,7 @@ public class WireBeforeGenesisTest {
             buffer.getBytes(offset, frame);
             new UnsafeBuffer(frame).putShort(6, (short) version, ByteOrder.LITTLE_ENDIAN);
             frames.add(frame);
-        }, () -> false));
+        }));
         return frames;
     }
 
@@ -155,17 +153,16 @@ public class WireBeforeGenesisTest {
                 final String what = "template " + t + " on the build of wire " + m.demuxer().maxSupportedVersion();
                 final byte[] before = m.image();
                 final long[] counters = ApplierParityRig.counters(m);
-                assertTrue(what + ": above the ceiling, an engine frame", send(m, t, NEXT));
+                send(m, t, NEXT);
                 assertEquals(what, 1L, m.demuxer().aboveCeilingDropCount());
                 assertArrayEquals(what + ": dropped for its version alone", counters, ApplierParityRig.counters(m));
                 assertArrayEquals(what + ": no state changed", before, m.image());
                 assertFalse(what, m.engine().configured() || m.engine().isMoneyJournalEnabled()
                         || m.engine().sessions().get(NEW_SESSION).isRegistered());
 
-                final boolean engineFrame = send(m, t, LOWEST);
+                send(m, t, LOWEST);
                 assertEquals(what, 1L, m.demuxer().aboveCeilingDropCount());
                 assertArrayEquals(what + ": taken", counters, ApplierParityRig.counters(m));
-                assertEquals(what, t != SubscribeDecoder.TEMPLATE_ID, engineFrame);
                 assertEquals(what, t == CoreConfigDecoder.TEMPLATE_ID, m.engine().configured());
                 assertEquals(what, t == SetMoneyJournalDecoder.TEMPLATE_ID, m.engine().isMoneyJournalEnabled());
                 assertEquals(what, t == RegisterSessionDecoder.TEMPLATE_ID,
@@ -174,6 +171,6 @@ public class WireBeforeGenesisTest {
             assertArrayEquals("template " + t + ": one state", members[0].image(), members[1].image());
             assertEquals("template " + t + ": one answer", members[0].sink().events(), members[1].sink().events());
         }
-        assertTrue("CoreConfig, RegisterSession, Subscribe, SetMoneyJournal and the queries: " + templates, templates >= 13);
+        assertTrue("CoreConfig, RegisterSession, SetMoneyJournal and the queries: " + templates, templates >= 11);
     }
 }

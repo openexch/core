@@ -4,6 +4,7 @@ package com.openexchange.core.infrastructure.journal;
 import com.openexchange.cluster.journal.JournalProfile;
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import com.openexchange.core.infrastructure.journal.generated.JournalDepositDecoder;
+import com.openexchange.core.infrastructure.journal.generated.JournalMarketAddedDecoder;
 import com.openexchange.core.infrastructure.journal.generated.JournalOpeningBalanceDecoder;
 import com.openexchange.core.infrastructure.journal.generated.JournalSettleDecoder;
 import com.openexchange.core.infrastructure.journal.generated.JournalWithdrawDecoder;
@@ -35,7 +36,7 @@ public final class CoreJournalProfiles {
 
     /**
      * Stream 4101, schema 3: no epoch; the log position in every version 2 block, last in the opening and the settle,
-     * before the requestId in the deposit and the withdrawal.
+     * before the requestId in the deposit and the withdrawal, before the ids in an added market.
      */
     public static final JournalProfile MONEY = new JournalProfile(MONEY_NAME,
             InfrastructureConstants.MONEY_JOURNAL_STREAM_ID, "aeron:ipc", JournalSettleDecoder.SCHEMA_ID,
@@ -43,7 +44,8 @@ public final class CoreJournalProfiles {
             Map.of(JournalOpeningBalanceDecoder.TEMPLATE_ID, HEADER + JournalOpeningBalanceDecoder.logPositionEncodingOffset(),
                     JournalDepositDecoder.TEMPLATE_ID, HEADER + JournalDepositDecoder.logPositionEncodingOffset(),
                     JournalWithdrawDecoder.TEMPLATE_ID, HEADER + JournalWithdrawDecoder.logPositionEncodingOffset(),
-                    JournalSettleDecoder.TEMPLATE_ID, HEADER + JournalSettleDecoder.logPositionEncodingOffset()),
+                    JournalSettleDecoder.TEMPLATE_ID, HEADER + JournalSettleDecoder.logPositionEncodingOffset(),
+                    JournalMarketAddedDecoder.TEMPLATE_ID, HEADER + JournalMarketAddedDecoder.logPositionEncodingOffset()),
             JournalSettleDecoder.logPositionSinceVersion(), MoneyJournalTail.MAX_FRAME_LENGTH);
 
     /** Stream 4102, schema 5: one 288-byte frame per record, {@code journalSeq}, epoch and log position at its head. */

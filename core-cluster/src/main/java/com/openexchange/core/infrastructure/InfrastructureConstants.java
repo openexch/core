@@ -15,12 +15,6 @@ public final class InfrastructureConstants {
     /** Ports consumed per node (matches the Aeron ClusterConfig layout). */
     public static final int PORTS_PER_NODE = 100;
 
-    /** Shared-memory base dir for a node's cluster + archive state. */
-    public static final String NODE_BASE_DIR_PREFIX = "/dev/shm/aeron-core/core";
-
-    /** Term buffer length for UDP channels (matches the ME for parity). */
-    public static final int TERM_BUFFER_LENGTH = 16 * 1024 * 1024;
-
     /** Session timeout. */
     public static final long SESSION_TIMEOUT_NS = 10_000_000_000L;
 
@@ -47,4 +41,7 @@ public final class InfrastructureConstants {
 
     /** Aeron stream id the order journal is recorded and replayed on (node-local IPC). */
     public static final int ORDER_JOURNAL_STREAM_ID = 4102;
+
+    /** The archive's folder in a member's data folder. */
+    public static final String ARCHIVE_SUB_DIR = "archive";
 }

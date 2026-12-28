@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.core.infrastructure.archive.JournalRecordings;
+import com.openexchange.cluster.journal.TailReadBudget;
+import com.openexchange.cluster.journal.JournalTail;
 import com.openexchange.cluster.journal.RecordingTail;
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import org.agrona.concurrent.SystemNanoClock;
@@ -95,7 +98,7 @@ public class TailReadBudgetTest {
     private void writeRecordings() {
         long seq = 1;
         for (int r = 0; r < RECORDINGS; r++) {
-            final JournalTailRig.Writer w = rig.writer(STREAM, CHANNEL_4M);
+            final JournalTailRig.Writer w = rig.writer(STREAM, CHANNEL_4M, JournalRecordings.MONEY, seq, 77);
             for (int i = 0; i < MESSAGES; i++) {
                 final UnsafeBuffer m = new UnsafeBuffer(new byte[109]);
                 m.putLong(MoneyJournalTail.JOURNAL_SEQ_OFFSET, seq++);
@@ -107,7 +110,7 @@ public class TailReadBudgetTest {
     }
 
     /** One read of the whole journal; the budget's granted bytes are sampled every millisecond meanwhile. */
-    private record Run(MoneyJournalTail.Result result, long elapsedMs, List<long[]> samples, long replayed,
+    private record Run(JournalTail.Result result, long elapsedMs, List<long[]> samples, long replayed,
                        long granted) {
     }
 
@@ -126,7 +129,7 @@ public class TailReadBudgetTest {
         }, "tail-budget-sampler");
         sampler.start();
         final long t0 = System.nanoTime();
-        final MoneyJournalTail.Result r;
+        final JournalTail.Result r;
         try {
             r = new MoneyJournalTail(rig.aeron(), rig.archive(), SystemNanoClock.INSTANCE, tail, budget).read(timeoutNs);
         } finally {
@@ -164,7 +167,7 @@ public class TailReadBudgetTest {
         // the negative control: without a budget the whole journal is replayed within one window
         final Run free = read(new TailReadBudget(Long.MAX_VALUE / 4, WINDOW_MS, SystemNanoClock.INSTANCE),
                 TimeUnit.SECONDS.toNanos(60));
-        assertEquals(new MoneyJournalTail.Known(expectedMax, RECORDINGS, 0), free.result());
+        assertEquals(new JournalTail.Known(expectedMax, RECORDINGS, 0), free.result());
         assertEquals("every recording was a first look of its whole length", total, free.replayed());
         final long freePeak = maxPerWindow(free.samples());
         System.out.println("tail read without a budget: " + free.elapsedMs() + " ms, " + freePeak
@@ -196,16 +199,16 @@ public class TailReadBudgetTest {
     public void aReadThatRunsOutOfTimeWaitingIsResumedByTheNextAndEqualsAFreshRead() throws InterruptedException {
         writeRecordings();
         final Run fresh = read(TailReadBudget.unbounded(), TimeUnit.SECONDS.toNanos(60));
-        assertEquals(new MoneyJournalTail.Known(expectedMax, RECORDINGS, 0), fresh.result());
+        assertEquals(new JournalTail.Known(expectedMax, RECORDINGS, 0), fresh.result());
 
         final TailReadBudget budget = new TailReadBudget(BUDGET, WINDOW_MS, SystemNanoClock.INSTANCE);
         final RecordingTail<Long> tail = MoneyJournalTail.newTail();
         // about two windows' time: the read answers some recordings, then its deadline passes while it waits
         final MoneyJournalTail first = new MoneyJournalTail(rig.aeron(), rig.archive(), SystemNanoClock.INSTANCE,
                 tail, budget);
-        final MoneyJournalTail.Result part = first.read(TimeUnit.MILLISECONDS.toNanos(WINDOW_MS + WINDOW_MS / 2));
-        assertTrue(String.valueOf(part), part instanceof MoneyJournalTail.Unknown u && u.deadline());
-        assertTrue(String.valueOf(part), ((MoneyJournalTail.Unknown) part).reason().contains("tail read budget"));
+        final JournalTail.Result part = first.read(TimeUnit.MILLISECONDS.toNanos(WINDOW_MS + WINDOW_MS / 2));
+        assertTrue(String.valueOf(part), part instanceof JournalTail.Unknown u && u.deadline());
+        assertTrue(String.valueOf(part), ((JournalTail.Unknown) part).reason().contains("tail read budget"));
         final int answered = first.answered();
         assertTrue("part of the recordings were answered: " + answered, answered >= 2 && answered < RECORDINGS);
         final long firstLooks = tail.firstLooks();
@@ -214,7 +217,7 @@ public class TailReadBudgetTest {
         // the next read through the same tail: the answered recordings replay nothing, the rest are first looks
         final MoneyJournalTail second = new MoneyJournalTail(rig.aeron(), rig.archive(), SystemNanoClock.INSTANCE,
                 tail, budget);
-        final MoneyJournalTail.Result all = second.read(TimeUnit.SECONDS.toNanos(60));
+        final JournalTail.Result all = second.read(TimeUnit.SECONDS.toNanos(60));
         assertEquals("the resumed read equals a fresh full read", fresh.result(), all);
         assertEquals(RECORDINGS, second.answered());
         assertEquals("the answered recordings were not read again", answered, tail.unchanged());
@@ -224,7 +227,7 @@ public class TailReadBudgetTest {
 
     @Test
     public void aDeadlineFlagOnlyForRunningOutOfTime() {
-        assertFalse(new MoneyJournalTail.Unknown("archive down").deadline());
+        assertFalse(new JournalTail.Unknown("archive down").deadline());
         assertFalse(new OrderJournalTail.Unknown("archive down").deadline());
         assertTrue(TailReadBudget.isDeadline(new TailReadBudget.DeadlineException("x")));
         assertFalse(TailReadBudget.isDeadline(new IllegalStateException("x")));

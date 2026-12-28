@@ -7,6 +7,7 @@ public interface StartCheckView {
     /** Part bits of {@link #openParts} and {@link #olderParts}: {@code 1 << part code}. */
     int PART_MATCH = 1;
     int PART_MONEY = 2;
+    int PART_OPERATOR = 4;
 
     /** The open checks, oldest first. */
     int openChecks();
@@ -15,7 +16,10 @@ public interface StartCheckView {
 
     long checkTimeUs(int index);
 
-    /** The parts that have not passed for the newest check; 0 when no check is open. */
+    /**
+     * The parts that have not passed for the newest check; 0 when no check is open. {@link #PART_OPERATOR} is in it as long
+     * as a check is open: its pass is the last one and closes every check.
+     */
     int openParts();
 
     /** Those of {@link #openParts} whose latest answer is older than this core. */
@@ -25,6 +29,9 @@ public interface StartCheckView {
     boolean checksDropped();
 
     CoreBehindCause behindCause();
+
+    /** Why every new deposit is refused and has to be sent again: START_CHECK or CORE_BEHIND; null = deposits are taken. */
+    RejectReason depositWait();
 
     long behindSeq();
 

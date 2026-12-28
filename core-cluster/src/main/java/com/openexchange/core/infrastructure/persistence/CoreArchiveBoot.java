@@ -9,12 +9,14 @@ import com.openexchange.cluster.BuildInfo;
 import com.openexchange.cluster.LogExtent;
 import com.openexchange.core.infrastructure.MediaDriverProbe;
 import io.aeron.Aeron;
+import io.aeron.archive.Archive;
 import io.aeron.archive.client.AeronArchive;
 import io.aeron.cluster.ClusterMember;
 import io.aeron.cluster.ConsensusModule;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeMap;
@@ -37,20 +39,16 @@ public final class CoreArchiveBoot implements AutoCloseable {
     /** The metric prefix of this engine's archive series. */
     public static final String METRIC_PREFIX = "core";
 
-    /**
-     * The journal kinds whose continuity after a host-restart cut a passing test shows. None yet: a cut of the money
-     * journal or the order journal after a host restart is refused ({@code HOST_RESTART_CUT_UNSUPPORTED_KIND}), never
-     * made. The order journal declares a hole it cannot regenerate when it finds itself behind the restored state, and
-     * neither journal turns that into a refused start yet.
-     */
-    public static final Set<String> CONTINUITY_PROVEN = Set.of();
-
     private final ArchiveDurability durability;
     private final ArchiveBoot.TailReport member;
 
-    private CoreArchiveBoot(final ArchiveDurability durability, final ArchiveBoot.TailReport member) {
+    private final JournalCut journalCut;
+
+    private CoreArchiveBoot(final ArchiveDurability durability, final ArchiveBoot.TailReport member,
+                            final JournalCut journalCut) {
         this.durability = durability;
         this.member = member;
+        this.journalCut = journalCut;
     }
 
     /**
@@ -65,15 +63,60 @@ public final class CoreArchiveBoot implements AutoCloseable {
                                           final ArchiveBoot.PeerLogStarts peers) {
         final ConsensusModule.Context cm = cfg.consensusModuleContext();
         ArchiveBoot.Options options = ArchiveBoot.Options.defaults()
-                .withClusterDir(cm.clusterDir())
-                .withContinuityProven(CONTINUITY_PROVEN);
+                .withClusterDir(cm.clusterDir());
         if (peers != null) {
             options = options.withPeerLogStarts(peers);
         }
-        final ArchiveBoot.TailReport member = ArchiveBoot.prepare(cfg.archiveContext(), ArchiveRole.CORE, durability,
-                METRIC_PREFIX, build, log, options);
+        final CoreArchiveBoot boot = prepare(cfg.archiveContext(), cm.clusterDir(), durability, build, log, options);
         durability.apply(cm);
-        return new CoreArchiveBoot(durability, member);
+        return boot;
+    }
+
+    /**
+     * The kit's boot, and a second run of it for a journal it refused to cut, when {@link JournalCut} allows that cut:
+     * once for each of the two journals. Any other refusal, and a second one for the same journal, is final.
+     */
+    static CoreArchiveBoot prepare(final Archive.Context archive, final File clusterDir,
+                                   final ArchiveDurability durability, final BuildInfo build, final Consumer<String> log,
+                                   final ArchiveBoot.Options options) {
+        final JournalCut cut = new JournalCut((archive.archiveDir() != null ? archive.archiveDir()
+                : new File(archive.archiveDirectoryName())).getAbsoluteFile());
+        final Set<String> allowed = new HashSet<>();
+        while (true) {
+            final String[] refusalLine = {null};
+            final Consumer<String> lines = line -> {
+                if (line.contains(" REFUSED reason=" + JournalCut.REFUSED_BY_THE_BOOT + " ")) {
+                    refusalLine[0] = line; // an error only when it stands
+                } else {
+                    log.accept(line);
+                }
+            };
+            try {
+                final ArchiveBoot.TailReport member = ArchiveBoot.prepare(archive, ArchiveRole.CORE, durability,
+                        METRIC_PREFIX, build, lines, options.withContinuityProven(Set.copyOf(allowed)));
+                cut.report(log);
+                return new CoreArchiveBoot(durability, member, cut);
+            } catch (final ArchiveBoot.Refused refused) {
+                final JournalCut.Journal journal = JournalCut.refusedJournal(refused);
+                if (journal != null && allowed.add(journal.kind)) {
+                    try {
+                        cut.allow(journal, refused, clusterDir, log);
+                        continue;
+                    } catch (final JournalCut.NotAllowed why) {
+                        log.accept(JournalCut.LOG + " REFUSED journal=" + journal.text + ": " + why.getMessage());
+                    }
+                }
+                if (refusalLine[0] != null) {
+                    log.accept(refusalLine[0]);
+                }
+                throw refused;
+            }
+        }
+    }
+
+    /** What this member's journals lost with the host, to compare with the state it loads. */
+    JournalCut journalCut() {
+        return journalCut;
     }
 
     /**
@@ -100,6 +143,7 @@ public final class CoreArchiveBoot implements AutoCloseable {
         final List<String> lines = new ArrayList<>();
         addLines(lines, member.metrics(METRIC_PREFIX));
         addLines(lines, ArchiveLossAck.metricsLines(member.archiveDir(), METRIC_PREFIX, ArchiveRole.CORE));
+        journalCut.metrics(lines);
         final TreeMap<String, List<String>> byName = new TreeMap<>();
         for (final String line : lines) {
             final int brace = line.indexOf('{');

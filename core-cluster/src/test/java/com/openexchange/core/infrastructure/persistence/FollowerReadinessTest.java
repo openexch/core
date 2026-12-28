@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.SnapshotModeSettings;
+import com.openexchange.cluster.member.MemberShadowProducer;
 import com.openexchange.cluster.NodeReadiness;
 import io.aeron.Aeron;
 import io.aeron.DirectBufferVector;
@@ -162,7 +164,7 @@ public class FollowerReadinessTest {
 
             // past the leader and the designation; the stub member has no writer to go further
             org.junit.Assert.assertEquals("skipped:unarmed", producer.onClusterAction(100, true, false, 1, 0L,
-                    TimeUnit.SECONDS.toNanos(10), 1, null, null));
+                    1, 0, null, null));
         }
     }
 

@@ -108,6 +108,9 @@ public class CoreConfigCrossCheckTest {
         }
 
         void openGate() {
+            if (engine.limits().maxRememberedRequests() == 0) {
+                com.openexchange.core.determinism.V3Genesis.boundRequests(engine, com.openexchange.core.determinism.V3Genesis.REMEMBERED);
+            }
             engine.gate().clearAll(OrderEntryGate.GLOBAL);
             engine.orders().workingChanged(OrderEntryGate.GLOBAL);
         }

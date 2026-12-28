@@ -79,9 +79,12 @@ public final class ConfigStatusJson {
         b.append("],");
         key(b, "limits").append('{');
         num(b, "limitsVersion", s.limitsVersion()).append(',');
-        num(b, "requestTtlMs", s.requestTtlMs()).append(',');
-        num(b, "requestPerUserCap", s.requestPerUserCap()).append(',');
-        num(b, "orderEventRingCapacity", s.orderEventRingCapacity()).append("},");
+        num(b, "orderRequestTtlMs", s.orderRequestTtlMs()).append(',');
+        num(b, "moneyRequestTtlMs", s.moneyRequestTtlMs()).append(',');
+        num(b, "orderEventRingCapacity", s.orderEventRingCapacity()).append(',');
+        num(b, "maxRememberedRequests", s.maxRememberedRequests()).append(',');
+        num(b, "maxUsers", s.maxUsers()).append(',');
+        num(b, "maxOpenOrders", s.maxOpenOrders()).append("},");
         final ConfigStatus.MeBinding me = s.meBinding();
         if (me == null) {
             key(b, "meBinding").append("null");

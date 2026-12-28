@@ -33,6 +33,7 @@ public enum CoreRejectReason {
     UNSUPPORTED_FLAGS(29),
     NO_REFERENCE_PRICE(30),
     AMEND_PENDING(31),
+    /** The engine remembers as many requests as the limits record allows; nothing was recorded, send it again later. */
     TOO_MANY_PENDING_REQUESTS(32),
     STOP_WOULD_TRIGGER_IMMEDIATELY(33),
     UNSUPPORTED_TIF(34),
@@ -65,8 +66,39 @@ public enum CoreRejectReason {
     CORE_BEHIND(47),
     /** v14: the match engine is older than the core. */
     MATCH_BEHIND(48),
-    /** v14: no forwarder or no bridge is registered; nothing was recorded, the client may send again. 49 is reserved. */
-    NO_MATCHING(50);
+    /** v15, AdminAck only: an OPEN of a market whose book the match engine has not reported yet. */
+    BOOK_NOT_READY(49),
+    /** v14: no forwarder or no bridge is registered; nothing was recorded, the client may send again. */
+    NO_MATCHING(50),
+    /** v15, AdminAck only: an OPEN of GLOBAL before a CoreLimitsSet named its three bounds. */
+    LIMITS_MISSING(51),
+    /** v15: the exchange is held; nothing was recorded, the client may send it again after the hold. */
+    EXCHANGE_HELD(52),
+    /** v15: the exchange is sealed, for good: nothing was recorded and nothing ever will be. */
+    EXCHANGE_SEALED(53),
+    /** v15, AdminAck only: the restore id is not the one of the hold, or the one of a hold that was lifted. */
+    HOLD_MISMATCH(54),
+    /** v15, AdminAck only: a seal that does not accept exactly what is missing. */
+    SEAL_NOT_READY(55),
+    /** v15, AdminAck only: a seal for another money journal sequence than the core's. */
+    MONEY_MOVED(56),
+    /**
+     * v15: a create while the engine holds as many open orders of all users as the limits record allows; nothing was recorded.
+     * {@link #OPEN_ORDER_LIMIT} is the limit of one user.
+     */
+    TOO_MANY_OPEN_ORDERS(57),
+    /** v15, AdminAck only: a CoreLimitsSet with fewer users or open orders than there are. */
+    LIMIT_BELOW_USE(58),
+    /** v15, AdminAck only: more open orders than the table of the matching engine is for ({@code MatchTable}). */
+    LIMIT_ABOVE_MATCH(59),
+    /** v15: a create or an amend of an account whose new orders are blocked; nothing was recorded. */
+    ACCOUNT_LOCKED(60),
+    /** v15, AdminAck only: a SetAccountLock for a user without an account. */
+    UNKNOWN_USER(61),
+    /** v15, only on a CANCELLED event: an ADMIN cancelled the order, not its owner. */
+    CANCELLED_BY_ADMIN(62),
+    /** v15: an AdminCancelOrder while the exchange is not open for cancels only; nothing was recorded. */
+    NOT_CANCELS_ONLY(63);
 
     private final int code;
 

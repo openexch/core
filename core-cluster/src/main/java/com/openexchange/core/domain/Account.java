@@ -3,7 +3,8 @@ package com.openexchange.core.domain;
 
 import org.agrona.collections.Long2ObjectHashMap;
 
-import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.function.IntSupplier;
 
 /**
  * Aggregate root for one user's money. It is the <em>only</em> place that mutates that user's
@@ -17,15 +18,24 @@ import java.util.ArrayDeque;
  * </ul>
  *
  * <p><b>DDD ↔ zero-alloc:</b> this is a long-lived mutable aggregate — exactly one instance per user,
- * created once and mutated in place. Balances are a dense {@code long[]} indexed by assetId; holds are
- * pooled. Nothing is allocated per operation once the user and its holds exist. Not thread-safe: the
- * engine drives all accounts from a single thread.</p>
+ * created once and mutated in place. Balances are a dense {@code long[]} indexed by assetId; holds come
+ * from the {@link HoldPool} of the engine. Nothing is allocated per operation once the user and its holds
+ * exist, except that the map of the holds grows, and shrinks again when most of many holds are gone. Not
+ * thread-safe: the engine drives all accounts from a single thread.</p>
+ *
+ * <p><b>Width:</b> the array has the catalog's width at the time the account was created. The catalog may gain assets
+ * later: an asset past the end reads as zero, and the first credit in it grows the array before any balance moves.
+ * The width is node-local, never state: nothing durable or client-visible may depend on it. An id outside the catalog
+ * throws on a read and on a write alike: a balance nobody lists can never come into being.</p>
  *
  * <p>Cross-account operations (settlement) are coordinated by {@link SettlementService}, which calls
  * this aggregate's {@code settleDebit}/{@code settleCredit} — the account still owns its own side of
  * the mutation and its own invariants.</p>
  */
 public final class Account {
+
+    /** The most assets a catalog, and so an account, can ever hold. */
+    public static final int MAX_ASSETS = 64;
 
     /** Visitor for iterating open holds (snapshotting). Not on the hot path. */
     public interface HoldVisitor {
@@ -38,22 +48,116 @@ public final class Account {
     }
 
     private final long userId;
+    /** The catalog's asset count now; read only for an asset past the array's end. */
+    private final IntSupplier catalogAssets;
     // [avail_0, locked_0, avail_1, locked_1, ...] — index 2*assetId = available, +1 = locked.
-    private final long[] bal;
-    private final Long2ObjectHashMap<Hold> holds = new Long2ObjectHashMap<>();
-    private final ArrayDeque<Hold> holdPool = new ArrayDeque<>();
+    private long[] bal;
+    /** A map of this many places, enough for 20 holds, is kept for good. */
+    private static final int KEPT_PLACES = 32;
+
+    private Long2ObjectHashMap<Hold> holds = new Long2ObjectHashMap<>();
+    private final HoldPool holdPool;
+    /** Where this account says that it changed; every write to {@link #bal} and {@link #holds} goes with one. */
+    private final LedgerChanges changes;
+    private final int slot;
+    /** Null until an operator locks the account for the first time. It moves no money, so it marks no change. */
+    private AccountLock lock;
 
     public Account(long userId) {
-        this(userId, Asset.count());
+        this(userId, Asset::count, new LedgerChanges());
     }
 
-    public Account(final long userId, final int assetCount) {
+    public Account(final long userId, final IntSupplier catalogAssets, final LedgerChanges changes) {
+        this(userId, catalogAssets, changes, new HoldPool());
+    }
+
+    /** @param holdPool the pool that all accounts of the engine share */
+    public Account(final long userId, final IntSupplier catalogAssets, final LedgerChanges changes, final HoldPool holdPool) {
         this.userId = userId;
-        this.bal = new long[2 * assetCount];
+        this.catalogAssets = catalogAssets;
+        this.bal = new long[2 * catalogAssets.getAsInt()];
+        this.changes = changes;
+        this.slot = changes.newSlot();
+        this.holdPool = holdPool;
     }
 
+    /** This account's slot in its {@link LedgerChanges}. */
+    public int slot() {
+        return slot;
+    }
+
+    /** The lock of this account, or null when it never had one. */
+    public AccountLock lock() {
+        return lock;
+    }
+
+    /** Only the engine calls this: it also keeps the list of the locks. */
+    public void lock(final AccountLock newLock) {
+        this.lock = newLock;
+    }
+
+    public boolean withdrawalsBlocked() {
+        return lock != null && lock.withdrawals();
+    }
+
+    public boolean newOrdersBlocked() {
+        return lock != null && lock.newOrders();
+    }
+
+    // ---- the only writes to balances and holds; each marks the account as changed ----
+
+    private void move(final int assetId, final long toAvailable, final long toLocked) {
+        ensureAsset(assetId);
+        bal[2 * assetId] += toAvailable;
+        bal[2 * assetId + 1] += toLocked;
+        changes.mark(slot);
+    }
+
+    private void putHold(final long orderId, final int assetId, final long amount) {
+        final Hold h = holdPool.acquire();
+        h.set(assetId, amount);
+        holds.put(orderId, h);
+        changes.mark(slot);
+    }
+
+    /** Takes {@code amount} out of the hold. Returns true when that emptied it: it is then removed and recycled. */
+    private boolean drawHold(final long orderId, final Hold h, final long amount) {
+        h.drawDown(amount);
+        changes.mark(slot);
+        if (h.remaining() != 0) {
+            return false;
+        }
+        end(orderId, h);
+        return true;
+    }
+
+    /** Width of this account's array: every asset at or past it has a zero balance. Not the catalog's asset count. */
     public int assetCount() {
         return bal.length / 2;
+    }
+
+    /**
+     * Make room for {@code assetId}; no balance changes. An operation over more than one account calls this for each of
+     * them before its first mutation, so that no growth happens between two of its steps.
+     */
+    void ensureAsset(final int assetId) {
+        if (assetId < 0 || assetId >= bal.length / 2) {
+            requireListed(assetId);
+            bal = Arrays.copyOf(bal, 2 * (assetId + 1));
+        }
+    }
+
+    /** The hard end of growth, for an id the array does not hold. Such an id passed a caller's check it should not have. */
+    private void requireListed(final int assetId) {
+        if (assetId < 0 || assetId >= MAX_ASSETS || assetId >= catalogAssets.getAsInt()) {
+            throw new IndexOutOfBoundsException("asset " + assetId + " of user " + userId + " is not in the catalog of "
+                    + catalogAssets.getAsInt());
+        }
+    }
+
+    private long pastTheEnd(final int assetId) {
+        requireListed(assetId);
+        return 0L;
     }
 
     public long userId() {
@@ -61,11 +165,11 @@ public final class Account {
     }
 
     public long available(int assetId) {
-        return bal[2 * assetId];
+        return assetId >= 0 && assetId < bal.length / 2 ? bal[2 * assetId] : pastTheEnd(assetId);
     }
 
     public long locked(int assetId) {
-        return bal[2 * assetId + 1];
+        return assetId >= 0 && assetId < bal.length / 2 ? bal[2 * assetId + 1] : pastTheEnd(assetId);
     }
 
     /** assetId of the hold for {@code orderId}, or -1 if there is no such hold. */
@@ -93,7 +197,7 @@ public final class Account {
      * {@code MAX - available >= locked}, so the subtraction stays non-negative.</p>
      */
     public long headroom(int assetId) {
-        return Long.MAX_VALUE - bal[2 * assetId] - bal[2 * assetId + 1];
+        return Long.MAX_VALUE - available(assetId) - locked(assetId);
     }
 
     /**
@@ -107,7 +211,7 @@ public final class Account {
         if (amount > headroom(assetId)) {
             return RejectReason.BALANCE_OVERFLOW; // mutate nothing — a wrap here is silent corruption
         }
-        bal[2 * assetId] += amount;
+        move(assetId, amount, 0L);
         return RejectReason.NONE;
     }
 
@@ -116,10 +220,10 @@ public final class Account {
         if (amount <= 0) {
             return RejectReason.INVALID_AMOUNT;
         }
-        if (bal[2 * assetId] < amount) {
-            return RejectReason.INSUFFICIENT_FUNDS;
+        if (available(assetId) < amount) {
+            return RejectReason.INSUFFICIENT_FUNDS; // always taken for an asset past the array's end: amount > 0
         }
-        bal[2 * assetId] -= amount;
+        move(assetId, -amount, 0L);
         return RejectReason.NONE;
     }
 
@@ -161,23 +265,19 @@ public final class Account {
             if (existing.assetId() != assetId) {
                 return RejectReason.INVALID_AMOUNT; // cross-asset top-up is illegal — mutate nothing
             }
-            if (bal[2 * assetId] < amount) {
+            if (available(assetId) < amount) {
                 return RejectReason.INSUFFICIENT_FUNDS; // overdraft — mutate nothing
             }
-            bal[2 * assetId] -= amount;
-            bal[2 * assetId + 1] += amount;
-            existing.topUp(amount);
+            move(assetId, -amount, amount);
+            existing.topUp(amount); // the move above marked the change
             return RejectReason.NONE;
         }
         // Create a fresh hold.
-        if (bal[2 * assetId] < amount) {
-            return RejectReason.INSUFFICIENT_FUNDS;
+        if (available(assetId) < amount) {
+            return RejectReason.INSUFFICIENT_FUNDS; // so every hold's asset is inside the array
         }
-        bal[2 * assetId] -= amount;
-        bal[2 * assetId + 1] += amount;
-        Hold h = acquireHold();
-        h.set(assetId, amount);
-        holds.put(orderId, h);
+        move(assetId, -amount, amount);
+        putHold(orderId, assetId, amount);
         return RejectReason.NONE;
     }
 
@@ -193,13 +293,8 @@ public final class Account {
         }
         int assetId = h.assetId();
         long rel = (amount < 0) ? h.remaining() : Math.min(amount, h.remaining());
-        bal[2 * assetId + 1] -= rel;
-        bal[2 * assetId] += rel;
-        h.drawDown(rel);
-        if (h.remaining() == 0) {
-            holds.remove(orderId);
-            recycle(h);
-        }
+        move(assetId, rel, -rel);
+        drawHold(orderId, h, rel);
         return rel;
     }
 
@@ -269,18 +364,13 @@ public final class Account {
             fromHold = Math.min(h.remaining(), amount);
             // Defensive clamp: locked == Σ remaining structurally; never let locked go negative.
             fromHold = Math.min(fromHold, bal[2 * assetId + 1]);
-            h.drawDown(fromHold);
-            bal[2 * assetId + 1] -= fromHold;
-            if (h.remaining() == 0) {
-                // Exactly mirrors release(): an exhausted hold is removed and recycled, never left
-                // behind as a remaining=0 tombstone. Defense-in-depth — a fully-filled order whose
-                // terminal never arrives (e.g. the ME's missing maker terminal) must not leak
-                // its hold. Pure map bookkeeping: balances are untouched, and a later hold() with the
-                // same orderId is a fresh reservation, exactly as after a full release().
-                holds.remove(orderId);
-                recycle(h);
-                out.reapedExhaustedHold = true;
-            }
+            move(assetId, 0L, -fromHold);
+            // Exactly mirrors release(): an exhausted hold is removed and recycled, never left
+            // behind as a remaining=0 tombstone. Defense-in-depth — a fully-filled order whose
+            // terminal never arrives (e.g. the ME's missing maker terminal) must not leak
+            // its hold. Pure map bookkeeping: balances are untouched, and a later hold() with the
+            // same orderId is a fresh reservation, exactly as after a full release().
+            out.reapedExhaustedHold = drawHold(orderId, h, fromHold);
         }
         out.uncovered = amount - fromHold;
         return fromHold;
@@ -300,7 +390,7 @@ public final class Account {
      */
     public long settleCredit(int assetId, long amount) {
         final long credited = Math.min(amount, headroom(assetId));
-        bal[2 * assetId] += credited;
+        move(assetId, credited, 0L);
         return amount - credited;
     }
 
@@ -308,15 +398,26 @@ public final class Account {
 
     /** Restore a balance pair verbatim (deserialize). */
     public void restoreBalance(int assetId, long available, long locked) {
-        bal[2 * assetId] = available;
-        bal[2 * assetId + 1] = locked;
+        move(assetId, available - available(assetId), locked - locked(assetId));
+        changes.forget(slot);
     }
 
     /** Restore a hold verbatim (deserialize). */
     public void restoreHold(long orderId, int assetId, long remaining) {
-        Hold h = acquireHold();
-        h.set(assetId, remaining);
-        holds.put(orderId, h);
+        ensureAsset(assetId);
+        putHold(orderId, assetId, remaining);
+        changes.forget(slot);
+    }
+
+    /** How many assets have a non-zero balance: what {@link #forEachNonZeroBalance} visits. */
+    public int nonZeroBalanceCount() {
+        int n = 0;
+        for (int i = 0; i < bal.length; i += 2) {
+            if (bal[i] != 0L || bal[i + 1] != 0L) {
+                n++;
+            }
+        }
+        return n;
     }
 
     public int holdCount() {
@@ -350,7 +451,7 @@ public final class Account {
         final long[] orderIds = new long[size];
         final int[] n = {0};
         holds.forEach((orderId, h) -> orderIds[n[0]++] = orderId);
-        java.util.Arrays.sort(orderIds);
+        Arrays.sort(orderIds);
         for (int i = 0; i < orderIds.length; i++) {
             final Hold h = holds.get(orderIds[i]);
             v.visit(orderIds[i], h.assetId(), h.remaining());
@@ -371,12 +472,19 @@ public final class Account {
         }
     }
 
-    private Hold acquireHold() {
-        Hold h = holdPool.poll();
-        return h != null ? h : new Hold();
-    }
-
-    private void recycle(Hold h) {
-        holdPool.push(h);
+    /**
+     * The hold has ended. The map never gets smaller by itself, so an account would keep the memory of the most holds it
+     * ever had. With seven of eight places empty it moves to one of a quarter of the places, which is then at most half full:
+     * the next growth is as far away as the next step down.
+     */
+    private void end(final long orderId, final Hold h) {
+        holds.remove(orderId);
+        holdPool.recycle(h);
+        final int places = holds.capacity();
+        if (places > KEPT_PLACES && holds.size() <= places / 8) {
+            final Long2ObjectHashMap<Hold> smaller = new Long2ObjectHashMap<>(places / 4, holds.loadFactor());
+            holds.forEachLong(smaller::put);
+            holds = smaller;
+        }
     }
 }

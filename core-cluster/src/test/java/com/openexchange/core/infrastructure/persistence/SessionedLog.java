@@ -7,6 +7,7 @@ import com.openexchange.core.infrastructure.generated.AmendOrderDecoder;
 import com.openexchange.core.infrastructure.generated.CancelOrderDecoder;
 import com.openexchange.core.infrastructure.generated.CircuitBreakerDecoder;
 import com.openexchange.core.infrastructure.generated.CoreConfigDecoder;
+import com.openexchange.core.infrastructure.generated.CoreLimitsSetDecoder;
 import com.openexchange.core.infrastructure.generated.CreateOrderDecoder;
 import com.openexchange.core.infrastructure.generated.DepositDecoder;
 import com.openexchange.core.infrastructure.generated.FeedHaltDecoder;
@@ -21,11 +22,9 @@ import com.openexchange.core.infrastructure.generated.MeJournalTradeDecoder;
 import com.openexchange.core.infrastructure.generated.OrderEntryGateDecoder;
 import com.openexchange.core.infrastructure.generated.QuarantineOrderDecoder;
 import com.openexchange.core.infrastructure.generated.QueryFeedPositionDecoder;
-import com.openexchange.core.infrastructure.generated.RequestBalanceSnapshotDecoder;
-import com.openexchange.core.infrastructure.generated.RequestHoldSnapshotDecoder;
+import com.openexchange.core.infrastructure.generated.RequestLedgerPageDecoder;
 import com.openexchange.core.infrastructure.generated.RequestOrderSnapshotDecoder;
 import com.openexchange.core.infrastructure.generated.RequestPendingDispatchDecoder;
-import com.openexchange.core.infrastructure.generated.RequestRiskConfigDecoder;
 import com.openexchange.core.infrastructure.generated.RiskConfigSetDecoder;
 import com.openexchange.core.infrastructure.generated.SessionClass;
 import com.openexchange.core.infrastructure.generated.SetMoneyJournalDecoder;
@@ -77,16 +76,15 @@ final class SessionedLog {
             case DepositDecoder.TEMPLATE_ID:
             case WithdrawDecoder.TEMPLATE_ID:
             case QueryFeedPositionDecoder.TEMPLATE_ID:
-            case RequestBalanceSnapshotDecoder.TEMPLATE_ID:
-            case RequestHoldSnapshotDecoder.TEMPLATE_ID:
+            case RequestLedgerPageDecoder.TEMPLATE_ID:
             case SetMoneyJournalDecoder.TEMPLATE_ID:
             case RequestOrderSnapshotDecoder.TEMPLATE_ID:
             case CoreConfigDecoder.TEMPLATE_ID:
+            case CoreLimitsSetDecoder.TEMPLATE_ID:
             case RiskConfigSetDecoder.TEMPLATE_ID:
             case CircuitBreakerDecoder.TEMPLATE_ID:
             case OrderEntryGateDecoder.TEMPLATE_ID:
             case QuarantineOrderDecoder.TEMPLATE_ID:
-            case RequestRiskConfigDecoder.TEMPLATE_ID:
             case FeedLatchClearDecoder.TEMPLATE_ID:
                 return SessionClass.ADMIN;
             case MeJournalTradeDecoder.TEMPLATE_ID:

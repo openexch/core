@@ -187,8 +187,6 @@ public final class TransportConfig {
     public static final String LOG_SO_SNDBUF = "TRANSPORT_LOG_SO_SNDBUF";
     /** {@code CORE_DRIVER_DIR_ACTIVE_MS}: the embedded driver directory bound (external mode ignores it). */
     public static final String DRIVER_DIR_ACTIVE_MS = "CORE_DRIVER_DIR_ACTIVE_MS";
-    /** The cap of the derived window: an unset window is {@code min(16m, term / 2)}. */
-    public static final String DEFAULT_LOG_RCV_WINDOW = "16m";
     public static final long MAX_DERIVED_LOG_WINDOW = 16L * 1024 * 1024;
     public static final String DEFAULT_LOG_SO_BUF = "16m";
     public static final long MIN_LOG_WINDOW = 64 * 1024;

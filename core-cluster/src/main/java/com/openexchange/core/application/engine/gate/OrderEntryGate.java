@@ -12,7 +12,8 @@ import com.openexchange.core.domain.Market;
  * stops and iceberg refills wait for the reopening; cancels, deposits, withdrawals, settlements, queries and
  * timers keep flowing. The three reasons of the start check are answered by name instead of GATE_CLOSED, hold
  * withdrawals too, and are set and cleared by the engine only (an ADMIN OPEN is refused while one is set). NO_MATCHING
- * is the engine's too and answered by name when it is alone, but it holds no withdrawals and halts the markets. Genesis state is SUSPENDED/GENESIS for the global gate: a fresh cluster admits no orders until
+ * is the engine's too and answered by name when it is alone, but it holds no withdrawals and halts the markets. The two
+ * of a held and a sealed exchange stop cancels and deposits too ({@code HoldRules}). Genesis state is SUSPENDED/GENESIS for the global gate: a fresh cluster admits no orders until
  * an ADMIN opens it, so the cutover checklist has a hard step instead of a hope. Rules may close a gate
  * (retention budget, bridge halt, ME capacity); only an ADMIN opens one. Snapshotted (layout v4 section 5).
  *
@@ -31,7 +32,11 @@ public final class OrderEntryGate {
     private static final int CHECK_BITS = 1 << GateReason.START_CHECK.code() | 1 << GateReason.MATCH_BEHIND.code();
     /** The reasons only the global gate can have. */
     private static final int GLOBAL_ONLY = CHECK_BITS | 1 << GateReason.CORE_BEHIND.code()
-            | 1 << GateReason.NO_MATCHING.code();
+            | 1 << GateReason.NO_MATCHING.code()
+            | 1 << GateReason.EXCHANGE_HELD.code() | 1 << GateReason.EXCHANGE_SEALED.code()
+            | 1 << GateReason.CANCELS_ONLY.code();
+    /** The reason only a market gate can have. */
+    private static final int MARKET_ONLY = 1 << GateReason.BOOK_PENDING.code();
 
     private final GateState[] state = new GateState[CAPACITY];
     private final GateReason[] reason = new GateReason[CAPACITY];
@@ -126,7 +131,8 @@ public final class OrderEntryGate {
         reason[marketId] = bits == 0 ? GateReason.ADMIN : GateReason.fromCode(Integer.numberOfTrailingZeros(bits));
     }
 
-    /** 6.2 bit ownership: ADMIN 0, RETENTION_BUDGET 1, RECOVERY 3, APPLY_FAULT 6 are ADMIN's; the rest are engine-owned. */
+    /** 6.2 bit ownership: ADMIN 0, RETENTION_BUDGET 1, RECOVERY 3, APPLY_FAULT 6 are ADMIN's; the rest are engine-owned.
+     * CANCELS_ONLY 16 is set by an ADMIN too, but only at one moment ({@code CoreEngine.applyOrderEntryGate}). */
     public static boolean adminOwned(final GateReason r) {
         return r == GateReason.ADMIN || r == GateReason.RETENTION_BUDGET || r == GateReason.RECOVERY || r == GateReason.APPLY_FAULT;
     }
@@ -146,6 +152,9 @@ public final class OrderEntryGate {
         }
         if (marketId != GLOBAL && (bits & GLOBAL_ONLY) != 0) {
             return "gate " + marketId + " reasons 0x" + Integer.toHexString(bits) + " has a bit of the global gate";
+        }
+        if (marketId == GLOBAL && (bits & MARKET_ONLY) != 0) {
+            return "gate " + marketId + " reasons 0x" + Integer.toHexString(bits) + " has a bit of a market gate";
         }
         final GateState s = bits == 0 ? GateState.OPEN : GateState.SUSPENDED;
         final GateReason r = bits == 0 ? GateReason.ADMIN : GateReason.fromCode(Integer.numberOfTrailingZeros(bits));

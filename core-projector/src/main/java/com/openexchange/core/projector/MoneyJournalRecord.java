@@ -31,6 +31,8 @@ public final class MoneyJournalRecord {
     public static final short TYPE_DEPOSIT = 2;
     public static final short TYPE_WITHDRAW = 3;
     public static final short TYPE_SETTLE = 4;
+    /** A market the running core added: moves no money and has no leg. */
+    public static final short TYPE_MARKET_ADDED = 5;
 
     /** asset_role values for settle legs (resolved to a real asset via market_id downstream). */
     public static final short ROLE_BASE = 0;
@@ -64,6 +66,9 @@ public final class MoneyJournalRecord {
     private final Boolean takerIsBuy;
     private final Long requestIdHigh;
     private final Long requestIdLow;
+    private final Integer baseAssetId;
+    private final Integer quoteAssetId;
+    private final Integer assetCount;
     private final List<Leg> legs;
 
     private MoneyJournalRecord(final long journalSeq, final long logPosition, final short movementType,
@@ -72,7 +77,8 @@ public final class MoneyJournalRecord {
                               final Long balanceAfter, final Long tradeId, final Integer marketId,
                               final Long price, final Long quantity, final Long buyerUserId,
                               final Long sellerUserId, final Boolean takerIsBuy, final Long requestIdHigh,
-                              final Long requestIdLow, final List<Leg> legs) {
+                              final Long requestIdLow, final Integer baseAssetId, final Integer quoteAssetId,
+                              final Integer assetCount, final List<Leg> legs) {
         this.journalSeq = journalSeq;
         this.logPosition = logPosition;
         this.movementType = movementType;
@@ -90,6 +96,9 @@ public final class MoneyJournalRecord {
         this.takerIsBuy = takerIsBuy;
         this.requestIdHigh = requestIdHigh;
         this.requestIdLow = requestIdLow;
+        this.baseAssetId = baseAssetId;
+        this.quoteAssetId = quoteAssetId;
+        this.assetCount = assetCount;
         this.legs = legs;
     }
 
@@ -98,7 +107,7 @@ public final class MoneyJournalRecord {
                                              final int assetId, final long amount, final long logPosition) {
         final Leg leg = new Leg((short) 0, userId, assetId, null, amount, null);
         return new MoneyJournalRecord(journalSeq, logPosition, TYPE_OPENING, null, userId, assetId, amount, amount,
-                null, null, null, null, null, null, null, null, null, List.of(leg));
+                null, null, null, null, null, null, null, null, null, null, null, null, List.of(leg));
     }
 
     public static MoneyJournalRecord deposit(final long journalSeq, final long userId, final int assetId,
@@ -107,7 +116,8 @@ public final class MoneyJournalRecord {
                                              final long requestIdHigh, final long requestIdLow) {
         final Leg leg = new Leg((short) 0, userId, assetId, null, balanceAfter, amount);
         return new MoneyJournalRecord(journalSeq, logPosition, TYPE_DEPOSIT, clusterTimeUs, userId, assetId, amount,
-                balanceAfter, null, null, null, null, null, null, null, requestIdHigh, requestIdLow, List.of(leg));
+                balanceAfter, null, null, null, null, null, null, null, requestIdHigh, requestIdLow, null, null, null,
+                List.of(leg));
     }
 
     public static MoneyJournalRecord withdraw(final long journalSeq, final long userId, final int assetId,
@@ -116,7 +126,8 @@ public final class MoneyJournalRecord {
                                               final long requestIdHigh, final long requestIdLow) {
         final Leg leg = new Leg((short) 0, userId, assetId, null, balanceAfter, -amount);
         return new MoneyJournalRecord(journalSeq, logPosition, TYPE_WITHDRAW, clusterTimeUs, userId, assetId, amount,
-                balanceAfter, null, null, null, null, null, null, null, requestIdHigh, requestIdLow, List.of(leg));
+                balanceAfter, null, null, null, null, null, null, null, requestIdHigh, requestIdLow, null, null, null,
+                List.of(leg));
     }
 
     /**
@@ -135,7 +146,17 @@ public final class MoneyJournalRecord {
                 new Leg((short) 2, sellerUserId, null, ROLE_BASE, sellerBaseAfter, null),
                 new Leg((short) 3, sellerUserId, null, ROLE_QUOTE, sellerQuoteAfter, null));
         return new MoneyJournalRecord(journalSeq, logPosition, TYPE_SETTLE, clusterTimeUs, null, null, null, null,
-                tradeId, marketId, price, quantity, buyerUserId, sellerUserId, takerIsBuy, null, null, legs);
+                tradeId, marketId, price, quantity, buyerUserId, sellerUserId, takerIsBuy, null, null, null, null, null,
+                legs);
+    }
+
+    /** A market added to the running core: {@code assetCount} is the number of assets after it. */
+    public static MoneyJournalRecord marketAdded(final long journalSeq, final int marketId, final int baseAssetId,
+                                                 final int quoteAssetId, final int assetCount,
+                                                 final long clusterTimeUs, final long logPosition) {
+        return new MoneyJournalRecord(journalSeq, logPosition, TYPE_MARKET_ADDED, clusterTimeUs, null, null, null, null,
+                null, marketId, null, null, null, null, null, null, null, baseAssetId, quoteAssetId, assetCount,
+                List.of());
     }
 
     /**
@@ -147,10 +168,11 @@ public final class MoneyJournalRecord {
                                      final Long amount, final Long balanceAfter, final Long tradeId,
                                      final Integer marketId, final Long price, final Long quantity,
                                      final Long buyerUserId, final Long sellerUserId, final Boolean takerIsBuy,
-                                     final Long requestIdHigh, final Long requestIdLow, final List<Leg> legs) {
+                                     final Long requestIdHigh, final Long requestIdLow, final Integer baseAssetId,
+                                     final Integer quoteAssetId, final Integer assetCount, final List<Leg> legs) {
         return new MoneyJournalRecord(journalSeq, logPosition, movementType, clusterTimeUs, userId, assetId, amount,
                 balanceAfter, tradeId, marketId, price, quantity, buyerUserId, sellerUserId, takerIsBuy,
-                requestIdHigh, requestIdLow, List.copyOf(legs));
+                requestIdHigh, requestIdLow, baseAssetId, quoteAssetId, assetCount, List.copyOf(legs));
     }
 
     public long journalSeq() {
@@ -221,6 +243,18 @@ public final class MoneyJournalRecord {
         return requestIdLow;
     }
 
+    public Integer baseAssetId() {
+        return baseAssetId;
+    }
+
+    public Integer quoteAssetId() {
+        return quoteAssetId;
+    }
+
+    public Integer assetCount() {
+        return assetCount;
+    }
+
     public List<Leg> legs() {
         return legs;
     }
@@ -241,7 +275,8 @@ public final class MoneyJournalRecord {
                 && Objects.equals(quantity, r.quantity) && Objects.equals(buyerUserId, r.buyerUserId)
                 && Objects.equals(sellerUserId, r.sellerUserId) && Objects.equals(takerIsBuy, r.takerIsBuy)
                 && Objects.equals(requestIdHigh, r.requestIdHigh) && Objects.equals(requestIdLow, r.requestIdLow)
-                && legs.equals(r.legs);
+                && Objects.equals(baseAssetId, r.baseAssetId) && Objects.equals(quoteAssetId, r.quoteAssetId)
+                && Objects.equals(assetCount, r.assetCount) && legs.equals(r.legs);
     }
 
     @Override
@@ -257,6 +292,7 @@ public final class MoneyJournalRecord {
                 + " marketId=" + marketId + " price=" + price + " quantity=" + quantity
                 + " buyer=" + buyerUserId + " seller=" + sellerUserId + " takerIsBuy=" + takerIsBuy
                 + " requestIdHigh=" + requestIdHigh + " requestIdLow=" + requestIdLow
+                + " baseAssetId=" + baseAssetId + " quoteAssetId=" + quoteAssetId + " assetCount=" + assetCount
                 + " legs=" + legs + "}";
     }
 }

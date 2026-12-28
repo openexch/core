@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.cluster.member.MemberProbe;
+import com.openexchange.cluster.member.SnapshotMode;
+import com.openexchange.cluster.member.SnapshotModeCounters;
+import com.openexchange.cluster.member.SnapshotModeSettings;
+import com.openexchange.cluster.member.MemberShadowHousekeeping;
+import com.openexchange.cluster.member.MemberShadowProducer;
 import com.openexchange.cluster.NodeReadiness;
 import com.openexchange.cluster.shadow.LogicalShadow;
 import com.openexchange.cluster.shadow.ProducerKind;
@@ -69,7 +75,7 @@ public class ShadowImageMetricsTest {
                 TestOrigins.pulled(origins, e, e.producer().equals("F1") ? "m1:1" : "replica-" + e.producer() + ":1");
             }
         }
-        return ShadowImageMetrics.render(scan, attested, origins);
+        return MemberProbe.images("core", scan, attested, origins);
     }
 
     private static List<String> series(final String text) {
@@ -119,15 +125,15 @@ public class ShadowImageMetricsTest {
         TestOrigins.pulled(origins, own, "m1:1");
         TestOrigins.relayed(origins, relayed, "m1:1");
         // attested by the any-verified rule on the one witness
-        assertTrue(ShadowImageMetrics.render(scan, 8_192, origins).endsWith(NONE));
+        assertTrue(MemberProbe.images("core", scan, 8_192, origins).endsWith(NONE));
         TestOrigins.pulled(origins, relayed, "replica-R0:1");
-        assertTrue(ShadowImageMetrics.render(scan, 8_192, origins).contains("\ncore_snapshot_images_position 8192\n"));
-        assertTrue(ShadowImageMetrics.render(scan, 8_192, null).endsWith(NONE));
+        assertTrue(MemberProbe.images("core", scan, 8_192, origins).contains("\ncore_snapshot_images_position 8192\n"));
+        assertTrue(MemberProbe.images("core", scan, 8_192, null).endsWith(NONE));
 
         // a third copy that was relayed is not named beside the two that count
         final ShadowEntry third = verified(R, 1, 8_192, 9);
         TestOrigins.relayed(origins, third, "m1:1");
-        final String three = ShadowImageMetrics.render(scan(List.of(at(8_192, false, own, relayed, third)), List.of()),
+        final String three = MemberProbe.images("core", scan(List.of(at(8_192, false, own, relayed, third)), List.of()),
                 8_192, origins);
         assertTrue(three, three.contains("{producer=\"R0\"") && !three.contains("R1\""));
 
@@ -135,7 +141,7 @@ public class ShadowImageMetricsTest {
         final ShadowOrigins same = origins();
         TestOrigins.pulled(same, relayed, "replica-R0:1");
         TestOrigins.pulled(same, third, "replica-R0:1");
-        assertTrue(ShadowImageMetrics.render(scan(List.of(at(8_192, false, relayed, third)), List.of()), 8_192, same)
+        assertTrue(MemberProbe.images("core", scan(List.of(at(8_192, false, relayed, third)), List.of()), 8_192, same)
                 .endsWith(NONE));
     }
 
@@ -145,7 +151,7 @@ public class ShadowImageMetricsTest {
         final LogicalShadow conflict = at(8_192, true,
                 image(F, 1, 8_192, 1, 5, ShadowKind.ALIGNED, ShadowEntry.State.CONFLICT),
                 image(R, 0, 8_192, 2, 5, ShadowKind.ALIGNED, ShadowEntry.State.CONFLICT));
-        final String text = ShadowImageMetrics.render(scan(List.of(), List.of(conflict)), -1, origins());
+        final String text = MemberProbe.images("core", scan(List.of(), List.of(conflict)), -1, origins());
         assertTrue(text, text.contains("\ncore_snapshot_images_conflict 1\n") && text.contains("{producer=\"F1\"")
                 && text.contains("{producer=\"R0\""));
     }
@@ -180,13 +186,13 @@ public class ShadowImageMetricsTest {
     /** The page of a member: nothing before its housekeeping exists, then what its floor last scanned. */
     @Test
     public void theMembersPageCarriesTheImages() {
-        final MemberShadowHousekeeping housekeeping = new MemberShadowHousekeeping(new File("unused"),
+        final MemberShadowHousekeeping housekeeping = new MemberShadowHousekeeping(CoreMemberShadowEngine.INSTANCE, new File("unused"),
                 new AeronArchive.Context(), 1, SnapshotModeSettings.defaults(), new SnapshotModeCounters(),
                 new ShadowCounters(), new ShadowVerdicts(), new ShadowHousekeeping.Counters(), () -> 7L, t -> { });
         final MemberShadowHousekeeping[] wired = {null};
         final MemberShadowProducer producer = new MemberShadowProducer(new MemberShadowProducer.Host(SnapshotMode.SHADOW,
-                null, new NodeReadiness(), () -> true, () -> null, () -> null, () -> false, () -> 0L, () -> 0L,
-                () -> false, () -> wired[0], () -> null, 1_000L));
+                SnapshotModeSettings.defaults().producerSettings(), new NodeReadiness(), () -> true,
+                () -> null, () -> null, () -> false, () -> 0L, () -> 0L, () -> false, () -> wired[0], () -> null, 1_000L));
         final CoreMetricsBody body = new CoreMetricsBody(new CoreNodeMetrics());
         producer.metrics(body);
         assertTrue(!body.render().contains("core_snapshot_images_position"));

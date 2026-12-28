@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.cluster;
 
-import com.openexchange.core.infrastructure.persistence.SnapshotModeSettings;
+import com.openexchange.cluster.member.SnapshotModeSettings;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer;
 import com.openexchange.core.infrastructure.persistence.TestShadowProducer.Written;

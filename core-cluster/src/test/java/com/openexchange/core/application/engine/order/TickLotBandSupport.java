@@ -104,7 +104,7 @@ final class TickLotBandSupport {
         final UserRisk before = r.orders.user(c.userId);
         final int sec = before == null ? 0 : before.secCount;
         final int min = before == null ? 0 : before.minCount;
-        final int requests = r.orders.requests().countFor(c.userId);
+        final int requests = r.orders.requests().size();
         final long requestSeq = r.orders.requests().nextRequestSeq();
         final int orders = r.orders.orders().size();
         final long nextOrderId = r.engine.getNextOrderId();
@@ -129,7 +129,7 @@ final class TickLotBandSupport {
         assertEquals(what + ": structural, no per-second rate budget consumed", sec, after == null ? 0 : after.secCount);
         assertEquals(what + ": structural, no per-minute rate budget consumed", min, after == null ? 0 : after.minCount);
         assertNull(what + ": structural, the request is not stored", r.orders.requests().get(c.userId, c.requestIdHigh, c.requestIdLow));
-        assertEquals(what + ": structural, the user's request count is unchanged", requests, r.orders.requests().countFor(c.userId));
+        assertEquals(what + ": structural, the user's request count is unchanged", requests, r.orders.requests().size());
         assertEquals(what + ": structural, no request sequence consumed", requestSeq, r.orders.requests().nextRequestSeq());
         assertEquals(what + ": no record", orders, r.orders.orders().size());
         assertEquals(what + ": no orderId consumed", nextOrderId, r.engine.getNextOrderId());

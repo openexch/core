@@ -17,6 +17,7 @@ import com.openexchange.core.domain.GateReason;
 import com.openexchange.core.domain.GateState;
 import com.openexchange.core.domain.RejectReason;
 import com.openexchange.core.domain.commands.CreateOrderCommand;
+import com.openexchange.core.domain.commands.DepositCommand;
 import com.openexchange.core.domain.commands.SetMoneyJournalCommand;
 import com.openexchange.core.domain.commands.WithdrawCommand;
 import com.openexchange.core.infrastructure.persistence.BalanceSnapshotCodec;
@@ -63,6 +64,16 @@ public class StartCheckTest {
         return r.engine.startCheck();
     }
 
+    /** The parts that wait for an answer; the operator's own is open as long as a check is. */
+    private static int answerable(final V3Rig r) {
+        return check(r).openParts() & ~StartCheck.PART_OPERATOR;
+    }
+
+    /** The operator at his desk: he passes his part as soon as it is the last one. The tests below about him do it themselves. */
+    private static void operator(final V3Rig r) {
+        r.operatorPasses();
+    }
+
     /** The match engine's answer for the newest open check. */
     private static void match(final V3Rig r, final long head) {
         final int last = check(r).openChecks() - 1;
@@ -72,6 +83,7 @@ public class StartCheckTest {
     private static void match(final V3Rig r, final long term, final long time, final long head) {
         r.engine.startCheckEntry(0, term, time, head);
         r.engine.applyStartCheckReport(true, 1, r.now);
+        operator(r);
     }
 
     /** The money database's answer for every open check, oldest first. */
@@ -81,6 +93,7 @@ public class StartCheckTest {
                     i < check(r).openChecks() ? check(r).checkTimeUs(i) : 99, seqs[i]);
         }
         r.engine.applyStartCheckReport(false, seqs.length, r.now);
+        operator(r);
     }
 
     private static CoreEngineEvent.AdminAck pass(final V3Rig r, final boolean match) {
@@ -89,10 +102,22 @@ public class StartCheckTest {
     }
 
     private static CoreEngineEvent.AdminAck pass(final V3Rig r, final long term, final long time, final boolean match) {
+        return pass(r, term, time, match, 0L);
+    }
+
+    /** The pass of the match part of the newest check that names {@code head} as never to be read. */
+    private static CoreEngineEvent.AdminAck giveUp(final V3Rig r, final long head) {
+        final int last = check(r).openChecks() - 1;
+        return pass(r, check(r).checkTerm(last), check(r).checkTimeUs(last), true, head);
+    }
+
+    private static CoreEngineEvent.AdminAck pass(final V3Rig r, final long term, final long time, final boolean match,
+                                                 final long head) {
         r.mark();
-        r.engine.applyStartCheckPass(8_400, term, time, match, r.now);
+        r.engine.applyStartCheckPass(8_400, term, time, match ? StartCheck.PART_MATCH : StartCheck.PART_MONEY, head, r.now);
         final CoreEngineEvent.AdminAck a = r.onlyAck();
         assertEquals(84, a.refTemplateId());
+        operator(r);
         return a;
     }
 
@@ -220,6 +245,170 @@ public class StartCheckTest {
         assertArrayEquals("the image holds them", image(r), image(r.fork()));
     }
 
+    // ---------------------------------------------------------------- the operator's own part
+
+    /** Without the operator at his desk: only the answer itself. */
+    private static void answer(final V3Rig r, final boolean match) {
+        final int n = match ? 1 : check(r).openChecks();
+        for (int i = 0; i < n; i++) {
+            final int at = check(r).openChecks() - n + i;
+            r.engine.startCheckEntry(i, check(r).checkTerm(at), check(r).checkTimeUs(at), match ? r.cursor() : check(r).checkJournalSeq(at));
+        }
+        r.engine.applyStartCheckReport(match, n, r.now);
+    }
+
+    private static CoreEngineEvent.AdminAck opens(final V3Rig r, final long term, final long time, final long head) {
+        r.mark();
+        r.engine.applyStartCheckPass(8_402, term, time, StartCheck.PART_OPERATOR, head, r.now);
+        return r.onlyAck();
+    }
+
+    /** The operator's pass of the newest check. */
+    private static CoreEngineEvent.AdminAck opens(final V3Rig r) {
+        final int last = check(r).openChecks() - 1;
+        return opens(r, check(r).checkTerm(last), check(r).checkTimeUs(last), 0L);
+    }
+
+    private static void refused(final String what, final V3Rig r, final CoreRejectReason why, final CoreEngineEvent.AdminAck a) {
+        assertEquals(what, AdminResult.REJECTED, a.result());
+        assertEquals(what, why.code(), a.reason());
+        assertTrue(what, r.globalHas(GateReason.START_CHECK));
+    }
+
+    @Test
+    public void aCoreThatStoppedAsAWholeStaysClosedAfterBothAnswersUntilTheOperatorPasses() {
+        final V3Rig r = runningWithMoney();
+        term(r, 1);
+        answer(r, true);
+        waits(r, 11, RejectReason.START_CHECK);
+        answer(r, false);
+        assertEquals(StartCheck.PART_OPERATOR, check(r).openParts());
+        assertEquals(0, check(r).olderParts());
+        assertBits("both answered", r, GateReason.START_CHECK);
+        assertEquals(CoreRejectReason.START_CHECK, refusedCreate(r, r.limit(1, 0, 90 * ONE, ONE)));
+        assertEquals(RejectReason.START_CHECK, ((CoreEngineEvent.WithdrawReject) withdraw(r, 1, 7)).reason());
+        booked(r, 11, ONE); // a deposit waits for the money part only
+        r.mark();
+        cancel(r, 1);
+        assertEquals("a cancel runs", DispatchKind.CANCEL, r.first(CoreEngineEvent.MeDispatch.class).kind());
+        answer(r, true);
+        answer(r, false);
+        assertBits("no answer opens it, however often it comes", r, GateReason.START_CHECK);
+
+        assertEquals(AdminResult.ACCEPTED, opens(r).result());
+        assertBits("open", r);
+        assertEquals(0, check(r).openChecks());
+        assertTrue(withdraw(r, 1, 7) instanceof CoreEngineEvent.WithdrawAck);
+        r.create(r.limit(1, 0, 90 * ONE, ONE));
+    }
+
+    @Test
+    public void aLeaderChangeOfARunningCoreWaitsForNobody() {
+        final V3Rig r = runningWithMoney();
+        term(r, 1);
+        r.engine.onOwnStartCheckPassed(1, r.now);
+        assertBits("closed by the leader itself", r);
+        r.create(r.limit(1, 0, 90 * ONE, ONE));
+    }
+
+    @Test
+    public void theOperatorsPassComesLastAndAPassOfAnotherPartIsNotHis() {
+        final V3Rig r = runningWithMoney();
+        term(r, 1);
+        final byte[] before = image(r);
+        refused("both parts are open", r, CoreRejectReason.START_CHECK, opens(r));
+        final V3Rig matchLeft = r.fork();
+        final V3Rig passed = r.fork();
+        answer(r, true);
+        refused("the money part is open", r, CoreRejectReason.START_CHECK, opens(r));
+        answer(matchLeft, false);
+        refused("the match part is open", matchLeft, CoreRejectReason.START_CHECK, opens(matchLeft));
+        refused("it names no head", r, CoreRejectReason.INVALID, opens(r, 1, check(r).checkTimeUs(0), 5));
+        assertArrayEquals("a refused pass changes nothing", before, image(passed));
+
+        for (final int part : new int[] {StartCheck.PART_MATCH, StartCheck.PART_MONEY}) {
+            passed.engine.applyStartCheckPass(1, 1, check(passed).checkTimeUs(0), part, 0L, passed.now);
+        }
+        assertEquals(StartCheck.PART_OPERATOR, check(passed).openParts());
+        assertBits("two passes, and his own is missing", passed, GateReason.START_CHECK);
+        assertEquals(AdminResult.ACCEPTED, opens(passed).result());
+        assertBits("open", passed);
+    }
+
+    /** A later answer opens its part again: the pass is judged by what is known when it comes. */
+    @Test
+    public void theOperatorsPassIsRefusedWhileOneSideIsBehind() {
+        final V3Rig older = runningWithMoney();
+        older.release();
+        term(older, 1);
+        answer(older, true);
+        answer(older, false);
+        final V3Rig unread = older.fork();
+        older.engine.startCheckEntry(0, 1, check(older).checkTimeUs(0), older.cursor() + 1);
+        older.engine.applyStartCheckReport(true, 1, older.now);
+        refused("an entry of the match engine is not read", older, CoreRejectReason.START_CHECK, opens(older));
+
+        final V3Rig match = runningWithMoney();
+        match.release();
+        term(match, 1);
+        answer(match, false);
+        match.engine.startCheckEntry(0, 1, check(match).checkTimeUs(0), match.cursor() - 1);
+        match.engine.applyStartCheckReport(true, 1, match.now);
+        refused("MATCH_BEHIND", match, CoreRejectReason.MATCH_BEHIND, opens(match));
+
+        unread.engine.startCheckEntry(0, 1, check(unread).checkTimeUs(0), check(unread).checkJournalSeq(0) + 1);
+        unread.engine.applyStartCheckReport(false, 1, unread.now);
+        assertBits("the database is ahead", unread, GateReason.START_CHECK, GateReason.CORE_BEHIND);
+        refused("CORE_BEHIND", unread, CoreRejectReason.CORE_BEHIND, opens(unread));
+    }
+
+    @Test
+    public void aPassOfAnOlderCheckOpensNothingAndANewerCheckAsksAgain() {
+        final V3Rig r = runningWithMoney();
+        term(r, 1);
+        final long first = check(r).checkTimeUs(0);
+        answer(r, true);
+        answer(r, false);
+        r.now += 5;
+        term(r, 2);
+        refused("the check of term 1 is not the newest", r, CoreRejectReason.INVALID, opens(r, 1, first, 0L));
+        refused("the newer one has no answers yet", r, CoreRejectReason.START_CHECK, opens(r));
+
+        // the leader of term 2 had been running: its check closes, the one of term 1 stays and is answered again
+        r.engine.onOwnStartCheckPassed(2, r.now);
+        assertBits("the stop of the whole core is not passed yet", r, GateReason.START_CHECK);
+        refused("asked again", r, CoreRejectReason.START_CHECK, opens(r, 1, first, 0L));
+        answer(r, true);
+        answer(r, false);
+        refused("the closed one", r, CoreRejectReason.INVALID, opens(r, 2, first + 5, 0L));
+        assertEquals(AdminResult.ACCEPTED, opens(r, 1, first, 0L).result());
+        assertBits("open", r);
+
+        r.now += 5;
+        term(r, 3);
+        answer(r, true);
+        answer(r, false);
+        assertBits("the next stop of the whole core asks again", r, GateReason.START_CHECK);
+        refused("the pass of the last time", r, CoreRejectReason.INVALID, opens(r, 1, first, 0L));
+    }
+
+    @Test
+    public void aRestoredMemberWaitsForTheOperatorToo() {
+        final V3Rig r = runningWithMoney();
+        term(r, 1);
+        answer(r, true);
+        answer(r, false);
+        final V3Rig f = r.fork();
+        assertEquals(StartCheck.PART_OPERATOR, check(f).openParts());
+        for (final V3Rig x : List.of(r, f)) {
+            assertBits("waits", x, GateReason.START_CHECK);
+            assertEquals(CoreRejectReason.START_CHECK, refusedCreate(x, x.limit(1, 0, 90 * ONE, ONE)));
+            assertEquals(AdminResult.ACCEPTED, opens(x).result());
+            assertBits("open", x);
+        }
+        assertArrayEquals(image(r), image(f));
+    }
+
     // ---------------------------------------------------------------- what waits and what goes on
 
     @Test
@@ -247,7 +436,7 @@ public class StartCheckTest {
 
         final long usd = r.total(1, USD);
         r.deposit(1, USD, ONE);
-        assertEquals("a deposit is applied", usd + ONE, r.total(1, USD));
+        assertEquals("a deposit is applied: the money journal is off, so it takes no number", usd + ONE, r.total(1, USD));
         assertTrue("the feed goes on", r.sellHits(1, ONE));
         assertTrue(r.terminal(2, 202, 2, V3Rig.ME_CANCELLED, 0));
         assertNull(r.order(2));
@@ -377,6 +566,7 @@ public class StartCheckTest {
         r.release();
         assertBits("one missing", r, GateReason.START_CHECK);
         r.release();
+        operator(r);
         assertBits("reached", r);
     }
 
@@ -388,11 +578,12 @@ public class StartCheckTest {
         final long first = r.engine.getJournalSeq();
         term(r, 1);
         r.now += 10;
-        r.deposit(1, USD, ONE);
+        assertTrue("a trade of the feed takes the next number", r.sellHits(1, ONE));
+        assertEquals(first + 1, r.engine.getJournalSeq());
         term(r, 2);
         match(r, r.cursor());
         assertBits("money is missing", r, GateReason.START_CHECK);
-        assertEquals(StartCheck.PART_MONEY, check(r).openParts());
+        assertEquals(StartCheck.PART_MONEY, answerable(r));
         money(r, first);
         money(r, first, first + 1, first + 1);
         assertEquals("one and three entries for two checks: neither ends with the newest", 2, check(r).reports(StartCheck.Report.NOT_NEWEST));
@@ -406,7 +597,7 @@ public class StartCheckTest {
     public void withTheMoneyJournalOffTheMoneyPartDoesNotApply() {
         final V3Rig r = running();
         term(r, 1);
-        assertEquals(StartCheck.PART_MATCH, check(r).openParts());
+        assertEquals(StartCheck.PART_MATCH, answerable(r));
     }
 
     @Test
@@ -441,10 +632,10 @@ public class StartCheckTest {
         journalOn(r);
         term(r, 1);
         match(r, r.cursor());
-        assertEquals(StartCheck.PART_MONEY, check(r).openParts());
+        assertEquals(StartCheck.PART_MONEY, answerable(r));
         r.now += 1;
         term(r, 2);
-        assertEquals(StartCheck.PART_MATCH | StartCheck.PART_MONEY, check(r).openParts());
+        assertEquals(StartCheck.PART_MATCH | StartCheck.PART_MONEY, answerable(r));
         money(r, r.engine.getJournalSeq(), r.engine.getJournalSeq());
         assertBits("the match answer of before does not count", r, GateReason.START_CHECK);
     }
@@ -486,6 +677,7 @@ public class StartCheckTest {
         assertBits("the core has not read what match has", r, GateReason.START_CHECK);
         r.release();
         assertEquals(head, r.cursor());
+        operator(r);
         assertBits("now it has", r);
     }
 
@@ -530,7 +722,7 @@ public class StartCheckTest {
         assertBits("closed", r);
         assertEquals("nothing is open", AdminResult.REJECTED, pass(r, 1, r.now, true).result());
         assertEquals(3, check(r).passesRefused());
-        assertEquals(2, check(r).passes());
+        assertEquals("match, money and his own", 3, check(r).passes());
     }
 
     @Test
@@ -543,6 +735,431 @@ public class StartCheckTest {
         assertBits("older", r, GateReason.START_CHECK, GateReason.MATCH_BEHIND);
         money(r, r.engine.getJournalSeq());
         assertBits("still", r, GateReason.START_CHECK, GateReason.MATCH_BEHIND);
+    }
+
+    private static void refusedAsUnread(final V3Rig r) {
+        final byte[] before = image(r);
+        final CoreEngineEvent.AdminAck a = pass(r, true);
+        assertEquals(AdminResult.REJECTED, a.result());
+        assertEquals(CoreRejectReason.START_CHECK.code(), a.reason());
+        assertArrayEquals("a refusal changes nothing", before, image(r));
+    }
+
+    /** The answer first: the match engine has two entries more than this core has read. */
+    @Test
+    public void anAnswerWithUnreadEntriesCannotBePassed() {
+        final V3Rig r = running();
+        term(r, 1);
+        match(r, r.cursor() + 2);
+        for (final V3Rig x : List.of(r, r.fork())) {
+            refusedAsUnread(x);
+            x.release();
+            refusedAsUnread(x);
+            assertEquals(2, check(x).passesRefused());
+            x.release();
+            operator(x);
+            assertBits("read, and closed without a pass of the match part", x);
+        }
+    }
+
+    /** The pass first, with the money part still open: the answer takes it back, on every member and across a snapshot. */
+    @Test
+    public void anAnswerWithUnreadEntriesAfterAPassTakesThePassBack() {
+        final V3Rig r = running();
+        journalOn(r);
+        term(r, 1);
+        assertEquals(AdminResult.ACCEPTED, pass(r, true).result());
+        assertEquals(StartCheck.PART_MONEY, answerable(r));
+        final V3Rig f = r.fork();
+        final long head = r.cursor() + 2;
+        for (final V3Rig x : List.of(r, f)) {
+            x.engine.setLogPosition(5_000);
+            final int announced = x.sink.startChecks().size();
+            match(x, head);
+            assertEquals(StartCheck.PART_MATCH | StartCheck.PART_MONEY, answerable(x));
+            assertEquals("announced", announced + 1, x.sink.startChecks().size());
+            refusedAsUnread(x);
+            money(x, x.engine.getJournalSeq());
+            assertBits("the money part alone does not close it", x, GateReason.START_CHECK);
+        }
+        assertArrayEquals(image(r), image(f));
+        for (final V3Rig x : List.of(r, f, f.fork())) {
+            x.release();
+            assertBits("one missing", x, GateReason.START_CHECK);
+            x.release();
+            operator(x);
+            assertBits("closed", x);
+        }
+        assertArrayEquals(image(r), image(f));
+    }
+
+    /** An answer this core has read to the end takes no pass back. */
+    @Test
+    public void anAnswerThatIsReadKeepsThePass() {
+        final V3Rig r = running();
+        journalOn(r);
+        term(r, 1);
+        pass(r, true);
+        match(r, r.cursor());
+        assertEquals(StartCheck.PART_MONEY, answerable(r));
+        money(r, r.engine.getJournalSeq());
+        assertBits("closed", r);
+    }
+
+    /** Another leader: the pass of the check before is gone, and so is its answer; the unread entries are not. */
+    @Test
+    public void aNewerCheckStartsWithoutThePassOfTheOneBeforeAndKeepsTheUnreadEntries() {
+        final V3Rig answered = running();
+        journalOn(answered);
+        term(answered, 1);
+        final long first = answered.now;
+        final long head = answered.cursor() + 2;
+        match(answered, head);
+        refusedAsUnread(answered);
+        answered.now += 1;
+        term(answered, 2);
+        refusedAsUnread(answered);
+        assertEquals(-1L, check(answered).matchHead());
+        assertEquals(head, check(answered).unreadHead());
+        match(answered, 1, first, head + 1);
+        assertEquals("a late answer for the older check does not count", head, check(answered).unreadHead());
+
+        final V3Rig passed = running();
+        journalOn(passed);
+        term(passed, 1);
+        pass(passed, true);
+        passed.now += 1;
+        term(passed, 2);
+        assertEquals("the pass was for the older check", StartCheck.PART_MATCH | StartCheck.PART_MONEY, answerable(passed));
+
+        for (final V3Rig r : List.of(answered, answered.fork(), passed, passed.fork())) {
+            match(r, head);
+            refusedAsUnread(r);
+            money(r, r.engine.getJournalSeq(), r.engine.getJournalSeq());
+            assertBits("open", r, GateReason.START_CHECK);
+            r.release();
+            r.release();
+            operator(r);
+            assertBits("closed", r);
+        }
+    }
+
+    /** With a check dropped only the operator can pass, and he too only after the entries are read. */
+    @Test
+    public void aNinthCheckIsPassedAfterTheEntriesAreRead() {
+        final V3Rig r = running();
+        for (int i = 1; i <= 9; i++) {
+            r.now++;
+            term(r, i);
+        }
+        match(r, r.cursor() + 1);
+        refusedAsUnread(r);
+        r.release();
+        assertBits("no answer passes a part now", r, GateReason.START_CHECK);
+        assertEquals(AdminResult.ACCEPTED, pass(r, true).result());
+        assertBits("closed", r);
+    }
+
+    /** The way out when the feed is halted as well: clear the halt, the feed reads on, the part passes by itself, open the gate. */
+    @Test
+    public void aHaltedFeedDuringACheckIsClearedFirst() {
+        final V3Rig r = running();
+        term(r, 1);
+        final long cursor = r.cursor();
+        match(r, cursor + 2);
+        assertFalse("trade 5 is not the next one", r.trade(5, 1, 101, 1, 2, 202, 2, 100 * ONE, ONE, true));
+        assertEquals(FeedHaltReason.SETTLE_REFUSED, r.engine.feed().latchReason());
+        refusedAsUnread(r);
+        assertTrue(r.engine.missingMatchEntries(), r.engine.missingMatchEntries().contains("the feed is halted (SETTLE_REFUSED)"));
+        r.engine.applyFeedLatchClear(1, FeedHaltReason.SETTLE_REFUSED, cursor + 1, r.now);
+        refusedAsUnread(r);
+        assertTrue(r.release());
+        operator(r);
+        assertBits("the check is over", r);
+        assertEquals("the halt waits for the operator's open", 1 << GateReason.BRIDGE_HALT.code(), r.globalReasons());
+        r.adminGate(0, GateState.OPEN, GateReason.BRIDGE_HALT);
+        assertEquals(0, r.globalReasons());
+        assertNull(r.engine.missingMatchEntries());
+    }
+
+    /** What /health says: which entries, and what ends it. */
+    @Test
+    public void theMissingEntriesAreNamed() {
+        final V3Rig r = running();
+        assertNull(r.engine.missingMatchEntries());
+        final long c = r.cursor();
+        r.engine.applyFeedHalt(7, 1, FeedHaltReason.GAP, EPOCH, c + 1, c + 9, 0xB2, r.now);
+        r.engine.applyFeedHalt(8, 2, FeedHaltReason.GAP, EPOCH, c + 1, c + 5, 0xB1, r.now);
+        final String gap = r.engine.missingMatchEntries();
+        assertTrue(gap, gap.startsWith("match journal entries " + (c + 1) + " to " + (c + 4) + " are missing"));
+        assertTrue(gap, gap.contains("a newer backup") && gap.contains("a new genesis"));
+        assertEquals("restored alike", gap, r.fork().engine.missingMatchEntries());
+        term(r, 1);
+        match(r, c + 12);
+        r.engine.applyFeedLatchClear(3, FeedHaltReason.GAP, 0, r.now);
+        final String unread = r.engine.missingMatchEntries();
+        assertTrue(unread, unread.startsWith("match journal entries " + (c + 1) + " to " + (c + 12) + " are not read yet"));
+        assertTrue(unread, unread.contains("names entry " + (c + 12) + " as one that will never be read"));
+        match(r, c + 12);
+        for (int i = 0; i < 12; i++) {
+            r.release();
+        }
+        assertNull(r.engine.missingMatchEntries());
+    }
+
+    /** No entry leaves a pass beside unread entries, so an image that holds one is refused. */
+    @Test
+    public void anImageWithAPassBesideUnreadEntriesIsRefused() {
+        final StartCheck c = new StartCheck();
+        c.genesis(1);
+        c.open(1, 10, 0, 4, false);
+        c.cursorAt(4);
+        assertEquals(StartCheck.Report.TAKEN, c.reportMatch(new long[] {1}, new long[] {10}, new long[] {6}, 1));
+        assertNull(c.restoreBreach(1, 20, 0, 4));
+        final ExpandableArrayBuffer b = new ExpandableArrayBuffer();
+        final int length = c.write(b, 0);
+        b.putInt(56, b.getInt(56) | 2);
+        final StartCheck read = new StartCheck();
+        read.read(b, 0, length);
+        final String breach = read.restoreBreach(1, 20, 0, 4);
+        assertTrue(breach, breach.startsWith("the match part passed by the operator with the match head at 6"));
+    }
+
+    /** Each rule of the unread and the given-up head, broken in an image that was good. */
+    @Test
+    public void anImageWithAnUnreadOrGivenUpHeadThatNoEntryLeavesIsRefused() {
+        final StartCheck c = new StartCheck();
+        c.genesis(1);
+        c.open(1, 10, 0, 4, true);
+        c.cursorAt(4);
+        c.reportMatch(new long[] {1}, new long[] {10}, new long[] {6}, 1);
+        final ExpandableArrayBuffer unread = new ExpandableArrayBuffer();
+        final int length = c.write(unread, 0);
+        c.giveUp(12);
+        final ExpandableArrayBuffer given = new ExpandableArrayBuffer();
+        assertEquals(length, c.write(given, 0));
+        assertNull(breach(unread, length, b -> { }));
+        assertNull(breach(given, length, b -> { }));
+        assertBreach("is not kept as unread", breach(unread, length, b -> b.putLong(64, 0)));
+        assertBreach("is not kept as unread", breach(unread, length, b -> b.putLong(64, 5)));
+        assertBreach("unread match entries up to 4 with the feed at 4", breach(unread, length, b -> b.putLong(64, 4)));
+        assertBreach("unread match entries up to -1", breach(unread, length, b -> b.putLong(64, -1)));
+        assertBreach("is not kept as unread", breach(given, length, b -> b.putInt(56, b.getInt(56) & ~64)));
+        assertBreach("without a pass of the match part", breach(given, length, b -> b.putInt(56, b.getInt(56) & ~2)));
+        assertBreach("passed by the operator with", breach(given, length, b -> b.putLong(64, 7)));
+        assertBreach("match entries given up {6, 5, 12}", breach(given, length, b -> b.putLong(80, 5)));
+        assertBreach("match entries given up {6, 4, 21}", breach(given, length, b -> b.putLong(88, 21)));
+        assertBreach("match entries given up {0, 4, 0}", breach(unread, length, b -> b.putLong(80, 4)));
+    }
+
+    private static String breach(final ExpandableArrayBuffer image, final int length, final Consumer<ExpandableArrayBuffer> change) {
+        final ExpandableArrayBuffer b = new ExpandableArrayBuffer();
+        b.putBytes(0, image, 0, length);
+        change.accept(b);
+        final StartCheck read = new StartCheck();
+        read.read(b, 0, length);
+        return read.restoreBreach(1, 20, 0, 4);
+    }
+
+    private static void assertBreach(final String text, final String breach) {
+        assertNotNull(text, breach);
+        assertTrue(breach, breach.contains(text));
+    }
+
+    // ---------------------------------------------------------------- unread entries across leader changes
+
+    /** The match engine reports three unread entries, then the leader changes: the new check cannot be passed before they are read. */
+    @Test
+    public void aLeaderChangeDoesNotForgetTheUnreadEntries() {
+        final V3Rig first = running();
+        term(first, 1);
+        final long head = first.cursor() + 3;
+        match(first, head);
+        first.now += 1;
+        term(first, 2);
+        for (final V3Rig r : List.of(first, first.fork())) {
+            refusedAsUnread(r);
+            assertTrue(r.engine.missingMatchEntries(), r.engine.missingMatchEntries().startsWith(
+                    "match journal entries " + (head - 2) + " to " + head + " are not read yet"));
+            assertEquals(RejectReason.START_CHECK, ((CoreEngineEvent.WithdrawReject) withdraw(r, 1, 1)).reason());
+            r.release();
+            match(r, r.cursor());
+            assertBits("a lower answer for the new check does not end it either", r, GateReason.START_CHECK);
+            refusedAsUnread(r);
+            r.release();
+            r.release();
+            assertEquals(head, r.cursor());
+            operator(r);
+            assertBits("read", r);
+            assertEquals(0L, check(r).unreadHead());
+            assertNull(r.engine.missingMatchEntries());
+        }
+    }
+
+    /** The leader that was already running closes its own check: the entries stay known, with no check open as well. */
+    @Test
+    public void theLeadersOwnTimerDoesNotForgetTheUnreadEntries() {
+        final V3Rig first = running();
+        term(first, 1);
+        final long head = first.cursor() + 2;
+        match(first, head);
+        first.engine.onOwnStartCheckPassed(1, first.now);
+        assertBits("closed", first);
+        for (final V3Rig r : List.of(first, first.fork())) {
+            assertEquals(head, check(r).unreadHead());
+            assertNotNull(r.engine.missingMatchEntries());
+            r.now += 1;
+            term(r, 2);
+            refusedAsUnread(r);
+            r.engine.onOwnStartCheckPassed(2, r.now);
+            r.release();
+            assertEquals(head, check(r).unreadHead());
+            r.release();
+            assertEquals("reached with no check open", 0L, check(r).unreadHead());
+            assertNull(r.engine.missingMatchEntries());
+            assertArrayEquals(image(r), image(r.fork()));
+            r.now += 1;
+            term(r, 3);
+            assertEquals("nothing is unread", AdminResult.ACCEPTED, pass(r, true).result());
+            assertBits("closed", r);
+        }
+    }
+
+    /** The exit for a head that is wrong or gone: the operator names it, exactly it, and the core keeps that he did. */
+    @Test
+    public void aPassThatNamesTheHeadGivesTheEntriesUp() {
+        final V3Rig first = running();
+        journalOn(first);
+        term(first, 1);
+        final long cursor = first.cursor();
+        final long head = cursor + 3;
+        match(first, head);
+        first.now += 1;
+        term(first, 2);
+        for (final V3Rig r : List.of(first, first.fork())) {
+            r.engine.setLogPosition(5_000);
+            final byte[] before = image(r);
+            for (final long wrong : new long[] {0, head - 1, head + 1, cursor, -1, Long.MAX_VALUE}) {
+                final CoreEngineEvent.AdminAck a = giveUp(r, wrong);
+                assertEquals("" + wrong, AdminResult.REJECTED, a.result());
+                assertEquals("" + wrong, CoreRejectReason.START_CHECK.code(), a.reason());
+            }
+            final int last = 1;
+            assertEquals("the money part has no head", CoreRejectReason.INVALID.code(),
+                    pass(r, 2, check(r).checkTimeUs(last), false, head).reason());
+            assertEquals("the older check", CoreRejectReason.INVALID.code(), pass(r, 1, check(r).checkTimeUs(0), true, head).reason());
+            assertArrayEquals("a refusal changes nothing", before, image(r));
+
+            assertEquals(AdminResult.ACCEPTED, giveUp(r, head).result());
+            assertEquals(StartCheck.PART_MONEY, answerable(r));
+            assertEquals("the feed did not move", cursor, r.cursor());
+            assertEquals(head, check(r).gaveUpHead());
+            assertEquals(cursor, check(r).gaveUpCursor());
+            assertEquals(r.now, check(r).gaveUpAtUs());
+            assertEquals(0L, check(r).unreadHead());
+            assertNull(r.engine.missingMatchEntries());
+            assertEquals("sent twice", AdminResult.DUPLICATE, giveUp(r, head).result());
+            assertEquals("another number", CoreRejectReason.INVALID.code(), giveUp(r, head + 1).reason());
+            match(r, head);
+            assertEquals("the match engine repeats its answer every second", StartCheck.PART_MONEY, answerable(r));
+        }
+        assertArrayEquals(image(first), image(first.fork()));
+
+        for (final V3Rig r : List.of(first.fork(), first.fork())) {
+            match(r, head + 1);
+            assertEquals("a higher head is news", StartCheck.PART_MATCH | StartCheck.PART_MONEY, answerable(r));
+            refusedAsUnread(r);
+            assertEquals("the statement before does not cover it", CoreRejectReason.START_CHECK.code(), giveUp(r, head).reason());
+            assertArrayEquals(image(r), image(r.fork()));
+        }
+        money(first, first.engine.getJournalSeq(), first.engine.getJournalSeq());
+        assertBits("closed", first);
+        assertEquals("the statement is kept", head, check(first).gaveUpHead());
+        assertTrue("the feed goes on with its next entry", first.release());
+        assertArrayEquals(image(first), image(first.fork()));
+        first.now += 1;
+        term(first, 3);
+        match(first, head);
+        refusedAsUnread(first);
+    }
+
+    /** Eight checks are listed and a ninth term came: a pass and an answer that name the eighth are for an older check. */
+    @Test
+    public void aPassOrAnAnswerForTheEighthCheckDoesNotCountOnceTheNinthTermExists() {
+        final V3Rig first = running();
+        long eighth = 0;
+        for (int i = 1; i <= 9; i++) {
+            first.now++;
+            eighth = i == 8 ? first.now : eighth;
+            term(first, i);
+        }
+        for (final V3Rig r : List.of(first, first.fork())) {
+            final byte[] before = image(r);
+            assertEquals(CoreRejectReason.INVALID.code(), pass(r, 8, eighth, true).reason());
+            match(r, 8, eighth, r.cursor() + 5);
+            assertEquals(1, check(r).reports(StartCheck.Report.NOT_NEWEST));
+            assertArrayEquals("nothing changed", before, image(r));
+            assertEquals("the ninth is the one an operator sees", 9L, check(r).checkTerm(7));
+            assertEquals(r.now, check(r).checkTimeUs(7));
+            assertEquals(AdminResult.ACCEPTED, pass(r, 9, r.now, true).result());
+            assertBits("closed", r);
+        }
+    }
+
+    /** A pass of the ninth check is not taken back by a late answer for the eighth, and is by one for the ninth. */
+    @Test
+    public void aLateAnswerForTheEighthCheckDoesNotTakeThePassOfTheNinthBack() {
+        final V3Rig r = running();
+        journalOn(r);
+        long eighth = 0;
+        for (int i = 1; i <= 9; i++) {
+            r.now++;
+            eighth = i == 8 ? r.now : eighth;
+            term(r, i);
+        }
+        pass(r, true);
+        match(r, 8, eighth, r.cursor() + 5);
+        assertEquals(StartCheck.PART_MONEY, answerable(r));
+        match(r, 9, r.now, r.cursor() + 5);
+        assertEquals(StartCheck.PART_MATCH | StartCheck.PART_MONEY, answerable(r));
+        assertArrayEquals(image(r), image(r.fork()));
+    }
+
+    /** The last entry the match engine reported cannot be read: skipping it completes the match part. */
+    @Test
+    public void skippingTheLastReportedEntryCompletesTheMatchPart() {
+        final V3Rig first = running();
+        term(first, 1);
+        final long head = first.cursor() + 1;
+        match(first, head);
+        assertFalse("trade 5 is not the next one", first.trade(5, 1, 101, 1, 2, 202, 2, 100 * ONE, ONE, true));
+        for (final V3Rig r : List.of(first, first.fork())) {
+            refusedAsUnread(r);
+            r.engine.applyFeedLatchClear(1, FeedHaltReason.SETTLE_REFUSED, head, r.now);
+            assertEquals(head, r.cursor());
+            operator(r);
+            assertBits("the check is over", r);
+            assertEquals("the operator still has to open", 1 << GateReason.BRIDGE_HALT.code(), r.globalReasons());
+            assertEquals(0L, check(r).unreadHead());
+        }
+    }
+
+    /** One of the unread entries is about an order this core never gave out: the proof the check waited for. */
+    @Test
+    public void anUnreadEntryCanProveThatTheCoreIsBehindAndNoNameLeadsOut() {
+        final V3Rig first = running();
+        term(first, 1);
+        final long head = first.cursor() + 2;
+        match(first, head);
+        first.now += 1;
+        term(first, 2);
+        assertFalse(first.terminal(3, 900, 1, V3Rig.ME_CANCELLED, 0));
+        for (final V3Rig r : List.of(first, first.fork())) {
+            assertBits("closed for good", r, GateReason.START_CHECK, GateReason.CORE_BEHIND);
+            assertEquals(CoreBehindCause.UNKNOWN_ORDER, check(r).behindCause());
+            assertEquals(CoreRejectReason.CORE_BEHIND.code(), giveUp(r, head).reason());
+            assertEquals(head, check(r).unreadHead());
+        }
     }
 
     @Test
@@ -660,6 +1277,7 @@ public class StartCheckTest {
         assertEquals(0L, r.locked(1, USD));
         assertTrue(r.outcome(1, 1, KIND_CANCEL, 0, 101, 0, true));
         assertFalse(check(r).behind());
+        operator(r);
         assertBits("closed", r);
     }
 
@@ -810,6 +1428,7 @@ public class StartCheckTest {
                     assertTrue(at + ": a second cancel changes nothing", r.first(CoreEngineEvent.OrderAck.class).duplicate());
                     assertArrayEquals(at, image(r), image(r.fork()));
                     assertTrue(r.release());
+                    operator(r);
                     assertBits(at, r);
                     r.adminGate(MKT, GateState.OPEN, GateReason.ADMIN);
                     assertEquals(at + ": the opening ends nothing", List.of(), ends(r));
@@ -868,6 +1487,7 @@ public class StartCheckTest {
                         r.engine.sweep(r.now);
                         assertEquals(at + ": not during the check", List.of(), ends(r));
                         assertTrue(r.release());
+                        operator(r);
                         assertBits(at, r);
                         assertEquals(at + ": not by the opening", List.of(), ends(r));
                     }
@@ -889,6 +1509,7 @@ public class StartCheckTest {
             final Held h = Held.of(what, false, 1);
             final long after = h.locked - h.r.order(h.id).remainingQty;
             assertTrue(h.r.release());
+            operator(h.r);
             for (final V3Rig r : List.of(h.r, h.r.fork())) {
                 assertEndedOnce(what.name(), r, h.id, after, () -> r.tick(3, 99 * ONE, 101 * ONE, EPOCH));
             }
@@ -902,6 +1523,7 @@ public class StartCheckTest {
             final Held h = Held.of(what, false, 1);
             final long after = h.locked - h.r.order(h.id).remainingQty;
             assertTrue(h.r.release());
+            operator(h.r);
             final V3Rig opened = h.r.fork();
             for (final V3Rig r : List.of(h.r, opened)) {
                 assertTrue(r.engine.onLeadershipTerm(2, 96_000, r.now, TestBuilds.appVersion(0)));
@@ -1013,6 +1635,7 @@ public class StartCheckTest {
         assertBits("not reached", r, GateReason.START_CHECK);
         r.clear(FeedHaltReason.SETTLE_REFUSED, r.jseq);
         assertEquals(r.jseq, r.cursor());
+        operator(r);
         assertBits("reached", r);
         assertEquals(0, check(r).openChecks());
         assertArrayEquals(image(r), image(r.fork()));
@@ -1076,8 +1699,9 @@ public class StartCheckTest {
         final long seq = r.engine.getJournalSeq();
         term(r, 1);
         r.now += 10;
-        r.deposit(1, USD, ONE);
-        r.deposit(1, USD, ONE);
+        assertTrue(r.sellHits(1, ONE));
+        assertTrue(r.sellHits(2, ONE));
+        assertEquals(seq + 2, r.engine.getJournalSeq());
         term(r, 2);
         money(r, seq + 1, seq + 2);
         assertEquals(CoreBehindCause.MONEY_AHEAD, check(r).behindCause());
@@ -1124,7 +1748,7 @@ public class StartCheckTest {
     }
 
     @Test
-    public void aDepositAndACancelGoOnWhenTheCoreIsBehind() {
+    public void aDepositAndACancelGoOnWhenTheCoreIsBehindItsMatchEngineOnly() {
         final V3Rig r = running();
         r.outcome(3, 0, KIND_CREATE, 0, 900, 0, false);
         final long usd = r.total(1, USD);
@@ -1137,6 +1761,265 @@ public class StartCheckTest {
         r.mark();
         r.engine.orders().applyCancel(c, r.now);
         assertEquals(DispatchKind.CANCEL, r.first(CoreEngineEvent.MeDispatch.class).kind());
+    }
+
+    // ---------------------------------------------------------------- deposits wait for the money part
+
+    private static CoreEngineEvent deposit(final V3Rig r, final long request, final long amount) {
+        final DepositCommand d = new DepositCommand();
+        d.reset();
+        d.setCorrelationId(8);
+        d.setUserId(1);
+        d.setAssetId(USD);
+        d.setAmount(amount);
+        d.setRequestIdHigh(0x44);
+        d.setRequestIdLow(request);
+        r.mark();
+        r.engine.applyCommand(CoreEngine.CMD_DEPOSIT, d, r.now);
+        return r.events().get(0);
+    }
+
+    private static void booked(final V3Rig r, final long request, final long amount) {
+        final long before = r.total(1, USD);
+        final long seq = r.engine.getJournalSeq();
+        final CoreEngineEvent e = deposit(r, request, amount);
+        assertTrue(e.toString(), e instanceof CoreEngineEvent.DepositAck a && !a.duplicate());
+        assertEquals(before + amount, r.total(1, USD));
+        assertEquals(r.engine.isMoneyJournalEnabled() ? seq + 1 : seq, r.engine.getJournalSeq());
+    }
+
+    /** Refused, and the state is the same byte for byte: nothing booked, numbered or remembered. */
+    private static void waits(final V3Rig r, final long request, final RejectReason why) {
+        final byte[] before = image(r);
+        assertEquals(new CoreEngineEvent.DepositReject(8, 1, USD, ONE, why), deposit(r, request, ONE));
+        assertEquals("one answer and nothing else", 1, r.events().size());
+        assertArrayEquals(before, image(r));
+    }
+
+    /** The old answers of what was decided before: a repeat, and the same request with another amount. */
+    private static void oldAnswers(final V3Rig r, final long request) {
+        final byte[] before = image(r);
+        final CoreEngineEvent again = deposit(r, request, ONE);
+        assertTrue(again.toString(), again instanceof CoreEngineEvent.DepositAck a && a.duplicate());
+        assertEquals(new CoreEngineEvent.DepositReject(8, 1, USD, 2 * ONE, RejectReason.REQUEST_ID_MISMATCH),
+                deposit(r, request, 2 * ONE));
+        assertArrayEquals(before, image(r));
+    }
+
+    private static V3Rig runningWithMoney() {
+        final V3Rig r = running();
+        journalOn(r);
+        r.deposit(1, USD, ONE); // the first record also writes the opening balances
+        booked(r, 1, ONE);
+        return r;
+    }
+
+    @Test
+    public void aDepositWaitsUntilTheMoneyPartIsAnsweredAndIsThenBookedOnce() {
+        final V3Rig r = runningWithMoney();
+        final long seq = r.engine.getJournalSeq();
+        term(r, 1);
+        waits(r, 2, RejectReason.START_CHECK);
+        oldAnswers(r, 1);
+        match(r, r.cursor());
+        assertEquals(StartCheck.PART_MONEY, answerable(r));
+        waits(r, 2, RejectReason.START_CHECK);
+        waits(r.fork(), 2, RejectReason.START_CHECK);
+
+        r.now += 5;
+        term(r, 2);
+        money(r, seq);
+        waits(r, 2, RejectReason.START_CHECK); // that answer names one check of two
+        money(r, seq, seq);
+        assertEquals("only the match part is open", StartCheck.PART_MATCH, answerable(r));
+        booked(r, 2, ONE);
+        oldAnswers(r, 2);
+        assertEquals("orders still wait", CoreRejectReason.START_CHECK, refusedCreate(r, r.limit(1, 0, 90 * ONE, ONE)));
+
+        term(r, 3);
+        waits(r, 3, RejectReason.START_CHECK); // a new check asks again
+        match(r, r.cursor());
+        money(r, seq, seq, seq + 1);
+        assertEquals(0, check(r).openChecks());
+        booked(r, 3, ONE);
+    }
+
+    @Test
+    public void theLeadersOwnTimerEndsTheWaitAtOnce() {
+        final V3Rig r = runningWithMoney();
+        term(r, 1);
+        waits(r, 2, RejectReason.START_CHECK);
+        r.engine.onOwnStartCheckPassed(1, r.now);
+        booked(r, 2, ONE);
+    }
+
+    @Test
+    public void theOperatorsPassOfTheMoneyPartOpensDepositsAndOnlyForThatCheck() {
+        final V3Rig r = runningWithMoney();
+        term(r, 1);
+        assertEquals(AdminResult.ACCEPTED, pass(r, true).result());
+        assertEquals("the match part is not the money part", StartCheck.PART_MONEY, answerable(r));
+        waits(r, 2, RejectReason.START_CHECK);
+        term(r, 2);
+        assertEquals(AdminResult.ACCEPTED, pass(r, false).result());
+        booked(r, 2, ONE);
+        term(r, 3);
+        waits(r, 3, RejectReason.START_CHECK);
+    }
+
+    @Test
+    public void aDroppedCheckKeepsDepositsWaitingUntilTheOperatorPasses() {
+        final V3Rig r = runningWithMoney();
+        final long seq = r.engine.getJournalSeq();
+        for (int t = 1; t <= StartCheck.MAX_CHECKS + 1; t++) {
+            r.now += 5;
+            term(r, t);
+        }
+        money(r, seq, seq, seq, seq, seq, seq, seq, seq);
+        waits(r, 2, RejectReason.START_CHECK);
+        assertEquals(AdminResult.ACCEPTED, pass(r, false).result());
+        booked(r, 2, ONE);
+    }
+
+    @Test
+    public void aMoneyDatabaseThatIsAheadKeepsDepositsWaitingForGood() {
+        final V3Rig r = runningWithMoney();
+        final long seq = r.engine.getJournalSeq();
+        term(r, 1);
+        money(r, seq + 1);
+        waits(r, 2, RejectReason.CORE_BEHIND);
+        oldAnswers(r, 1);
+        assertEquals("no pass leads out", CoreRejectReason.CORE_BEHIND.code(), pass(r, false).reason());
+        money(r, seq);
+        match(r, r.cursor());
+        waits(r, 2, RejectReason.CORE_BEHIND);
+        term(r, 2);
+        r.engine.onOwnStartCheckPassed(2, r.now);
+        waits(r, 2, RejectReason.CORE_BEHIND);
+        final V3Rig f = r.fork();
+        waits(f, 2, RejectReason.CORE_BEHIND);
+        oldAnswers(f, 1);
+        assertEquals(seq, f.engine.getJournalSeq());
+    }
+
+    /**
+     * The feed does not wait for the money database: trades sent again take the numbers it has and pass its last one
+     * before it answers. The answer is compared with the number of the check, so the core closes all the same; what those
+     * records do to the projector is in its own test ({@code ProjectorJournalBehindTest}).
+     */
+    @Test
+    public void tradesThatPassTheDatabasesLastNumberBeforeItAnswersDoNotHideThatItIsAhead() {
+        final V3Rig r = runningWithMoney();
+        final long restored = r.engine.getJournalSeq();
+        term(r, 1);
+        match(r, r.cursor() + 3);
+        for (int trade = 1; trade <= 3; trade++) {
+            assertTrue("the feed goes on", r.sellHits(trade, ONE / 4));
+        }
+        assertEquals(restored + 3, r.engine.getJournalSeq());
+        waits(r, 2, RejectReason.START_CHECK);
+        money(r, restored + 2);
+        assertEquals(CoreBehindCause.MONEY_AHEAD, check(r).behindCause());
+        assertTrue(r.globalHas(GateReason.CORE_BEHIND));
+        waits(r, 2, RejectReason.CORE_BEHIND);
+        assertFalse("nothing more is settled", r.sellHits(4, ONE / 4));
+        assertEquals(restored + 3, r.engine.getJournalSeq());
+    }
+
+    /** The first proof is kept, so the cause alone does not say what the money database answered after it. */
+    @Test
+    public void afterAProofOfTheMatchEngineTheMoneyPartDecides() {
+        final V3Rig r = runningWithMoney();
+        final long seq = r.engine.getJournalSeq();
+        term(r, 1);
+        r.outcome(3, 0, KIND_CREATE, 0, 900, 0, false);
+        assertEquals(CoreBehindCause.UNKNOWN_ORDER, check(r).behindCause());
+        waits(r, 2, RejectReason.START_CHECK);
+        assertEquals(CoreRejectReason.CORE_BEHIND.code(), pass(r, false).reason());
+        waits(r, 2, RejectReason.START_CHECK);
+        final V3Rig ahead = r.fork();
+        money(ahead, seq + 1);
+        assertEquals("the first proof is kept", CoreBehindCause.UNKNOWN_ORDER, check(ahead).behindCause());
+        waits(ahead, 2, RejectReason.CORE_BEHIND);
+        waits(ahead.fork(), 2, RejectReason.CORE_BEHIND);
+        money(r, seq);
+        booked(r, 2, ONE);
+    }
+
+    /**
+     * A database that was ahead of a check cannot come back behind it: the lower answer is another database, or one that
+     * was restored. The numbers it had stay taken, also where the first proof was another one.
+     */
+    @Test
+    public void aLowerAnswerDoesNotTakeBackThatTheDatabaseIsAhead() {
+        final V3Rig r = runningWithMoney();
+        final long seq = r.engine.getJournalSeq();
+        term(r, 1);
+        r.outcome(3, 0, KIND_CREATE, 0, 900, 0, false);
+        assertEquals(CoreBehindCause.UNKNOWN_ORDER, check(r).behindCause());
+        money(r, seq + 1);
+        money(r, seq);
+        for (final V3Rig x : List.of(r, r.fork())) {
+            assertTrue("still ahead", check(x).moneyOlder());
+            assertEquals(StartCheck.PART_MONEY, answerable(x) & StartCheck.PART_MONEY);
+            waits(x, 2, RejectReason.CORE_BEHIND);
+            assertEquals("no pass either", CoreRejectReason.CORE_BEHIND.code(), pass(x, false).reason());
+            term(x, 2);
+            money(x, seq, seq);
+            waits(x, 2, RejectReason.CORE_BEHIND);
+        }
+    }
+
+    /** The leader closes the check of its own term, the only one: what the database proved in it stays. */
+    @Test
+    public void aCheckThatClosesDoesNotTakeBackThatTheDatabaseIsAhead() {
+        final V3Rig r = runningWithMoney();
+        final long seq = r.engine.getJournalSeq();
+        term(r, 1);
+        r.outcome(3, 0, KIND_CREATE, 0, 900, 0, false);
+        money(r, seq + 1);
+        r.engine.onOwnStartCheckPassed(1, r.now);
+        for (final V3Rig x : List.of(r, r.fork())) {
+            assertEquals(0, check(x).openChecks());
+            waits(x, 2, RejectReason.CORE_BEHIND);
+        }
+    }
+
+    @Test
+    public void aGenesisAndAnExchangeWithoutAMoneyJournalDoNotWait() {
+        final V3Rig fresh = V3Rig.preGenesis();
+        term(fresh, 1); // before the genesis: no check, so its first deposits need no database
+        assertNull(check(fresh).depositWait());
+        final V3Rig genesis = V3Rig.open();
+        journalOn(genesis);
+        assertEquals(0, check(genesis).openChecks());
+        booked(genesis, 1, ONE);
+        assertEquals("the first record", 1L, genesis.engine.getJournalSeq());
+
+        final V3Rig off = running(); // the journal is off: no number can be used twice
+        term(off, 1);
+        booked(off, 1, ONE);
+    }
+
+    /** Deposits go in while only cancels are taken; a hold is named before the check. */
+    @Test
+    public void aHoldIsNamedFirstAndARestoresDepositsWaitForTheMoneyPartOnly() {
+        final V3Rig r = runningWithMoney();
+        final long seq = r.engine.getJournalSeq();
+        term(r, 1);
+        r.engine.applyExchangeHold(8_700, false, "restore-0001", r.now);
+        assertEquals(new CoreEngineEvent.DepositReject(8, 1, USD, ONE, RejectReason.EXCHANGE_HELD), deposit(r, 2, ONE));
+        oldAnswers(r, 1);
+        r.engine.applyExchangeHold(8_701, true, "restore-0001", r.now);
+        waits(r, 2, RejectReason.START_CHECK);
+        r.adminGate(0, GateState.SUSPENDED, GateReason.CANCELS_ONLY);
+        assertTrue(r.globalHas(GateReason.CANCELS_ONLY));
+        waits(r, 2, RejectReason.START_CHECK);
+        money(r, seq);
+        for (int row = 2; row < 93; row++) { // the match part is still open, and only cancels are taken
+            booked(r, row, ONE);
+        }
+        assertEquals(StartCheck.PART_MATCH, answerable(r));
     }
 
     // ---------------------------------------------------------------- a part of the log is lost
@@ -1409,6 +2292,7 @@ public class StartCheckTest {
                 r -> money(r, 1),
                 r -> match(r, r.cursor() + 1),
                 r -> r.release(),
+                StartCheckTest::operator,
                 r -> r.engine.orders().applyCreate(r.limit(1, 0, 90 * ONE, ONE), r.now),
                 r -> termAt(r, 3, 20_416),
                 r -> pass(r, false),
@@ -1463,13 +2347,13 @@ public class StartCheckTest {
         final V3Rig r = running();
         term(r, 7);
         final List<String> out = r.sink.startChecks();
-        assertEquals(List.of("ALL at " + r.now + " checks 7@" + r.now + " open 1 older 0 dropped false NONE 0 0 0"), out);
+        assertEquals(List.of("ALL at " + r.now + " checks 7@" + r.now + " open 5 older 0 dropped false NONE 0 0 0"), out);
         match(r, r.cursor() + 1);
         assertEquals("still missing: nothing to say", 1, out.size());
         match(r, 7, r.now + 1, 1);
         assertEquals("a dropped report", 1, out.size());
         r.outcome(3, 0, KIND_CREATE, 0, 900, 0, false);
-        assertEquals("ALL at " + r.now + " checks 7@" + r.now + " open 1 older 0 dropped false UNKNOWN_ORDER " + r.jseq + " 3 "
+        assertEquals("ALL at " + r.now + " checks 7@" + r.now + " open 5 older 0 dropped false UNKNOWN_ORDER " + r.jseq + " 3 "
                 + r.now, out.get(1));
         assertEquals(2, out.size());
         r.engine.onOwnStartCheckPassed(7, r.now);
@@ -1497,10 +2381,10 @@ public class StartCheckTest {
         term(r, 1);
         final long opened = check(r).checkTimeUs(0);
         r.now -= 500_000;
-        r.deposit(1, USD, ONE);
         r.sellHits(1, ONE);
         match(r, r.cursor());
-        money(r, r.engine.getJournalSeq() - 2);
+        money(r, r.engine.getJournalSeq() - 1);
+        r.deposit(1, USD, ONE);
         assertTrue(withdraw(r, 1, 1) instanceof CoreEngineEvent.WithdrawAck);
         assertEquals(List.of(opened, opened, opened, opened), times);
     }

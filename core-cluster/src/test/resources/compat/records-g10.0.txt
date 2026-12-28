@@ -1,0 +1,12 @@
+format=snapshot-record-sizes/1
+record=account-lock bytes=31
+record=exchange-hold bytes=256
+record=feed-state bytes=116
+record=hold bytes=20
+record=limits bytes=40
+record=market bytes=254
+record=order bytes=333
+record=start-check-head bytes=96
+record=start-check-open bytes=40
+record=start-check-range bytes=16
+record=user-risk-head bytes=32

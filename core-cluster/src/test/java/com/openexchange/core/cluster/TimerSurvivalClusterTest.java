@@ -34,7 +34,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * K3 fact-finding for the OMS + ledger core: do cluster timers survive a leader change, and what
+ * Fact-finding: do cluster timers survive a leader change, and what
  * unit and epoch is the cluster time the service sees?
  *
  * <p>The core will carry order lifecycle timers (GTD expiry, replace timeouts, requestId sweeps) as

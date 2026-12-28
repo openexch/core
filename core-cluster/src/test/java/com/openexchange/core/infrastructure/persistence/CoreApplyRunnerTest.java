@@ -660,4 +660,16 @@ public class CoreApplyRunnerTest {
         }
         return FeedFiles.sha256Hex(c.serve.runner().digestImage());
     }
+
+    /** The harness writes its own frame of the feed report: a field it leaves out reads as 0 at the bridge. */
+    @Test
+    public void theFeedReportIsTheFrameOfTheCore() {
+        final byte[][] core = new byte[1][];
+        new com.openexchange.core.infrastructure.publisher.CoreEventPublisher((buffer, offset, length, channel, routing) -> {
+            core[0] = new byte[length];
+            buffer.getBytes(offset, core[0]);
+        }).onFeedPositionReport(1, 2, 3, true, 4, 5, true, com.openexchange.core.domain.FeedHaltReason.GAP, 6, 7, 8, 9);
+        org.junit.Assert.assertArrayEquals(core[0], new com.openexchange.core.feedharness.CoreFrames().feedPositionReport(1, 2, 3,
+                true, 4, 5, true, com.openexchange.core.domain.FeedHaltReason.GAP.code(), 6, 7, 8, 9));
+    }
 }

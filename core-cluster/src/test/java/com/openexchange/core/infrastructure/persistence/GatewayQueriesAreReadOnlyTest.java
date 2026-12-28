@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.persistence;
 
+import com.openexchange.core.determinism.V3Genesis;
 import com.openexchange.core.application.engine.feed.V3Rig;
 import com.openexchange.core.determinism.CoreEngineEvent;
 import org.agrona.ExpandableArrayBuffer;
@@ -32,7 +33,7 @@ public class GatewayQueriesAreReadOnlyTest {
 
     private static V3Rig busy() {
         final V3Rig r = V3Rig.openAt(5);
-        r.engine.applyCoreLimitsSet(1L, 1L, 900_000L, 256, 6, r.now); // a small ring, wrapped by the story below
+        r.engine.applyCoreLimitsSet(1L, 1L, 60_000L, 900_000L, 6, V3Genesis.REMEMBERED, V3Genesis.USERS, V3Genesis.OPEN_ORDERS, r.now); // a small ring, wrapped by the story below
         r.twoParty();
         r.sellHits(1, V3Rig.ONE);
         r.create(r.limit(1, 0, 90 * V3Rig.ONE, V3Rig.ONE));
@@ -80,7 +81,7 @@ public class GatewayQueriesAreReadOnlyTest {
     public void controlAWriteBetweenTheDigestsChangesThem() throws Exception {
         final V3Rig r = busy();
         final String before = imageDigest(r);
-        r.dispatchTrusted(r.load(frames.limits(1L, 2L, 900_000L, 256, 6)));
+        r.dispatchTrusted(r.load(frames.limits(1L, 2L, 60_000L, 900_000L, 6)));
         assertFalse("the digest sees a state change", before.equals(imageDigest(r)));
     }
 }

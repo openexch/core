@@ -7,12 +7,12 @@ import java.util.SplittableRandom;
 
 /**
  * The seeded generator behind {@code random}. {@code SplittableRandom(seed)}; record template weights trade
- * 1/2, every other 1/8; a trade pick emits a run whose length is drawn from {1, 2, 63, 64, 65, uniform 1..130}; a FLUSH
+ * 1/2, every other 1/10; a trade pick emits a run whose length is drawn from {1, 2, 63, 64, 65, uniform 1..130}; a FLUSH
  * follows a record with probability 1/16 (a second one right behind it with 1/4, and the journal starts with one with
  * probability 1/2:, inputs the differential must see); release entry counts from {0, 1, 47, 48, uniform 0..48}. Every integer field:
  * with probability 1/8 one of {0, 1, -1, MIN, MAX} of its type, else uniform over the type; every raw enum byte uniform
  * 0..255 with probability 1/2, else a valid value. journalSeq and meEpoch are drawn like any field but kept >= 1 (the gate's
- * HEAD row), so every record is admitted. Headers are always schema 4 v1 with the exact block and length. The output is a
+ * HEAD row), so every record is admitted. Headers are always schema 4 v3 with the exact block and length. The output is a
  * pure function of {@code (seed, count)}.
  */
 public final class RandomJournal {
@@ -32,8 +32,8 @@ public final class RandomJournal {
         }
         int records = 0;
         while (records < count) {
-            final int pick = rnd.nextInt(8);
-            if (pick < 4) {
+            final int pick = rnd.nextInt(10);
+            if (pick < 5) {
                 final int[] lengths = {1, 2, 63, 64, 65, -1};
                 int run = lengths[rnd.nextInt(lengths.length)];
                 if (run < 0) {
@@ -44,9 +44,10 @@ public final class RandomJournal {
                 }
             } else {
                 final byte[] r = switch (pick) {
-                    case 4 -> terminal();
-                    case 5 -> outcome();
-                    case 6 -> release();
+                    case 5 -> terminal();
+                    case 6 -> outcome();
+                    case 7 -> release();
+                    case 8 -> market();
                     default -> config();
                 };
                 records += add(out, r);
@@ -144,6 +145,17 @@ public final class RandomJournal {
             e[i] = new long[] {i64(), i64(), raw(0, 1), raw(0, 1, 2), i32()};
         }
         return j.release(js, ep, eg, rs, ls, lc, tr, e);
+    }
+
+    /** The symbol: with probability 1/2 sixteen raw bytes, else printable ASCII padded with zeros. */
+    private byte[] market() {
+        final byte[] symbol = new byte[16];
+        final boolean raw = rnd.nextBoolean();
+        final int n = raw ? symbol.length : 1 + rnd.nextInt(symbol.length);
+        for (int i = 0; i < n; i++) {
+            symbol[i] = (byte) (raw ? rnd.nextInt(256) : '!' + rnd.nextInt('~' - '!' + 1));
+        }
+        return j.market(head(), head(), i64(), unsigned(32), i32(), symbol, i64(), i64(), i64());
     }
 
     private byte[] config() {

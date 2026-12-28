@@ -14,11 +14,20 @@ public interface CoreConfigReportView {
 
     long limitsVersion();
 
-    long requestTtlMs();
+    long orderRequestTtlMs();
 
-    int requestPerUserCap();
+    long moneyRequestTtlMs();
 
     int orderEventRingCapacity();
+
+    /** 0 while no CoreLimitsSet is recorded. */
+    int maxRememberedRequests();
+
+    /** The recorded bound on users; 0 while no CoreLimitsSet is recorded. */
+    int maxUsers();
+
+    /** The recorded bound on the open orders of all users; 0 while no CoreLimitsSet is recorded. */
+    int maxOpenOrders();
 
     /** The recorded CoreConfig's genesis id, 0 while no CoreConfig is recorded. */
     long genesisId();

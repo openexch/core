@@ -105,7 +105,7 @@ public class MoneySchemaV11ValuesTest {
     /** The rig's recording sink and the production publisher, both called for every sink call. */
     private static Frames wire(final OrderRig r) {
         final Frames frames = new Frames();
-        r.engine.setEventSink(tee(r.sink, new CoreEventPublisher(frames, () -> false)));
+        r.engine.setEventSink(tee(r.sink, new CoreEventPublisher(frames)));
         return frames;
     }
 

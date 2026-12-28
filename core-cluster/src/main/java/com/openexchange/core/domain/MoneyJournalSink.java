@@ -3,13 +3,13 @@ package com.openexchange.core.domain;
 
 /**
  * Outbound port for the money journal: every APPLIED money movement (deposit, withdrawal, settle)
- * plus the opening-balance epoch, in money terms (primitives only, zero allocation). The production
+ * plus the opening-balance epoch and every market added to the catalog, in money terms (primitives only, zero allocation). The production
  * adapter ({@code MoneyJournal}) encodes these to SBE and hands them to the journal writer; tests
  * capture them directly. Invoked synchronously on the single deterministic engine thread, so the
  * journal stream is totally ordered and identical on every replica.
  *
  * <p>{@code journalSeq} is assigned by the engine: dense, starts at 1, one per emitted record (epoch
- * rows included). {@code balanceAfter} values are the post-event (available + locked) TOTAL for the
+ * rows and added markets included). {@code balanceAfter} values are the post-event (available + locked) TOTAL for the
  * (user, asset): the journal carries no hold/release events, and holds do not change totals, so
  * totals are the only self-consistent balance representation. {@code clusterTimeUs} is the cluster's
  * deterministic log timestamp, never wall clock. A deposit or withdrawal carries the requestId of the command that
@@ -44,6 +44,11 @@ public interface MoneyJournalSink {
                              long buyerBaseAfter, long buyerQuoteAfter,
                              long sellerBaseAfter, long sellerQuoteAfter, long clusterTimeUs, long logPosition) {
         }
+
+        @Override
+        public void onMarketAdded(long journalSeq, long clusterTimeUs, long logPosition, int marketId,
+                                  int baseAssetId, int quoteAssetId, int assetCount) {
+        }
     };
 
     /**
@@ -75,4 +80,11 @@ public interface MoneyJournalSink {
                   long buyerUserId, long sellerUserId, boolean takerIsBuy,
                   long buyerBaseAfter, long buyerQuoteAfter,
                   long sellerBaseAfter, long sellerQuoteAfter, long clusterTimeUs, long logPosition);
+
+    /**
+     * A market added to the running core's catalog; it moves no money. {@code assetCount} is the number of assets after
+     * it. The opening-balance rows come first when nothing was journaled before it, as before a first movement.
+     */
+    void onMarketAdded(long journalSeq, long clusterTimeUs, long logPosition, int marketId,
+                       int baseAssetId, int quoteAssetId, int assetCount);
 }
