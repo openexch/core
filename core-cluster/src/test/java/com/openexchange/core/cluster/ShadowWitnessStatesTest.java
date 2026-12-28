@@ -3,6 +3,7 @@ package com.openexchange.core.cluster;
 
 import com.openexchange.cluster.replica.ReplicaConfig;
 import com.openexchange.cluster.shadow.ShadowFloor;
+import com.openexchange.cluster.shadow.ShadowKind;
 import com.openexchange.core.cluster.ShadowClusterRig.Member;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import org.junit.Test;
@@ -11,9 +12,13 @@ import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -39,26 +44,9 @@ public class ShadowWitnessStatesTest {
             r = rig;
             tee = new CoreRestoreRig.Tee(System.out, "[SHADOW-PULL] pulled ");
             System.setOut(tee);
-            final ReplicaConfig cfg = r.builder(ReplicaRig.SLOT, "replica").build();
-            for (final Member m : r.rig.members) {
-                final List<Member> peers = new ArrayList<>(r.rig.members);
-                peers.remove(m);
-                m.settings = ShadowProducerRoleTest.producerSettings("SHADOW_PULL_SOURCES", cfg.archiveControlEndpoint()
-                        + "," + r.rig.sources(peers.toArray(new Member[0])), "SHADOW_PULL_PERIOD_MS", "1000",
-                        // the 64k log term leaves no room for the default estimate of a first serialize after a restart
-                        "SHADOW_PRODUCER_SERIALIZE_ESTIMATE_MS", "1");
-            }
-            r.bootAll();
-            final Member l = r.rig.awaitLeader(null);
+            final Member l = healthy();
             final Member d = r.rig.members.get(ShadowProducerRoleTest.designated(r.rig, l.id));
             final Member o = r.rig.followerOtherThan(l, d);
-            r.story(l, 4);
-            r.startReplica(cfg);
-            r.awaitBootstrapped(ReplicaRig.WAIT_MS);
-            r.awaitCaughtUp(60_000);
-            ShadowProducerRoleTest.awaitArmed(r.rig);
-            r.tool.deposits(400);
-            r.depositUntilCommitPast(SEGMENT + SEGMENT / 4);
 
             snapshot("healthy, first", true, false);
             snapshot("healthy", true, true);
@@ -101,6 +89,87 @@ public class ShadowWitnessStatesTest {
             System.setOut(prior);
             table.forEach(line -> System.out.println("[witness-states] " + line));
         }
+    }
+
+    /**
+     * The exchange does not wait for a slow follower: here the designated one stands still while more than its window of
+     * log arrives, so it loses the log and gets it back from the leader's archive. It has no image of the snapshot
+     * taken in that time, which then has one witness and purges nothing; it writes the next one, and the log is purged.
+     */
+    @Test(timeout = 600_000)
+    public void aDesignatedFollowerThatLostTheLogIsAWitnessAgainAtTheNextSnapshot() throws Exception {
+        final PrintStream prior = System.out;
+        try (ReplicaRig rig = new ReplicaRig(new ShadowClusterRig(PORT_BASE, "witness-lost-log", 3, "64k", SEGMENT))) {
+            r = rig;
+            tee = new CoreRestoreRig.Tee(System.out, "[SHADOW-PULL] pulled ");
+            System.setOut(tee);
+            final Member l = healthy();
+            final Member d = r.rig.members.get(ShadowProducerRoleTest.designated(r.rig, l.id));
+            final Member o = r.rig.followerOtherThan(l, d);
+            snapshot("healthy, first", true, false);
+            snapshot("healthy", true, true);
+            final TreeMap<Integer, Long> before = new TreeMap<>();
+            r.rig.live().forEach(m -> before.put(m.id, r.rig.logStart(m)));
+
+            final CountDownLatch held = new CountDownLatch(1);
+            final CountDownLatch release = new CountDownLatch(1);
+            final Thread hold = new Thread(() -> ServiceProbe.onServiceThread(d.service, () -> {
+                held.countDown();
+                return release.await(30, TimeUnit.SECONDS);
+            }, 60_000), "hold-designated");
+            hold.start();
+            try {
+                assertTrue("the designated follower stands still", held.await(30, TimeUnit.SECONDS));
+                for (int i = 0; i < 15; i++) { // three terms of log; the other follower reads each batch, so commits go on
+                    r.tool.deposits(100, null);
+                    final long commit = l.cfg.consensusModuleContext().commitPositionCounter().get();
+                    r.rig.await(() -> o.cfg.consensusModuleContext().commitPositionCounter().get() >= commit, 30_000,
+                            "the other follower reaches " + commit);
+                }
+            } finally {
+                release.countDown();
+                hold.join(60_000);
+            }
+            final long lost = r.rig.snapshotAll();
+            r.awaitVerified(lost, ShadowKind.ALIGNED, 120_000);
+            r.rig.awaitReady(d, 120_000);
+            ShadowProducerRoleTest.awaitArmed(r.rig);
+            r.rig.pumpMs(12_000); // two wakes of the pruner
+            row("designated lost the log", lost, before);
+            assertNull("no image of the designated follower at " + lost, ShadowProducerRoleTest.written(r.rig, d, lost));
+            for (final Member m : r.rig.live()) {
+                assertEquals("nothing is purged behind one witness, member " + m.id, (long)before.get(m.id),
+                        r.rig.logStart(m));
+            }
+            assertEquals("the leader did not change", l.id, r.rig.awaitLeader(null).id);
+            snapshot("designated has the log again", true, true);
+        } finally {
+            System.setOut(prior);
+            table.forEach(line -> System.out.println("[witness-states] " + line));
+        }
+    }
+
+    /** Three members and a replica, every producer armed, the log past its first segment. Returns the leader. */
+    private Member healthy() throws Exception {
+        final ReplicaConfig cfg = r.builder(ReplicaRig.SLOT, "replica").build();
+        for (final Member m : r.rig.members) {
+            final List<Member> peers = new ArrayList<>(r.rig.members);
+            peers.remove(m);
+            m.settings = ShadowProducerRoleTest.producerSettings("SHADOW_PULL_SOURCES", cfg.archiveControlEndpoint()
+                    + "," + r.rig.sources(peers.toArray(new Member[0])), "SHADOW_PULL_PERIOD_MS", "1000",
+                    // the 64k log term leaves no room for the default estimate of a first serialize after a restart
+                    "SHADOW_PRODUCER_SERIALIZE_ESTIMATE_MS", "1");
+        }
+        r.bootAll();
+        final Member l = r.rig.awaitLeader(null);
+        r.story(l, 4);
+        r.startReplica(cfg);
+        r.awaitBootstrapped(ReplicaRig.WAIT_MS);
+        r.awaitCaughtUp(60_000);
+        ShadowProducerRoleTest.awaitArmed(r.rig);
+        r.tool.deposits(400);
+        r.depositUntilCommitPast(SEGMENT + SEGMENT / 4);
+        return l;
     }
 
     private void restart(final Member m) {

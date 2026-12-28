@@ -120,14 +120,17 @@ final class ArchiveRestartRig implements AutoCloseable {
     private CoreRestoreRig.Session gateway;
     private long request = 1;
 
-    /** Load until member 2's newest log segment holds at least {@code pages} pages of data. */
+    /**
+     * Load until member 2's newest log segment holds at least {@code pages} pages of data, and at most two more: in
+     * small steps, so the test knows how much still fits before the next segment begins.
+     */
     void loadUntilNewestSegmentHolds(final int pages) throws Exception {
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < 160; i++) {
             awaitVictimCaughtUp();
             if (ArchiveFiles.newestLogSegment(victimState()).endOfData() >= pages * ArchiveFiles.PAGE) {
                 return;
             }
-            load(200);
+            load(50);
         }
         throw new AssertionError("member 2's newest log segment never held " + pages + " pages");
     }

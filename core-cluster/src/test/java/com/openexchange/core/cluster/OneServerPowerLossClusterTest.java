@@ -28,7 +28,8 @@ public class OneServerPowerLossClusterTest {
             rig.awaitVictimCaughtUp();
             final long snapshot = rig.snapshot();
             rig.load(400);
-            rig.loadUntilNewestSegmentHolds(12);
+            // three pages are cut from it; the orders and the leader's ticks (64 B every 500 ms) must not fill it
+            rig.loadUntilNewestSegmentHolds(5);
             rig.orders(20);
             rig.awaitVictimCaughtUp();
             for (final Node n : rig.nodes) {
@@ -49,7 +50,8 @@ public class OneServerPowerLossClusterTest {
                 final ArchiveFiles.LogSegment log = ArchiveFiles.newestLogSegment(ArchiveRestartRig.state(n));
                 // the appointed leader keeps a page more, as the others must vote for it
                 final int from = (log.endOfData() / ArchiveFiles.PAGE - (n.nodeId == 0 ? 2 : 3)) * ArchiveFiles.PAGE;
-                assertTrue("the log ends above the snapshot", from > 0 && log.position(from) - 1_024 > snapshot);
+                assertTrue("the log ends above the snapshot " + snapshot + ": the newest segment, from " + log.position(0)
+                        + ", holds " + log.endOfData() + " bytes", from > 0 && log.position(from) - 1_024 > snapshot);
                 ArchiveFiles.zero(log.file(), from, log.endOfData());
                 ArchiveFiles.rewriteBootId(ArchiveFiles.archiveDir(ArchiveRestartRig.state(n)));
                 System.out.println("[one-server] member " + n.nodeId + " snapshot " + snapshot + ", log lost ["

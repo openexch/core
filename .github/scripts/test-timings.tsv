@@ -111,13 +111,14 @@ com.openexchange.core.cluster.HostRestartLeaderPurgedClusterTest	57.20
 com.openexchange.core.cluster.HostRestartSyncLevelClusterTest	47.26
 com.openexchange.core.cluster.IdleLogGrowthClusterTest	62.98
 com.openexchange.core.cluster.IncompatibleMemberProcessTest	193.50
-com.openexchange.core.cluster.JournalRecordingsAfterRestartsClusterTest	8.45
+com.openexchange.core.cluster.JournalRecordingsAfterRestartsClusterTest	52.50
 com.openexchange.core.cluster.JournalRetentionClusterTest	61.45
 com.openexchange.core.cluster.JournalRetentionExternalDriverProcessTest	59.99
 com.openexchange.core.cluster.LeaderDoesNotPullTest	22.61
 com.openexchange.core.cluster.LeaderLossSupplierPromotionTest	82.39
 com.openexchange.core.cluster.LeaderRemoteFloorClusterTest	35.57
 com.openexchange.core.cluster.LivenessTickAfterElectionClusterTest	4.74
+com.openexchange.core.cluster.LostLogAndLostMemberClusterTest	17.20
 com.openexchange.core.cluster.MemberPullInteropTest	37.10
 com.openexchange.core.cluster.MixedLevelRollClusterTest	6.89
 com.openexchange.core.cluster.MoneyJournalReplicationClusterTest	2.23

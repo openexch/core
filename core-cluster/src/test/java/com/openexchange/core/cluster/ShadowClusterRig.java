@@ -161,8 +161,8 @@ final class ShadowClusterRig implements AutoCloseable {
 
     /** A client session with its listener; every rig wait pumps all of them so none times out. */
     final class Client {
-        /** Deposits between two waits for the followers while a log copy runs: about 14 KiB of log, a multiple of the 5 users. */
-        private static final int COPIED_LOG_BATCH = 100;
+        /** Deposits between two waits for the followers on a short log: about 14 KiB of log, a multiple of the 5 users. */
+        private static final int SHORT_LOG_BATCH = 100;
 
         final Session session;
         final Listener in;
@@ -201,14 +201,19 @@ final class ShadowClusterRig implements AutoCloseable {
          * {@link #REOFFER_TOTAL_MS}. The core answers a deposit it already applied with its stored decision (the replay
          * flag) and credits nothing, so a re-offer never doubles money; an election drops uncommitted ingress, so
          * without it the tail would never be answered.
+         *
+         * <p>On a {@link #SHORT_LOG_TERM} log it sends in batches below a follower's receiver window (32 KiB) and lets
+         * every member read each one before the next: the leader does not wait for a slow follower, and one burst past
+         * the window makes a follower on a small machine lose the log for the image timeout (10 s), a snapshot in that
+         * time included. {@link #deposits(int, Runnable)} never waits for them.</p>
          */
         void deposits(final int n) {
-            if (!logCopied) {
+            if (!logCopied && !SHORT_LOG_TERM.equals(logTermLength)) {
                 deposits(n, null);
                 return;
             }
-            for (int done = 0; done < n; done += COPIED_LOG_BATCH) {
-                deposits(Math.min(COPIED_LOG_BATCH, n - done), null);
+            for (int done = 0; done < n; done += SHORT_LOG_BATCH) {
+                deposits(Math.min(SHORT_LOG_BATCH, n - done), null);
                 awaitFollowersLevel();
             }
         }
@@ -418,6 +423,8 @@ final class ShadowClusterRig implements AutoCloseable {
     final List<String> hosts;
     /** The log channel's term length (a recording's segment can never be smaller than its term). */
     final String logTermLength;
+    /** The shortest term Aeron takes: a test uses it to see the log purged after little load. */
+    static final String SHORT_LOG_TERM = "64k";
     /** The archive segment length; 0 keeps ClusterConfig's (64 MiB). */
     final int segmentLength;
     /**
@@ -1263,7 +1270,7 @@ final class ShadowClusterRig implements AutoCloseable {
     }
 
     /** Every live member has read the log up to the leader's present commit position. */
-    private void awaitFollowersLevel() {
+    void awaitFollowersLevel() {
         final long commit = awaitLeader(null).cfg.consensusModuleContext().commitPositionCounter().get();
         await(() -> live().stream().allMatch(
                         m -> m.cfg.consensusModuleContext().commitPositionCounter().get() >= commit),
@@ -1277,9 +1284,8 @@ final class ShadowClusterRig implements AutoCloseable {
      * copy's recording id (the active recording on {@code dst} that is neither its own log nor a shadow).
      *
      * <p>The copy ends for good when {@code src}'s log recording stops, which it does when {@code src} loses the
-     * leader's log: the leader does not wait for a slow follower, and with a 64k term a follower's receiver window is
-     * 32 KiB. So from here on {@link Client#deposits(int)} sends in batches below that window and lets every member
-     * read each one before the next.
+     * leader's log: the leader does not wait for a slow follower. So from here on {@link Client#deposits(int)} lets
+     * every member read each batch before the next, as it does on a {@link #SHORT_LOG_TERM} log from the start.
      */
     long liveLogCopy(final Member src, final Member dst) {
         logCopied = true;

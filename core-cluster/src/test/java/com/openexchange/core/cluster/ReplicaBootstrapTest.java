@@ -307,16 +307,15 @@ public class ReplicaBootstrapTest {
             final Member leader = r.rig.awaitLeader(null);
             final Member host = r.rig.followerOtherThan(leader, null);
             r.story(host, 4);
+            final List<Member> ms = r.rig.members;
+            // the shadows are built from the log from 0, and the members purge their own soon after the snapshot
+            final long copy = r.rig.liveLogCopy(ms.get(1), ms.get(2));
             r.tool.deposits(900);
             final long pCm = r.rig.snapshotAll();
             r.tool.deposits(60);
             final long boundary = pCm / SEGMENT * SEGMENT;
             assertTrue("the log must span more than one segment before P_cm=" + pCm, boundary > 0);
-            final List<Member> ms = r.rig.members;
-            // the members' committed logs from 0, read before the purge (the shadows are built from them)
-            final RecordedLog log0 = r.rig.captureCommitted(ms.get(0));
-            final RecordedLog log1 = r.rig.captureCommitted(ms.get(1));
-            final RecordedLog log2 = r.rig.captureCommitted(ms.get(2));
+            final RecordedLog log = r.rig.captureCopy(ms.get(1), ms.get(2), copy);
             for (final Member m : r.rig.live()) {
                 assertEquals("member " + m.id + " log start after the purge", boundary, r.rig.purgeLogTo(m, boundary));
             }
@@ -330,7 +329,7 @@ public class ReplicaBootstrapTest {
 
             // (1) the only candidate is a corrupted copy on member 1
             final TestShadowProducer p1 = r.rig.producer(ms.get(1));
-            final TestShadowProducer.Written bad = p1.produce(new Who(ProducerKind.FOLLOWER, 501), log1, pCm);
+            final TestShadowProducer.Written bad = p1.produce(new Who(ProducerKind.FOLLOWER, 501), log, pCm);
             assertTrue(bad.toString(), bad.ok());
             p1.flipPayloadByte(bad);
             r.startReplica(r.builder(ReplicaRig.SLOT, "replica-corrupt").pullSettings(pull).build());
@@ -347,7 +346,7 @@ public class ReplicaBootstrapTest {
 
             // (2) another genesis among the candidates: the puller's two-geneses check refuses
             final TestShadowProducer.Written foreign = r.rig.producer(ms.get(0)).produceForeignGenesis(
-                    new Who(ProducerKind.FOLLOWER, 503), log0, pCm, 0x7777L);
+                    new Who(ProducerKind.FOLLOWER, 503), log, pCm, 0x7777L);
             assertTrue(foreign.toString(), foreign.ok());
             r.startReplica(r.builder(ReplicaRig.SLOT + 1, "replica-geneses").pullSettings(pull).build());
             r.rig.await(() -> !r.fatals.isEmpty(), 120_000, () -> "the two-geneses pull never refused: "
@@ -363,7 +362,7 @@ public class ReplicaBootstrapTest {
 
             // (3) a genuine ALIGNED at P_cm on member 2 (the corrupt copy is still listed): pulled, verified, restored, followed
             final TestShadowProducer.Written good = r.rig.producer(ms.get(2)).produce(
-                    new Who(ProducerKind.FOLLOWER, 502), log2, pCm);
+                    new Who(ProducerKind.FOLLOWER, 502), log, pCm);
             assertTrue(good.toString(), good.ok());
             r.startReplica(r.builder(ReplicaRig.SLOT, "replica-pulled").pullSettings(pull).build());
             r.awaitBootstrapped(ReplicaRig.WAIT_MS);

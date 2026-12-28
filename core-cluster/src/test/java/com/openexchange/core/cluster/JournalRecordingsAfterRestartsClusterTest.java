@@ -32,6 +32,9 @@ public class JournalRecordingsAfterRestartsClusterTest {
             s.orders(1_000);
             for (int restart = 1; restart <= 5; restart++) {
                 final int n = restart;
+                // The leader does not wait for a slow follower: the other one may have lost the log in the last orders, and
+                // stopping this one then leaves no majority until it is back (LostLogAndLostMemberClusterTest).
+                s.rig.awaitFollowersLevel();
                 s.stopWriters(f);
                 s.rig.kill(f);
                 s.orders(500); // the flow goes on while the member is down
