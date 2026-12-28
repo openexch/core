@@ -10,7 +10,13 @@ User documentation (architecture, configuration, operations): https://openexchan
 
 This build requires member generation **g10.0** and a fresh genesis ID, cluster directory and archive. It keeps match entries
 that were reported and not read across start checks (see Start check), which a g9 member forgets, and after a stop of the whole core it opens only with an operator's pass: the two would apply one log
-differently and cannot share a cluster, log or snapshot.
+differently and cannot share a cluster, log or snapshot. It reads money schema 15 and money journal version 3 only. A
+market can be added while the exchange runs (see Adding a market while running), and one account can be locked against
+withdrawals and new orders (see Locking one account).
+
+Member generation **g9.0** introduced behaviour 5 as the only behaviour, with money schema 14 and snapshot layout 12
+only. The log says which build leads each term, and a switch of the behaviour or a raise of the wire ceiling is judged
+by it. A g8 member would apply the same log differently, so the two cannot share a cluster, log or snapshot.
 
 Member generation **g8.0** introduced the rules below.
 Every trade is now bound to the core's own orders before any money moves: each side must name a live
