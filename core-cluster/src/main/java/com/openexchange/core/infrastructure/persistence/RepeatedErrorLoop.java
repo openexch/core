@@ -15,8 +15,8 @@ import java.util.function.LongSupplier;
  * that raised it. A kind loops when it came at least {@link #MIN_ERRORS} times within {@link #WINDOW_NS} and in every
  * part of that window; a burst is no loop. The loop lasts until fewer than half as many are left in the window.</p>
  *
- * <p>A client may be able to cause an error of the member's own again and again. So a loop ends the member only when the
- * member was not ready at any time in the window ({@link #memberReady}); the loop of a ready member is reported only.</p>
+ * <p>A ready member still serves. So a loop ends the member only when the member was not ready at any time in the window
+ * ({@link #memberReady}); the loop of a ready member is reported only.</p>
  *
  * <p>At most {@link #MAX_KINDS} kinds are remembered, the one not seen for the longest time makes room, and a place
  * whose message varies in more than its digits gets {@link #MAX_TEXTS_PER_PLACE} kinds and one for its further

@@ -794,6 +794,8 @@ If the match or the money part cannot answer, an operator passes it with `start-
 
 If the core is older, the exchange closes with `CORE_BEHIND`, for good: the feed stops before the entry that proved it, withdrawals are refused, deposits too when the money database is ahead, customers can still cancel, and this release has no command that leaves the state. `core_behind_cause` says what proved it: 1 an order this core does not know, 2 a command of a known order that this core has not sent (seen by its outcome, which has a higher number than the last one sent or the same number and another kind, or by a trade on a leg no command of this core can have made), 3 a money database that is ahead, 4 a market of the match engine that this core does not have, or has with another row.
 
+The detail line of `/health` and `/ready` then says `exchange=core-behind cause=<n>` with the number of `core_behind_cause`, on every member and after a restore too; a held or sealed exchange keeps `exchange=held` or `exchange=sealed` and ends with `coreBehind=<n>`. Both answers stay 200: the member serves, and customers can still cancel through it.
+
 **Deposits wait for the money part.** Every booking takes the next number of the money journal. A database that is ahead already has other movements under those numbers, so a deposit booked before its answer could give one number two contents. The core refuses it instead: nothing is booked, no number is taken and the request id is not remembered, so the sender sends the same request again.
 
 | When | Answer to a new deposit | It ends |

@@ -1769,6 +1769,7 @@ public final class CoreClusteredService implements ClusteredService {
     private com.openexchange.core.domain.ExchangeState shownState;
     private long shownMoneySeq;
     private int shownMissing;
+    private int shownBehind;
 
     /** Why new deposits wait, for the probe; empty while they do not. Written by the apply thread. */
     private volatile String depositsText = "";
@@ -1805,24 +1806,31 @@ public final class CoreClusteredService implements ClusteredService {
         }
     }
 
-    /** After every applied entry and after a restore. An open exchange has one text, so this costs a compare there. */
+    /**
+     * After every applied entry and after a restore. An open exchange has one text, so this costs a compare there. A core
+     * that is behind takes no order and is not called open; /health and /ready still answer 200 for it, because
+     * customers can cancel. A hold or a seal keeps its own word and names the cause at its end.
+     */
     private void showExchange() {
         showDeposits();
         final com.openexchange.core.domain.ExchangeHoldView v = engine.holdView();
         final com.openexchange.core.domain.ExchangeState state = v.state();
+        final int behind = engine.startCheck().behindCause().code(); // the number of core_behind_cause
         if (state == com.openexchange.core.domain.ExchangeState.OPEN) {
-            if (shownState != state) {
+            if (shownState != state || shownBehind != behind) {
                 shownState = state;
-                exchangeText = "exchange=open";
+                shownBehind = behind;
+                exchangeText = behind == 0 ? "exchange=open" : "exchange=core-behind cause=" + behind;
             }
             return;
         }
         final long moneySeq = v.moneySeq();
         final int missing = v.missing();
-        if (shownState == state && shownMoneySeq == moneySeq && shownMissing == missing) {
+        if (shownState == state && shownBehind == behind && shownMoneySeq == moneySeq && shownMissing == missing) {
             return;
         }
         shownState = state;
+        shownBehind = behind;
         shownMoneySeq = moneySeq;
         shownMissing = missing;
         final boolean sealed = state == com.openexchange.core.domain.ExchangeState.SEALED;
@@ -1830,7 +1838,8 @@ public final class CoreClusteredService implements ClusteredService {
                 : "exchange=held restore=" + v.restoreId())
                 + " heldAt=" + v.heldLogPosition()
                 + (sealed ? " sealedAt=" + v.sealedLogPosition() : "")
-                + " moneySeq=" + moneySeq + " missing=" + (sealed ? v.acceptedMissing() : missing);
+                + " moneySeq=" + moneySeq + " missing=" + (sealed ? v.acceptedMissing() : missing)
+                + (behind == 0 ? "" : " coreBehind=" + behind);
     }
 
     /**
@@ -1883,10 +1892,6 @@ public final class CoreClusteredService implements ClusteredService {
                 base.detail() + " match-feed: " + missing + ".");
     }
 
-    /**
-     * What is wrong with the log pruner in the detail line: a thread that ended or no longer wakes, a pass that
-     * fails, a hold or a gap of the off-box copy. Live and ready are unchanged: a member that keeps its log serves.
-     */
     /** An error of this member that keeps coming back; live and ready are unchanged. */
     private static com.openexchange.cluster.NodeReadiness.Probe withErrorLoop(
             final com.openexchange.cluster.NodeReadiness.Probe base) {
@@ -1895,6 +1900,10 @@ public final class CoreClusteredService implements ClusteredService {
                 base.detail() + " " + loop);
     }
 
+    /**
+     * What is wrong with the log pruner in the detail line: a thread that ended or no longer wakes, a pass that
+     * fails, a hold or a gap of the off-box copy. Live and ready are unchanged: a member that keeps its log serves.
+     */
     private com.openexchange.cluster.NodeReadiness.Probe withLogPruner(
             final com.openexchange.cluster.NodeReadiness.Probe base) {
         final com.openexchange.cluster.SnapshotLogPruner pruner = logPruner;
@@ -1954,16 +1963,16 @@ public final class CoreClusteredService implements ClusteredService {
         return n[0];
     }
 
+    /** How often the error loop hears that this member is ready; the readiness takes a sample no more often. */
+    private static final long READY_SAMPLE_NS = com.openexchange.cluster.ConsensusReadiness.SAMPLE_INTERVAL_NS;
+    private long readySampledNs;
+
     /**
      * Called every duty cycle on every member, busy or idle: the only signal
      * that separates a quiet market from a wedged agent thread. Nothing is
      * offered from here, deliberately; see the note on {@code doBackgroundWork}
      * above.
      */
-    /** How often the error loop hears that this member is ready; the readiness takes a sample no more often. */
-    private static final long READY_SAMPLE_NS = com.openexchange.cluster.ConsensusReadiness.SAMPLE_INTERVAL_NS;
-    private long readySampledNs;
-
     @Override
     public int doBackgroundWork(final long nowNs) {
         if (applicationCallbackDepth != 0 || applicationCallbackFailed) {

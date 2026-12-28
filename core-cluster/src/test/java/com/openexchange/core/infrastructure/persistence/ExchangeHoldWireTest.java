@@ -75,7 +75,11 @@ public class ExchangeHoldWireTest {
     }
 
     private String exchange() {
-        final String detail = rig.service.probe().detail();
+        return exchange(rig.service);
+    }
+
+    private static String exchange(final CoreClusteredService service) {
+        final String detail = service.probe().detail();
         final int at = detail.indexOf("exchange=");
         return at < 0 ? detail : detail.substring(at);
     }
@@ -165,5 +169,38 @@ public class ExchangeHoldWireTest {
         assertTrue(exchange(), exchange().startsWith("exchange=sealed restore=" + ID + " successor=" + BRANCH + " heldAt="
                 + d.heldLogPosition() + " sealedAt=" + d.sealedLogPosition() + " moneySeq=" + money + " missing="));
         assertEquals(2, rig.series("core_exchange_hold_state"));
+    }
+
+    /** A core that is behind takes no order, so no member may call the exchange open; a hold and a seal keep their word. */
+    @Test
+    public void aCoreThatIsBehindIsNotShownAsOpen() {
+        final RecSession admin = rig.registered(1, SessionClass.ADMIN);
+        final RecSession bridge = rig.registered(2, SessionClass.BRIDGE);
+        rig.deposit(1);
+        rig.send(admin, query());
+        assertEquals("exchange=open", exchange().split(" ")[0]);
+
+        rig.ack(bridge, 1_000_000L, 1, 1); // the match engine names an order this core never gave out
+        assertEquals(1, rig.series("core_behind_cause"));
+        assertTrue(exchange(), (exchange() + " ").startsWith("exchange=core-behind cause=1 "));
+        final CoreClusteredService restored = restoredCopy();
+        assertTrue("after a restore: " + exchange(restored),
+                (exchange(restored) + " ").startsWith("exchange=core-behind cause=1 "));
+
+        rig.send(admin, hold(ExchangeHoldAction.HOLD));
+        assertTrue(exchange(), exchange().startsWith("exchange=held restore=" + ID + " heldAt="));
+        assertTrue(exchange(), (exchange() + " ").contains(" missing=" + rig.engine().holdView().missing() + " coreBehind=1 "));
+
+        rig.send(admin, hold(ExchangeHoldAction.LIFT));
+        assertTrue(exchange(), (exchange() + " ").startsWith("exchange=core-behind cause=1 "));
+    }
+
+    private CoreClusteredService restoredCopy() {
+        final org.agrona.ExpandableArrayBuffer image = new org.agrona.ExpandableArrayBuffer();
+        final int length = CoreClusteredService.encodeSnapshot(rig.engine(), image, new com.openexchange.cluster.SnapshotEnvelope());
+        final CoreClusteredService copy = ApplierParityRig.bound(new CoreClusteredService());
+        copy.failFast = () -> { throw new AssertionError("fail-fast"); };
+        copy.restoreFromImage(image, length);
+        return copy;
     }
 }
