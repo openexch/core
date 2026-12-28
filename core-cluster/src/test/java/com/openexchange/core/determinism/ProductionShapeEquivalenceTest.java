@@ -114,7 +114,10 @@ public class ProductionShapeEquivalenceTest {
         final long t0 = System.nanoTime();
         final LifecycleTrafficGenerator.Generated g = LifecycleTrafficGenerator.generate(LifecycleTrafficGenerator.SEED, LARGE_LINES);
         final List<String> large = ScenarioText.executableLines(g.lines());
-        assertInStep(g);
+        final OrderEngine e = assertInStep(g).engine().orders();
+        assertTrue("more orders than may be open at once: " + g.stats(), e.acceptedCount() > V3Genesis.OPEN_ORDERS);
+        assertTrue("the matching engine's releases give the places back", e.releaseConfirmedCount() > 0);
+        assertEquals("a release of an order the core does not wait for", 0, e.releaseConfirmStaleCount());
         assertEquals(CoreScenarioRunner.runLines(large), CoreScenarioRunner.runLines(large));
         final SortedSet<Integer> cuts = stridedCuts(large, Math.max(1, large.size() / 48));
         splice(large, cuts);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.determinism;
 
+import com.openexchange.core.application.engine.order.MeReleaseView;
 import com.openexchange.core.determinism.LifecycleFakeMe.Fill;
 
 import java.util.ArrayList;
@@ -46,6 +47,9 @@ final class LifecycleFeed {
     long legSeq = 100_000;
     int outcomes, trades, duplicateTrades, journalTerminals, marketTicks, staleTicks, oneSidedTicks;
     int triggers, slices, fokKills;
+    /** Orders that ended and that the ME has not yet said it forgot; each still holds a place of the core's maxOpenOrders. */
+    private final List<Long> notForgotten = new ArrayList<>();
+    private static final int FORGET_FROM = 1_000;
     /** The last trade of each market at its last reopening while its stops wait for a later one, else -1. */
     private final long[] stopsWaitFor = new long[MARKETS + 1];
 
@@ -278,6 +282,25 @@ final class LifecycleFeed {
             freeCids.computeIfAbsent(o.user, k -> new ArrayList<>()).add(o.cid);
         }
         terminated.add(o);
+        notForgotten.add(o.orderId);
+    }
+
+    /**
+     * A long stream needs the ME's answers to the RELEASE_ID mints: without them every order that ever ended keeps its
+     * place, and the core refuses creates with TOO_MANY_OPEN_ORDERS. The answers come in batches, between two steps.
+     */
+    void forget() {
+        if (notForgotten.size() < FORGET_FROM) {
+            return;
+        }
+        for (int from = 0; from < notForgotten.size(); from += MeReleaseView.CAP) {
+            final StringBuilder rel = new StringBuilder();
+            for (final long id : notForgotten.subList(from, Math.min(from + MeReleaseView.CAP, notForgotten.size()))) {
+                rel.append(rel.isEmpty() ? "" : ",").append(id).append(":0:ORDER:APPLIED");
+            }
+            emit(entry("MERELEASE rel=" + rel));
+        }
+        notForgotten.clear();
     }
 
     /** One CREATE line in the runner's DSL; zero-valued optional fields are left out. */

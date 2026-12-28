@@ -125,6 +125,7 @@ public final class LifecycleTrafficGenerator {
             milestones();
             step();
             maybeTick();
+            feed.forget();
         }
         tick();
     }
