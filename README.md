@@ -169,7 +169,7 @@ cluster directory and archive. A behaviour-5 proposal inside an old log could ha
 original member. Replaying it with catalog support could change the ledger. The startup, member, snapshot
 and log validators refuse earlier generations, including during a shadow tail replay. Preserve existing data
 with a compatible build. Never bypass a refusal by removing the member version file or reusing an archive.
-Behaviour 4 and layout 9 remain available within the new generation.
+Behaviour 5 is now the oldest one there is, and the snapshot has layout 12 only.
 
 ## Where it fits in v1
 
@@ -200,19 +200,19 @@ The money arithmetic `FixedPoint` exists twice: `com.openexchange.core.domain.Fi
 
 ## Recorded asset and market catalogs
 
-For a fresh catalog, every member must run the same build and advertise behaviour 5, layout 10 and money schema 12. Send one `CoreConfig` with a positive genesis ID. Its market IDs, symbols, ticks and bands must match the matching engine's `EngineConfig`. The core binds one matching journal per genesis and keeps the global order gate suspended until the feed binds and an administrator opens it.
+For a fresh catalog, every member must run the same build and advertise behaviour 5, layout 12 and money schema 15. Send one `CoreConfig` with a positive genesis ID. Its market IDs, symbols, ticks and bands must match the matching engine's `EngineConfig`. The core binds one matching journal per genesis and keeps the global order gate suspended until the feed binds and an administrator opens it.
 
 - Use 2 to 64 assets with consecutive IDs starting at 0, unique codes of 1 to 8 uppercase ASCII letters or digits, and scale 8.
 - Use 1 to 64 markets with consecutive IDs starting at 1. Each unique symbol must be `BASE-QUOTE` with two distinct declared assets and at most 16 characters.
 - Tick size, lot size and minimum price must be positive. Both price endpoints must fall on the tick, with maximum above minimum. The inclusive number of price levels must fit a signed 32-bit integer. Check matching engine memory requirements separately.
 
-The core sorts both tables by ID and records them in the log and snapshot. A recorded row never changes and never moves; `AddMarket` appends to the tables (see "Adding a market while running"). Snapshot layout 10 restores the catalog before the balances, positions, risk rules and gates that depend on it. Behaviour 4 retains the original identities and layout 9.
+The core sorts both tables by ID and records them in the log and snapshot. A recorded row never changes and never moves; `AddMarket` appends to the tables (see "Adding a market while running"). The snapshot restores the catalog before the balances, positions, risk rules and gates that depend on it.
 
 A behaviour is recorded only with a `maxWireVersion` that covers the money schema version it writes: a genesis or a switch below it is refused with `INVALID` and changes nothing. The raise may come in the same command or in one before. Within a member generation a build never drops a behaviour or a wire version that an earlier build of it had.
 
 ## Ingress refusals
 
-Every ingress frame is judged from its header before any field is read: the money schema id, a version in the jar's range and at or below the recorded ceiling (before a `CoreConfig` is recorded only 14, the lowest version of the generation, in every build), a known template, and exactly the layout of the header's version (the root block, each group entry, and the frame ending where the last field or entry ends). A frame that fails any of these is refused and never applied; the cluster keeps serving. The refusal is counted (`schemaRejectCount`, `aboveCeilingDropCount`, `unknownTemplateCount`, `decodeRejectCount` with `frameShapeRejectCount`), logged (`INGRESS REFUSED (...)` with the session, the first of each kind and then one in a thousand), and answered to a GATEWAY, ADMIN, TOOL or TREASURY session with an `OrderReject` of reason `INVALID` naming the template (`refTemplateId`), the frame's correlationId when its template carries one, and in `detail` the offending version, block length or frame length. A feed (FORWARDER, BRIDGE), a REPLICA and an unknown session get no answer.
+Every ingress frame is judged from its header before any field is read: the money schema id, a version in the jar's range and at or below the recorded ceiling (before a `CoreConfig` is recorded only 15, the lowest version of the generation, in every build), a known template, and exactly the layout of the header's version (the root block, each group entry, and the frame ending where the last field or entry ends). A frame that fails any of these is refused and never applied; the cluster keeps serving. The refusal is counted (`schemaRejectCount`, `aboveCeilingDropCount`, `unknownTemplateCount`, `decodeRejectCount` with `frameShapeRejectCount`), logged (`INGRESS REFUSED (...)` with the session, the first of each kind and then one in a thousand), and answered to a GATEWAY, ADMIN, TOOL or TREASURY session with an `OrderReject` of reason `INVALID` naming the template (`refTemplateId`), the frame's correlationId when its template carries one, and in `detail` the offending version, block length or frame length. A feed (FORWARDER, BRIDGE), a REPLICA and an unknown session get no answer.
 
 ## Build and test
 
