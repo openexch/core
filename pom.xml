@@ -61,7 +61,7 @@
         <project.build.outputTimestamp>2026-11-01T00:00:00Z</project.build.outputTimestamp>
         <!-- Default so surefire's ${argLine} resolves even before jacoco's prepare-agent sets it. -->
         <argLine></argLine>
-        <surefire.version>3.6.1</surefire.version>
+        <surefire.version>3.7.0</surefire.version>
         <!-- The test JVM heap; the dev-box-only 1M equivalence variant raises it (make nightly-million). -->
         <surefire.heap>2g</surefire.heap>
         <!-- Per test-class fork (reuseForks=false): a hung fork is killed after this many seconds and the module
