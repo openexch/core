@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.cluster;
 
+import com.openexchange.cluster.testkit.RecordedLog;
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import com.openexchange.core.infrastructure.archive.JournalRecordings;
 import com.openexchange.core.infrastructure.journal.MoneyJournal;
@@ -503,7 +504,7 @@ public class MoneyJournalRestoreClusterTest {
 
     /** The newest frame of the log so far, with an image of the state behind it. */
     private static void imageNow(final StubStory s) {
-        final com.openexchange.cluster.testkit.RecordedLog log = s.log();
+        final RecordedLog log = s.log();
         s.produce(log, log.positions()[log.positions().length - 1]);
     }
 
@@ -890,7 +891,8 @@ public class MoneyJournalRestoreClusterTest {
             final long end = logEnd(s);
             s.deposits(20);
             awaitRecorded(s);
-            s.produce(s.log(), logEnd(s));
+            final RecordedLog log = s.log(); // read once: a tick of the leader can follow at any time
+            s.produce(log, log.positions()[log.positions().length - 1]);
             assertTrue(s.rig.purgeLogTo(s.m, cm / StubStory.SEGMENT * StubStory.SEGMENT) > 0);
             s.rig.forgetAll();
             w.stopWriter();
