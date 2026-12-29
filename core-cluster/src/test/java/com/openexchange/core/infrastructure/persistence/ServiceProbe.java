@@ -150,6 +150,11 @@ public final class ServiceProbe {
         return ((NodeReadiness)field(service, "readiness")).ready();
     }
 
+    /** The readiness the image producer reads: the verdict of the last poll outside a snapshot. */
+    public static boolean readyForAnImage(final CoreClusteredService service) {
+        return ready(service) && (Boolean)field(service, "readyOutsideSnapshot");
+    }
+
     /** The service's {@code isLeader} flag (set from the role in {@code onStart} and {@code onRoleChange}). */
     public static boolean isLeader(final CoreClusteredService service) {
         return (Boolean)field(service, "isLeader");

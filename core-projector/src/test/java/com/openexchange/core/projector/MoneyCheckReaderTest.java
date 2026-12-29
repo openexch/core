@@ -23,7 +23,7 @@ import static org.junit.Assume.assumeTrue;
 public class MoneyCheckReaderTest {
 
     private static final List<String> READ = List.of("money_catalog", "money_journal", "money_journal_pruned",
-            "money_journal_pruned_totals", "money_market_asset");
+            "money_journal_pruned_totals", "money_market_asset", "money_history_start", "money_history_start_totals");
 
     private ProjectorProcesses procs;
 
@@ -67,7 +67,8 @@ public class MoneyCheckReaderTest {
             while (rs.next()) {
                 grants.add(rs.getString(1) + ":" + rs.getString(2));
             }
-            assertEquals(List.of("money_catalog:SELECT", "money_journal:SELECT", "money_journal_pruned:SELECT",
+            assertEquals(List.of("money_catalog:SELECT", "money_history_start:SELECT",
+                    "money_history_start_totals:SELECT", "money_journal:SELECT", "money_journal_pruned:SELECT",
                     "money_journal_pruned_totals:SELECT", "money_market_asset:SELECT"), grants);
         }
     }

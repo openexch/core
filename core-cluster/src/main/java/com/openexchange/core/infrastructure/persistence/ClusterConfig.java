@@ -121,6 +121,19 @@ public final class ClusterConfig {
     static final long SESSION_LIVENESS_CHECK_INTERVAL_NS = java.util.concurrent.TimeUnit.HOURS.toNanos(1);
 
     /**
+     * The channel a member replicates the log of the leader and its snapshots over. The leader's archive opens one
+     * publication on it per attempt, with the log's term length: three terms of 64m, and its driver writes to every page
+     * of them before anything is sent, unless the channel says sparse. A follower gives an attempt up when the log has not
+     * advanced within the leader heartbeat timeout. On a busy host these buffers used up most of that time, and every
+     * attempt given up left the leader's driver more of them to write, so two followers could fail for minutes. Sparse, a
+     * page is written when the replay reaches it. The follower's own buffer of the replication and the live log's
+     * buffers are written in full as before.
+     */
+    static String replicationChannel(final String hostname) {
+        return "aeron:udp?endpoint=" + hostname + ":0|sparse=true";
+    }
+
+    /**
      * @param env the lookup of the member's credential ({@code CORE_AUTH_CREDENTIAL}): {@code System::getenv} in
      *            production, a map of its own for an in-process test member; a set {@code -Dcore.auth.credential} is
      *            refused either way
@@ -261,7 +274,7 @@ public final class ClusterConfig {
                 .archiveContext(aeronArchiveContext.clone())
                 .serviceCount(1 + additionalServices.length)
                 .acceptStandbySnapshots(false)
-                .replicationChannel("aeron:udp?endpoint=" + hostname + ":0")
+                .replicationChannel(replicationChannel(hostname))
                 .snapshotChannel(snapshotChannel)
                 // TRANSPORT_CONSENSUS_TERM_LENGTH (default 1m): Aeron's default consensus channel names no term, so it
                 // took the driver's 16m (two publications and two images of 48 MB per member of three)

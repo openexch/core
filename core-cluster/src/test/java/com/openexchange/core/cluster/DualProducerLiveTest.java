@@ -81,7 +81,7 @@ public class DualProducerLiveTest {
             // end; deposits carry the log there (an idle leader appends only a 64 B liveness tick every 500 ms)
             r.tool.deposits(400);
             r.depositUntilCommitPast(SEGMENT + SEGMENT / 4);
-            final long p1 = r.rig.snapshotAll();
+            final long p1 = snapshotWithAnImage(r, d);
             assertTrue("P_cm1=" + p1 + ", the floor at P_cm2, must lie past the first segment end " + SEGMENT
                     + " or no log start can move", p1 > SEGMENT);
             final LogicalShadow rCopy = r.awaitVerified(p1, ShadowKind.ALIGNED, 120_000);
@@ -93,7 +93,7 @@ public class DualProducerLiveTest {
 
             // P_cm2: the floor of both followers anchors on two producers and moves the log start
             r.tool.deposits(400);
-            final long p2 = r.rig.snapshotAll();
+            final long p2 = snapshotWithAnImage(r, d);
             r.awaitVerified(p2, ShadowKind.ALIGNED, 120_000);
             for (final Member m : List.of(d, o)) {
                 if (!anchorRuleIgnored) { // the gauge of the two-producer rule; the control runs another rule
@@ -136,7 +136,7 @@ public class DualProducerLiveTest {
                 // each F-only interval moves the log past a 64k segment, so a purge behind one producer is visible
                 for (int i = 0; i < 2; i++) {
                     r.tool.deposits(1500);
-                    final long p = r.rig.snapshotAll();
+                    final long p = snapshotWithAnImage(r, d);
                     r.rig.await(() -> ShadowProducerRoleTest.written(r.rig, d, p) != null, 60_000, "F at " + p);
                 }
                 // two pruner wakes (every 5 s) after the F copies verified: no follower purges below P_cm on one producer
@@ -175,6 +175,16 @@ public class DualProducerLiveTest {
     }
 
     /**
+     * A snapshot of which {@code d} writes an image. A follower is not ready for a moment after each snapshot, and
+     * rightly writes no image of one that comes in that moment.
+     */
+    private static long snapshotWithAnImage(final ReplicaRig r, final Member d) {
+        r.rig.await(() -> ServiceProbe.readyForAnImage(d.service), 60_000, () -> "member " + d.id
+                + " is not ready after the last snapshot: " + ServiceProbe.readiness(d.service));
+        return r.rig.snapshotAll();
+    }
+
+    /**
      * The replica pruned past while it was down re-bootstraps from the REAL designated follower's ALIGNED: the members
      * purge their logs past L.stop below the newest P_cm (the operator stand-in), the replica pulls the F copy, exits 3,
      * restores from it at the second start, follows, and its next ALIGNED is the second witness that clears the alarm.
@@ -182,9 +192,9 @@ public class DualProducerLiveTest {
     private static void reBootstrapFromTheFollowerCopy(final ReplicaRig r, final Member d, final Member o,
                                                        final long lStop) {
         r.tool.deposits(900);
-        r.rig.snapshotAll();
+        snapshotWithAnImage(r, d);
         r.tool.deposits(300);
-        final long pB = r.rig.snapshotAll();
+        final long pB = snapshotWithAnImage(r, d);
         r.rig.await(() -> ShadowProducerRoleTest.written(r.rig, d, pB) != null, 60_000, "F at " + pB);
         r.tool.deposits(60);
         final long boundary = pB / SEGMENT * SEGMENT;
@@ -230,7 +240,7 @@ public class DualProducerLiveTest {
         assertTrue("the restored shadow is the designated follower's F" + d.id + " copy: " + r.describeScan(),
                 fromTheFollower);
         r.awaitCaughtUp(120_000);
-        final long next = r.rig.snapshotAll();
+        final long next = snapshotWithAnImage(r, d);
         final LogicalShadow rNext = r.awaitVerified(next, ShadowKind.ALIGNED, 120_000);
         r.rig.await(() -> ShadowProducerRoleTest.written(r.rig, d, next) != null, 60_000, "F at " + next);
         assertEquals("R and F agree on the payload digest at " + next,

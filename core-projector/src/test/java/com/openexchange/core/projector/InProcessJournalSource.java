@@ -118,6 +118,12 @@ final class InProcessJournalSource implements AutoCloseable {
                 .get(0).recordingId());
     }
 
+    /** The member's retention cuts the first {@code n} segments off its newest recording. */
+    void purgeNewestSegments(final int n) {
+        final var all = JournalRecordings.list(archive, "aeron:ipc", ProjectorConfig.MONEY_JOURNAL_STREAM_ID);
+        archive.purgeSegments(all.get(all.size() - 1).recordingId(), n * 1024L * 1024L);
+    }
+
     /** Replay sessions this archive runs now. */
     int replays() {
         return JournalSourceMain.replays(archive.context().aeron().countersReader());

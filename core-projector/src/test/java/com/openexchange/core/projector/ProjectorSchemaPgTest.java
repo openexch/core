@@ -27,7 +27,7 @@ import static org.junit.Assume.assumeTrue;
 /**
  * The projector applies its packaged migrations itself ({@link ProjectorSchema}), on a real PostgreSQL:
  * <ul>
- *   <li>an empty database gets V001 to V008, each recorded with its sha256; a second start applies nothing;</li>
+ *   <li>an empty database gets V001 to V009, each recorded with its sha256; a second start applies nothing;</li>
  *   <li>a recorded sha256 that differs, a gap in the record, a recorded version the jar does not carry, and a
  *       database migrated by hand (relations, no record) each refuse and change nothing;</li>
  *   <li>appliers starting at once take turns on the advisory lock: one applies, the others find the work done;</li>
@@ -108,14 +108,14 @@ public class ProjectorSchemaPgTest {
         assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS, again.present());
         assertEquals("the record is untouched", before, procs.query("SELECT string_agg(recorded_at::text, ',' "
                 + "ORDER BY version) FROM " + ProjectorSchema.RECORD));
-        // a database at V003 gets V004 to V008 only
+        // a database at V003 gets V004 to V009 only
         procs.createEmptyDatabase("core_v3");
         try (Connection c = DriverManager.getConnection(procs.jdbcUrl("core_v3"), "core", "")) {
             assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS.subList(0, 3),
                     ProjectorSchema.migrate(c, packaged.subList(0, 3), System.out::println).applied());
             final ProjectorSchema.Outcome rest = ProjectorSchema.migrate(c, packaged, System.out::println);
             assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS.subList(0, 3), rest.present());
-            assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS.subList(3, 8), rest.applied());
+            assertEquals(ProjectorProcesses.PROJECTOR_MIGRATIONS.subList(3, 9), rest.applied());
         }
     }
 
@@ -167,14 +167,14 @@ public class ProjectorSchemaPgTest {
         migrate(packaged);
         // an older jar (V001 to V003) over this schema
         ProjectorSchema.Refused r = refused(packaged.subList(0, 3));
-        assertTrue(r.getMessage(), r.getMessage().startsWith("money schema refused: the database records version 8 "
-                + "(V008__market_added.sql), which this build does not carry (it carries V001 to V003)"));
-        // a newer build's V009 recorded
+        assertTrue(r.getMessage(), r.getMessage().startsWith("money schema refused: the database records version 9 "
+                + "(V009__history_start.sql), which this build does not carry (it carries V001 to V003)"));
+        // a newer build's V010 recorded
         procs.query("INSERT INTO " + ProjectorSchema.RECORD + " (version, name, sha256, how) VALUES "
-                + "(9, 'V009__future.sql', 'x', 'applied')");
+                + "(10, 'V010__future.sql', 'x', 'applied')");
         r = refused(packaged);
-        assertTrue(r.getMessage(), r.getMessage().contains("records version 9 (V009__future.sql)"));
-        assertEquals("9", procs.query("SELECT max(version) FROM " + ProjectorSchema.RECORD));
+        assertTrue(r.getMessage(), r.getMessage().contains("records version 10 (V010__future.sql)"));
+        assertEquals("10", procs.query("SELECT max(version) FROM " + ProjectorSchema.RECORD));
     }
 
     @Test
@@ -246,8 +246,8 @@ public class ProjectorSchemaPgTest {
              var s = c.createStatement();
              var rs = s.executeQuery("SELECT count(*), count(DISTINCT version) FROM " + ProjectorSchema.RECORD)) {
             rs.next();
-            assertEquals(8, rs.getInt(1));
-            assertEquals(8, rs.getInt(2));
+            assertEquals(9, rs.getInt(1));
+            assertEquals(9, rs.getInt(2));
         }
     }
 
@@ -257,7 +257,7 @@ public class ProjectorSchemaPgTest {
         final Path base = procs.dir("projector-schema-race-");
         final ProjectorProcesses.Projector a = procs.projectorOnDatabase(base, Map.of(), "core");
         final ProjectorProcesses.Projector b = procs.projectorOnDatabase(base, Map.of(), "core");
-        final String done = "[PROJECTOR] money schema: V001 to V008 recorded in " + ProjectorSchema.RECORD;
+        final String done = "[PROJECTOR] money schema: V001 to V009 recorded in " + ProjectorSchema.RECORD;
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
         while (a.process().isAlive() && b.process().isAlive()) {
             assertTrue("both keep running: " + a.out() + b.out(), System.nanoTime() < deadline);
