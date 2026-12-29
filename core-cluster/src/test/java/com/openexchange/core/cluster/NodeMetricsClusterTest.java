@@ -136,6 +136,7 @@ public class NodeMetricsClusterTest {
             assertEquals(1, value(body, "core_egress_sessions"));
             assertTrue(body, body.contains("core_sessions{class=\"BRIDGE\"} "));
             assertEquals(0, value(body, "core_application_callback_failed"));
+            assertEquals(0, value(body, "core_aeron_error_loop"));
             assertTrue(body, value(body, "core_log_position") > 0);
             assertEquals(-1, value(body, "core_snapshot_last_bytes"));
             // The drain backstop fires only while egress is pending (a client that keeps up leaves it still), so its

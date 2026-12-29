@@ -393,6 +393,13 @@ refused and the streams of the member a receiver refused. Each kind is logged at
 leaves these out, as does the exit after 200 consecutive identical errors. Text a client sent is logged on one line, cut to
 300 characters, with every character outside printable ASCII replaced.
 
+An error can also come back with other numbers in its text each time, or with other errors in between. Such errors count
+by kind: the type and the message without the numbers, and the place that raised it. A kind that comes at least 200
+times within 30 seconds, and all through them, is a loop: the member logs one `CRITICAL` line that names the kind,
+`core_aeron_error_loop` is 1, and the detail line of `/health` and `/ready` has `aeron-error-loop:` with the type and the
+count. This lasts until fewer than 100 are left in the last 30 seconds. A member that was not ready at any time in the
+30 seconds ends with exit 2, as after 200 consecutive identical errors; a ready one stays up.
+
 Aeron also keeps each distinct error in a buffer of its own in the mark files, 1 MB each, and prints an error with its
 stack trace once that buffer is full. The member turns this printing off (`aeron.fallback.logger=no_op`, whatever the
 start sets): its log has every error of the member itself. The buffers can fill with what clients sent, so read the
@@ -792,6 +799,8 @@ While a check is open, a new order, an amend and a withdrawal are refused with `
 If the match or the money part cannot answer, an operator passes it with `start-check-pass` (see Leaving a halt; on the wire `StartCheckPass`, which names the check and the part). A part that answered and is older than the other side cannot be passed. The core also keeps the highest head the match engine ever reported above what the feed has read, across leader changes and in the snapshot, until the feed gets there. While it stands, no answer ends the match part and an ordinary pass is refused with `START_CHECK`; such a report also takes back a pass that was given before it. Only a pass that names exactly that head is accepted: the operator states that the entries up to it will never be read, the core keeps the statement, and the trades in those entries are missing in the books. An answer or a pass counts for the newest check only; a ninth open check takes the place of the eighth. If the match engine is older than the core the gate says `MATCH_BEHIND`; that ends by itself when the match engine answers with a higher head.
 
 If the core is older, the exchange closes with `CORE_BEHIND`, for good: the feed stops before the entry that proved it, withdrawals are refused, deposits too when the money database is ahead, customers can still cancel, and this release has no command that leaves the state. `core_behind_cause` says what proved it: 1 an order this core does not know, 2 a command of a known order that this core has not sent (seen by its outcome, which has a higher number than the last one sent or the same number and another kind, or by a trade on a leg no command of this core can have made), 3 a money database that is ahead, 4 a market of the match engine that this core does not have, or has with another row.
+
+The detail line of `/health` and `/ready` then says `exchange=core-behind cause=<n>` with the number of `core_behind_cause`, on every member and after a restore too; a held or sealed exchange keeps `exchange=held` or `exchange=sealed` and ends with `coreBehind=<n>`. Both answers stay 200: the member serves, and customers can still cancel through it.
 
 **Deposits wait for the money part.** Every booking takes the next number of the money journal. A database that is ahead already has other movements under those numbers, so a deposit booked before its answer could give one number two contents. The core refuses it instead: nothing is booked, no number is taken and the request id is not remembered, so the sender sends the same request again.
 

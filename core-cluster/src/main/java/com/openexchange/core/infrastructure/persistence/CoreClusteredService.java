@@ -1237,6 +1237,9 @@ public final class CoreClusteredService implements ClusteredService {
                 .counter("core_aeron_errors_total",
                         "Aeron error handler invocations, without what clients sent and the member refused or could"
                                 + " not read", AeronCluster.AERON_ERROR_COUNT::get)
+                .gauge("core_aeron_error_loop",
+                        "1 while one kind of Aeron error keeps coming back on this member (the log names it), else 0",
+                        () -> AeronCluster.ERROR_LOOP.active() ? 1 : 0)
                 .counter("core_archive_refused_requests_total",
                         "Requests this member's archive refused and reported: not authorised, on another connection's"
                                 + " session, or on no session; and the control sessions it ended",
@@ -1766,6 +1769,7 @@ public final class CoreClusteredService implements ClusteredService {
     private com.openexchange.core.domain.ExchangeState shownState;
     private long shownMoneySeq;
     private int shownMissing;
+    private int shownBehind;
 
     /** Why new deposits wait, for the probe; empty while they do not. Written by the apply thread. */
     private volatile String depositsText = "";
@@ -1802,24 +1806,31 @@ public final class CoreClusteredService implements ClusteredService {
         }
     }
 
-    /** After every applied entry and after a restore. An open exchange has one text, so this costs a compare there. */
+    /**
+     * After every applied entry and after a restore. An open exchange has one text, so this costs a compare there. A core
+     * that is behind takes no order and is not called open; /health and /ready still answer 200 for it, because
+     * customers can cancel. A hold or a seal keeps its own word and names the cause at its end.
+     */
     private void showExchange() {
         showDeposits();
         final com.openexchange.core.domain.ExchangeHoldView v = engine.holdView();
         final com.openexchange.core.domain.ExchangeState state = v.state();
+        final int behind = engine.startCheckView().behindCause().code(); // the number of core_behind_cause
         if (state == com.openexchange.core.domain.ExchangeState.OPEN) {
-            if (shownState != state) {
+            if (shownState != state || shownBehind != behind) {
                 shownState = state;
-                exchangeText = "exchange=open";
+                shownBehind = behind;
+                exchangeText = behind == 0 ? "exchange=open" : "exchange=core-behind cause=" + behind;
             }
             return;
         }
         final long moneySeq = v.moneySeq();
         final int missing = v.missing();
-        if (shownState == state && shownMoneySeq == moneySeq && shownMissing == missing) {
+        if (shownState == state && shownBehind == behind && shownMoneySeq == moneySeq && shownMissing == missing) {
             return;
         }
         shownState = state;
+        shownBehind = behind;
         shownMoneySeq = moneySeq;
         shownMissing = missing;
         final boolean sealed = state == com.openexchange.core.domain.ExchangeState.SEALED;
@@ -1827,7 +1838,8 @@ public final class CoreClusteredService implements ClusteredService {
                 : "exchange=held restore=" + v.restoreId())
                 + " heldAt=" + v.heldLogPosition()
                 + (sealed ? " sealedAt=" + v.sealedLogPosition() : "")
-                + " moneySeq=" + moneySeq + " missing=" + (sealed ? v.acceptedMissing() : missing);
+                + " moneySeq=" + moneySeq + " missing=" + (sealed ? v.acceptedMissing() : missing)
+                + (behind == 0 ? "" : " coreBehind=" + behind);
     }
 
     /**
@@ -1837,7 +1849,8 @@ public final class CoreClusteredService implements ClusteredService {
      */
     com.openexchange.cluster.NodeReadiness.Probe probe() {
         final com.openexchange.cluster.NodeReadiness.Probe current =
-                withMissingMatchEntries(withArchiveLoss(withLogPruner(withJournalRetention(readiness.probe()))));
+                withErrorLoop(
+                        withMissingMatchEntries(withArchiveLoss(withLogPruner(withJournalRetention(readiness.probe())))));
         final var config = recordedConfig;
         final String risk = config == null ? "none" : config.riskDigest();
         final var base = new com.openexchange.cluster.NodeReadiness.Probe(current.live(), current.ready(),
@@ -1877,6 +1890,14 @@ public final class CoreClusteredService implements ClusteredService {
         final String missing = engine.missingMatchEntries();
         return missing == null ? base : new com.openexchange.cluster.NodeReadiness.Probe(base.live(), base.ready(),
                 base.detail() + " match-feed: " + missing + ".");
+    }
+
+    /** An error of this member that keeps coming back; live and ready are unchanged. */
+    private static com.openexchange.cluster.NodeReadiness.Probe withErrorLoop(
+            final com.openexchange.cluster.NodeReadiness.Probe base) {
+        final String loop = AeronCluster.ERROR_LOOP.healthText();
+        return loop == null ? base : new com.openexchange.cluster.NodeReadiness.Probe(base.live(), base.ready(),
+                base.detail() + " " + loop);
     }
 
     /**
@@ -1942,6 +1963,10 @@ public final class CoreClusteredService implements ClusteredService {
         return n[0];
     }
 
+    /** How often the error loop hears that this member is ready; the readiness takes a sample no more often. */
+    private static final long READY_SAMPLE_NS = com.openexchange.cluster.ConsensusReadiness.SAMPLE_INTERVAL_NS;
+    private long readySampledNs;
+
     /**
      * Called every duty cycle on every member, busy or idle: the only signal
      * that separates a quiet market from a wedged agent thread. Nothing is
@@ -1963,6 +1988,12 @@ public final class CoreClusteredService implements ClusteredService {
             readiness.unavailable("consensus-not-configured");
         } else {
             consensusReadiness.poll(cluster, nowNs);
+        }
+        if (nowNs - readySampledNs >= READY_SAMPLE_NS) {
+            readySampledNs = nowNs;
+            if (readiness.ready()) {
+                AeronCluster.ERROR_LOOP.memberReady();
+            }
         }
         if (publishedGenesisId == 0 && (shadowHousekeeping != null || logPruner != null || journalRetention != null)) {
             // ADOPT seen: the floor may arm, and the off-box watermark can be matched to this member

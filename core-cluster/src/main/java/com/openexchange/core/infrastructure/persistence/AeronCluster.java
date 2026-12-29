@@ -40,6 +40,8 @@ public final class AeronCluster {
     /** See {@link IdenticalErrorStreak}: the hot-loop fail-fast the ME has had since match#35. */
     private static final int IDENTICAL_ERROR_EXIT_THRESHOLD = 200;
     private static final IdenticalErrorStreak IDENTICAL_ERRORS = new IdenticalErrorStreak(IDENTICAL_ERROR_EXIT_THRESHOLD);
+    /** An error whose text changes each time, or that others come in between of; the streak does not see it. */
+    static final RepeatedErrorLoop ERROR_LOOP = new RepeatedErrorLoop();
 
     /**
      * Loud startup warning when the resolved cluster/archive state dir (the money ledger's snapshot +
@@ -100,6 +102,11 @@ public final class AeronCluster {
     /** What every Aeron component of this member reports its errors to. */
     static ErrorHandler errorHandler(final EngineLifecycle lifecycle, final DriverMode driverMode,
                                      final AgentExit agentExit) {
+        return errorHandler(lifecycle, driverMode, agentExit, ERROR_LOOP);
+    }
+
+    static ErrorHandler errorHandler(final EngineLifecycle lifecycle, final DriverMode driverMode,
+                                     final AgentExit agentExit, final RepeatedErrorLoop errorLoop) {
         final RepeatedErrorLog errors = errorLog();
         lifecycle.beforeLastLine(errors::printOpenCounts);
         return (Throwable t) -> {
@@ -119,6 +126,12 @@ public final class AeronCluster {
             if (IDENTICAL_ERRORS.record(String.valueOf(t))) {
                 lifecycle.fatal(EXIT_HOT_LOOP, "FAIL-FAST: " + IDENTICAL_ERROR_EXIT_THRESHOLD
                         + " consecutive identical Aeron errors (hot-loop): " + ClientInputErrors.line(t));
+            }
+            final RepeatedErrorLoop.Finding loop = errorLoop.onError(t);
+            if (loop != null && loop.endsMember()) {
+                lifecycle.fatal(EXIT_HOT_LOOP, loop.line());
+            } else if (loop != null) {
+                log.error("%s", loop.line());
             }
             // A dead external media driver (FATAL AeronException) or an agent that terminated unexpectedly: the
             // lifecycle closes the node and exits 1, never 0, so the process manager restarts a clean node.
