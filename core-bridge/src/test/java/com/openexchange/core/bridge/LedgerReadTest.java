@@ -7,6 +7,7 @@ import com.openexchange.core.infrastructure.generated.LedgerPageEndDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
 import com.openexchange.core.infrastructure.generated.MessageHeaderEncoder;
 import com.openexchange.core.infrastructure.generated.RequestLedgerPageEncoder;
+import org.agrona.DirectBuffer;
 import org.agrona.concurrent.UnsafeBuffer;
 import org.junit.Test;
 
@@ -135,6 +136,42 @@ public class LedgerReadTest {
         final LedgerRead never = new LedgerRead(200L, PAGE, new int[] {64});
         busy.listen(never);
         assertEquals(LedgerRead.Result.NOT_SETTLED, never.read(busy, System.currentTimeMillis() + 500L));
+    }
+
+    /** The time may run out while the next request waits to be sent: that is no lost core. */
+    @Test
+    public void aRequestThatFindsNoRoomAtTheEndLeavesTheResultOfTheReadSoFar() {
+        final LedgerCore silent = new LedgerCore(5L, 5, 0);
+        silent.beforePoll = n -> silent.changeLeader(); // drops every frame
+        assertEquals(LedgerRead.Result.NO_ANSWER, readWithRoomFor(1, silent));
+
+        assertEquals("one page came", LedgerRead.Result.NOT_SETTLED, readWithRoomFor(1, new LedgerCore(6L, USERS, 0)));
+
+        assertThrows("nothing could be sent", IllegalStateException.class,
+                () -> readWithRoomFor(0, new LedgerCore(6L, USERS, 0)));
+    }
+
+    private static LedgerRead.Result readWithRoomFor(final int requests, final LedgerCore core) {
+        final LedgerRead r = new LedgerRead(20L, PAGE, CHANGED);
+        core.listen(r);
+        return r.read(new AdminSession.Link() {
+            private int taken;
+
+            @Override
+            public boolean offer(final DirectBuffer buffer, final int length) {
+                return taken < requests && ++taken > 0 && core.offer(buffer, length);
+            }
+
+            @Override
+            public int poll() {
+                return core.poll();
+            }
+
+            @Override
+            public void keepAlive() {
+                core.keepAlive();
+            }
+        }, System.currentTimeMillis() + 200L);
     }
 
     @Test
