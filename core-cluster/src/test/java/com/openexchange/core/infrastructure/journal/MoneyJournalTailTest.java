@@ -123,12 +123,16 @@ public class MoneyJournalTailTest {
             final ExclusivePublication d = fx.archive().addRecordedExclusivePublication(named(40),
                     InfrastructureConstants.MONEY_JOURNAL_STREAM_ID);
             final int dSession = d.sessionId();
+            awaitRecorded(fx.archive(), d);
             d.close();
             awaitStopped(fx.archive(), InfrastructureConstants.MONEY_JOURNAL_STREAM_ID, dSession);
             assertEquals(new MoneyJournalTail.Known(28, 2, 0), tail.read(TIMEOUT_NS));
 
             // a recording that does not say where it starts
-            fx.archive().addRecordedExclusivePublication(CHANNEL, InfrastructureConstants.MONEY_JOURNAL_STREAM_ID).close();
+            final ExclusivePublication e = fx.archive().addRecordedExclusivePublication(CHANNEL,
+                    InfrastructureConstants.MONEY_JOURNAL_STREAM_ID);
+            awaitRecorded(fx.archive(), e); // closed before the archive saw it, it would leave no recording
+            e.close();
             final MoneyJournalTail.Result unnamed = tail.read(TIMEOUT_NS);
             assertTrue(unnamed.toString(), unnamed instanceof MoneyJournalTail.Unknown u
                     && u.reason().contains("does not say where it starts"));
