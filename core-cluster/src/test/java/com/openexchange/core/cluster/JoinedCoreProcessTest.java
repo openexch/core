@@ -73,7 +73,10 @@ public class JoinedCoreProcessTest {
     private static final String HOLD = "restore-0001", LAST = "restore-0002", BRANCH = "successor-0001";
     private static final int MARKET_ADDED_RECORD = 5;
 
-    @Rule
+    @Rule(order = 0)
+    public final StartOver startOver = new StartOver();
+
+    @Rule(order = 1)
     public final TemporaryFolder tmp = new TemporaryFolder();
 
     private HoldMembers m;

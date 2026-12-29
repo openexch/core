@@ -71,6 +71,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -320,7 +321,8 @@ final class HoldMembers implements AutoCloseable {
             shown[0] = null;
             for (int i = 0; i < 3; i++) {
                 if (members[i].isAlive()) {
-                    final String one = exchange(i);
+                    final String state = exchange(i); // without the start check behind it: each new leader opens one
+                    final String one = state == null ? null : state.split(" deposits wait: ")[0];
                     if (one == null || !one.startsWith(start) || shown[0] != null && !shown[0].equals(one)) {
                         return false;
                     }
@@ -431,9 +433,14 @@ final class HoldMembers implements AutoCloseable {
     String admin(final int template, final int length) {
         final Client admin = clients.get(SessionClass.ADMIN);
         admin.acks.remove(template);
-        admin.offer(enc.buf, length);
-        await("an answer to " + template, () -> admin.acks.containsKey(template));
+        final UnsafeBuffer frame = new UnsafeBuffer(new byte[length]);
+        frame.putBytes(0, enc.buf, 0, length);
+        final boolean again = answered(admin, "an answer to " + template, () -> admin.offer(frame, length),
+                () -> admin.acks.containsKey(template));
         final Ack a = admin.acks.get(template);
+        if (again && a.result == AdminResult.DUPLICATE) {
+            return AdminResult.ACCEPTED.name(); // the first one was taken, and its answer went with the old leader
+        }
         return a.result == AdminResult.REJECTED ? "REJECT " + CoreRejectReason.get((short) a.reason) + " " + a.version : a.result.name();
     }
 
@@ -507,32 +514,79 @@ final class HoldMembers implements AutoCloseable {
 
     String ask(final SessionClass from, final long c, final IntSupplier frame) {
         final Client client = clients.get(from);
-        client.offer(enc.buf, frame.getAsInt());
-        await("an answer to " + from + " " + c, () -> client.answers.containsKey(c));
+        answered(client, "an answer to " + from + " " + c, () -> client.offer(enc.buf, frame.getAsInt()),
+                () -> client.answers.containsKey(c));
         return client.answers.get(c);
+    }
+
+    /**
+     * A change of leader loses a request that was not committed, or its answer: then, and only then, the same request is
+     * sent again. True when it was.
+     */
+    private boolean answered(final Client client, final String what, final Runnable send, final BooleanSupplier answer) {
+        for (boolean again = false; ; again = true) {
+            final long term = client.client.leadershipTermId();
+            send.run();
+            await(what, () -> answer.getAsBoolean() || client.client.leadershipTermId() != term);
+            if (answer.getAsBoolean()) {
+                return again;
+            }
+            System.out.println("[TEST] sent again, the lead changed from term " + term + ": " + what);
+        }
     }
 
     /**
      * Ends the start check of the running term, if one is open: the match engine and the database answer with these
      * positions, and the operator passes. His pass is refused until both answers are in, so it is sent again.
      */
-    void passStartCheck(final long match, final long money) {
-        final Client told = clients.get(SessionClass.PROJECTOR);
-        await("the state of the start check", () -> told.checks != null);
-        if (!told.checks.isEmpty()) {
-            report(StartCheckPart.MATCH, told.checks, match);
-            report(StartCheckPart.MONEY, told.checks, money);
-            await("no check", () -> {
-                if (!told.checks.isEmpty() && System.nanoTime() - passedAtNs > 200_000_000L) {
-                    passedAtNs = System.nanoTime();
-                    final long[] newest = told.checks.get(told.checks.size() - 1);
-                    clients.get(SessionClass.ADMIN).offer(enc.buf, MessageHeaderEncoder.ENCODED_LENGTH
-                            + new StartCheckPassEncoder().wrapAndApplyHeader(enc.buf, 0, new MessageHeaderEncoder())
-                            .correlationId(++corr).term(newest[0]).checkTimeUs(newest[1]).part(StartCheckPart.OPERATOR)
-                            .neverReadHead(0L).encodedLength());
+    void passStartCheck(final long match, final long money) throws Exception {
+        answerChecks("no check", match, money, checks -> {
+            if (!checks.isEmpty() && System.nanoTime() - passedAtNs > 200_000_000L) {
+                passedAtNs = System.nanoTime();
+                final long[] newest = checks.get(checks.size() - 1);
+                clients.get(SessionClass.ADMIN).offer(enc.buf, MessageHeaderEncoder.ENCODED_LENGTH
+                        + new StartCheckPassEncoder().wrapAndApplyHeader(enc.buf, 0, new MessageHeaderEncoder())
+                        .correlationId(++corr).term(newest[0]).checkTimeUs(newest[1]).part(StartCheckPart.OPERATOR)
+                        .neverReadHead(0L).encodedLength());
+            }
+            return checks.isEmpty();
+        });
+    }
+
+    /**
+     * Answers for the match engine and the database until {@code done}, once for each newest check: a term that begins
+     * meanwhile opens another one. A message can get lost at a change of leader, so the PROJECTOR registers again then and
+     * is told the state anew, as a real one does.
+     */
+    void answerChecks(final String what, final long match, final long money, final Predicate<List<long[]>> done)
+            throws Exception {
+        for (Client told = clients.get(SessionClass.PROJECTOR); ; ) {
+            if (told.registeredTerm != told.client.leadershipTermId()) {
+                CloseHelper.quietClose(told.client);
+                clients.remove(SessionClass.PROJECTOR);
+                connect(SessionClass.PROJECTOR);
+            }
+            told = clients.get(SessionClass.PROJECTOR);
+            final Client now = told;
+            final long[] answered = {-1}; // an answer can be lost with the leader as well
+            final boolean[] over = {false};
+            await(what, () -> {
+                if (now.registeredTerm != now.client.leadershipTermId()) {
+                    return true;
                 }
-                return told.checks.isEmpty();
+                if (now.checks == null) {
+                    return false;
+                }
+                if (!now.checks.isEmpty() && now.checks.get(now.checks.size() - 1)[0] != answered[0]) {
+                    answered[0] = now.checks.get(now.checks.size() - 1)[0];
+                    report(StartCheckPart.MATCH, now.checks, match);
+                    report(StartCheckPart.MONEY, now.checks, money);
+                }
+                return over[0] = done.test(now.checks);
             });
+            if (over[0]) {
+                return;
+            }
         }
     }
 
@@ -553,6 +607,16 @@ final class HoldMembers implements AutoCloseable {
 
     // ------------------------------------------------------------------------------------------------ the clients
 
+    /** What a test waited for did not come, and no member ended. */
+    static final class NoAnswer extends AssertionError {
+        NoAnswer(final String message) {
+            super(message);
+        }
+    }
+
+    /** Changes of leader while the old one was alive: no test here does that, a machine that stands still does. */
+    static volatile int unasked;
+
     void await(final String what, final BooleanSupplier done) {
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
         while (!done.getAsBoolean()) {
@@ -563,7 +627,7 @@ final class HoldMembers implements AutoCloseable {
                 throw new AssertionError(what + ": member " + i + " exited " + members[i].exitValue() + "\n" + tail(i));
             }
             if (System.nanoTime() > deadline) {
-                throw new AssertionError(what + "; last state " + last() + "\n" + tail(0) + tail(1) + tail(2));
+                throw new NoAnswer(what + "; last state " + last() + "\n" + tail(0) + tail(1) + tail(2));
             }
             poll();
             java.util.concurrent.locks.LockSupport.parkNanos(200_000);
@@ -653,12 +717,17 @@ final class HoldMembers implements AutoCloseable {
         if (c.client == null) {
             throw new AssertionError("no " + cls + " session\n" + tail(0) + tail(1) + tail(2), last);
         }
+        c.leads = members[c.client.leaderMemberId()];
         clients.put(cls, c);
         final UnsafeBuffer reg = new UnsafeBuffer(new byte[128]);
-        c.offer(reg, TestAuth.encodeRegisterSession(reg, 1, cls, identity, true, cls != SessionClass.PROJECTOR, false, false, false, false,
-                cls == SessionClass.FORWARDER, true));
-        await(cls + " registered", () -> c.acks.containsKey(80));
-        return c.acks.get(80).result;
+        final int length = TestAuth.encodeRegisterSession(reg, 1, cls, identity, true, cls != SessionClass.PROJECTOR, false, false,
+                false, false, cls == SessionClass.FORWARDER, true);
+        final boolean again = answered(c, cls + " registered", () -> {
+            c.registeredTerm = c.client.leadershipTermId();
+            c.offer(reg, length);
+        }, () -> c.acks.containsKey(80));
+        final AdminResult result = c.acks.get(80).result;
+        return again && result == AdminResult.DUPLICATE ? AdminResult.ACCEPTED : result;
     }
 
     record Ack(AdminResult result, int reason, long version) { }
@@ -725,6 +794,8 @@ final class HoldMembers implements AutoCloseable {
         AeronCluster client;
         /** Every leader this client was told of, with its time. */
         private final List<String> leaders = new ArrayList<>();
+        /** The process of the leader this client knows. */
+        private Process leads;
         private long closedNs;
         final Map<Integer, Ack> acks = new HashMap<>();
         final Map<Long, String> answers = new HashMap<>();
@@ -734,6 +805,8 @@ final class HoldMembers implements AutoCloseable {
         final List<String> ledger = new ArrayList<>();
         /** {term, time} of every open start check; null before the core told it. */
         List<long[]> checks;
+        /** The term in which this session registered: what the core said of its state later may be lost with the leader. */
+        long registeredTerm;
         private long keepAliveNs = System.nanoTime();
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
 
@@ -767,6 +840,10 @@ final class HoldMembers implements AutoCloseable {
         @Override
         public void onNewLeader(final long sessionId, final long term, final int leader, final String endpoints) {
             leaders.add(java.time.Instant.now() + " leader " + leader + " term " + term);
+            if (leads != null && leads.isAlive()) {
+                unasked++;
+            }
+            leads = members[leader];
         }
 
         @Override
