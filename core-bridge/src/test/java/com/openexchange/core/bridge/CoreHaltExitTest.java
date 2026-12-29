@@ -159,7 +159,12 @@ public class CoreHaltExitTest {
             out.reset();
             replies.clear();
             talk = new CoreHaltExit.Conversation(CoreHaltExit.parse(feed, args));
-            return CoreHaltExit.converse(this, talk, SHORT, new PrintStream(out, true, StandardCharsets.UTF_8));
+            final PrintStream shown = new PrintStream(out, true, StandardCharsets.UTF_8);
+            try {
+                return CoreHaltExit.converse(this, talk, SHORT, shown);
+            } catch (final IllegalStateException lost) {
+                return talk.unanswered(shown); // as AdminSession.run: a frame may meet its deadline while it is sent
+            }
         }
 
         String text() {

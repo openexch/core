@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.cluster.LongWork;
 import com.openexchange.core.application.engine.time.DeadlineIndex;
 
 import java.util.ArrayList;
@@ -89,6 +90,9 @@ public final class RequestTable {
     private static final int META = 7;
     private static final long IN_KEYS = 1L << 16;
     private static final long IN_SEQS = 1L << 17;
+
+    /** The sort serves the client once for this many rows (a power of two, less one): well below a millisecond of work. */
+    private static final int SERVE_MASK = (1 << 14) - 1;
 
     private final KeyHash hash;
     private final Rows rows = new Rows(3);
@@ -262,13 +266,19 @@ public final class RequestTable {
         return e;
     }
 
-    /** The rows in ascending key order: a bottom-up merge sort of the row numbers (work in proportion to the table). */
+    /**
+     * The rows in ascending key order: a bottom-up merge sort of the row numbers (work in proportion to the table). Over
+     * millions of rows it takes seconds, so it serves the client on the way, which may also end it: it only reads.
+     */
     private int[] orderedRows() {
         int[] from = new int[size()];
         int n = 0;
         for (int row = 1; row <= rows.last(); row++) {
             if ((rows.get(row, META) & IN_KEYS) != 0) {
                 from[n++] = row;
+            }
+            if ((row & SERVE_MASK) == SERVE_MASK) {
+                LongWork.serve();
             }
         }
         int[] to = new int[n];
@@ -280,6 +290,9 @@ public final class RequestTable {
                 int j = mid;
                 for (int k = i; k < end; k++) {
                     to[k] = j >= end || (i < mid && compareKeys(from[i], from[j]) <= 0) ? from[i++] : from[j++];
+                    if ((k & SERVE_MASK) == SERVE_MASK) {
+                        LongWork.serve();
+                    }
                 }
             }
             final int[] swap = from;

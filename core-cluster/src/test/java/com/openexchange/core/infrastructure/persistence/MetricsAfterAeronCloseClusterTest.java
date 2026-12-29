@@ -2,7 +2,7 @@
 package com.openexchange.core.infrastructure.persistence;
 
 import com.openexchange.core.cluster.TestAuth;
-import com.openexchange.core.infrastructure.journal.OrderJournal;
+import com.openexchange.core.infrastructure.journal.OrderJournalRuntime;
 import com.openexchange.core.infrastructure.journal.OrderJournalSettings;
 import io.aeron.Aeron;
 import io.aeron.Publication;
@@ -50,10 +50,11 @@ public class MetricsAfterAeronCloseClusterTest {
         IoUtil.delete(tmp, true);
         final String aeronDir = new File(tmp, "driver").getAbsolutePath();
         final CoreClusteredService service = new CoreClusteredService();
-        // no command is sent, so the journal needs no writer; it brings the settings that name the probed stream
+        // the journal brings the settings that name the probed stream; a start waits for its writer's recording
         final OrderJournalSettings settings = OrderJournalSettings.with(Map.of(
                 OrderJournalSettings.Key.CORE_ARCHIVE_REPLAY_PROBE_STREAM, Integer.toString(PROBE_STREAM)));
-        service.setOrderJournal(new OrderJournal(settings), settings);
+        final OrderJournalRuntime journal = OrderJournalRuntime.create(0, settings);
+        service.setOrderJournal(journal.journal(), settings);
         ClusteredMediaDriver mediaDriver = null;
         ClusteredServiceContainer container = null;
         Aeron reader = null;
@@ -76,6 +77,7 @@ public class MetricsAfterAeronCloseClusterTest {
             mediaDriver = ClusteredMediaDriver.launch(
                     cfg.mediaDriverContext().dirDeleteOnStart(true).dirDeleteOnShutdown(true),
                     cfg.archiveContext(), cfg.consensusModuleContext());
+            journal.start(cfg.aeronArchiveContext().clone(), Throwable::printStackTrace, Thread::new);
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext().terminationHook(() -> { }));
 
             // the member has updated its egress values and created their Aeron counters
@@ -108,6 +110,7 @@ public class MetricsAfterAeronCloseClusterTest {
             if (cluster != null) {
                 service.onTerminate(cluster); // Aeron did not call it: the endpoint and the member's threads still run
             }
+            CloseHelper.quietClose(journal);
             CloseHelper.quietClose(mediaDriver);
             IoUtil.delete(tmp, true);
             System.clearProperty("core.node.port");

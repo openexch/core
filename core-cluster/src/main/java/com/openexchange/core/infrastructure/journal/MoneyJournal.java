@@ -130,6 +130,11 @@ public final class MoneyJournal implements MoneyJournalSink {
         writerWait.close();
     }
 
+    /** Whether the archive lists the recording this journal's writer writes now, for a reader of the tail. Any thread. */
+    public com.openexchange.cluster.journal.WriterRecording writerRecording() {
+        return writerWait.recording();
+    }
+
     /** Whether the writer agent has connected to the archive and opened its recorded publication. */
     public boolean writerConnected() {
         return writerConnected;

@@ -184,6 +184,8 @@ public final class MoneyJournalTail implements JournalTail {
         long max = -1;
         int read = 0;
         int active = 0;
+        // an empty newest recording says from which number on this member was to write; one that a purge emptied does not
+        long startsAt = 0;
         for (final JournalRecordings.Part part : chain.parts()) {
             final Rec r = Rec.of(part);
             long stop = r.stop();
@@ -206,8 +208,10 @@ public final class MoneyJournalTail implements JournalTail {
                 }
             }
             if (stop <= r.start()) {
+                startsAt = r.start() == 0 ? part.name().firstSeq() : 0;
                 continue;
             }
+            startsAt = 0;
             final long seq;
             try {
                 seq = lastSeq(r, stop, deadlineNs);
@@ -224,7 +228,7 @@ public final class MoneyJournalTail implements JournalTail {
             max = Math.max(max, Math.min(seq, r.endSeq() - 1)); // what it holds from endSeq on never happened
         }
         if (read == 0) {
-            return new NoJournal(listed.size());
+            return new NoJournal(listed.size(), startsAt);
         }
         return new Known(max, read, active);
     }

@@ -8,6 +8,7 @@ import com.openexchange.cluster.member.SnapshotModeSettings;
 import com.openexchange.cluster.member.ShadowRestore;
 import com.openexchange.cluster.member.MemberShadowHousekeeping;
 import com.openexchange.cluster.member.MemberShadowProducer;
+import com.openexchange.cluster.member.StateCheck;
 import com.openexchange.core.application.engine.CoreEngine;
 import com.openexchange.core.infrastructure.publisher.CoreEventPublisher;
 import com.openexchange.core.infrastructure.generated.MessageHeaderDecoder;
@@ -138,6 +139,8 @@ public final class CoreClusteredService implements ClusteredService {
             new com.openexchange.cluster.shadow.ShadowVerdicts();
     /** Set by a SKIP restore; cleared by the first callback whose frame end is past P_s. */
     private com.openexchange.cluster.log.SkipWindow skipWindow;
+    /** The image above the snapshot this member started from; null: it started from the snapshot's position. */
+    private com.openexchange.cluster.shadow.ShadowHeader restoredAhead;
     /** The event sink the service runs with (the tail swaps a counting sink in and back, review F3). */
     private java.util.function.IntFunction<com.openexchange.core.domain.CoreEventSink> livePublisher;
     /** Test seam: the writer version a stand-in later build has for a version this build has no codec of. */
@@ -196,6 +199,8 @@ public final class CoreClusteredService implements ClusteredService {
 
     /** The follower producer (node-local: decides only whether THIS node writes a copy of its own image). */
     private final MemberShadowProducer shadowProducer;
+    /** The digest of this member's state at its next snapshot, on request; null: no probe endpoint. */
+    private StateCheck stateCheck;
     /**
      * The readiness verdict of the last background poll while the consensus module was not in its SNAPSHOT state (the
      * producer's readiness leg): during a ClusterAction the module is in SNAPSHOT and readiness is withdrawn on every
@@ -406,6 +411,60 @@ public final class CoreClusteredService implements ClusteredService {
         if (orderJournal != null) {
             orderJournal.startsAt(engine.getEventSeq() + 1, genesisId);
         }
+    }
+
+    /** True while {@link #awaitJournalsListed} waits. */
+    private volatile boolean awaitingJournals;
+    /**
+     * Both journals' new recordings were listed and the catalog was on the disk in this start. Written once by the
+     * service thread, read by the metrics endpoint's; what a writer does later does not change it.
+     */
+    private volatile boolean journalStartProven;
+    /** Brings the archive's catalog to the disk; a test puts another in its place. */
+    volatile java.util.concurrent.Callable<Void> catalogForce;
+
+    /**
+     * Returns once the archive lists the recording that each journal of this member now writes, and its catalog is on the
+     * disk ({@link com.openexchange.core.infrastructure.journal.JournalsListed}).
+     *
+     * <p>It stands here because of this: while {@code onStart} has not returned, this member's log does not grow, and no
+     * image is taken in from elsewhere. The consensus module makes its election only after the service has answered the
+     * recovery, and the service answers when {@code onStart} returns; the producer, the housekeeping and the puller begin
+     * in {@link #startDurability}, below. The one image a start may fetch comes before, inside the restore. So a member
+     * that ends here has the log it had, and the next start finds an image or a snapshot that is above it with
+     * {@link JournalBeyondLogRule}, as this one would. Nothing that can move the log's end or bring an image may go in
+     * front of this wait.</p>
+     */
+    private void awaitJournalsListed(final Cluster cluster) {
+        final var journals = new com.openexchange.core.infrastructure.journal.JournalsListed(
+                org.agrona.concurrent.SystemNanoClock.INSTANCE).journal(moneyJournal).journal(orderJournal);
+        if (journals.none()) {
+            return;
+        }
+        final java.io.File archiveDir = new java.io.File(
+                cluster.context().clusterDir().getAbsoluteFile().getParentFile(),
+                com.openexchange.core.infrastructure.InfrastructureConstants.ARCHIVE_SUB_DIR);
+        final java.util.concurrent.Callable<Void> force = catalogForce != null ? catalogForce : () -> {
+            com.openexchange.cluster.journal.CatalogOnDisk.force(archiveDir);
+            return null;
+        };
+        awaitingJournals = true;
+        final String missing;
+        try {
+            missing = journals.await(cluster.idleStrategy(), LongWork::serve, force);
+        } finally {
+            awaitingJournals = false;
+        }
+        if (missing != null) {
+            final String line = "FATAL JOURNAL START: " + missing + " (" + archiveDir + ", " + archiveDir.getUsableSpace()
+                    + " bytes free). This member has not joined the cluster and its log is unchanged; it stops, and its"
+                    + " next start tries again.";
+            failApplicationCallback();
+            System.err.println(line);
+            failFast.run();
+            throw new IllegalStateException(line);
+        }
+        journalStartProven = moneyJournal != null && orderJournal != null;
     }
 
     /** Restores after which the money journal could not be read. */
@@ -1088,7 +1147,9 @@ public final class CoreClusteredService implements ClusteredService {
                 throw restoreFailed(refused, 0);
             }
         }
+        restoredState(restoredAhead);
         startJournals();
+        awaitJournalsListed(cluster);
         checkRestoredSessions(cluster);
         publishedGenesisId = new CoreShadowIdentity(engine).genesisId();
         capabilities = CoreMemberCompat.capabilities(memberCompat,
@@ -1170,6 +1231,11 @@ public final class CoreClusteredService implements ClusteredService {
                 .gauge("core_money_journal_hole_records", "Records missing inside this member's money journal, as its"
                         + " last start found it (accepted or not); 0 = none, -1 = not readable",
                         () -> moneyJournalHoleRecords)
+                .gauge("core_journal_start_proven", "1 once this start saw the new recordings of both the money and the"
+                        + " order journal listed in the archive and the archive's catalog on the disk, before the member"
+                        + " went on in the log; 0 before that, and when one of the two is not written. It is about this"
+                        + " start only and does not say that no record is missing",
+                        () -> journalStartProven ? 1 : 0)
                 .gauge("core_order_journal_seq", "Order journal sequence (the engine's eventSeq)", engine::getEventSeq)
                 .gauge("core_order_journal_recorded_seq", "Newest order journal record written to this member's archive",
                         () -> orderJournal == null ? -1 : orderJournal.recordedSeq())
@@ -1337,6 +1403,7 @@ public final class CoreClusteredService implements ClusteredService {
                         + " did not take the close request", () -> refusedCloseFailuresTotal)
                 .include(this::snapshotModeMetrics)
                 .text(this::archiveBootMetrics)
+                .text(this::droppedEntriesMetrics)
                 .text(this::logRecordingMetrics)
                 .text(this::journalRecordingMetrics);
     }
@@ -1348,7 +1415,7 @@ public final class CoreClusteredService implements ClusteredService {
         for (final SnapshotModeCounters.C c : SnapshotModeCounters.C.values()) {
             final boolean gauge = c == SnapshotModeCounters.C.RESTORE_PATH || c == SnapshotModeCounters.C.RESTORE_CANDIDATES_SCANNED
                     || c == SnapshotModeCounters.C.TAIL_MS || c == SnapshotModeCounters.C.JOURNAL_TAIL_SEQ
-                    || c == SnapshotModeCounters.C.JOURNAL_TAIL_READ_MS;
+                    || c == SnapshotModeCounters.C.JOURNAL_TAIL_READ_MS || c == SnapshotModeCounters.C.RESTORE_UNPROVEN;
             final java.util.function.LongSupplier v = () -> snapshotModeCounters.get(c);
             if (gauge) {
                 body.gauge(c.metricName("core"), "Snapshot mode and shadow restore: " + c.metricName("core"), v);
@@ -1597,7 +1664,10 @@ public final class CoreClusteredService implements ClusteredService {
                             () -> publishedGenesisId, cluster.context().errorHandler(), pullSettings(), pullHost(),
                             this::leaderNow, "shadow-puller-core-" + cluster.memberId())
                             .leaderArchiveEndpoint(shadowProducer::leaderArchiveEndpoint)
-                            .tailReadBudget(tailReadBudget);
+                            .tailReadBudget(tailReadBudget)
+                            .journalWriter(moneyJournal == null
+                                    ? com.openexchange.cluster.journal.WriterRecording.withoutWriter()
+                                    : moneyJournal.writerRecording());
                     // the producer's slot is the cluster member id (cluster.memberId() is still -1 in onStart: the
                     // consensus context names it); the witness alarm is wired with it, whether or not this node produces
                     final io.aeron.cluster.ConsensusModule.Context cctx = consensusContext;
@@ -1754,9 +1824,17 @@ public final class CoreClusteredService implements ClusteredService {
             }
             // /health and /ready end with version= and build= from this engine jar's manifest (telemetry only)
             // then the capability tokens: what this build can do and what the cluster recorded (S4 R-B1)
+            final com.openexchange.cluster.BuildInfo build =
+                    com.openexchange.cluster.BuildInfo.of(CoreClusteredService.class);
+            stateCheck = new StateCheck(cluster.context().clusterDir(), () -> publishedGenesisId, build);
+            shadowProducer.stateCheck(stateCheck);
+            if (droppedEntries != null) {
+                stateCheck.droppedEntries(droppedEntries.guard());
+            }
             nodeEndpoint = new com.openexchange.cluster.NodeEndpoint(this::probe, metricsBody()::render)
-                    .withBuild(com.openexchange.cluster.BuildInfo.of(CoreClusteredService.class))
-                    .capabilities(capabilities);
+                    .withBuild(build)
+                    .capabilities(capabilities)
+                    .jsonRoute(StateCheck.ROUTE, stateCheck);
             nodeEndpoint.start(port);
         } catch (Exception e) {
             // A probe endpoint must never be the reason the ledger does not start.
@@ -2096,7 +2174,7 @@ public final class CoreClusteredService implements ClusteredService {
 
     @Override
     public void onSessionOpen(ClientSession session, long timestamp) {
-        ensureApplicationHealthy();
+        beforeEntry();
         applicationCallbackDepth++;
         try {
             applyOnSessionOpen(session, timestamp);
@@ -2130,7 +2208,7 @@ public final class CoreClusteredService implements ClusteredService {
 
     @Override
     public void onSessionClose(ClientSession session, long timestamp, CloseReason closeReason) {
-        ensureApplicationHealthy();
+        beforeEntry();
         applicationCallbackDepth++;
         try {
             applyOnSessionClose(session, timestamp, closeReason);
@@ -2164,7 +2242,7 @@ public final class CoreClusteredService implements ClusteredService {
     @Override
     public void onSessionMessage(ClientSession session, long timestamp, DirectBuffer buffer,
                                  int offset, int length, Header header) {
-        ensureApplicationHealthy();
+        beforeEntry();
         applicationCallbackDepth++;
         try {
             applyOnSessionMessage(session, timestamp, buffer, offset, length, header);
@@ -2245,6 +2323,52 @@ public final class CoreClusteredService implements ClusteredService {
 
     /** Negative control state only. */
     private long rf3PreviousFrameEnd;
+
+    /** What this member holds that the cluster dropped; null in a rig that was not given one. */
+    private com.openexchange.cluster.MemberDroppedEntries droppedEntries;
+
+    /**
+     * Set by the launcher before the archive boot: from the first entry on, and before a snapshot, an image or an answer
+     * of the state check, this member asks whether its state holds entries that are not in the cluster's log.
+     */
+    com.openexchange.cluster.MemberDroppedEntries watchDroppedEntries(final java.util.function.Function<
+            com.openexchange.cluster.NodeReadiness, com.openexchange.cluster.MemberDroppedEntries> of) {
+        droppedEntries = of.apply(readiness);
+        shadowProducer.droppedEntries(droppedEntries.guard());
+        return droppedEntries;
+    }
+
+    private String droppedEntriesMetrics() {
+        final com.openexchange.cluster.MemberDroppedEntries dropped = droppedEntries;
+        return dropped == null ? "" : dropped.metrics("core");
+    }
+
+    /** Before an entry is applied. */
+    private void beforeEntry() {
+        ensureApplicationHealthy();
+        if (droppedEntries != null) {
+            droppedEntries.guard().entry(cluster.logPosition());
+        }
+    }
+
+    /** At a change of role, and before and after a snapshot is written: a snapshot this refuses is never one. */
+    private void checkDroppedEntries() {
+        if (droppedEntries != null) {
+            droppedEntries.guard().check();
+        }
+    }
+
+    /** @param ahead the image above the snapshot that this state came from, or null */
+    private void restoredState(final com.openexchange.cluster.shadow.ShadowHeader ahead) {
+        if (droppedEntries == null) {
+            return;
+        }
+        if (ahead == null) {
+            droppedEntries.guard().startedAt(cluster.logPosition());
+        } else {
+            droppedEntries.guard().startedAt(ahead.leadershipTermId(), ahead.logPosition());
+        }
+    }
 
     private void ensureApplicationHealthy() {
         if (applicationCallbackFailed) {
@@ -2328,7 +2452,7 @@ public final class CoreClusteredService implements ClusteredService {
 
     @Override
     public void onTimerEvent(long correlationId, long timestamp) {
-        ensureApplicationHealthy();
+        beforeEntry();
         applicationCallbackDepth++;
         try {
             applyOnTimerEvent(correlationId, timestamp);
@@ -2403,6 +2527,7 @@ public final class CoreClusteredService implements ClusteredService {
     @Override
     public void onTakeSnapshot(ExclusivePublication snapshotPublication) {
         ensureApplicationHealthy();
+        checkDroppedEntries();
         applicationCallbackDepth++;
         try {
             LongWork.serving(this::serveClient, () -> applyOnTakeSnapshot(snapshotPublication));
@@ -2529,6 +2654,7 @@ public final class CoreClusteredService implements ClusteredService {
                 feedEpoch);
 
         // The baseline for the next snapshot, on EVERY member and whoever asked for this one.
+        checkDroppedEntries();
         snapshotCadence.snapshotTaken(cluster.logPosition(), System.nanoTime());
     }
 
@@ -2595,6 +2721,9 @@ public final class CoreClusteredService implements ClusteredService {
     @Override
     public void onNewLeadershipTermEvent(long leadershipTermId, long logPosition, long timestamp, long termBaseLogPosition,
                                          int leaderMemberId, int logSessionId, TimeUnit timeUnit, int appVersion) {
+        if (droppedEntries != null) {
+            droppedEntries.guard().newTerm(leadershipTermId, termBaseLogPosition, logPosition);
+        }
         // Seen live and during replay (in log order): the latest term names the timer ids this node arms as leader.
         this.leadershipTermId = leadershipTermId;
         this.termBaseLogPosition = termBaseLogPosition;
@@ -2653,6 +2782,7 @@ public final class CoreClusteredService implements ClusteredService {
     @Override
     public void onRoleChange(Cluster.Role newRole) {
         ensureApplicationHealthy();
+        checkDroppedEntries();
         applicationCallbackDepth++;
         try {
             applyOnRoleChange(newRole);
@@ -2748,6 +2878,9 @@ public final class CoreClusteredService implements ClusteredService {
         }
         if (nodeEndpoint != null) {
             nodeEndpoint.stop();
+        }
+        if (stateCheck != null) {
+            stateCheck.close();
         }
         final com.openexchange.core.infrastructure.status.ConfigStatusWriter statusWriter = configStatusWriter;
         if (statusWriter != null) {
@@ -2939,8 +3072,7 @@ public final class CoreClusteredService implements ClusteredService {
                 CoreMemberShadowEngine.INSTANCE, new CoreRestorableEngine(applier, livePublisher != null ? livePublisher
                         : version -> NoopCoreEventSink.INSTANCE, orderJournalRule(), moneyJournal == null
                         ? CoreRestorableEngine.MoneyJournalCheck.NOT_JOURNALED
-                        : (tail, restoredSeq, path) -> checkMoneyJournal(tail == null ? null : tail.get(), restoredSeq,
-                        path), beyondLogRule(), () -> {
+                        : restoredMoneyJournal(), beyondLogRule(), () -> {
                     checkJournalCut();
                     startJournals();
                 }),
@@ -2963,6 +3095,26 @@ public final class CoreClusteredService implements ClusteredService {
         this.leadershipTermId = outcome.leadershipTermId();
         this.termBaseLogPosition = ShadowRestore.termBase(cluster.context().clusterDir(), outcome.leadershipTermId());
         this.skipWindow = outcome.window();
+        this.restoredAhead = outcome.window() == null ? null : outcome.header();
+    }
+
+    private CoreRestorableEngine.MoneyJournalCheck restoredMoneyJournal() {
+        return new CoreRestorableEngine.MoneyJournalCheck() {
+            @Override
+            public void check(final java.util.function.Supplier<com.openexchange.cluster.journal.JournalTail.Result> tail,
+                              final long restoredSeq, final String path) {
+                checkMoneyJournal(tail == null ? null : tail.get(), restoredSeq, path);
+            }
+
+            @Override
+            public boolean endsBelow(
+                    final java.util.function.Supplier<com.openexchange.cluster.journal.JournalTail.Result> tail,
+                    final long restoredSeq) {
+                final com.openexchange.core.infrastructure.journal.MoneyJournalTail.Range missing =
+                        MoneyJournalRestoreRule.missingAtTheEnd(tail.get(), restoredSeq);
+                return missing != null && !missing.equals(acceptedMoneyJournalHole);
+            }
+        };
     }
 
     /** The 3b inputs: the pull rows of this node, its host, its role and the readiness detail. */

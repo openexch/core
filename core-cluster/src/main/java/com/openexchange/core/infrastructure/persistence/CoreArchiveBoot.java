@@ -55,21 +55,33 @@ public final class CoreArchiveBoot implements AutoCloseable {
      * Prepare the member archive of {@code cfg}, then set the profile's level on the consensus module. Call before
      * any launch, after the base directory is set.
      *
-     * @param peers the peers' log start positions for the host-restart check, or null when they cannot be read now
-     * @throws ArchiveBoot.Refused a named refusal (exit 78); nothing on disk was changed
+     * @param peers          the peers' log start positions for the host-restart check, or null when they cannot be read now
+     * @param embeddedDriver this process launches the media driver of {@code cfg}: its files need room too
+     * @throws ArchiveBoot.Refused a named refusal (exit 78; 1 when the disk has too little room); nothing on disk was
+     *                             changed
      */
     public static CoreArchiveBoot prepare(final ClusterConfig cfg, final ArchiveDurability durability,
                                           final BuildInfo build, final Consumer<String> log,
-                                          final ArchiveBoot.PeerLogStarts peers) {
+                                          final ArchiveBoot.PeerLogStarts peers, final boolean embeddedDriver) {
         final ConsensusModule.Context cm = cfg.consensusModuleContext();
         ArchiveBoot.Options options = ArchiveBoot.Options.defaults()
                 .withClusterDir(cm.clusterDir());
         if (peers != null) {
             options = options.withPeerLogStarts(peers);
         }
+        if (embeddedDriver) {
+            options = options.withEmbeddedDriver(cfg.mediaDriverContext());
+        }
         final CoreArchiveBoot boot = prepare(cfg.archiveContext(), cm.clusterDir(), durability, build, log, options);
         durability.apply(cm);
         return boot;
+    }
+
+    /** As above beside a driver of its own process. */
+    public static CoreArchiveBoot prepare(final ClusterConfig cfg, final ArchiveDurability durability,
+                                          final BuildInfo build, final Consumer<String> log,
+                                          final ArchiveBoot.PeerLogStarts peers) {
+        return prepare(cfg, durability, build, log, peers, false);
     }
 
     /**

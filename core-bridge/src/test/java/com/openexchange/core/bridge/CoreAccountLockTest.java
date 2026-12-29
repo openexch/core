@@ -105,7 +105,12 @@ public class CoreAccountLockTest {
             replies.clear();
             frames = 0;
             talk = new CoreAccountLock.Conversation(request.user());
-            return CoreAccountLock.converse(this, request, talk, SHORT, new PrintStream(out, true, StandardCharsets.UTF_8));
+            final PrintStream shown = new PrintStream(out, true, StandardCharsets.UTF_8);
+            try {
+                return CoreAccountLock.converse(this, request, talk, SHORT, shown);
+            } catch (final IllegalStateException lost) {
+                return talk.unanswered(shown); // as AdminSession.run: a frame may meet its deadline while it is sent
+            }
         }
 
         int lock(final String... args) {

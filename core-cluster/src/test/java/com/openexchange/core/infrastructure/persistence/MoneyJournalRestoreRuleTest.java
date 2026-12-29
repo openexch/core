@@ -76,6 +76,22 @@ public class MoneyJournalRestoreRuleTest {
         assertEquals(new MoneyJournalRestoreRule.Outcome(true, 0), check(50, 50, null));
     }
 
+    /** An empty newest recording says from which record on this member was to write. */
+    @Test
+    public void anEmptyRecordingAtOrBelowTheStateIsAHole() {
+        final String unset = refused(() -> check(new MoneyJournalTail.NoJournal(3, 1), null, 70, null));
+        assertTrue(unset, unset.contains("(0, 70]") && unset.contains("empty") && unset.contains("=1-70 on this member"));
+        assertTrue(refused(() -> check(new MoneyJournalTail.NoJournal(3, 70), null, 70, null)).contains("(69, 70]"));
+        assertTrue(refused(() -> check(new MoneyJournalTail.NoJournal(3, 1), null, 70, "51-70")).contains("not this hole"));
+        assertEquals(new MoneyJournalRestoreRule.Outcome(true, 70),
+                check(new MoneyJournalTail.NoJournal(3, 1), new Holes(0, 0, List.of()), 70, "1-70"));
+        // a member that only ever started from an image opened its journal above it
+        assertEquals(new MoneyJournalRestoreRule.Outcome(true, 0),
+                check(new MoneyJournalTail.NoJournal(1, 71), null, 70, null));
+        assertEquals(new MoneyJournalRestoreRule.Outcome(true, 0),
+                check(new MoneyJournalTail.NoJournal(0), null, 70, null));
+    }
+
     @Test
     public void aHoleThatRetentionRemovedRefusesNothing() {
         assertEquals(new MoneyJournalRestoreRule.Outcome(true, 0),

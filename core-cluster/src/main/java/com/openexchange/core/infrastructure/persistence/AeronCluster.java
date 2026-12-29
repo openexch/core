@@ -214,7 +214,13 @@ public final class AeronCluster {
         // counts every error of the member itself, so what Aeron would print is said already.
         System.setProperty(io.aeron.CommonContext.FALLBACK_LOGGER_PROP_NAME, "no_op");
         final AgentExit agentExit = new AgentExit("Core node", lifecycle);
-        clusterConfig.errorHandler(errorHandler(lifecycle, driverMode, agentExit));
+        final com.openexchange.cluster.MemberDroppedEntries dropped = coreService.watchDroppedEntries(
+                readiness -> new com.openexchange.cluster.MemberDroppedEntries(
+                        clusterConfig.consensusModuleContext().clusterDir(), nodeId, lifecycle, readiness,
+                        com.openexchange.cluster.MemberDroppedEntries.others(hostAddresses, nodeId, member ->
+                                com.openexchange.cluster.ClusterPorts.nodeEndpointPort(member, portBase, "", null)),
+                        AeronCluster::droppedLine));
+        clusterConfig.errorHandler(dropped.errorHandler(errorHandler(lifecycle, driverMode, agentExit)));
         clusterConfig.agentThreads(agentExit);
 
         // Idle strategies for all agents: BACKOFF by default (never busy-spin on a shared box).
@@ -229,7 +235,7 @@ public final class AeronCluster {
                 .leaderHeartbeatIntervalNs(electionTiming.heartbeatIntervalNs())
                 .leaderHeartbeatTimeoutNs(electionTiming.heartbeatTimeoutNs())
                 .electionTimeoutNs(electionTiming.electionTimeoutNs())
-                .startupCanvassTimeoutNs(TimeUnit.SECONDS.toNanos(2))
+                .startupCanvassTimeoutNs(electionTiming.startupCanvassTimeoutNs())
                 .terminationTimeoutNs(TimeUnit.SECONDS.toNanos(2))
                 .sessionTimeoutNs(InfrastructureConstants.SESSION_TIMEOUT_NS);
 
@@ -257,11 +263,22 @@ public final class AeronCluster {
         final com.openexchange.cluster.ArchiveDurability durability =
                 com.openexchange.cluster.ArchiveDurability.fromEnv();
         final java.util.function.Consumer<String> archiveLog = AeronCluster::archiveLine;
-        final CoreArchiveBoot archiveBoot = CoreArchiveBoot.prepare(clusterConfig, durability, build, archiveLog,
-                driverMode == DriverMode.EXTERNAL
-                        ? CoreArchiveBoot.externalDriverPeers(clusterConfig, aeronDir,
-                                archiveLog)
-                        : null);
+        final CoreArchiveBoot archiveBoot;
+        try {
+            archiveBoot = CoreArchiveBoot.prepare(clusterConfig, durability, build, archiveLog,
+                    driverMode == DriverMode.EXTERNAL
+                            ? CoreArchiveBoot.externalDriverPeers(clusterConfig, aeronDir,
+                                    archiveLog)
+                            : null, driverMode != DriverMode.EXTERNAL);
+        } catch (final com.openexchange.cluster.ArchiveBoot.Refused refused) {
+            if (!com.openexchange.cluster.MemberDroppedEntries.needsRepair(refused)) {
+                throw refused;
+            }
+            // no good snapshot is left: up, not ready, and out of the cluster until this member is made again
+            dropped.holdForRepair(refused, lifecycle, build, CoreArchiveBoot.METRIC_PREFIX, coreService.nodeEndpointPort());
+            dropped.close();
+            return;
+        }
         coreService.archiveBoot(archiveBoot);
 
         log.info("Core threading: mediaDriver=%s archive=%s",
@@ -270,6 +287,7 @@ public final class AeronCluster {
         log.info("Core node %d starting: portBase=%d driverMode=%s idle=%s memberCompat=%s %s",
                 nodeId, portBase, driverMode, idleMode, own, electionTiming);
 
+        dropped.start();
         try {
             if (driverMode == DriverMode.EXTERNAL) {
                 launchWithExternalDriver(clusterConfig, coreService, aeronDir, lifecycle, journalRuntime, orderJournalRuntime,
@@ -279,6 +297,7 @@ public final class AeronCluster {
                         transport.driverDirActiveMs(), transport.driverTimeouts(), archiveBoot, agentExit);
             }
         } finally {
+            dropped.close();
             // after the archive closed: its lock
             archiveBoot.close();
         }
@@ -290,7 +309,16 @@ public final class AeronCluster {
      */
     private static void archiveLine(final String line) {
         if (line.contains(" REFUSED ") || line.contains("[ARCHIVE-HOST-RESTART] CUT ")
-                || line.contains(JournalCut.LOG + " CUT ")) {
+                || line.contains(JournalCut.LOG + " CUT ") || line.contains(" CRITICAL: ")) {
+            log.error("%s", line);
+        } else {
+            log.info("%s", line);
+        }
+    }
+
+    /** A line about dropped entries, of the member's watch or of the archive boot. */
+    private static void droppedLine(final String line) {
+        if (line.contains("CRITICAL")) {
             log.error("%s", line);
         } else {
             log.info("%s", line);

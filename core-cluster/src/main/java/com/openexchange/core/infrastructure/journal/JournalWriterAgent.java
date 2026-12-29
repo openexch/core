@@ -67,7 +67,10 @@ abstract class JournalWriterAgent implements Agent {
     }
 
     private static final Predicate<String> ALWAYS = role -> true;
-    /** Drill seam, read when a writer is built: the writer of a role takes nothing while the gate answers false. */
+    /**
+     * Drill seam, read when a writer is built: the writer of a role opens its recording and takes nothing while the gate
+     * answers false.
+     */
     private static volatile Predicate<String> drillGate = ALWAYS;
 
     /** Test scope only: the gate of the writers built from now on; null restores the default. No setting reaches it. */
@@ -114,7 +117,10 @@ abstract class JournalWriterAgent implements Agent {
     private long genesisId;
     /** The publication took its first record. */
     private boolean begun;
+    /** The archive lists the publication's recording, and the journal knows it. */
+    private boolean listed;
     private boolean refused;
+    private long attempts;
     /** Monotonic, as every time here: a wall clock that is set back would hold the writer off for as long. */
     private long nextConnectNs = System.nanoTime();
     private long nextStatsNs = nextConnectNs;
@@ -186,9 +192,11 @@ abstract class JournalWriterAgent implements Agent {
         writerWait.writerRuns();
         onDutyCycle();
         if (publication == null) {
-            return gate.test(roleName()) && tryConnect() ? 1 : 0;
+            return tryConnect() ? 1 : 0;
         }
-        final int work = confirmLosses() + confirmRecorded() + drain();
+        final int confirmed = confirmLosses() + confirmRecorded();
+        tellListed();
+        final int work = confirmed + drain();
         if (lostReason != null) {
             dropPublication();
             return 1;
@@ -239,6 +247,9 @@ abstract class JournalWriterAgent implements Agent {
         }
         nextConnectNs = nowNs + CONNECT_RETRY_NS;
         onConnected(false);
+        if (attempts++ == 0) {
+            writerWait.connection("its writer waits for the archive's answer");
+        }
         try {
             archive = AeronArchive.connect(archiveClientContext.get());
             aeron = archive.context().aeron();
@@ -253,11 +264,14 @@ abstract class JournalWriterAgent implements Agent {
             recorded = offered;
             nextResponsesNs = System.nanoTime() + RESPONSES_INTERVAL_NS;
             onConnected(true);
+            writerWait.connection("its writer asked for one, the archive has made none");
             log.info("%s writer connected: channel=%s stream=%d session=%d", title, named, streamId,
                     publication.sessionId());
             return true;
         } catch (final Exception e) {
             closeClients();
+            writerWait.connection("its writer got none from the archive in " + attempts + " attempts, the last answer: "
+                    + e.getMessage());
             log.error("%s archive connect failed (attempt %d): %s", title, onConnectFailed(), e.getMessage());
             return false;
         }
@@ -305,6 +319,24 @@ abstract class JournalWriterAgent implements Agent {
             onNotTaken();
         }
         return ControlledMessageHandler.Action.ABORT;
+    }
+
+    /**
+     * Says once that the archive lists the recording in use: its position counter is there, which the archive makes after
+     * the entry in its catalog. Not while the recording of a lost publication may still lack records this one goes past.
+     */
+    private void tellListed() {
+        if (listed || !losses.isEmpty()) {
+            return;
+        }
+        if (recordingCounterId == CountersReader.NULL_COUNTER_ID) {
+            recordingCounterId = RecordingPos.findCounterIdBySession(counters, publication.sessionId(), archiveId);
+            if (recordingCounterId == CountersReader.NULL_COUNTER_ID) {
+                return;
+            }
+        }
+        listed = true;
+        writerWait.recordingListed();
     }
 
     /** Reads how far the archive has recorded this publication and tells the journal when that moved. */
@@ -422,6 +454,8 @@ abstract class JournalWriterAgent implements Agent {
     }
 
     private void closeClients() {
+        listed = false;
+        writerWait.recordingLost(); // first: no reader of the tail goes by a recording that is about to end
         CloseHelper.quietClose(publication);
         CloseHelper.quietClose(sessionConnect);
         CloseHelper.quietClose(archive);

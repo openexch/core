@@ -82,7 +82,7 @@ public class JournalTailEquivalenceTest {
 
         abstract Object known(long seq, int recordings, int active);
 
-        abstract Object noJournal(int recordings);
+        abstract Object noJournal(int recordings, long startsAt);
 
         abstract boolean isUnknown(Object result);
 
@@ -149,8 +149,8 @@ public class JournalTailEquivalenceTest {
         }
 
         @Override
-        Object noJournal(final int recordings) {
-            return new JournalTail.NoJournal(recordings);
+        Object noJournal(final int recordings, final long startsAt) {
+            return new JournalTail.NoJournal(recordings, startsAt);
         }
 
         @Override
@@ -221,8 +221,8 @@ public class JournalTailEquivalenceTest {
         }
 
         @Override
-        Object noJournal(final int recordings) {
-            return new OrderJournalTail.NoJournal(recordings, 0);
+        Object noJournal(final int recordings, final long startsAt) {
+            return new OrderJournalTail.NoJournal(recordings, 0, startsAt);
         }
 
         @Override
@@ -289,12 +289,14 @@ public class JournalTailEquivalenceTest {
         for (final Journal j : journals()) {
             final int stream = nextStream++;
             final Supplier<Object> follower = j.follower(stream);
-            assertEquals(j.noJournal(0), same("no recording", j, stream, follower));
+            assertEquals(j.noJournal(0, 0), same("no recording", j, stream, follower));
             final JournalTailRig.Writer w = writer(j, stream, 1);
-            assertEquals("an active recording without a byte", j.noJournal(1),
+            assertEquals("an active recording without a byte", j.noJournal(1, 1),
                     same("an empty active recording", j, stream, follower));
             assertEquals(0, w.stop());
-            assertEquals(j.noJournal(1), same("an empty stopped recording", j, stream, follower));
+            assertEquals(j.noJournal(1, 1), same("an empty stopped recording", j, stream, follower));
+            writer(j, stream, 71).stop();
+            assertEquals("the newest one says it", j.noJournal(2, 71), same("a newer empty one", j, stream, follower));
         }
     }
 
@@ -336,6 +338,9 @@ public class JournalTailEquivalenceTest {
             assertEquals(j.known(after - 1, 1, 0), same("two full terms, stopped", j, stream, follower));
             assertEquals(j.known(after - 1, 1, 0), same("two full terms, a new reader", j, stream,
                     j.follower(stream)));
+            rig.archive().purgeSegments(w.recordingId, 2L * TERM);
+            assertEquals("a purge emptied it, not a replay that was cut off", j.noJournal(1, 0),
+                    same("purged to its end", j, stream, j.follower(stream)));
         }
     }
 
@@ -655,7 +660,7 @@ public class JournalTailEquivalenceTest {
                 && tail.resumePosition(c.recordingId) > 0);
         rig.archive().purgeRecording(a.recordingId);
         rig.archive().purgeRecording(c.recordingId);
-        assertEquals(money.noJournal(0), same("all purged", money, stream, follower));
+        assertEquals(money.noJournal(0, 0), same("all purged", money, stream, follower));
         assertEquals(-1, tail.resumePosition(c.recordingId));
     }
 

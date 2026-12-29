@@ -103,14 +103,18 @@ final class JournalBeyondLogRule {
                 + "; the state's last is " + restoredSeq + ")";
     }
 
-    /** Where this member's own log ends; 0 when it has none. */
+    /**
+     * Where this member's own log ends as far as it is the cluster's; 0 when it has none. After dropped entries were
+     * found and until the member applied the event of the later term, the recording may still hold them:
+     * {@link LogExtent#clusterEnd}.
+     */
     private long logEnd(final AeronArchive archive) {
         try (RecordingLog recordingLog = new RecordingLog(clusterDir, false)) {
             if (recordingLog.findLastTermRecordingId() < 0) {
                 return 0;
             }
         }
-        return LogExtent.local(archive, clusterDir).position;
+        return LogExtent.clusterEnd(archive, clusterDir);
     }
 
     private File archiveDir() {

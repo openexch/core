@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.application.engine.order;
 
+import com.openexchange.cluster.LongWork;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -16,6 +17,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /** The request table against the HashMap version it replaces: same answers, same listing, and no operation that pays for the size. */
@@ -149,6 +151,32 @@ public class RequestTableModelTest {
         assertEquals(6, held.orderId);
         assertEquals(7, held.reason);
         assertEquals(held, listed.get(0));
+    }
+
+    /** The sort is most of the time an image of many requests takes: it serves the client, and ends when that one ends it. */
+    @Test
+    public void theSortServesTheClientAndCanBeEnded() {
+        final RequestTable table = new RequestTable(RowIndex.STEP, A);
+        final Random random = new Random(1);
+        for (int i = 0; i < 100_000; i++) {
+            table.put(1 + random.nextInt(500), random.nextInt(3) - 1, i, i, i, RequestTable.KIND_CREATE, i, 0);
+        }
+        final byte[] plain = image(table);
+        final int[] calls = {0};
+        final byte[][] served = {null};
+        LongWork.serving(() -> calls[0]++, () -> served[0] = image(table));
+        assertArrayEquals("the same bytes", plain, served[0]);
+        assertEquals("the rows, and 17 passes over them", 18 * (100_000 / 16_384), calls[0]);
+
+        final IllegalStateException end = new IllegalStateException("time is up");
+        calls[0] = 0;
+        assertThrows(IllegalStateException.class, () -> LongWork.serving(() -> {
+            if (++calls[0] == 20) {
+                throw end;
+            }
+        }, () -> image(table)));
+        assertEquals("nothing goes on after it", 20, calls[0]);
+        assertArrayEquals("an ended sort leaves the table as it was", plain, image(table));
     }
 
     private static int mostMoves(final int step) {

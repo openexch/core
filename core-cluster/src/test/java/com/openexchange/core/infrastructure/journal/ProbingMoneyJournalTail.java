@@ -34,7 +34,7 @@ final class ProbingMoneyJournalTail {
      */
     public static final int MAX_FRAME_LENGTH = 160;
 
-    private record Rec(long id, long start, long stop, int termLength) {
+    private record Rec(long id, long start, long stop, int termLength, long firstSeq) {
     }
 
     private final Aeron aeron;
@@ -65,11 +65,13 @@ final class ProbingMoneyJournalTail {
         final List<Rec> recs = new ArrayList<>();
         for (final JournalRecordings.Part part : JournalRecordings.held(listed, JournalRecordings.MONEY).parts()) {
             recs.add(new Rec(part.recording().recordingId(), part.recording().startPosition(),
-                    part.recording().stopPosition(), part.recording().incarnation().termBufferLength()));
+                    part.recording().stopPosition(), part.recording().incarnation().termBufferLength(),
+                    part.name().firstSeq()));
         }
         long max = -1;
         int read = 0;
         int active = 0;
+        long startsAt = 0;
         for (final Rec r : recs) {
             long stop = r.stop();
             if (stop == AeronArchive.NULL_POSITION) {
@@ -91,8 +93,10 @@ final class ProbingMoneyJournalTail {
                 }
             }
             if (stop <= r.start()) {
+                startsAt = r.start() == 0 ? r.firstSeq() : 0;
                 continue;
             }
+            startsAt = 0;
             final long seq;
             try {
                 seq = lastSeq(r, stop, deadlineNs);
@@ -108,7 +112,7 @@ final class ProbingMoneyJournalTail {
             max = Math.max(max, seq);
         }
         if (read == 0) {
-            return new JournalTail.NoJournal(all);
+            return new JournalTail.NoJournal(all, startsAt);
         }
         return new JournalTail.Known(max, read, active);
     }
