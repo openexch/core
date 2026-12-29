@@ -172,7 +172,7 @@ final class ArchiveRestartRig implements AutoCloseable {
      * subscription ({@code ReceiveChannelEndpoint found in CLOSING state, please retry}), so the restart waits until the
      * driver holds no receive channel at all (the node's driver serves that engine only).
      */
-    private static void awaitReceiveEndpointsClosed(final Node n) throws Exception {
+    static void awaitReceiveEndpointsClosed(final Node n) throws Exception {
         try (io.aeron.Aeron probe = io.aeron.Aeron.connect(new io.aeron.Aeron.Context()
                 .aeronDirectoryName(n.aeronDir.toString()))) {
             final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);

@@ -99,6 +99,10 @@ public final class ProjectorMetricsServer {
         // Read before lastJournalSeq: an epoch withdraws this one first, so a pair never mixes an old last with a new
         // high-water.
         final long epochHighWater = state.epochHighWater;
+        // Read before lastLogPosition, which is raised first: the position is never below the record's own.
+        final long lastJournalSeq = state.lastJournalSeq;
+        final long lastLogPosition = state.lastLogPosition;
+        final long commitsDurably = state.commitsDurably;
         gauge(sb, "projector_halted",
                 "1 if the projector is parked (a gap on every source, a payload conflict, a refused record), else 0",
                 state.halted ? 1 : 0);
@@ -161,7 +165,22 @@ public final class ProjectorMetricsServer {
                 state.startCheckReadFailures);
         gauge(sb, "projector_journal_genesis_id", "Core genesis bound to this cursor", state.genesisId);
         gauge(sb, "projector_last_journal_seq",
-                "journalSeq of the last record durably committed to Postgres", state.lastJournalSeq);
+                "journalSeq of the last record durably committed to Postgres", lastJournalSeq);
+        if (lastLogPosition != ProjectorState.UNKNOWN) {
+            gauge(sb, "projector_last_log_position",
+                    "Core log position of the newest stored movement; absent while none is stored", lastLogPosition);
+        }
+        gauge(sb, "projector_history_first_seq",
+                "The first movement this history has: 1, or the start an operator recorded after the database was lost "
+                        + "(age-based retention does not change it)", state.historyFirstSeq);
+        gauge(sb, "projector_history_first_time_us",
+                "Cluster time from which this history is complete; 0 while it begins at the first movement",
+                state.historyFirstTimeUs);
+        if (commitsDurably != ProjectorState.UNKNOWN) {
+            gauge(sb, "projector_pg_commits_durable",
+                    "1 when a commit of the writer's own session survives a power loss (fsync and full_page_writes on, "
+                            + "synchronous_commit not off), else 0; absent until it was read", commitsDurably);
+        }
         if (epochHighWater != ProjectorState.NOT_COMPARED) {
             gauge(sb, "projector_epoch_high_water",
                     "Postgres high-water (MAX(journal_seq)) as of the start of the current epoch; absent until the "
