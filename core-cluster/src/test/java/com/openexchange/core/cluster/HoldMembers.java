@@ -89,6 +89,11 @@ final class HoldMembers implements AutoCloseable {
     static final long ONE = 100_000_000L;
     /** A killed member's driver directory and mark files must age out before its next start. */
     static final long DEAD_MS = 12_000;
+    /**
+     * How long a client waits for a new leader before it closes for good. Aeron's default is twice the heartbeat timeout,
+     * 2 s here. An election on a loaded machine took 4.4 s, and these clients never connect again. As in ShadowClusterRig.
+     */
+    private static final long NEW_LEADER_NS = TimeUnit.SECONDS.toNanos(10);
 
     final Process[] members = new Process[3];
     final Map<SessionClass, Client> clients = new EnumMap<>(SessionClass.class);
@@ -593,7 +598,8 @@ final class HoldMembers implements AutoCloseable {
                 c.client = AeronCluster.connect(new AeronCluster.Context().credentialsSupplier(TestAuth.credentials(cls))
                         .egressListener(c).egressChannel("aeron:udp?endpoint=localhost:0").ingressChannel("aeron:udp")
                         .aeronDirectoryName(driver.aeronDirectoryName()).ingressEndpoints(endpoints.toString())
-                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
+                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5))
+                        .newLeaderTimeoutNs(NEW_LEADER_NS));
             } catch (final RuntimeException notYet) {
                 last = notYet;
                 if (!members[0].isAlive() && !members[1].isAlive() && !members[2].isAlive()) {
