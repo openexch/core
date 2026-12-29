@@ -41,7 +41,6 @@
         <aeron.version>1.54.3</aeron.version>
         <agrona.version>2.7.2</agrona.version>
         <sbe.version>1.40.1</sbe.version>
-        <disruptor.version>4.0.0</disruptor.version>
         <!-- Postgres + pool for the money projector (one version for every module). -->
         <postgresql.version>42.7.15</postgresql.version>
         <hikari.version>7.1.0</hikari.version>
@@ -128,13 +127,6 @@
                 <groupId>uk.co.real-logic</groupId>
                 <artifactId>sbe-tool</artifactId>
                 <version>${sbe.version}</version>
-            </dependency>
-
-            <!-- LMAX Disruptor -->
-            <dependency>
-                <groupId>com.lmax</groupId>
-                <artifactId>disruptor</artifactId>
-                <version>${disruptor.version}</version>
             </dependency>
 
             <!-- Postgres + connection pool (money projector) -->
