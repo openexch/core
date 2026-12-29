@@ -29,6 +29,19 @@ public final class ProjectorState {
      * it were compared with the journal: a reader purges journal records at or below it.
      */
     public volatile long epochHighWater = NOT_COMPARED;
+    /** {@link #lastLogPosition} and {@link #commitsDurably}: not read, or there is nothing to read. */
+    public static final long UNKNOWN = -1;
+    /**
+     * The core log position of the newest stored movement, never below the one {@link #lastJournalSeq} names: raised
+     * before it, lowered after it. {@link #UNKNOWN} on an empty history.
+     */
+    public volatile long lastLogPosition = UNKNOWN;
+    /** 1 when what the writer's session commits survives a power loss, 0 when a setting of it says otherwise. */
+    public volatile long commitsDurably = UNKNOWN;
+    /** The first movement this history has: 1, or what an operator recorded after the database was lost. */
+    public volatile long historyFirstSeq = 1;
+    /** From when this history is complete; 0 while it begins at the first movement. */
+    public volatile long historyFirstTimeUs;
     /** journalSeq of the last record durably committed to Postgres; lower again when the database lost rows. */
     public volatile long lastJournalSeq;
     public volatile long rowsProjected;
@@ -74,6 +87,8 @@ public final class ProjectorState {
                 + " source=" + journalSource + (sourceWait.isEmpty() ? "" : " waits=[" + sourceWait + "]")
                 + " epochHwm=" + (epochHighWater == NOT_COMPARED ? "not-compared" : epochHighWater)
                 + " lastJournalSeq=" + lastJournalSeq
+                + (historyFirstSeq > 1 ? " historyBeginsAt=" + historyFirstSeq : "")
+                + (commitsDurably == 0 ? " commitsNotDurable" : "")
                 + " rowsProjected=" + rowsProjected + " duplicates=" + duplicateRecords
                 + " conflicts=" + payloadConflicts + " pruned=" + prunedRecords + " switches=" + sourceSwitches
                 + " versionRefusals=" + versionRefusals

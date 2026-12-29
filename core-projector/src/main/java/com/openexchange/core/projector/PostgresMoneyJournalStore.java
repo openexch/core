@@ -56,7 +56,17 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """;
 
-    private static final String MAX_SEQ = "SELECT COALESCE(MAX(journal_seq), 0) FROM money_journal";
+    /** The greatest stored journalSeq; on an empty history the one right below its start, 0 when it begins at 1. */
+    private static final String MAX_SEQ = """
+            SELECT COALESCE((SELECT MAX(journal_seq) FROM money_journal),
+                            (SELECT first_seq - 1 FROM money_history_start), 0)
+            """;
+    private static final String START = "SELECT first_seq, first_time_us FROM money_history_start";
+    private static final String NEWEST_LOG_POSITION =
+            "SELECT log_position FROM money_journal ORDER BY journal_seq DESC LIMIT 1";
+    /** True when a commit of this session is on the disk, and whole, once it is answered. */
+    private static final String COMMITS_DURABLY = "SELECT current_setting('fsync') = 'on' "
+            + "AND current_setting('full_page_writes') = 'on' AND current_setting('synchronous_commit') <> 'off'";
 
     /** The columns of the projection's tables as the login sees them (its search path's first schema). */
     private static final String COLUMNS = """
@@ -102,12 +112,13 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
 
     /**
      * The retention mark, only while the first stored journalSeq is right above it (one statement, one snapshot): that
-     * is what every delete leaves behind. A mark over a history that was emptied and rebuilt, or over rows that came
+     * is what every delete leaves behind, and a start before its first row is stored. A mark over a history that was emptied and rebuilt, or over rows that came
      * back below it, answers nothing.
      */
     private static final String PRUNED_MARK = """
             SELECT p.through_seq, p.max_before_us FROM money_journal_pruned p
-            WHERE p.singleton AND p.through_seq + 1 = (SELECT MIN(j.journal_seq) FROM money_journal j)
+            WHERE p.singleton AND p.through_seq + 1 = COALESCE((SELECT MIN(j.journal_seq) FROM money_journal j),
+                                                               (SELECT first_seq FROM money_history_start))
             """;
     /**
      * For each time, in order: the greatest journalSeq of a stored movement from before it, then the retention mark and
@@ -232,7 +243,47 @@ public final class PostgresMoneyJournalStore implements AutoCloseable {
         return missing;
     }
 
-    /** Resume high-water: MAX(journal_seq) already projected, or 0 on an empty ledger. */
+    /**
+     * Where this history begins when that is not the first movement: an operator recorded it ({@link MoneyHistoryStart}).
+     * {@link #FIRST} otherwise.
+     */
+    record HistoryStart(long firstSeq, long firstTimeUs) {
+        static final HistoryStart FIRST = new HistoryStart(1, 0);
+    }
+
+    HistoryStart historyStart() throws SQLException {
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(START);
+             ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? new HistoryStart(rs.getLong(1), rs.getLong(2)) : HistoryStart.FIRST;
+        }
+    }
+
+    /** The core log position of the newest stored movement; {@link ProjectorState#UNKNOWN} on an empty history. */
+    long newestLogPosition() throws SQLException {
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(NEWEST_LOG_POSITION); ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? rs.getLong(1) : ProjectorState.UNKNOWN;
+        }
+    }
+
+    /**
+     * Whether what the writer's own session commits survives a power loss of the database's server. Asked on that session:
+     * the settings can differ by role and database. Throws while this store is not the writer.
+     */
+    boolean commitsDurably() throws SQLException {
+        if (writer == null) {
+            throw new SQLException("not the writer of this database");
+        }
+        try (PreparedStatement ps = writer.connection().prepareStatement(COMMITS_DURABLY);
+             ResultSet rs = ps.executeQuery()) {
+            return rs.next() && rs.getBoolean(1);
+        }
+    }
+
+    /**
+     * Resume high-water: MAX(journal_seq) already projected; on an empty ledger 0, or the number right below the start an
+     * operator recorded.
+     */
     public long highWater() throws SQLException {
         try (Connection conn = dataSource.getConnection()) {
             return maxSeq(conn);
