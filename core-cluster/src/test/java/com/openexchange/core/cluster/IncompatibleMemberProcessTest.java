@@ -165,8 +165,25 @@ public class IncompatibleMemberProcessTest {
     }
 
     /** After an exit: the member's mark files and driver resources time out before the next start claims them. */
-    private static void settle() throws InterruptedException {
+    private static void settle(final Node n, final boolean embedded) throws Exception {
         Thread.sleep(12_000);
+        awaitDriver(n, embedded);
+    }
+
+    /** External: the driver outlives the engine, and a start while it still closes a receive channel fails. */
+    private static void awaitDriver(final Node n, final boolean embedded) throws Exception {
+        if (!embedded) {
+            ArchiveRestartRig.awaitReceiveEndpointsClosed(n);
+        }
+    }
+
+    private static void kill(final boolean embedded, final Node... targets) throws Exception {
+        for (final Node n : targets) {
+            n.killEngine();
+        }
+        for (final Node n : targets) {
+            awaitDriver(n, embedded);
+        }
     }
 
     private void assertRefused(final Node n, final int expected, final String own, final String other,
@@ -217,13 +234,13 @@ public class IncompatibleMemberProcessTest {
 
         // row 1: gG.3, empty directory: it meets the leader and exits 1; the cluster keeps serving
         closeClients();
-        a.killEngine();
+        kill(embedded, a);
         wipeState(a);
         start(a, embedded, TWO_AHEAD, "b".equals(CONTROL) ? "-Dtest.member.compat.validator=aeron" : "-Dnone=0");
         assertRefused(a, EngineLifecycle.EXIT_FATAL, "g" + TWO_AHEAD, "another member sent g" + CLUSTER,
                 "g" + TWO_AHEAD + " with an empty directory");
         serves(twoLeft, 10);
-        settle();
+        settle(a, embedded);
 
         // row 2: another generation, empty directory
         wipeState(a);
@@ -231,7 +248,7 @@ public class IncompatibleMemberProcessTest {
         assertRefused(a, EngineLifecycle.EXIT_FATAL, "g" + OTHER_GENERATION, "another member sent g" + CLUSTER,
                 "another generation");
         serves(twoLeft, 10);
-        settle();
+        settle(a, embedded);
 
         // recovery: the legal build rejoins
         wipeState(a);
@@ -242,11 +259,10 @@ public class IncompatibleMemberProcessTest {
         // row 3: gG.3 with local state in a forced election. b stops first, so a and c hold the longest log; then
         // only a (gG.3) and b (gG.1) start: a is the only member that can win
         closeClients();
-        b.killEngine();
+        kill(embedded, b);
         serves(List.of(c, a), 20);
         closeClients();
-        c.killEngine();
-        a.killEngine();
+        kill(embedded, c, a);
         if ("dry".equals(CONTROL)) {
             // C14 dry run: both on gG.1, the kill window makes a the leader (the forced election is real)
             start(a, embedded, CLUSTER);
@@ -277,7 +293,7 @@ public class IncompatibleMemberProcessTest {
         c.awaitReady(180_000);
         b.awaitReady(180_000);
         serves(twoLeft, 10);
-        settle();
+        settle(a, embedded);
 
         // recovery: a on the legal build rejoins with its state
         start(a, embedded, CLUSTER);
