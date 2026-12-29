@@ -255,6 +255,20 @@ public class MoneyHistoryStartTest {
         project(20_000, 20_000 - first + 1, member); // reads the older recording's 1..1999 on its way
     }
 
+    /** The member went on from a later state than its older recording reached, as after a restore from another member. */
+    @Test
+    public void theHistoryBeginsAboveAHoleBetweenTwoRecordings() throws Exception {
+        final InProcessJournalSource member = holding(1, 5);
+        member.newRecording(9);
+        final JournalHeads.Unread empty = assertThrows(JournalHeads.Unread.class, () -> heads(endpoints(member)));
+        assertTrue(empty.getMessage(), empty.getMessage().contains("end at 5, and the recording from 9 on is still empty"));
+        member.publish(JournalRecords.range(9, 12));
+        assertEquals(List.of(new JournalHeads.Head(member.endpoint(), 9, T + 9)), heads(endpoints(member)));
+        refused("begins at journalSeq=9", () -> begin(1, member));
+        begin(9, member);
+        project(12, 4, member);
+    }
+
     @Test
     public void marketsWhoseRecordsAreLostAreNamed() throws Exception {
         final InProcessJournalSource late = source().publish(

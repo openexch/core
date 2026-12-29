@@ -18,9 +18,10 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Where the unbroken end of each member's money journal begins, read from the member's archive. A recording's name says
- * where it started, not what retention left of it, so the records are read. A recording that retention cut leaves a
- * hole between its first record and the older recording before it: what the older one still holds is then of no use to
- * a history that has to be without a gap.
+ * where it started, not what retention left of it or where it ended, so the records are read: an older recording to
+ * its end, the newest one only at its beginning. A hole can lie where one recording follows another: retention cut the
+ * newer one, or the member went on from a later state than the older one reached. What lies below a hole is of no use
+ * to a history that has to be without a gap.
  */
 final class JournalHeads {
 
@@ -45,6 +46,7 @@ final class JournalHeads {
 
     private long firstSeq;
     private long firstTimeUs;
+    private long lastSeq;
     private boolean partBegun;
     private boolean partOver;
     private String refused;
@@ -85,7 +87,12 @@ final class JournalHeads {
                 throw new Unread(endpoint, "recording " + recording.recordingId() + " stopped while it was read", null);
             }
             if (recorded == recording.startPosition()) {
-                continue; // empty
+                if (part.endSeq() == JournalRecordings.NO_END && lastSeq != 0
+                        && part.name().firstSeq() != lastSeq + 1) {
+                    throw new Unread(endpoint, "its records end at " + lastSeq + ", and the recording from "
+                            + part.name().firstSeq() + " on is still empty", null);
+                }
+                continue;
             }
             partBegun = false;
             partOver = false;
@@ -98,7 +105,7 @@ final class JournalHeads {
                       final long recorded) {
         long lastProgressNs = System.nanoTime();
         try (Subscription replay = source.openReplay(part.recording())) {
-            while (!partOver && !(partBegun && firstTimeUs > 0)) {
+            while (!partOver && !enough(part)) {
                 final int fragments = source.poll(replay, (buffer, offset, length, header) ->
                         onRecord(buffer, offset, length, part), 32);
                 if (refused != null) {
@@ -120,9 +127,14 @@ final class JournalHeads {
         }
     }
 
+    /** The newest recording is read until its first record and a time are known; it grows, and nothing follows it. */
+    private boolean enough(final JournalRecordings.Part part) {
+        return part.endSeq() == JournalRecordings.NO_END && partBegun && firstTimeUs > 0;
+    }
+
     private void onRecord(final DirectBuffer buffer, final int offset, final int length,
                           final JournalRecordings.Part part) {
-        if (partOver || refused != null || partBegun && firstTimeUs > 0) {
+        if (partOver || refused != null || enough(part)) {
             return;
         }
         final MessageHeaderDecoder header = new MessageHeaderDecoder();
@@ -179,10 +191,11 @@ final class JournalHeads {
         if (refused != null) {
             return;
         }
-        if (!partBegun && (firstSeq == 0 || seq != part.name().firstSeq())) {
+        if (seq != lastSeq + 1 || firstSeq == 0) {
             firstSeq = seq; // the oldest record, or the first one after a hole
             firstTimeUs = 0;
         }
+        lastSeq = seq;
         partBegun = true;
         if (firstTimeUs == 0) {
             firstTimeUs = timeUs;
