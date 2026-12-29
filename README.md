@@ -224,7 +224,7 @@ Every ingress frame is judged from its header before any field is read: the mone
 
 Requirements: Java 21 and Maven.
 
-Two dependencies come from other repos, at the exact versions pinned in `pom.xml`: `com.openexchange:cluster-kit` (`cluster-kit.version`) and `com.match:match-common` (`match.version`, `match.journal.version`). Either install them into `~/.m2` from local checkouts of cluster-kit and match, or resolve them from GitHub Packages with the CI settings file, which reads `GITHUB_ACTOR` and `GITHUB_TOKEN` (a token with `read:packages`):
+Three dependencies come from other repos, at the exact versions pinned in `pom.xml`: `com.openexchange:cluster-kit` (`cluster-kit.version`), `com.openexchange:aeron-all` (`member.aeron.version`, built by `aeron/build.py` in cluster-kit) and `com.match:match-common` (`match.version`, `match.journal.version`). Either install them into `~/.m2` from local checkouts of cluster-kit and match, or resolve them from GitHub Packages with the CI settings file, which reads `GITHUB_ACTOR` and `GITHUB_TOKEN` (a token with `read:packages`):
 
 ```bash
 export GITHUB_ACTOR=<your-github-user> GITHUB_TOKEN=<token>
@@ -263,6 +263,10 @@ Every package carries `manifest.json` (contract 2). Besides the build's identity
   `market-worst-price-sent`, that it sends one. Each side requires the other's, so neither is installed without it.
   The core also provides `egress-total-bound`: the queues of all its sessions together have one bound
   (`core.egress.total.capacity.bytes`), which the memory limit of a member can count on.
+  `cluster-consensus` is the rule by which the members of one cluster count an entry as committed: 2 is
+  `com.openexchange:aeron-all` (Aeron 1.54.3 with a changed consensus module, see `aeron/` in cluster-kit), 1 or no
+  number the official Aeron. Members of two numbers must never run in one cluster: stop all members before the first
+  one starts with a build of another number. The build fails when the number and the Aeron in the jar do not agree.
   `CoreInterfacesTest` fails when a range differs from the floor and ceiling in the code.
 - `moneySchemaSha256`: the sha256 of the money schema inside the cluster jar.
 - `settings`: the environment variables `core-cluster.jar`'s strict settings reader accepts.

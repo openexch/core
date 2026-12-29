@@ -113,7 +113,7 @@ INTERFACES = frozenset((
     "money-read-db", "market-history-db", "projection-db", "gateway-api",
     "market-catalog", "reserved-position-limit", "nonzero-fill-quote", "ready-edge", "ready-edge-environment",
     "market-sim-catalog", "market-worst-price-sent", "market-worst-price-bound",
-    "egress-total-bound",
+    "egress-total-bound", "cluster-consensus",
 ))
 CLUSTER_JAR = "core-cluster.jar-linux-all"
 PROJECTOR_JAR = "core-projector.jar-linux-all"
@@ -217,6 +217,32 @@ def marker_support(directory, names, marker, required):
     return all(support)
 
 
+# The number of the consensus rules the members of one cluster follow. A build that does not name it counts as 1.
+CONSENSUS = "cluster-consensus"
+MEMBER_AERON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "member-aeron.sha256")
+
+
+def check_member_aeron(jar, provides):
+    """The cluster jar carries exactly the consensus module classes that member-aeron.sha256 names for its number: the
+    Aeron version string is the same for both numbers, the class bytes are not."""
+    number = provides.get(CONSENSUS, 1)
+    names, want = set(), {}
+    with open(MEMBER_AERON) as f:
+        for line in f:
+            if line.strip() and not line.startswith("#"):
+                n, digest, name = line.split()
+                names.add(name)
+                if int(n) == number:
+                    want[name] = digest
+    if not want:
+        refuse(f"{MEMBER_AERON} names no classes for {CONSENSUS} {number}")
+    with zipfile.ZipFile(jar) as z:
+        entries = z.namelist()
+        have = {n: hashlib.sha256(z.read(n)).hexdigest() for n in sorted(names) if n in entries}
+    if have != want:
+        refuse(f"{os.path.basename(jar)} does not carry the Aeron of {CONSENSUS} {number}: {have}")
+
+
 def interfaces(files_dir, names, interfaces_path, run=None):
     """provides, requires, moneySchemaSha256 and settings of the staged package, read from its jars and interfaces.json."""
     run = run or run_describe
@@ -237,6 +263,7 @@ def interfaces(files_dir, names, interfaces_path, run=None):
             if name in provides:
                 refuse(f"{name} is provided by a marker and by a jar")
             provides[name] = int(version)
+    check_member_aeron(os.path.join(files_dir, CLUSTER_JAR), provides)
     if "money-wire" not in provides:
         refuse("the package does not provide money-wire")
     with zipfile.ZipFile(os.path.join(files_dir, CLUSTER_JAR)) as jar:
