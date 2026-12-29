@@ -348,7 +348,8 @@ public class SweepSurvivesLeaderChangeClusterTest {
                         .ingressChannel(INGRESS_CHANNEL)
                         .aeronDirectoryName(aeronDir)
                         .ingressEndpoints(ingressEndpoints)
-                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
+                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5))
+                        .newLeaderTimeoutNs(TimeUnit.SECONDS.toNanos(10)));
             } catch (final RuntimeException e) {
                 last = e; // still electing / replaying; try again
                 Thread.sleep(250);

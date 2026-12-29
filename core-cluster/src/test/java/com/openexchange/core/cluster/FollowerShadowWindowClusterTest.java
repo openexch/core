@@ -90,6 +90,7 @@ public class FollowerShadowWindowClusterTest {
         final String channelTail = "4m|rcv-wnd=" + window + "|so-rcvbuf=" + window;
         try (ShadowClusterRig rig = new ShadowClusterRig(PORT_BASE + portOffset, "producer-window-" + window
                 + (windowLegOff ? "-off" : ""), 3, channelTail, 0)) {
+            rig.leaderHeartbeatTimeoutMs = 5_000; // no leader is killed here, and a pause of the runner is no finding
             for (final Member m : rig.members) {
                 m.settings = ShadowProducerRoleTest.producerSettings("SHADOW_PRODUCER_SERIALIZE_ESTIMATE_MS",
                         estimateMs);

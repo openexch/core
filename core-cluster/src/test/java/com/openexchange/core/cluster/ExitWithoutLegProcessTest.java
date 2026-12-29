@@ -42,7 +42,10 @@ public class ExitWithoutLegProcessTest {
     private static final long ONE = HoldMembers.ONE, ASKED = 1, NOT_ASKED = 2;
     private static final int USD = CoreRestoreRig.usd(), UNKNOWN_LEG = 4;
 
-    @Rule
+    @Rule(order = 0)
+    public final StartOver startOver = new StartOver();
+
+    @Rule(order = 1)
     public final TemporaryFolder tmp = new TemporaryFolder();
 
     private HoldMembers m;

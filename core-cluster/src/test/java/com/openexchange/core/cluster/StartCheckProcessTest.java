@@ -568,17 +568,24 @@ public class StartCheckProcessTest {
         return at > 0 && metric(1, "core_log_position") == at && metric(2, "core_log_position") == at;
     }
 
-    /** From the leader. */
+    /** From the leader; while an election runs there is none, and this waits for it. */
     private long metric(final String name) {
-        final int leader = leader();
-        return leader < 0 ? -1 : metric(leader, name);
+        final long[] read = new long[1];
+        await("a leader that answers for " + name, () -> {
+            final int leader = leader();
+            final String body = leader < 0 ? null : get(leader, "/metrics");
+            read[0] = body == null ? -1 : value(body, name);
+            return body != null;
+        });
+        return read[0];
     }
 
     private static long metric(final int member, final String name) {
         final String body = get(member, "/metrics");
-        if (body == null) {
-            return -1;
-        }
+        return body == null ? -1 : value(body, name);
+    }
+
+    private static long value(final String body, final String name) {
         final Matcher x = Pattern.compile("(?m)^" + name + "(?:\\{[^}]*})? (\\S+)$").matcher(body);
         return x.find() ? (long) Double.parseDouble(x.group(1)) : -1;
     }
@@ -678,7 +685,8 @@ public class StartCheckProcessTest {
                 c.client = AeronCluster.connect(new AeronCluster.Context().credentialsSupplier(TestAuth.credentials(cls))
                         .egressListener(c).egressChannel("aeron:udp?endpoint=localhost:0").ingressChannel("aeron:udp")
                         .aeronDirectoryName(driver.aeronDirectoryName()).ingressEndpoints(endpoints.toString())
-                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
+                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5))
+                        .newLeaderTimeoutNs(TimeUnit.SECONDS.toNanos(10)));
             } catch (final RuntimeException notYet) {
                 last = notYet;
                 poll();

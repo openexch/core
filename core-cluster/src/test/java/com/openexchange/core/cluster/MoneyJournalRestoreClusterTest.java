@@ -83,6 +83,12 @@ public class MoneyJournalRestoreClusterTest {
                 () -> "the archive never held journalSeq " + journalSeq(s) + ": " + tail(s));
     }
 
+    /** The member is ready before its archive shows the writer's recording as running. */
+    private static void awaitActive(final StubStory s) {
+        s.rig.await(() -> tail(s) instanceof MoneyJournalTail.Known k && k.active() > 0, 60_000,
+                () -> "no money journal recording runs: " + tail(s));
+    }
+
     /** Every number in this member's money journal. */
     private static TreeSet<Long> numbers(final StubStory s) {
         final AeronArchive archive = s.rig.archive(s.m);
@@ -293,6 +299,7 @@ public class MoneyJournalRestoreClusterTest {
                 s.restart();
                 s.awaitReady();
                 awaitReadable(s, "1-" + d + " " + (d + 1) + "-g");
+                awaitActive(s);
                 assertEquals("nothing was written since", new MoneyJournalTail.Known(d, 1, 1), tail(s));
             }
             s.connect(false);
@@ -851,6 +858,7 @@ public class MoneyJournalRestoreClusterTest {
             assertEquals(List.of(), w.refusals);
             if (accepted) {
                 assertTrue(s.pathLine(), s.pathLine().contains("restored path=SKIP P_s=" + above + " "));
+                awaitActive(s);
                 assertEquals("the lost log's records count", new MoneyJournalTail.Known(held + 20, 1, 1), tail(s));
                 return;
             }
