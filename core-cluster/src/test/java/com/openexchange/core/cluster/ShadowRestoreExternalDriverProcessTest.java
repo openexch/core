@@ -1152,7 +1152,8 @@ public class ShadowRestoreExternalDriverProcessTest {
                             .ingressChannel("aeron:udp")
                             .aeronDirectoryName(node.aeronDir.toString())
                             .ingressEndpoints(endpoints())
-                            .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
+                            .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5))
+                            .newLeaderTimeoutNs(TimeUnit.SECONDS.toNanos(10)));
                     final Session s = new Session(client, in);
                     all.add(s);
                     return s;

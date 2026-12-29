@@ -17,7 +17,10 @@ public class OutageRequestsProcessTest {
     private static final long USER = 1, ONE = HoldMembers.ONE, REQUEST = 0x7001;
     private static final long REMEMBERED_MS = 60_000, DOWN_MS = 75_000;
 
-    @Rule
+    @Rule(order = 0)
+    public final StartOver startOver = new StartOver();
+
+    @Rule(order = 1)
     public final TemporaryFolder tmp = new TemporaryFolder();
 
     @Test(timeout = 600_000)
