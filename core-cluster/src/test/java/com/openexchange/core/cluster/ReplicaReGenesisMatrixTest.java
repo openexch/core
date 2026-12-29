@@ -308,7 +308,10 @@ public class ReplicaReGenesisMatrixTest {
         }
     }
 
-    /** The window-A shape, tried until the STANDBY of the new history was written (or the attempts ran out). */
+    /**
+     * The window-A shape, tried until the STANDBY of the new history was written and an extra election led to two different
+     * terms (or the attempts ran out).
+     */
     static Running untilWindowA(final int portBase, final String cell, final Set<ReplicaNegativeControl> off) {
         return untilWindowA(portBase, cell, off, ExtraElection.NONE);
     }
@@ -318,10 +321,13 @@ public class ReplicaReGenesisMatrixTest {
         Running last = null;
         for (int attempt = 1; attempt <= WINDOW_A_ATTEMPTS; attempt++) {
             last = running(portBase, cell + (attempt == 1 ? "" : "-" + attempt), true, off, election);
-            if (last.standby > 0) {
+            // an extra election is there for two different terms, and the other cluster can need a second ballot too
+            final boolean terms = election == ExtraElection.NONE || last.oldTerm != last.newTerm;
+            if (last.standby > 0 && terms) {
                 return last;
             }
-            System.out.println("[regenesis] running " + cell + ": attempt " + attempt + " did not reach window A");
+            System.out.println("[regenesis] running " + cell + ": attempt " + attempt + (last.standby > 0
+                    ? " had both clusters in term " + last.oldTerm : " did not reach window A"));
         }
         return last;
     }

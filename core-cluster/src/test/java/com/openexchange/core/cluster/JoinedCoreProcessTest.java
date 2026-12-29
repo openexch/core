@@ -73,7 +73,10 @@ public class JoinedCoreProcessTest {
     private static final String HOLD = "restore-0001", LAST = "restore-0002", BRANCH = "successor-0001";
     private static final int MARKET_ADDED_RECORD = 5;
 
-    @Rule
+    @Rule(order = 0)
+    public final StartOver startOver = new StartOver();
+
+    @Rule(order = 1)
     public final TemporaryFolder tmp = new TemporaryFolder();
 
     private HoldMembers m;
@@ -648,6 +651,8 @@ public class JoinedCoreProcessTest {
                         .threadingMode(ThreadingMode.SHARED).termBufferSparseFile(true).dirDeleteOnStart(true)
                         .dirDeleteOnShutdown(true),
                 new Archive.Context().aeronDirectoryName(dir).archiveDir(copy.toFile()).deleteArchiveOnStart(false)
+                        // as the member writes it: after a kill it settles whether a last record across a page boundary is whole
+                        .recordChecksum(io.aeron.archive.checksum.Checksums.crc32c())
                         .controlChannelEnabled(false).recordingEventsEnabled(false)
                         .archiveClientContext(new AeronArchive.Context().controlResponseChannel("aeron:ipc"))
                         .replicationChannel("aeron:udp?endpoint=localhost:0").threadingMode(ArchiveThreadingMode.SHARED));

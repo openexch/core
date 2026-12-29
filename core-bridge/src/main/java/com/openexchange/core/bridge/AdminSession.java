@@ -142,15 +142,22 @@ final class AdminSession {
     }
 
     static void offer(final Link link, final DirectBuffer buffer, final int length, final long giveUpWallMs) {
+        if (!offerUntil(link, buffer, length, giveUpWallMs)) {
+            throw new IllegalStateException("could not send to the core cluster before the deadline");
+        }
+    }
+
+    /** True once the frame was taken, false when the deadline passed first. */
+    static boolean offerUntil(final Link link, final DirectBuffer buffer, final int length, final long giveUpWallMs) {
         final IdleStrategy idle = new BackoffIdleStrategy();
         while (System.currentTimeMillis() <= giveUpWallMs) {
             if (link.offer(buffer, length)) {
-                return;
+                return true;
             }
             link.poll();
             idle.idle();
         }
-        throw new IllegalStateException("could not send to the core cluster before the deadline");
+        return false;
     }
 
     /** A decimal number above zero, or 0 when {@code value} is not one. */

@@ -35,7 +35,10 @@ public class ExchangeHoldProcessTest {
     private static final long USER = 1, ONE = HoldMembers.ONE;
     private static final int USD = CoreRestoreRig.usd();
 
-    @Rule
+    @Rule(order = 0)
+    public final StartOver startOver = new StartOver();
+
+    @Rule(order = 1)
     public final TemporaryFolder tmp = new TemporaryFolder();
 
     private HoldMembers m;
@@ -147,13 +150,11 @@ public class ExchangeHoldProcessTest {
     }
 
     /** After a stop of all three: both parts are answered, and the operator's pass is a command a sealed exchange refuses. */
-    private void theCheckStaysOpen(final long money) {
-        final HoldMembers.Client told = m.clients.get(SessionClass.PROJECTOR);
-        m.await("a check", () -> told.checks != null && !told.checks.isEmpty());
-        m.report(StartCheckPart.MATCH, told.checks, entry - 1);
-        m.report(StartCheckPart.MONEY, told.checks, money);
-        m.await("only the operator is left", () -> m.metric("core_start_check_open_parts") == 4);
-        final long[] newest = told.checks.get(told.checks.size() - 1);
+    private void theCheckStaysOpen(final long money) throws Exception {
+        m.answerChecks("only the operator is left", entry - 1, money,
+                checks -> !checks.isEmpty() && m.metric("core_start_check_open_parts") == 4);
+        final List<long[]> checks = m.clients.get(SessionClass.PROJECTOR).checks;
+        final long[] newest = checks.get(checks.size() - 1);
         final String answer = m.admin(84, MessageHeaderEncoder.ENCODED_LENGTH + new StartCheckPassEncoder()
                 .wrapAndApplyHeader(m.enc.buf, 0, new MessageHeaderEncoder()).correlationId(m.nextCorr()).term(newest[0])
                 .checkTimeUs(newest[1]).part(StartCheckPart.OPERATOR).neverReadHead(0L).encodedLength());

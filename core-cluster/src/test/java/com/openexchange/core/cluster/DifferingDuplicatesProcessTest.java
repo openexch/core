@@ -18,7 +18,10 @@ public class DifferingDuplicatesProcessTest {
 
     private static final long USER = 1, ONE = HoldMembers.ONE, LANE_A = 7_000_000_001L, LANE_B = 7_000_000_002L;
 
-    @Rule
+    @Rule(order = 0)
+    public final StartOver startOver = new StartOver();
+
+    @Rule(order = 1)
     public final TemporaryFolder tmp = new TemporaryFolder();
 
     private HoldMembers m;

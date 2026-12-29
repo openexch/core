@@ -41,6 +41,7 @@ import com.openexchange.core.infrastructure.generated.TimeInForce;
 import com.openexchange.core.infrastructure.generated.WithdrawAckDecoder;
 import com.openexchange.core.infrastructure.generated.WithdrawRejectDecoder;
 import com.openexchange.core.infrastructure.persistence.ClusterConfig;
+import io.aeron.Publication;
 import io.aeron.cluster.ClusterTool;
 import io.aeron.cluster.ConsensusModule;
 import io.aeron.cluster.RecordingLog;
@@ -70,6 +71,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -88,12 +90,18 @@ final class HoldMembers implements AutoCloseable {
     static final long ONE = 100_000_000L;
     /** A killed member's driver directory and mark files must age out before its next start. */
     static final long DEAD_MS = 12_000;
+    /**
+     * How long a client waits for a new leader before it closes for good. Aeron's default is twice the heartbeat timeout,
+     * 2 s here. An election on a loaded machine took 4.4 s, and these clients never connect again. As in ShadowClusterRig.
+     */
+    private static final long NEW_LEADER_NS = TimeUnit.SECONDS.toNanos(10);
 
     final Process[] members = new Process[3];
     final Map<SessionClass, Client> clients = new EnumMap<>(SessionClass.class);
     final Encoders enc = new Encoders();
     private final Path work;
     private int starts;
+    private final Standstill standstill = new Standstill();
     private long corr = 100;
     private final MediaDriver driver;
     private final String shm = "/dev/shm/aeron-hold-" + System.nanoTime();
@@ -123,6 +131,7 @@ final class HoldMembers implements AutoCloseable {
             }
         }
         CloseHelper.quietClose(driver);
+        standstill.interrupt();
         for (int i = 0; i < 3; i++) {
             org.agrona.IoUtil.delete(new java.io.File(shm + "-" + i), true); // a killed member leaves it
         }
@@ -207,11 +216,31 @@ final class HoldMembers implements AutoCloseable {
         }
     }
 
-    /** A snapshot on every member. The command returns with the leader's; a follower killed then starts from its log instead. */
-    void snapshot() throws IOException {
-        final int leader = leader();
-        try (PrintStream p = new PrintStream(work.resolve("snapshot.txt").toFile())) {
-            assertTrue(ClusterTool.snapshot(state(leader).resolve("cluster").toFile(), p));
+    /**
+     * A snapshot on every member. The command returns with the leader's; a follower killed then starts from its log instead.
+     * A leader that loses the lead does not finish the command: then the next leader is asked, and only then.
+     */
+    void snapshot() throws Exception {
+        int leader = -1;
+        for (boolean made = false; !made; ) {
+            leader = awaitLeaderOtherThan(-1);
+            final long term = term();
+            final java.time.Instant asked = java.time.Instant.now();
+            final java.io.ByteArrayOutputStream said = new java.io.ByteArrayOutputStream();
+            final java.io.File dir = state(leader).resolve("cluster").toFile();
+            final java.util.concurrent.CompletableFuture<Boolean> command = java.util.concurrent.CompletableFuture.supplyAsync(
+                    () -> ClusterTool.snapshot(dir, new PrintStream(said, true, StandardCharsets.UTF_8)));
+            await("the snapshot command returns", command::isDone); // it waits up to 30 s, and a session lives 10 s without a message
+            made = command.get();
+            if (!made) {
+                awaitLeaderOtherThan(-1);
+                final String what = "asked member " + leader + " at " + asked + ", it said " + said.toString(StandardCharsets.UTF_8).strip()
+                        + "; " + java.time.Instant.now() + ": " + roles() + "terms " + term + " to " + term() + "; " + standstill.all();
+                if (term() == term) {
+                    throw new AssertionError("no snapshot under one leader: " + what + "; " + keepLogs());
+                }
+                System.out.println("[TEST] the lead changed under a snapshot, asked again: " + what);
+            }
         }
         final long taken = snapshotPosition(leader);
         assertTrue("the leader has one", taken > 0);
@@ -255,6 +284,20 @@ final class HoldMembers implements AutoCloseable {
         return found == 3 ? -1 : found;
     }
 
+    /** The newest leadership term a client was told of. */
+    private long term() {
+        return clients.values().stream().mapToLong(c -> c.client.leadershipTermId()).max().orElse(-1);
+    }
+
+    private String roles() {
+        final StringBuilder b = new StringBuilder();
+        for (int i = 0; i < 3; i++) {
+            b.append("member ").append(i).append(members[i].isAlive() ? " role " : " ended, role ").append(metric(i, "core_cluster_role"))
+                    .append(" log ").append(metric(i, "core_log_position")).append("; ");
+        }
+        return b.toString();
+    }
+
     int awaitLeaderOtherThan(final int old) {
         await("a new leader", () -> leader() >= 0 && leader() != old);
         return leader();
@@ -278,7 +321,8 @@ final class HoldMembers implements AutoCloseable {
             shown[0] = null;
             for (int i = 0; i < 3; i++) {
                 if (members[i].isAlive()) {
-                    final String one = exchange(i);
+                    final String state = exchange(i); // without the start check behind it: each new leader opens one
+                    final String one = state == null ? null : state.split(" deposits wait: ")[0];
                     if (one == null || !one.startsWith(start) || shown[0] != null && !shown[0].equals(one)) {
                         return false;
                     }
@@ -305,17 +349,24 @@ final class HoldMembers implements AutoCloseable {
         }
     }
 
-    /** From the leader. */
+    /** From the leader; while an election runs there is none, and this waits for it. */
     long metric(final String name) {
-        final int leader = leader();
-        return leader < 0 ? -1 : metric(leader, name);
+        final long[] read = new long[1];
+        await("a leader that answers for " + name, () -> {
+            final int leader = leader();
+            final String body = leader < 0 ? null : get(leader, "/metrics");
+            read[0] = body == null ? -1 : value(body, name);
+            return body != null;
+        });
+        return read[0];
     }
 
     static long metric(final int member, final String name) {
         final String body = get(member, "/metrics");
-        if (body == null) {
-            return -1;
-        }
+        return body == null ? -1 : value(body, name);
+    }
+
+    private static long value(final String body, final String name) {
         final Matcher x = Pattern.compile("(?m)^" + name + "(?:\\{[^}]*})? (\\S+)$").matcher(body);
         return x.find() ? (long) Double.parseDouble(x.group(1)) : -1;
     }
@@ -382,9 +433,14 @@ final class HoldMembers implements AutoCloseable {
     String admin(final int template, final int length) {
         final Client admin = clients.get(SessionClass.ADMIN);
         admin.acks.remove(template);
-        admin.offer(enc.buf, length);
-        await("an answer to " + template, () -> admin.acks.containsKey(template));
+        final UnsafeBuffer frame = new UnsafeBuffer(new byte[length]);
+        frame.putBytes(0, enc.buf, 0, length);
+        final boolean again = answered(admin, "an answer to " + template, () -> admin.offer(frame, length),
+                () -> admin.acks.containsKey(template));
         final Ack a = admin.acks.get(template);
+        if (again && a.result == AdminResult.DUPLICATE) {
+            return AdminResult.ACCEPTED.name(); // the first one was taken, and its answer went with the old leader
+        }
         return a.result == AdminResult.REJECTED ? "REJECT " + CoreRejectReason.get((short) a.reason) + " " + a.version : a.result.name();
     }
 
@@ -458,32 +514,79 @@ final class HoldMembers implements AutoCloseable {
 
     String ask(final SessionClass from, final long c, final IntSupplier frame) {
         final Client client = clients.get(from);
-        client.offer(enc.buf, frame.getAsInt());
-        await("an answer to " + from + " " + c, () -> client.answers.containsKey(c));
+        answered(client, "an answer to " + from + " " + c, () -> client.offer(enc.buf, frame.getAsInt()),
+                () -> client.answers.containsKey(c));
         return client.answers.get(c);
+    }
+
+    /**
+     * A change of leader loses a request that was not committed, or its answer: then, and only then, the same request is
+     * sent again. True when it was.
+     */
+    private boolean answered(final Client client, final String what, final Runnable send, final BooleanSupplier answer) {
+        for (boolean again = false; ; again = true) {
+            final long term = client.client.leadershipTermId();
+            send.run();
+            await(what, () -> answer.getAsBoolean() || client.client.leadershipTermId() != term);
+            if (answer.getAsBoolean()) {
+                return again;
+            }
+            System.out.println("[TEST] sent again, the lead changed from term " + term + ": " + what);
+        }
     }
 
     /**
      * Ends the start check of the running term, if one is open: the match engine and the database answer with these
      * positions, and the operator passes. His pass is refused until both answers are in, so it is sent again.
      */
-    void passStartCheck(final long match, final long money) {
-        final Client told = clients.get(SessionClass.PROJECTOR);
-        await("the state of the start check", () -> told.checks != null);
-        if (!told.checks.isEmpty()) {
-            report(StartCheckPart.MATCH, told.checks, match);
-            report(StartCheckPart.MONEY, told.checks, money);
-            await("no check", () -> {
-                if (!told.checks.isEmpty() && System.nanoTime() - passedAtNs > 200_000_000L) {
-                    passedAtNs = System.nanoTime();
-                    final long[] newest = told.checks.get(told.checks.size() - 1);
-                    clients.get(SessionClass.ADMIN).offer(enc.buf, MessageHeaderEncoder.ENCODED_LENGTH
-                            + new StartCheckPassEncoder().wrapAndApplyHeader(enc.buf, 0, new MessageHeaderEncoder())
-                            .correlationId(++corr).term(newest[0]).checkTimeUs(newest[1]).part(StartCheckPart.OPERATOR)
-                            .neverReadHead(0L).encodedLength());
+    void passStartCheck(final long match, final long money) throws Exception {
+        answerChecks("no check", match, money, checks -> {
+            if (!checks.isEmpty() && System.nanoTime() - passedAtNs > 200_000_000L) {
+                passedAtNs = System.nanoTime();
+                final long[] newest = checks.get(checks.size() - 1);
+                clients.get(SessionClass.ADMIN).offer(enc.buf, MessageHeaderEncoder.ENCODED_LENGTH
+                        + new StartCheckPassEncoder().wrapAndApplyHeader(enc.buf, 0, new MessageHeaderEncoder())
+                        .correlationId(++corr).term(newest[0]).checkTimeUs(newest[1]).part(StartCheckPart.OPERATOR)
+                        .neverReadHead(0L).encodedLength());
+            }
+            return checks.isEmpty();
+        });
+    }
+
+    /**
+     * Answers for the match engine and the database until {@code done}, once for each newest check: a term that begins
+     * meanwhile opens another one. A message can get lost at a change of leader, so the PROJECTOR registers again then and
+     * is told the state anew, as a real one does.
+     */
+    void answerChecks(final String what, final long match, final long money, final Predicate<List<long[]>> done)
+            throws Exception {
+        for (Client told = clients.get(SessionClass.PROJECTOR); ; ) {
+            if (told.registeredTerm != told.client.leadershipTermId()) {
+                CloseHelper.quietClose(told.client);
+                clients.remove(SessionClass.PROJECTOR);
+                connect(SessionClass.PROJECTOR);
+            }
+            told = clients.get(SessionClass.PROJECTOR);
+            final Client now = told;
+            final long[] answered = {-1}; // an answer can be lost with the leader as well
+            final boolean[] over = {false};
+            await(what, () -> {
+                if (now.registeredTerm != now.client.leadershipTermId()) {
+                    return true;
                 }
-                return told.checks.isEmpty();
+                if (now.checks == null) {
+                    return false;
+                }
+                if (!now.checks.isEmpty() && now.checks.get(now.checks.size() - 1)[0] != answered[0]) {
+                    answered[0] = now.checks.get(now.checks.size() - 1)[0];
+                    report(StartCheckPart.MATCH, now.checks, match);
+                    report(StartCheckPart.MONEY, now.checks, money);
+                }
+                return over[0] = done.test(now.checks);
             });
+            if (over[0]) {
+                return;
+            }
         }
     }
 
@@ -504,6 +607,16 @@ final class HoldMembers implements AutoCloseable {
 
     // ------------------------------------------------------------------------------------------------ the clients
 
+    /** What a test waited for did not come, and no member ended. */
+    static final class NoAnswer extends AssertionError {
+        NoAnswer(final String message) {
+            super(message);
+        }
+    }
+
+    /** Changes of leader while the old one was alive: no test here does that, a machine that stands still does. */
+    static volatile int unasked;
+
     void await(final String what, final BooleanSupplier done) {
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
         while (!done.getAsBoolean()) {
@@ -514,7 +627,7 @@ final class HoldMembers implements AutoCloseable {
                 throw new AssertionError(what + ": member " + i + " exited " + members[i].exitValue() + "\n" + tail(i));
             }
             if (System.nanoTime() > deadline) {
-                throw new AssertionError(what + "; last state " + last() + "\n" + tail(0) + tail(1) + tail(2));
+                throw new NoAnswer(what + "; last state " + last() + "\n" + tail(0) + tail(1) + tail(2));
             }
             poll();
             java.util.concurrent.locks.LockSupport.parkNanos(200_000);
@@ -590,7 +703,8 @@ final class HoldMembers implements AutoCloseable {
                 c.client = AeronCluster.connect(new AeronCluster.Context().credentialsSupplier(TestAuth.credentials(cls))
                         .egressListener(c).egressChannel("aeron:udp?endpoint=localhost:0").ingressChannel("aeron:udp")
                         .aeronDirectoryName(driver.aeronDirectoryName()).ingressEndpoints(endpoints.toString())
-                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
+                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5))
+                        .newLeaderTimeoutNs(NEW_LEADER_NS));
             } catch (final RuntimeException notYet) {
                 last = notYet;
                 if (!members[0].isAlive() && !members[1].isAlive() && !members[2].isAlive()) {
@@ -603,18 +717,86 @@ final class HoldMembers implements AutoCloseable {
         if (c.client == null) {
             throw new AssertionError("no " + cls + " session\n" + tail(0) + tail(1) + tail(2), last);
         }
+        c.leads = members[c.client.leaderMemberId()];
         clients.put(cls, c);
         final UnsafeBuffer reg = new UnsafeBuffer(new byte[128]);
-        c.offer(reg, TestAuth.encodeRegisterSession(reg, 1, cls, identity, true, cls != SessionClass.PROJECTOR, false, false, false, false,
-                cls == SessionClass.FORWARDER, true));
-        await(cls + " registered", () -> c.acks.containsKey(80));
-        return c.acks.get(80).result;
+        final int length = TestAuth.encodeRegisterSession(reg, 1, cls, identity, true, cls != SessionClass.PROJECTOR, false, false,
+                false, false, cls == SessionClass.FORWARDER, true);
+        final boolean again = answered(c, cls + " registered", () -> {
+            c.registeredTerm = c.client.leadershipTermId();
+            c.offer(reg, length);
+        }, () -> c.acks.containsKey(80));
+        final AdminResult result = c.acks.get(80).result;
+        return again && result == AdminResult.DUPLICATE ? AdminResult.ACCEPTED : result;
     }
 
     record Ack(AdminResult result, int reason, long version) { }
 
-    static final class Client implements EgressListener {
+    /**
+     * Notes when this process was kept from running: the same machine runs the members, and when it stands still for
+     * about a second they lose each other and elect a leader again.
+     */
+    private static final class Standstill extends Thread {
+        private static final long NOTED_NS = 200_000_000;
+        private final List<String> noted = new ArrayList<>();
+
+        Standstill() {
+            super("standstill");
+            setDaemon(true);
+            start();
+        }
+
+        @Override
+        public void run() {
+            long last = System.nanoTime();
+            while (!isInterrupted()) {
+                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+                final long now = System.nanoTime();
+                note(now - last);
+                last = now;
+            }
+        }
+
+        private synchronized void note(final long gapNs) {
+            if (gapNs >= NOTED_NS) {
+                noted.add(gapNs / 1_000_000 + " ms until " + java.time.Instant.now());
+            }
+        }
+
+        synchronized String all() {
+            return "standstills of this process of 200 ms and more " + noted;
+        }
+    }
+
+    private static String ago(final long atNs) {
+        return String.format(java.util.Locale.ROOT, "%.1f", (System.nanoTime() - atNs) / 1e9);
+    }
+
+    /** Keeps what the members printed outside the test's directory, where a failed CI job collects it. */
+    private String keepLogs() {
+        final Path to = ShadowClusterRig.ERROR_LOG_ROOT.toPath().resolve("hold-members-" + System.currentTimeMillis());
+        try {
+            Files.createDirectories(to);
+            for (int s = 1; s <= starts; s++) {
+                for (int i = 0; i < 3; i++) {
+                    if (Files.exists(log(i, s))) {
+                        Files.copy(log(i, s), to.resolve(log(i, s).getFileName()));
+                    }
+                }
+            }
+            return "the members' logs are in " + to;
+        } catch (final IOException e) {
+            return "the members' logs are not kept: " + e;
+        }
+    }
+
+    final class Client implements EgressListener {
         AeronCluster client;
+        /** Every leader this client was told of, with its time. */
+        private final List<String> leaders = new ArrayList<>();
+        /** The process of the leader this client knows. */
+        private Process leads;
+        private long closedNs;
         final Map<Integer, Ack> acks = new HashMap<>();
         final Map<Long, String> answers = new HashMap<>();
         /** The commands for the match engine, by dispatchSeq. */
@@ -623,11 +805,16 @@ final class HoldMembers implements AutoCloseable {
         final List<String> ledger = new ArrayList<>();
         /** {term, time} of every open start check; null before the core told it. */
         List<long[]> checks;
+        /** The term in which this session registered: what the core said of its state later may be lost with the leader. */
+        long registeredTerm;
         private long keepAliveNs = System.nanoTime();
         private final MessageHeaderDecoder header = new MessageHeaderDecoder();
 
         void poll() {
             client.pollEgress();
+            if (closedNs == 0 && client.isClosed()) {
+                closedNs = System.nanoTime();
+            }
             if (System.nanoTime() - keepAliveNs > 1_000_000_000L) {
                 client.sendKeepAlive();
                 keepAliveNs = System.nanoTime();
@@ -636,10 +823,27 @@ final class HoldMembers implements AutoCloseable {
 
         void offer(final UnsafeBuffer buffer, final int length) {
             final long deadline = System.nanoTime() + 30_000_000_000L;
-            while (client.offer(buffer, 0, length) <= 0) {
-                assertTrue("an offer is taken within 30 s", System.nanoTime() < deadline);
+            final Map<String, Integer> answers = new TreeMap<>();
+            for (long result; (result = client.offer(buffer, 0, length)) <= 0; ) {
+                answers.merge(Publication.errorString(result), 1, Integer::sum);
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("an offer is taken within 30 s: answers " + answers + "; the client is "
+                            + (client.isClosed() ? "closed, seen " + ago(closedNs) + " s ago" : "open") + ", its leader is "
+                            + client.leaderMemberId() + " in term " + client.leadershipTermId() + ", it was told " + leaders
+                            + "; the members' leader is " + leader() + ", " + HoldMembers.this.last() + standstill.all()
+                            + "; " + keepLogs());
+                }
                 poll();
             }
+        }
+
+        @Override
+        public void onNewLeader(final long sessionId, final long term, final int leader, final String endpoints) {
+            leaders.add(java.time.Instant.now() + " leader " + leader + " term " + term);
+            if (leads != null && leads.isAlive()) {
+                unasked++;
+            }
+            leads = members[leader];
         }
 
         @Override
