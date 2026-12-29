@@ -173,14 +173,23 @@ public class StuckArchiveProcessTest {
     public void aFollowerWhoseWindowIsFullHoldsNobodyAndEnds() throws Exception {
         logWindow = "64k";
         open();
-        final int follower = (leader() + 1) % 3;
+        // a machine that stands still for a second costs the leader its lead; then this says nothing and is done again
+        for (int left = 3; !aFollowerWhoseWindowIsFull(); ) {
+            assertTrue("the lead changed each time, so a stuck follower costs the leader its lead", --left > 0);
+        }
+    }
+
+    /** False when the lead changed meanwhile. */
+    private boolean aFollowerWhoseWindowIsFull() throws Exception {
+        final int leads = leader();
+        final long term = tool.client.leadershipTermId();
+        final int follower = (leads + 1) % 3;
         final RecorderHold hold = new RecorderHold(jdwpPort(follower));
         final long t0 = System.nanoTime();
         long longest = 0;
         long last = acked();
         long movedMs = 0;
         long exitMs = -1;
-        final int leads = leader();
         final long logBefore = metric(leads, "core_log_position");
         while (ms(t0) < (exitMs < 0 ? HOLD_MS : exitMs + 10_000)) {
             offerOne();
@@ -194,6 +203,7 @@ public class StuckArchiveProcessTest {
                 exitMs = ms(t0);
             }
         }
+        longest = Math.max(longest, ms(t0) - movedMs);
         assertTrue("the follower's archive recorded nothing for " + HOLD_MS + " ms, it still runs, and the last deposit"
                 + " was acknowledged at " + movedMs + " ms", exitMs >= 0);
         hold.close();
@@ -201,13 +211,22 @@ public class StuckArchiveProcessTest {
         System.out.println("[stuck archive] follower " + follower + " exited after " + exitMs + " ms, no deposit was"
                 + " acknowledged for " + longest + " ms, the last one at " + movedMs + " ms");
         assertEquals("the lifecycle's fatal exit: " + tail(follower), 1, members[follower].exitValue());
-        assertTrue("the log went past the window, or this shows nothing: " + (logAfter - logBefore),
-                logAfter - logBefore > 2 * 64 * 1024);
-        assertTrue("nobody waits for it: " + longest, longest < 2_000);
-        assertTrue("the exchange goes on once the member ended: " + movedMs, movedMs > exitMs + 8_000);
+        await("a leader", () -> leader() >= 0);
+        deposit(1); // the exchange goes on, under the same leader or the next
+        final boolean oneLeader = tool.client.leadershipTermId() == term && leader() == leads;
+        if (oneLeader) {
+            assertTrue("the log went past the window, or this shows nothing: " + (logAfter - logBefore),
+                    logAfter - logBefore > 2 * 64 * 1024);
+            assertTrue("nobody waits for it: " + longest, longest < 2_000);
+            assertTrue("the exchange goes on once the member ended: " + movedMs, movedMs > exitMs + 8_000);
+        } else {
+            System.out.println("[stuck archive] the lead changed: member " + leads + " in term " + term + ", now member " + leader()
+                    + " in term " + tool.client.leadershipTermId() + tail(leads) + tail(leader()));
+        }
         launch(follower);
         await("the member returns", () -> status(follower, "/ready") == 200);
         await("every member at one position and one money sequence", this::level);
+        return oneLeader;
     }
 
     /** The third member is away: nothing is committed without the held follower, so its exit would free nobody. */
@@ -414,7 +433,8 @@ public class StuckArchiveProcessTest {
                         .credentialsSupplier(TestAuth.credentials(cls)).egressListener(in)
                         .egressChannel("aeron:udp?endpoint=localhost:0").ingressChannel("aeron:udp")
                         .aeronDirectoryName(driver.aeronDirectoryName()).ingressEndpoints(endpoints())
-                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5))), in);
+                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5))
+                        .newLeaderTimeoutNs(TimeUnit.SECONDS.toNanos(10))), in);
                 sessions.add(s);
                 return s;
             } catch (final RuntimeException notYet) {

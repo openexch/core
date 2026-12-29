@@ -648,6 +648,8 @@ public class JoinedCoreProcessTest {
                         .threadingMode(ThreadingMode.SHARED).termBufferSparseFile(true).dirDeleteOnStart(true)
                         .dirDeleteOnShutdown(true),
                 new Archive.Context().aeronDirectoryName(dir).archiveDir(copy.toFile()).deleteArchiveOnStart(false)
+                        // as the member writes it: after a kill it settles whether a last record across a page boundary is whole
+                        .recordChecksum(io.aeron.archive.checksum.Checksums.crc32c())
                         .controlChannelEnabled(false).recordingEventsEnabled(false)
                         .archiveClientContext(new AeronArchive.Context().controlResponseChannel("aeron:ipc"))
                         .replicationChannel("aeron:udp?endpoint=localhost:0").threadingMode(ArchiveThreadingMode.SHARED));

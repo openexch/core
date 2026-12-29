@@ -215,11 +215,31 @@ final class HoldMembers implements AutoCloseable {
         }
     }
 
-    /** A snapshot on every member. The command returns with the leader's; a follower killed then starts from its log instead. */
-    void snapshot() throws IOException {
-        final int leader = leader();
-        try (PrintStream p = new PrintStream(work.resolve("snapshot.txt").toFile())) {
-            assertTrue(ClusterTool.snapshot(state(leader).resolve("cluster").toFile(), p));
+    /**
+     * A snapshot on every member. The command returns with the leader's; a follower killed then starts from its log instead.
+     * A leader that loses the lead does not finish the command: then the next leader is asked, and only then.
+     */
+    void snapshot() throws Exception {
+        int leader = -1;
+        for (boolean made = false; !made; ) {
+            leader = awaitLeaderOtherThan(-1);
+            final long term = term();
+            final java.time.Instant asked = java.time.Instant.now();
+            final java.io.ByteArrayOutputStream said = new java.io.ByteArrayOutputStream();
+            final java.io.File dir = state(leader).resolve("cluster").toFile();
+            final java.util.concurrent.CompletableFuture<Boolean> command = java.util.concurrent.CompletableFuture.supplyAsync(
+                    () -> ClusterTool.snapshot(dir, new PrintStream(said, true, StandardCharsets.UTF_8)));
+            await("the snapshot command returns", command::isDone); // it waits up to 30 s, and a session lives 10 s without a message
+            made = command.get();
+            if (!made) {
+                awaitLeaderOtherThan(-1);
+                final String what = "asked member " + leader + " at " + asked + ", it said " + said.toString(StandardCharsets.UTF_8).strip()
+                        + "; " + java.time.Instant.now() + ": " + roles() + "terms " + term + " to " + term() + "; " + standstill.all();
+                if (term() == term) {
+                    throw new AssertionError("no snapshot under one leader: " + what + "; " + keepLogs());
+                }
+                System.out.println("[TEST] the lead changed under a snapshot, asked again: " + what);
+            }
         }
         final long taken = snapshotPosition(leader);
         assertTrue("the leader has one", taken > 0);
@@ -261,6 +281,20 @@ final class HoldMembers implements AutoCloseable {
             }
         }
         return found == 3 ? -1 : found;
+    }
+
+    /** The newest leadership term a client was told of. */
+    private long term() {
+        return clients.values().stream().mapToLong(c -> c.client.leadershipTermId()).max().orElse(-1);
+    }
+
+    private String roles() {
+        final StringBuilder b = new StringBuilder();
+        for (int i = 0; i < 3; i++) {
+            b.append("member ").append(i).append(members[i].isAlive() ? " role " : " ended, role ").append(metric(i, "core_cluster_role"))
+                    .append(" log ").append(metric(i, "core_log_position")).append("; ");
+        }
+        return b.toString();
     }
 
     int awaitLeaderOtherThan(final int old) {
@@ -313,17 +347,24 @@ final class HoldMembers implements AutoCloseable {
         }
     }
 
-    /** From the leader. */
+    /** From the leader; while an election runs there is none, and this waits for it. */
     long metric(final String name) {
-        final int leader = leader();
-        return leader < 0 ? -1 : metric(leader, name);
+        final long[] read = new long[1];
+        await("a leader that answers for " + name, () -> {
+            final int leader = leader();
+            final String body = leader < 0 ? null : get(leader, "/metrics");
+            read[0] = body == null ? -1 : value(body, name);
+            return body != null;
+        });
+        return read[0];
     }
 
     static long metric(final int member, final String name) {
         final String body = get(member, "/metrics");
-        if (body == null) {
-            return -1;
-        }
+        return body == null ? -1 : value(body, name);
+    }
+
+    private static long value(final String body, final String name) {
         final Matcher x = Pattern.compile("(?m)^" + name + "(?:\\{[^}]*})? (\\S+)$").matcher(body);
         return x.find() ? (long) Double.parseDouble(x.group(1)) : -1;
     }

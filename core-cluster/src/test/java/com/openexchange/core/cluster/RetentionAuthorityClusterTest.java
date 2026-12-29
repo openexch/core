@@ -489,7 +489,8 @@ public class RetentionAuthorityClusterTest {
                         .ingressChannel("aeron:udp?term-length=64k")
                         .aeronDirectoryName(aeronDir)
                         .ingressEndpoints(ClusterConfig.ingressEndpoints(hosts, PORT_BASE, ClusterConfig.CLIENT_FACING_PORT_OFFSET))
-                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(10)));
+                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(10))
+                        .newLeaderTimeoutNs(TimeUnit.SECONDS.toNanos(10)));
             } catch (final RuntimeException e) {
                 last = e; Thread.sleep(250);
             }

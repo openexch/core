@@ -402,7 +402,8 @@ final class CoreRestoreRig {
                         .ingressChannel("aeron:udp?term-length=16m|mtu=8192")
                         .aeronDirectoryName(aeronDir)
                         .ingressEndpoints(ingressEndpoints)
-                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5)));
+                        .messageTimeoutNs(TimeUnit.SECONDS.toNanos(5))
+                        .newLeaderTimeoutNs(TimeUnit.SECONDS.toNanos(10)));
             } catch (final RuntimeException e) {
                 last = e;
                 Thread.sleep(250);
