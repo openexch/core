@@ -408,9 +408,7 @@ public class HostRestartJournalKindsClusterTest {
             for (final Node n : rig.nodes) {
                 rig.launch(n);
             }
-            for (final Node n : rig.nodes) {
-                n.awaitReady(180_000);
-            }
+            rig.awaitAllReady();
             rig.reconnect();
             rig.clients.corr = corr;
             for (final Node n : rig.nodes) {
