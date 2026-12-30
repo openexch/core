@@ -35,6 +35,13 @@ import static org.junit.Assert.assertTrue;
  * response named, never against the local RecordingLog's newest-by-position (which,
  * with {@code cluster/} kept, is the OLD history's snapshot).</p>
  *
+ * <p>A kept {@code cluster/} holds a log that is no beginning of the new cluster's. After
+ * {@code SHADOW_REBOOTSTRAP_REPLAY_FAILURES} refused replays in a row the replica asks for its restart (exit 3), which
+ * can come before the genesis check reads the first named snapshot. The cells then do what the unit does: close the
+ * replica (the close moves {@code cluster/} aside), start it again on the same directory and wait on. The fence with
+ * the cluster-genesis text is required all the same, and {@code keptLongerRestarted} makes that restart happen before
+ * the new cluster has a member snapshot.</p>
+ *
  * <p>Control {@code GENESIS_CHECK_OFF}: every cell fails with {@code cell <cell>: not fenced with the cluster-genesis
  * text}. The alignment trust still keeps every new-history frame out of the shadows under the control (asserted
  * first).</p>
@@ -55,6 +62,7 @@ public class ReplicaReGenesisMatrixTest {
 
     private static final int PORT_BASE_KEPT_SHORTER = 20800;
     private static final int PORT_BASE_KEPT_LONGER = 17200;
+    private static final int PORT_BASE_KEPT_LONGER_RESTARTED = 21400;
     private static final int PORT_BASE_WIPED_SHORTER = 20200;
     private static final int PORT_BASE_WIPED_LONGER = 17800;
     private static final long REGENESIS = 0x2EED5EEDL;
@@ -72,6 +80,13 @@ public class ReplicaReGenesisMatrixTest {
         return 2 * (r.replica.config().backupQueryIntervalMs() + r.replica.config().backupCooldownMs())
                 + RETRIEVAL_ALLOWANCE_MS;
     }
+    /** {@code RestartSec} of the replica's unit. */
+    private static final long UNIT_RESTART_MS = 2_000;
+    /** The replica's default for {@code SHADOW_REBOOTSTRAP_REPLAY_FAILURES}. */
+    private static final int REPLAY_FAILURES = com.openexchange.cluster.replica.ReplicaConfig
+            .DEFAULT_REBOOTSTRAP_REPLAY_FAILURES;
+    /** Fresh rigs for the restarted cell: no replay is refused when a new frame happens to end at the old stop. */
+    private static final int RESTART_ATTEMPTS = 3;
     /** The verify wait (a setting; at least 2 x 12 000 + 12 000 with the rig's query interval). */
     private static final long VERIFY_WAIT_MS = 60_000;
 
@@ -90,6 +105,24 @@ public class ReplicaReGenesisMatrixTest {
         cell(PORT_BASE_KEPT_LONGER, "keptLonger", false, false);
     }
 
+    /**
+     * Cell keptLonger with the restart forced: the first refused replay decides it, and the replica starts before the
+     * new cluster has a member snapshot, so nothing can fence it first. The restarted replica must end in the fence.
+     */
+    @Test(timeout = 1_500_000)
+    public void keptLongerRestarted() throws Exception {
+        for (int attempt = 1; attempt <= RESTART_ATTEMPTS; attempt++) {
+            final int restarts = cell(PORT_BASE_KEPT_LONGER_RESTARTED, "keptLongerRestarted", false, false, 1, false);
+            if (restarts > 0) {
+                System.out.println("GREEN keptLongerRestarted: fenced after " + restarts + " restart(s)");
+                return;
+            }
+            System.out.println("[regenesis] keptLongerRestarted: attempt " + attempt + " saw no refused replay");
+        }
+        throw new AssertionError("keptLongerRestarted: the replica was never restarted in " + RESTART_ATTEMPTS
+                + " attempts");
+    }
+
     @Test(timeout = 1_500_000)
     public void wipedShorter() throws Exception {
         cell(PORT_BASE_WIPED_SHORTER, "wipedShorter", true, true);
@@ -102,6 +135,12 @@ public class ReplicaReGenesisMatrixTest {
 
     private void cell(final int portBase, final String cell, final boolean wipeClusterDir, final boolean shorter)
             throws Exception {
+        cell(portBase, cell, wipeClusterDir, shorter, REPLAY_FAILURES, true);
+    }
+
+    /** One cell, with its control when {@code control}; returns how often the replica was restarted before its fence. */
+    private int cell(final int portBase, final String cell, final boolean wipeClusterDir, final boolean shorter,
+                     final int replayFailures, final boolean control) throws Exception {
         try (ReplicaRig r = new ReplicaRig(portBase, "replica-regenesis-" + cell)) {
             r.bootAll();
             final Member leader = r.rig.awaitLeader(null);
@@ -168,11 +207,11 @@ public class ReplicaReGenesisMatrixTest {
             final String genesisText = clusterGenesisText(REGENESIS, g1);
             final TailEvidence tail = wipeClusterDir ? null : new TailEvidence(oldStop, oldApplied, oldAppliedTime, stoppedAtMs,
                     regenesisAtMs);
-            phase(r, cell, ReplicaRig.off(), p1, shorter, oldShadows, tail);
+            final int restarts = phase(r, cell, ReplicaRig.off(), p1, shorter, oldShadows, tail, replayFailures);
             if (!r.fatals.contains(genesisText)) {
                 throw new AssertionError("cell " + cell + ": not fenced with the cluster-genesis text '" + genesisText + "' within "
-                        + "the bound of the first post-ADOPT member snapshot: fatals " + r.fatals
-                        + " detail " + r.probe().detail());
+                        + "the bound of the first post-ADOPT member snapshot (restarts " + restarts + "): fatals "
+                        + r.fatals + " detail " + r.probe().detail());
             }
             assertTrue("/ready never 200", !r.probe().ready());
             if (!r.allShadowPositions().contains(p1)) {
@@ -180,8 +219,11 @@ public class ReplicaReGenesisMatrixTest {
                         + p1 + " (the last copy of the old history): positions " + r.allShadowPositions());
             }
             System.out.println("[regenesis] " + cell + ": " + r.fatals.get(0) + "; the shadow at p1=" + p1
-                    + " kept");
+                    + " kept, restarts " + restarts);
             r.stopReplica();
+            if (!control) {
+                return restarts;
+            }
 
             r.windowGap();
             IoUtil.delete(r.replicaBase("replica"), false);
@@ -189,13 +231,14 @@ public class ReplicaReGenesisMatrixTest {
             RestoreDrillDryRun.nc("cell " + cell + " GENESIS_CHECK_OFF", "cell " + cell + ": not fenced with the cluster-genesis text",
                     () -> {
                         phase(r, cell + " NC", ReplicaRig.off(ReplicaNegativeControl.GENESIS_CHECK_OFF), p1, shorter,
-                                oldShadows, null);
+                                oldShadows, null, replayFailures);
                         if (!r.fatals.contains(genesisText)) {
                             throw new AssertionError("cell " + cell + ": not fenced with the cluster-genesis text under the"
                                     + " control: fatals " + r.fatals);
                         }
                     });
             System.out.println("GREEN cell " + cell + " p1=" + p1 + ": genesis check fenced");
+            return restarts;
         }
     }
 
@@ -338,7 +381,7 @@ public class ReplicaReGenesisMatrixTest {
         if (main.fatal == null || !(main.fatal.startsWith(AlignmentTrustTexts.differs(main.firstSnapshot))
                 || main.fatal.equals(clusterGenesisText(REGENESIS_RUNNING, main.oldGenesis)))) {
             throw new AssertionError("past: not fenced as another history: fatal " + main.fatal + ", holds "
-                    + main.holds);
+                    + main.holds + ", restarts " + main.restarts);
         }
         System.out.println("GREEN running re-genesis not followed: " + main.fatal);
         RestoreDrillDryRun.nc("past TICK_UNVERIFIED_ONLY+GENESIS_CHECK_OFF",
@@ -403,6 +446,8 @@ public class ReplicaReGenesisMatrixTest {
         long applied;
         String fatal;
         List<String> holds = List.of();
+        /** The restarts the replica asked for: it stopped following and cannot fence any more. */
+        List<String> restarts = List.of();
         long purgedAtFatal = -1;
         boolean standbyKept;
         long staleNamed;
@@ -547,13 +592,14 @@ public class ReplicaReGenesisMatrixTest {
                         second[0] = true;
                         r.toggle(io.aeron.cluster.ClusterControl.ToggleState.STANDBY_SNAPSHOT);
                     }
-                    return !r.fatals.isEmpty() || !r.holds.isEmpty();
+                    return !r.fatals.isEmpty() || !r.holds.isEmpty() || !r.restarts.isEmpty();
                 }, bound, "fence");
             } catch (final AssertionError timeout) {
                 // judged by the caller
             }
             out.fatal = r.fatals.isEmpty() ? null : r.fatals.get(0);
             out.holds = List.copyOf(r.holds);
+            out.restarts = List.copyOf(r.restarts);
             out.purgedAtFatal = purged[0];
             out.applied = r.replica.follower().appliedPosition();
             out.staleNamed = r.metric("shadow_oracle_stale_named_total");
@@ -566,7 +612,7 @@ public class ReplicaReGenesisMatrixTest {
             System.out.println("[regenesis] running " + cell + ": shadow recordings before the fence " + beforeFence
                     + ", positions after " + r.allShadowPositions());
             final String line = "[regenesis] running " + cell + ": old term " + out.oldTerm + ", new term "
-                    + out.newTerm + ", fatal " + out.fatal + ", holds " + out.holds
+                    + out.newTerm + ", fatal " + out.fatal + ", holds " + out.holds + ", restarts " + out.restarts
                     + ", poisoned purged when the fatal was seen " + out.purgedAtFatal + ", total "
                     + r.metric("shadow_poisoned_purged_total") + ", STANDBY at " + out.standby + " still present "
                     + out.standbyKept + ", stale_named_total " + out.staleNamed + " (second STANDBY toggled "
@@ -592,16 +638,17 @@ public class ReplicaReGenesisMatrixTest {
     /**
      * One replica start: restored from a local shadow at {@code p1}; no fence and never ready for two query cycles
      * without a post-ADOPT member snapshot; then that snapshot (asserted below or above {@code p1} per the cell) and
-     * up to the fence bound ({@link #fenceBoundMs}) for the fence; no new shadow (judged before the fence text).
+     * up to the fence bound ({@link #fenceBoundMs}) for the fence; no new shadow (judged before the fence text). A
+     * restart the replica asks for is done, and the bound then counts from that start. Returns the restarts.
      */
-    /** What the kept cells read past the stop the test recorded for the old L. */
-    private record TailEvidence(long oldStop, long oldApplied, long oldAppliedClusterTime, long stoppedAtMs, long regenesisAtMs) {
-    }
-
-    private static void phase(final ReplicaRig r, final String cell, final Set<ReplicaNegativeControl> off,
-                              final long p1, final boolean shorter, final Set<Long> oldShadows, final TailEvidence tail) {
-        r.startReplica(r.builder(ReplicaRig.SLOT, "replica").verifyWaitMs(VERIFY_WAIT_MS).testHooks(r.faults, off)
-                .build());
+    private static int phase(final ReplicaRig r, final String cell, final Set<ReplicaNegativeControl> off,
+                             final long p1, final boolean shorter, final Set<Long> oldShadows, final TailEvidence tail,
+                             final int replayFailures) {
+        final java.util.function.Supplier<com.openexchange.cluster.replica.ReplicaConfig> config = () ->
+                r.builder(ReplicaRig.SLOT, "replica").verifyWaitMs(VERIFY_WAIT_MS).testHooks(r.faults, off)
+                        .rebootstrapReplayFailures(replayFailures).build();
+        int restarts = 0;
+        r.startReplica(config.get());
         r.rig.await(() -> r.replica.follower().bootstrapDone() || !r.fatals.isEmpty(), ReplicaRig.WAIT_MS,
                 () -> "cell " + cell + ": no bootstrap decision: " + r.probe().detail());
         assertTrue("cell " + cell + " bootstrap: " + r.fatals, r.fatals.isEmpty());
@@ -615,6 +662,9 @@ public class ReplicaReGenesisMatrixTest {
             assertTrue("cell " + cell + ": fenced before any post-ADOPT member snapshot: " + r.fatals,
                     r.fatals.isEmpty());
             assertTrue("cell " + cell + ": ready before any post-ADOPT member snapshot", !r.probe().ready());
+            if (!r.restarts.isEmpty()) {
+                restartAsTheUnitDoes(r, cell, config, ++restarts);
+            }
             r.rig.pumpMs(500);
         }
         final long q = r.rig.snapshotAll();
@@ -628,21 +678,30 @@ public class ReplicaReGenesisMatrixTest {
                 + r.probe().detail());
         final long bound = fenceBoundMs(r);
         final long[] seen = {-2, -2, -2, -2};
-        try {
-            r.rig.await(() -> {
-                final long[] now = {r.replica.events().queries(), r.replica.events().responses(),
-                        r.replica.events().resets(), r.replica.events().newestReportedServiceSnapshot()};
-                if (!java.util.Arrays.equals(now, seen)) {
-                    System.arraycopy(now, 0, seen, 0, 4);
-                    System.out.println("[regenesis] " + cell + " +" + (System.currentTimeMillis() - snapAt) + " ms: backup"
-                            + " queries=" + now[0] + " responses=" + now[1] + " resets=" + now[2] + " newestNamed="
-                            + now[3] + " state=" + r.replica.metrics().body().lines()
-                            .filter(l -> l.startsWith("shadow_replica_backup_state ")).findFirst().orElse("?"));
-                }
-                return !r.fatals.isEmpty() || !newShadows(r, oldShadows).isEmpty();
-            }, bound, "y1");
-        } catch (final AssertionError timeout) {
-            // judged by the caller
+        final boolean[] ready = {false};
+        long from = snapAt; // the snapshot, or the last start after it
+        while (true) {
+            try {
+                r.rig.await(() -> {
+                    ready[0] |= r.probe().ready();
+                    final long[] now = {r.replica.events().queries(), r.replica.events().responses(),
+                            r.replica.events().resets(), r.replica.events().newestReportedServiceSnapshot()};
+                    if (!java.util.Arrays.equals(now, seen)) {
+                        System.arraycopy(now, 0, seen, 0, 4);
+                        System.out.println("[regenesis] " + cell + " +" + (System.currentTimeMillis() - snapAt) + " ms: backup"
+                                + " queries=" + now[0] + " responses=" + now[1] + " resets=" + now[2] + " newestNamed="
+                                + now[3] + " state=" + r.replica.metrics().body().lines()
+                                .filter(l -> l.startsWith("shadow_replica_backup_state ")).findFirst().orElse("?"));
+                    }
+                    return !r.fatals.isEmpty() || !r.restarts.isEmpty() || !newShadows(r, oldShadows).isEmpty();
+                }, Math.max(0, from + bound - System.currentTimeMillis()), "y1");
+            } catch (final AssertionError timeout) {
+                break; // judged by the caller
+            }
+            if (!r.fatals.isEmpty() || r.restarts.isEmpty() || !newShadows(r, oldShadows).isEmpty()) {
+                break;
+            }
+            from = restartAsTheUnitDoes(r, cell, config, ++restarts);
         }
         final long measured = System.currentTimeMillis() - snapAt;
         System.out.println("[regenesis] " + cell + ": bound = 2 x (query interval "
@@ -650,7 +709,7 @@ public class ReplicaReGenesisMatrixTest {
                 + ") + retrieval " + RETRIEVAL_ALLOWANCE_MS + " = " + bound + " ms; measured "
                 + (r.fatals.isEmpty() ? "no fence after " + measured : measured + " ms to the fence")
                 + "; backup queries=" + r.replica.events().queries() + " responses="
-                + r.replica.events().responses() + " resets=" + r.replica.events().resets());
+                + r.replica.events().responses() + " resets=" + r.replica.events().resets() + " restarts=" + restarts);
         System.out.println("[regenesis] " + cell + ": " + (r.fatals.isEmpty() ? "no fence" : "fenced "
                 + measured + " ms after the member snapshot") + ": " + r.fatals
                 + " detail " + r.probe().detail());
@@ -659,6 +718,40 @@ public class ReplicaReGenesisMatrixTest {
             throw new AssertionError("cell " + cell + ": a new-history frame reached a shadow: new shadow recordings "
                     + fresh + " " + r.describeScan());
         }
+        assertTrue("cell " + cell + ": ready before the fence", !ready[0]);
+        return restarts;
+    }
+
+    /**
+     * The replica asked for its restart (exit 3): what the process and its unit do then. The close moves
+     * {@code cluster/} aside after the backup and the archive closed, and the replica starts again on the same
+     * directory. As often as the replica's own loop guard allows. Returns when it was started.
+     */
+    private static long restartAsTheUnitDoes(final ReplicaRig r, final String cell,
+            final java.util.function.Supplier<com.openexchange.cluster.replica.ReplicaConfig> config, final int restart) {
+        final String reason = r.restarts.get(0);
+        final int allowed = r.replica.config().rebootstrapMaxConsecutive();
+        System.out.println("[regenesis] " + cell + ": restart " + restart + " of at most " + allowed + ": " + reason);
+        assertTrue("cell " + cell + ": exit 3: " + reason, reason.startsWith("3 replica re-bootstrap: "));
+        assertTrue("cell " + cell + ": more restarts than the loop guard allows (" + allowed + "): " + reason,
+                restart <= allowed);
+        assertTrue("cell " + cell + ": ready while it waits for its restart", !r.probe().ready());
+        final com.openexchange.cluster.replica.ReplicaProcess closed = r.replica;
+        r.stopReplica();
+        final File moved = ReplicaReBootstrapTest.assertMovedAfterTheBackupClosed(closed, r.replicaBase("replica"));
+        r.rig.pumpMs(UNIT_RESTART_MS);
+        final long startedAt = System.currentTimeMillis();
+        r.startReplica(config.get());
+        r.rig.await(() -> r.replica.follower().bootstrapDone() || !r.fatals.isEmpty(), ReplicaRig.WAIT_MS,
+                () -> "cell " + cell + ": no bootstrap decision after the restart: " + r.probe().detail());
+        System.out.println("[regenesis] " + cell + ": restarted, cluster/ moved to " + moved.getName() + "; "
+                + r.replica.readiness().restorePath() + " at " + r.replica.follower().restoredPosition() + ", fatals "
+                + r.fatals);
+        return startedAt;
+    }
+
+    /** What the kept cells read past the stop the test recorded for the old L. */
+    private record TailEvidence(long oldStop, long oldApplied, long oldAppliedClusterTime, long stoppedAtMs, long regenesisAtMs) {
     }
 
     /**
