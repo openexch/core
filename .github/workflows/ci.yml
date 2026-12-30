@@ -1,28 +1,38 @@
 name: CI
-# Temporary: counts how often the members lose their leader around a snapshot. No other test runs on this branch.
-run-name: Snapshot lead count
+# Temporary: counts how often the members lose their leader around a snapshot, with two builds in turn on the same machine. No other test runs on this branch.
+run-name: Snapshot lead count, paired
 
 on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: Minutes of counting in each job
-        default: '50'
+        description: Minutes of counting in each block
+        default: '8'
+      pairs:
+        description: Pairs of blocks in each job
+        default: '3'
 
 jobs:
   snapshot-lead:
     name: Snapshot lead count (${{ matrix.repetition }})
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: read
     strategy:
       fail-fast: false
       matrix:
-        repetition: [1, 2, 3, 4]
+        repetition: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: test/snapshot-lead
+          path: a
+      - uses: actions/checkout@v7
+        with:
+          ref: test/snapshot-lead-copy
+          path: b
 
       - name: Set up Java 21
         uses: actions/setup-java@v6
@@ -34,7 +44,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-repo-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-repo-${{ runner.os }}-${{ hashFiles('b/**/pom.xml') }}
           restore-keys: maven-repo-${{ runner.os }}-
 
       - name: Kernel socket buffer limits for the log channel
@@ -44,24 +54,22 @@ jobs:
 
       - name: Count
         run: |
-          set -euo pipefail
+          set -uo pipefail
           lscpu | grep -E '^(CPU\(s\)|Model name)'
-          ./test-mvn -B -s .mvn-settings.xml clean test -pl core-cluster -am -Pci-diagnostics \
-            -Dtest=SnapshotLeadCountTest -Dsurefire.failIfNoSpecifiedTests=false \
-            -Dsurefire.fork.timeout.seconds=4200
+          red=0
+          block() {
+            echo "[BLOCK] job=${JOB} pair=$2 build=$1"
+            (cd "$1" && ./test-mvn -B -s .mvn-settings.xml test -pl core-cluster -am -Pci-diagnostics \
+              -Dtest=SnapshotLeadCountTest -Dsurefire.failIfNoSpecifiedTests=false \
+              -Dsurefire.fork.timeout.seconds=1500) || red=1
+            grep -m1 -E 'aeron-all' "$1"/pom.xml || true
+          }
+          for pair in $(seq 1 "${PAIRS}"); do
+            if (( (pair + JOB) % 2 )); then block a "$pair"; block b "$pair"; else block b "$pair"; block a "$pair"; fi
+          done
+          exit "$red"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SNAPSHOT_LEAD_MINUTES: ${{ inputs.minutes || '50' }}
-
-      - name: Collect the JVM logs
-        if: failure()
-        run: bash .github/scripts/collect-jvm-diagnostics.sh
-
-      - name: Upload the JVM logs
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: jvm-diagnostics-snapshot-lead-${{ matrix.repetition }}-${{ github.run_attempt }}
-          path: jvm-diagnostics/
-          if-no-files-found: ignore
-          retention-days: 14
+          SNAPSHOT_LEAD_MINUTES: ${{ inputs.minutes || '8' }}
+          PAIRS: ${{ inputs.pairs || '3' }}
+          JOB: ${{ matrix.repetition }}
