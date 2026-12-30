@@ -31,6 +31,7 @@ public class MeConfigSwitchTest {
     @Test
     public void oneStepUpToAKnownBehaviourIsTakenAndCommitted() {
         final V3Rig r = knowing(3);
+        assertEquals("behaviours 2 and 3, bit v-1", 0b110, r.engine.followedMatchBehaviours());
         assertTrue(send(r, 2, 3, 4096, 12, ConfigDecision.SWITCH));
         assertEquals(3L, r.feed().meBehaviorVersion());
         assertEquals(2L, r.feed().meConfigVersion());
