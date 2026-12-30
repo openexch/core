@@ -224,7 +224,7 @@ final class HoldMembers implements AutoCloseable {
         int leader = -1;
         for (boolean made = false; !made; ) {
             leader = awaitLeaderOtherThan(-1);
-            final long term = term();
+            final long term = recordedTerm();
             final java.time.Instant asked = java.time.Instant.now();
             final java.io.ByteArrayOutputStream said = new java.io.ByteArrayOutputStream();
             final java.io.File dir = state(leader).resolve("cluster").toFile();
@@ -234,9 +234,10 @@ final class HoldMembers implements AutoCloseable {
             made = command.get();
             if (!made) {
                 awaitLeaderOtherThan(-1);
+                final long after = recordedTerm();
                 final String what = "asked member " + leader + " at " + asked + ", it said " + said.toString(StandardCharsets.UTF_8).strip()
-                        + "; " + java.time.Instant.now() + ": " + roles() + "terms " + term + " to " + term() + "; " + standstill.all();
-                if (term() == term) {
+                        + "; " + java.time.Instant.now() + ": " + roles() + "terms " + term + " to " + after + "; " + standstill.all();
+                if (after == term) {
                     throw new AssertionError("no snapshot under one leader: " + what + "; " + keepLogs());
                 }
                 System.out.println("[TEST] the lead changed under a snapshot, asked again: " + what);
@@ -282,6 +283,18 @@ final class HoldMembers implements AutoCloseable {
             }
         }
         return found == 3 ? -1 : found;
+    }
+
+    /** The newest leadership term in the members' recording logs: known without a client too. */
+    private long recordedTerm() {
+        long newest = -1;
+        for (int i = 0; i < 3; i++) {
+            try (RecordingLog log = new RecordingLog(state(i).resolve("cluster").toFile(), false)) {
+                final RecordingLog.Entry entry = log.findLastTerm();
+                newest = Math.max(newest, entry == null ? -1 : entry.leadershipTermId);
+            }
+        }
+        return newest;
     }
 
     /** The newest leadership term a client was told of. */
