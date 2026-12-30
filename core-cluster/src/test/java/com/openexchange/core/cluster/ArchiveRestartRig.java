@@ -147,9 +147,14 @@ final class ArchiveRestartRig implements AutoCloseable {
         kill(victim());
     }
 
-    /** SIGKILL each of {@code targets}, then the wait for their driver resources (external) or stale driver dirs. */
+    /**
+     * SIGKILL each of {@code targets}, then the wait for their driver resources (external) or stale driver dirs. The
+     * appointed leader dies last: no other member may nominate itself, so none may hold more of the log than it does.
+     */
     void kill(final Node... targets) throws Exception {
-        for (final Node n : targets) {
+        final List<Node> leaderLast = new ArrayList<>(List.of(targets));
+        leaderLast.sort(java.util.Comparator.comparingInt((Node n) -> n.nodeId).reversed());
+        for (final Node n : leaderLast) {
             n.closeAeron();
             n.engine.destroyForcibly();
             assertTrue("member " + n.nodeId + " died", n.engine.waitFor(20, TimeUnit.SECONDS));
@@ -220,6 +225,23 @@ final class ArchiveRestartRig implements AutoCloseable {
 
     Process launch(final Node n) throws Exception {
         return n.startEngine(envOf(n), jvmArgs);
+    }
+
+    /** Waits for each {@code /ready}; a failure shows what every member logged, as one alone cannot tell why. */
+    void awaitAllReady() throws Exception {
+        for (final Node n : nodes) {
+            try {
+                n.awaitReady(180_000);
+            } catch (final AssertionError e) {
+                final StringBuilder all = new StringBuilder("member " + n.nodeId + " is not ready");
+                for (final Node m : nodes) {
+                    all.append("\n--- member ").append(m.nodeId).append(m.engine.isAlive() ? " runs"
+                            : " exited with " + m.engine.exitValue()).append('\n')
+                            .append(ShadowRestoreExternalDriverProcessTest.tail(m.log()));
+                }
+                throw new AssertionError(all.toString(), e);
+            }
+        }
     }
 
     /** New client sessions (after a quorum loss), continuing the deposit correlation ids. */
