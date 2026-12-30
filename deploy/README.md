@@ -41,7 +41,7 @@ The replica host carries the same `cluster.env` plus `/etc/openexchange/core-rep
 ## Ports
 
 `port = CLUSTER_PORT_BASE + id * CLUSTER_PORT_STRIDE + offset`: offsets 1 to 5 are UDP (archive control, client,
-member, log, transfer), offset 6 is the node HTTP endpoint (`/health`, `/ready`, `/metrics`). With stride 0 (one
+member, log, transfer), offset 6 is the node HTTP endpoint (`/health`, `/ready`, `/metrics`, `/state-check`). With stride 0 (one
 member per host) every host uses the same ports: 9301 to 9306 at the default base. The replica uses its slot as the
 id. The engine computes the node endpoint port from the rule; `CORE_NODE_PORT` is an optional explicit override,
 accepted only when it equals the rule's number (any other value refuses the boot).

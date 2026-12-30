@@ -46,8 +46,15 @@ public final class OrderJournalTail {
     public record Known(long seq, int recordings, int active, int foreign) implements Result {
     }
 
-    /** No journal recording of the expected genesis with any bytes. */
-    public record NoJournal(int recordings, int foreign) implements Result {
+    /**
+     * No journal recording of the expected genesis with any bytes.
+     *
+     * @param startsAt the number the newest recording was opened for when it never held a record; 0 otherwise
+     */
+    public record NoJournal(int recordings, int foreign, long startsAt) implements Result {
+        public NoJournal(final int recordings, final int foreign) {
+            this(recordings, foreign, 0);
+        }
     }
 
     /**
@@ -143,6 +150,8 @@ public final class OrderJournalTail {
         int read = 0;
         int active = 0;
         int foreign = listed.size() - own.size();
+        // an empty newest recording says from which number on this member was to write; one that a purge emptied does not
+        long startsAt = 0;
         for (final JournalRecordings.Part part : chain.parts()) {
             final Rec r = Rec.of(part);
             long stop = r.stop();
@@ -165,8 +174,10 @@ public final class OrderJournalTail {
                 }
             }
             if (stop <= r.start()) {
+                startsAt = r.start() == 0 ? part.name().firstSeq() : 0;
                 continue;
             }
+            startsAt = 0;
             final long[] last;
             try {
                 last = lastSeq(r, stop, deadlineNs);
@@ -188,7 +199,7 @@ public final class OrderJournalTail {
             max = Math.max(max, Math.min(seq, r.endSeq() - 1)); // what it holds from endSeq on never happened
         }
         if (read == 0) {
-            return new NoJournal(listed.size(), foreign);
+            return new NoJournal(listed.size(), foreign, startsAt);
         }
         return new Known(max, read, active, foreign);
     }

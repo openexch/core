@@ -41,8 +41,12 @@ public final class OrderJournalRestoreRule {
         }
     }
 
-    /** What a check found. */
-    public record Verdict(boolean behind, long localSeq, long restoredSeq, String tail) {
+    /**
+     * What a check found.
+     *
+     * @param journaled false when this member never was to write a record up to {@code restoredSeq}
+     */
+    public record Verdict(boolean behind, long localSeq, long restoredSeq, String tail, boolean journaled) {
     }
 
     /** Test seam only: the hole is not declared (the detection's negative control). */
@@ -86,17 +90,28 @@ public final class OrderJournalRestoreRule {
     /** The local tail of {@code genesisId}'s journal against the image's {@code eventSeq}. */
     public Verdict check(final Aeron aeron, final AeronArchive archive, final long genesisId, final long eventSeq) {
         if (eventSeq <= 0) {
-            return new Verdict(false, 0L, eventSeq, "image has no order event");
+            return new Verdict(false, 0L, eventSeq, "image has no order event", true);
         }
         final OrderJournalTail reader = new OrderJournalTail(aeron, archive, clock, genesisId, budget);
         final OrderJournalTail.Result r = reader.read(timeoutNs);
         if (r instanceof OrderJournalTail.Known k) {
-            return new Verdict(k.seq() < eventSeq, k.seq(), eventSeq, r.toString());
+            return new Verdict(k.seq() < eventSeq, k.seq(), eventSeq, r.toString(), true);
         }
-        if (r instanceof OrderJournalTail.NoJournal) {
-            return new Verdict(true, 0L, eventSeq, r.toString());
+        if (r instanceof OrderJournalTail.NoJournal none) {
+            // opened for a record at or below the image's and empty: a replay that was to write it was cut off
+            final boolean journaled = none.startsAt() > 0 && none.startsAt() <= eventSeq;
+            return new Verdict(true, journaled ? none.startsAt() - 1 : 0L, eventSeq, r.toString(), journaled);
         }
-        return new Verdict(true, -1L, eventSeq, r.toString());
+        return new Verdict(true, -1L, eventSeq, r.toString(), true);
+    }
+
+    /** Whether this member's journal ends below {@code eventSeq} although it was to write the records up to there. */
+    public boolean endsBelow(final Aeron aeron, final AeronArchive archive, final long genesisId, final long eventSeq) {
+        if (!enabled) {
+            return false;
+        }
+        final Verdict v = check(aeron, archive, genesisId, eventSeq);
+        return v.behind() && v.journaled() && v.localSeq() >= 0;
     }
 
     /** SKIP: safe only when the local journal of this genesis holds the image's eventSeq. */
@@ -121,7 +136,7 @@ public final class OrderJournalRestoreRule {
     public Verdict afterRestore(final Aeron aeron, final AeronArchive archive, final long genesisId, final long eventSeq,
                                 final String path) {
         if (!enabled) {
-            return new Verdict(false, -1L, eventSeq, "no order journal wired");
+            return new Verdict(false, -1L, eventSeq, "no order journal wired", false);
         }
         final Verdict v = check(aeron, archive, genesisId, eventSeq);
         if (v.localSeq() < 0) {
@@ -130,7 +145,7 @@ public final class OrderJournalRestoreRule {
         }
         if (v.behind() && !detectionOff) {
             holes.declare(v.localSeq(), eventSeq);
-            if (v.localSeq() == 0) {
+            if (!v.journaled()) {
                 // no record of this genesis here at all: a member restored from an image it did not journal (a wiped
                 // member, a replica bootstrap) legitimately starts its journal above 1; readers see it as below range
                 System.err.println("order journal on this member starts at " + (eventSeq + 1) + ": no record of (0, "

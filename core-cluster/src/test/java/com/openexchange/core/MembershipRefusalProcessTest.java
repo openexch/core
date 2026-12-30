@@ -179,9 +179,17 @@ public class MembershipRefusalProcessTest {
     /** Before the consensus module exists: the kit's own check of the pair comes after its launch. */
     @Test
     public void aHeartbeatTimeoutNotBelowThePeerWindowExits78() throws Exception {
-        assertRefused(run(with("CORE_LEADER_HEARTBEAT_TIMEOUT_MS", "10000")),
-                "[CORE] setting refused: CORE_LEADER_HEARTBEAT_TIMEOUT_MS=10000 must be below"
-                        + " ENGINE_REJOIN_PEER_WINDOW_MS (10000)");
+        // the highest heartbeat timeout, which is the default, and the lowest window: the one pair that reaches this rule
+        assertRefused(run(with("ENGINE_REJOIN_PEER_WINDOW_MS", "1000")),
+                "[CORE] setting refused: CORE_LEADER_HEARTBEAT_TIMEOUT_MS=1000 must be below"
+                        + " ENGINE_REJOIN_PEER_WINDOW_MS (1000)");
+    }
+
+    /** Aeron would refuse it while it starts, as an error of its own and with an exit that is started again. */
+    @Test
+    public void aHeartbeatTimeoutTheConsensusModuleWouldRefuseExits78() throws Exception {
+        assertRefused(run(with("CORE_LEADER_HEARTBEAT_TIMEOUT_MS", "2000")),
+                "[CORE] setting refused: CORE_LEADER_HEARTBEAT_TIMEOUT_MS=2000 must be at most 1000");
     }
 
     /** The journal retention settings have no default: each unset one exits 78 naming it. */

@@ -319,6 +319,97 @@ public class OrderJournalDriverLossProcessTest {
         return n;
     }
 
+    private static long newestSnapshot(final java.io.File clusterDir) {
+        try (io.aeron.cluster.RecordingLog log = new io.aeron.cluster.RecordingLog(clusterDir, false)) {
+            final io.aeron.cluster.RecordingLog.Entry e = log.getLatestSnapshot(
+                    io.aeron.cluster.ConsensusModule.Configuration.SERVICE_ID);
+            return e == null ? -1 : e.logPosition;
+        }
+    }
+
+    private void kill(final Node node) throws Exception {
+        node.closeAeron();
+        node.engine.destroyForcibly();
+        assertTrue("the engine died", node.engine.waitFor(20, TimeUnit.SECONDS));
+        Thread.sleep(12_000); // the embedded driver directory's heartbeat must age past CORE_DRIVER_DIR_ACTIVE_MS
+    }
+
+    /**
+     * A member with a finding of dropped entries starts from its older snapshot, applies the later term, writes journal
+     * records above the base and takes a snapshot there. Killed before it was ready, it starts again from that snapshot:
+     * its own log reaches it, and its journals are right. One member, so its next term is the later one, and the test
+     * cuts the log as the consensus module of three members does; that is
+     * {@code DroppedEntriesClusterTest} of the kit.
+     */
+    @Test(timeout = 600_000)
+    public void aMemberKilledAfterItsLogWasCutAndBeforeItWasReadyStartsAgain() throws Exception {
+        final Node node = new Node("dropped-entries-", 29400, false);
+        final java.io.File clusterDir = node.layout.consensusModuleContext().clusterDir();
+        final int money = InfrastructureConstants.MONEY_JOURNAL_STREAM_ID;
+        final int order = InfrastructureConstants.ORDER_JOURNAL_STREAM_ID;
+        node.startEngine();
+        node.awaitReady(90_000);
+        Clients c = node.clients();
+        c.open();
+        c.armMoneyJournal();
+        c.place(5);
+        c.deposits(5);
+        assertTrue(io.aeron.cluster.ClusterTool.snapshot(clusterDir, System.out));
+        final long older = newestSnapshot(clusterDir);
+        c.place(5);
+        c.deposits(5);
+        assertTrue(io.aeron.cluster.ClusterTool.snapshot(clusterDir, System.out));
+        final long base = newestSnapshot(clusterDir); // the end of an entry
+        c.place(5);
+        c.deposits(5);
+        assertTrue(io.aeron.cluster.ClusterTool.snapshot(clusterDir, System.out));
+        final long dropped = newestSnapshot(clusterDir);
+        assertTrue(older + " " + base + " " + dropped, 0 < older && older < base && base < dropped);
+        node.awaitDense(money, 1, "before the finding");
+        c.close();
+        kill(node);
+
+        MoneyJournalRestoreClusterTest.cutLog(clusterDir, node.layout.archiveContext().archiveDir(),
+                node.base.resolve("cut").toString(), 67108864, base);
+        final long term;
+        try (io.aeron.cluster.RecordingLog log = new io.aeron.cluster.RecordingLog(clusterDir, false)) {
+            term = log.findLastTerm().leadershipTermId;
+        }
+        final Path mark = clusterDir.toPath().resolve("dropped-entries.mark");
+        final String finding = "dropped/1 term=" + term + " applied=" + dropped + " later_term=" + (term + 1) + " base="
+                + base + "\n";
+        Files.writeString(mark, finding);
+        node.startEngine();
+        node.awaitReady(120_000);
+        assertTrue("the snapshot of the dropped entries is set aside: " + tail(node.log()),
+                node.log().contains("the snapshot at " + dropped + " of term"));
+        c = c.after();
+        c.place(10);
+        c.deposits(80);
+        assertTrue(io.aeron.cluster.ClusterTool.snapshot(clusterDir, System.out));
+        final long later = newestSnapshot(clusterDir);
+        assertTrue("above the base: " + later + " " + base, later > base);
+        final long[] heads = {node.awaitDense(money, 1, "after the cut"), node.awaitDense(order, 1, "after the cut")};
+        c.close();
+        kill(node);
+        // the directory as it is when nobody called the member ready before the kill: without that one line
+        final String text = Files.readString(mark);
+        System.out.println("[dropped entries process] the mark after the kill: " + text.trim().replace('\n', '|'));
+        Files.writeString(mark, text.trim().replace("\nready/1", "") + "\n");
+        assertTrue(Files.readString(mark).startsWith(finding));
+
+        node.startEngine();
+        node.awaitReady(120_000);
+        assertEquals("from the later snapshot", later, newestSnapshot(clusterDir));
+        c = c.after();
+        c.place(5);
+        c.deposits(5);
+        final long[] after = {node.awaitDense(money, heads[0] + 1, "after the second start"),
+                node.awaitDense(order, heads[1] + 1, "after the second start")};
+        System.out.println("GREEN dropped entries process: base " + base + ", snapshot " + later + ", money journal 1.."
+                + heads[0] + " then 1.." + after[0] + ", order journal 1.." + heads[1] + " then 1.." + after[1]);
+    }
+
     @Test(timeout = 600_000)
     public void aSnapshotWithTheOrderJournalBehindIsNotTaken() throws Exception {
         snapshotWithAJournalBehind("order", InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, 29000, false);
@@ -436,7 +527,9 @@ public class OrderJournalDriverLossProcessTest {
         void awaitReady(final long timeoutMs) throws Exception {
             final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
             while (System.nanoTime() < deadline) {
-                assertTrue("engine exited before /ready: " + tail(log()), engine.isAlive());
+                if (!engine.isAlive()) {
+                    throw new AssertionError("engine exited before /ready with " + engine.exitValue() + ": " + tail(log()));
+                }
                 if (get("/ready") != null) {
                     return;
                 }
@@ -677,6 +770,15 @@ public class OrderJournalDriverLossProcessTest {
             }
             CoreRestoreRig.await(all, () -> tool.in.lastDepositAckCorr >= to, System.currentTimeMillis() + 60_000,
                     "deposit acks");
+        }
+
+        /** The clients of the started member; their deposits go on after the ones it already has. */
+        Clients after() throws InterruptedException {
+            final Clients next = new Clients(node);
+            next.deposits = deposits;
+            next.reconnectGateway();
+            next.tool = next.session(SessionClass.TOOL);
+            return next;
         }
 
         void reconnectGateway() throws InterruptedException {

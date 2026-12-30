@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openexchange.core.infrastructure.journal;
 
+import com.openexchange.cluster.journal.WriterRecording;
 import com.openexchange.core.infrastructure.Logger;
 import org.agrona.DirectBuffer;
 import org.agrona.concurrent.AgentTerminationException;
@@ -78,6 +79,10 @@ final class JournalWait {
     /** Why a record this journal gave to a publication is not in the archive, for good; null: none is. */
     private volatile String missing;
     private volatile Thread writer;
+    /** Whether the archive lists the writer's recording: before that nobody goes by this journal's tail. */
+    private final WriterRecording recording = new WriterRecording();
+    /** What the writer last did to get its recording, for the line of a start that waits for it in vain. */
+    private volatile String connection = "its writer has not tried to open one";
 
     // the wait in progress (service thread)
     private long startNs;
@@ -146,6 +151,33 @@ final class JournalWait {
     /** A record a publication took never reached the archive. Only a replay of the log can write it again. */
     void missing(final String why) {
         missing = why;
+        recording.lost();
+    }
+
+    /** The archive lists the recording in use. Not after a record is missing: later numbers would hide it. */
+    void recordingListed() {
+        if (missing == null) {
+            recording.listed();
+        }
+    }
+
+    /** The recording in use ends or is unusable. */
+    void recordingLost() {
+        recording.lost();
+    }
+
+    /** How far the writer is with its recording. */
+    void connection(final String text) {
+        connection = text;
+    }
+
+    String connection() {
+        final String lost = missing;
+        return lost != null ? lost : connection;
+    }
+
+    WriterRecording recording() {
+        return recording;
     }
 
     /** The writer cannot go on: ends the member. */

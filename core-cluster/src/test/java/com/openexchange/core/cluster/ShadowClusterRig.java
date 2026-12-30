@@ -483,11 +483,11 @@ final class ShadowClusterRig implements AutoCloseable {
             System.setProperty(SNAPSHOT_TERM_LENGTH_PROPERTY, RIG_SNAPSHOT_TERM_LENGTH);
         }
         this.originalOut = System.out;
-        this.tee = new Tee(originalOut, "[SNAPSHOT]", "[shadow restore]", "[money journal]");
+        this.tee = new Tee(originalOut, "[SNAPSHOT]", "[shadow restore]", "[money journal]", "[JOURNAL-START]");
         System.setOut(tee);
         this.originalErr = System.err;
-        this.errTee = new Tee(originalErr, "shadow restore", "SNAPSHOT_MODE", "MONEY JOURNAL HOLE", "JOURNAL CUT",
-                "money journal on this member", "JOURNAL OF ANOTHER HISTORY", "Cluster log must be contiguous");
+        this.errTee = new Tee(originalErr, "shadow restore", "SNAPSHOT_MODE", "MONEY JOURNAL HOLE", "order journal hole", "JOURNAL CUT",
+                "money journal on this member", "JOURNAL OF ANOTHER HISTORY", "Cluster log must be contiguous", "FATAL JOURNAL START");
         System.setErr(errTee);
         this.tmp = new File(System.getProperty("java.io.tmpdir"), name + "-" + portBase);
         IoUtil.delete(tmp, true);

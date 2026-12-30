@@ -189,6 +189,8 @@ def cmd_quick(a):
         "PgTest", "MoneyJournalRequestIdSchemaTest", "BalanceMovementsViewTest",
         "ProjectorPruneConcurrencyTest", "MoneyHistoryRetentionTest", "ProjectorPayloadCompareTest",
         "ProjectorPrunedReplayTest", "ProjectorSourceSwitchTest",
+        # starts the HTTP endpoint, which needs CPUs of its own: test-mvn gives them, the PR suite's plain mvn does not
+        "StateCheckRouteTest",
     )
     tests = [c for c in jobs["unit"] if not is_cluster(c) and seconds[c] <= 2
              and not c.endswith(integration)]

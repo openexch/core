@@ -43,6 +43,15 @@ public final class ElectionTimingSettings {
     /** A heartbeat timeout must cover at least this many heartbeat intervals, so one lost heartbeat is not a death. */
     public static final int MIN_INTERVALS_PER_TIMEOUT = 3;
 
+    /**
+     * How long a member that starts waits for the others before it stands for election. The consensus module refuses to
+     * start when the heartbeat timeout does not fit into it {@link #MIN_TIMEOUTS_PER_CANVASS} times.
+     */
+    public static final long STARTUP_CANVASS_TIMEOUT_MS = 2_000;
+
+    /** Aeron's rule ({@code ConsensusModule.Context.conclude}), an integer division: 700 ms fits twice into 2000 ms. */
+    static final int MIN_TIMEOUTS_PER_CANVASS = 2;
+
     private static final long MAX_MS = 600_000L;
 
     private final long heartbeatIntervalMs;
@@ -57,6 +66,12 @@ public final class ElectionTimingSettings {
             throw new IllegalArgumentException(Key.CORE_LEADER_HEARTBEAT_TIMEOUT_MS.name() + "=" + heartbeatTimeoutMs
                     + " must be at least " + MIN_INTERVALS_PER_TIMEOUT + " x "
                     + Key.CORE_LEADER_HEARTBEAT_INTERVAL_MS.name() + " (" + heartbeatIntervalMs + ")");
+        }
+        if (STARTUP_CANVASS_TIMEOUT_MS / heartbeatTimeoutMs < MIN_TIMEOUTS_PER_CANVASS) {
+            throw new IllegalArgumentException(Key.CORE_LEADER_HEARTBEAT_TIMEOUT_MS.name() + "=" + heartbeatTimeoutMs
+                    + " must be at most " + STARTUP_CANVASS_TIMEOUT_MS / MIN_TIMEOUTS_PER_CANVASS + ": it must fit "
+                    + MIN_TIMEOUTS_PER_CANVASS + " times into the " + STARTUP_CANVASS_TIMEOUT_MS
+                    + " ms a starting member waits for the others");
         }
     }
 
@@ -96,6 +111,10 @@ public final class ElectionTimingSettings {
 
     public long heartbeatTimeoutNs() {
         return TimeUnit.MILLISECONDS.toNanos(heartbeatTimeoutMs);
+    }
+
+    public long startupCanvassTimeoutNs() {
+        return TimeUnit.MILLISECONDS.toNanos(STARTUP_CANVASS_TIMEOUT_MS);
     }
 
     public long electionTimeoutNs() {

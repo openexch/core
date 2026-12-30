@@ -211,6 +211,48 @@ public final class ServiceProbe {
         service.failFastIncompatible = failFast;
     }
 
+    /** What brings the archive's catalog to the disk at the end of the start; null: the product's own way. */
+    public static void catalogForce(final CoreClusteredService service, final java.util.concurrent.Callable<Void> force) {
+        service.catalogForce = force;
+    }
+
+    /** The member's start waits for its journals' recordings. */
+    public static boolean awaitingJournals(final CoreClusteredService service) {
+        return (boolean)field(service, "awaitingJournals");
+    }
+
+    /** The service's own Aeron client is open. */
+    public static boolean clientOpen(final CoreClusteredService service) {
+        final io.aeron.cluster.service.Cluster cluster = (io.aeron.cluster.service.Cluster)field(service, "cluster");
+        return cluster != null && !cluster.aeron().isClosed();
+    }
+
+    /** What this member runs that can bring an image, write one, or cut its log or its journals. */
+    public static java.util.Set<String> movers(final CoreClusteredService service) {
+        final java.util.Set<String> running = new java.util.TreeSet<>();
+        for (final String name : new String[] {"logPruner", "shadowHousekeeping", "journalRetention"}) {
+            if (field(service, name) != null) {
+                running.add(name);
+            }
+        }
+        if (producerArmed(service)) {
+            running.add("producer");
+        }
+        if (puller(service) != null) {
+            running.add("puller");
+        }
+        return running;
+    }
+
+    /** {@link JournalBeyondLogRule} asked about a state of this member, with {@code clusterDir}'s own say on the log. */
+    public static String beyondLog(final io.aeron.archive.client.AeronArchive archive, final java.io.File clusterDir,
+                                   final long statePosition, final long journalSeq, final long genesisId) {
+        return new JournalBeyondLogRule(org.agrona.concurrent.SystemNanoClock.INSTANCE,
+                com.openexchange.cluster.journal.TailReadBudget.unbounded(),
+                java.util.concurrent.TimeUnit.SECONDS.toNanos(20), clusterDir, true, false)
+                .refusal(archive, statePosition, journalSeq, 0, genesisId, "test");
+    }
+
     public static void swapFailFast(final CoreClusteredService service, final Runnable failFast) {
         service.failFast = failFast;
     }

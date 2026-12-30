@@ -26,7 +26,9 @@ import java.util.function.Supplier;
  * <ul>
  *   <li>D at S or above: nothing is missing at the end.</li>
  *   <li>no record at all: a member restored from an image it did not journal (a wiped member, one seeded with another
- *   member's snapshot). Its journal rightly starts at S+1, and a reader sees that it does.</li>
+ *   member's snapshot). Its journal rightly starts at S+1, and a reader sees that it does. But when its newest
+ *   recording was opened for a record at or below S and is empty, the member was writing that record again and did not
+ *   get to it: that is a hole from there to S, as in the next line.</li>
  *   <li>D below S: this member wrote (D, S] or never had it, and can write it no more. It refuses to run
  *   ({@link Refused}, exit 78): a reader would find a hole in the middle of its money journal. Only
  *   {@link #ACCEPT_HOLE_ENV} with exactly this range lets it run.</li>
@@ -105,7 +107,8 @@ final class MoneyJournalRestoreRule {
                     + (accepted == null ? "" : ", and " + ACCEPT_HOLE_ENV + "=" + accepted + " was not compared"));
             return new Outcome(false, UNKNOWN);
         }
-        if (tail instanceof MoneyJournalTail.NoJournal none) {
+        final Range atTheEnd = missingAtTheEnd(tail, restoredSeq);
+        if (atTheEnd == null && tail instanceof MoneyJournalTail.NoJournal none) {
             if (accepted != null) {
                 throw notThere(accepted, "its archive holds no money journal record at all, which needs no setting");
             }
@@ -114,13 +117,12 @@ final class MoneyJournalRestoreRule {
                     + " journal; recordings without a record: " + none.recordings() + ")");
             return new Outcome(true, 0);
         }
-        final long newest = ((MoneyJournalTail.Known) tail).seq();
-        final Range atTheEnd = newest < restoredSeq ? new Range(newest + 1, restoredSeq) : null;
         if (atTheEnd != null && !atTheEnd.equals(accepted)) {
-            throw new Refused(hole(atTheEnd, path, accepted, older.get()));
+            throw new Refused(hole(atTheEnd, tail instanceof MoneyJournalTail.NoJournal, path, accepted, older.get()));
         }
         if (atTheEnd == null) {
-            System.out.println("[money journal] after the " + path + " restore: the local journal at " + newest
+            System.out.println("[money journal] after the " + path + " restore: the local journal at "
+                    + ((MoneyJournalTail.Known) tail).seq()
                     + " holds the restored journalSeq " + restoredSeq);
         }
         final Holes read;
@@ -155,6 +157,16 @@ final class MoneyJournalRestoreRule {
         return new Outcome(true, records);
     }
 
+    /**
+     * The records up to {@code restoredSeq} that this member's journal lacks at its end; null when it lacks none, never
+     * was to write them, or could not be read.
+     */
+    static Range missingAtTheEnd(final MoneyJournalTail.Result tail, final long restoredSeq) {
+        final long first = tail instanceof MoneyJournalTail.Known k ? k.seq() + 1
+                : tail instanceof MoneyJournalTail.NoJournal none ? none.startsAt() : 0;
+        return first > 0 && first <= restoredSeq ? new Range(first, restoredSeq) : null;
+    }
+
     /** A start that restores no state writes every record again: a hole cannot be there. */
     static void checkWithoutRestore(final Range accepted) {
         if (accepted != null) {
@@ -176,12 +188,13 @@ final class MoneyJournalRestoreRule {
                 + " there is a hole, the next start says which.");
     }
 
-    private static String hole(final Range hole, final String path, final Range accepted, final String older) {
+    private static String hole(final Range hole, final boolean empty, final String path, final Range accepted, final String older) {
         final long held = hole.first() - 1;
-        return "FATAL MONEY JOURNAL HOLE: this member's archive holds the money journal up to " + held
+        return "FATAL MONEY JOURNAL HOLE: this member's archive " + (empty ? "holds an empty money journal recording that"
+                + " was to begin with record " + hole.first() : "holds the money journal up to " + held)
                 + " and the restored state (" + path + ") stands at " + hole.last() + "; the records (" + held + ", "
-                + hole.last() + "] are not on this disk (a power loss, or another member's snapshot beside this member's"
-                + " own journal) and the log after the snapshot does not bring them back."
+                + hole.last() + "] are not on this disk (a power loss, a log replay that was cut off, or another member's"
+                + " snapshot beside this member's own journal) and the log after the snapshot does not bring them back."
                 + (accepted == null ? "" : " " + ACCEPT_HOLE_ENV + "=" + accepted + " is not this hole.")
                 + " This member stops and is not restarted. What to do, in this order:"
                 + " (1) go back to an older state, whose log replay writes the records again: " + older

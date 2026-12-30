@@ -7,6 +7,9 @@ import com.openexchange.core.infrastructure.archive.JournalRecordings;
 import com.openexchange.core.infrastructure.journal.MoneyJournal;
 import com.openexchange.core.infrastructure.journal.MoneyJournalTail;
 import com.openexchange.core.infrastructure.journal.MoneyJournalWriterAgent;
+import com.openexchange.core.infrastructure.journal.OrderJournal;
+import com.openexchange.core.infrastructure.journal.OrderJournalSettings;
+import com.openexchange.core.infrastructure.journal.OrderJournalWriterAgent;
 import com.openexchange.core.infrastructure.persistence.ServiceProbe;
 import io.aeron.archive.client.AeronArchive;
 import io.aeron.cluster.RecordingLog;
@@ -33,33 +36,73 @@ import static org.junit.Assert.assertTrue;
  */
 public class MoneyJournalRestoreClusterTest {
 
-    /** The production ring and writer agent, rebuilt on every boot; and the exits with 78. */
+    /** The production rings and writer agents, rebuilt on every boot; and the exits with 78. */
     static final class Wiring implements AutoCloseable {
         final List<String> refusals = new CopyOnWriteArrayList<>();
+        /** Whether the member's Aeron client was open still, each time it ended with 1. */
+        final List<Boolean> clientOpen = new CopyOnWriteArrayList<>();
+        final MoneyJournal[] journal = new MoneyJournal[1];
+        /** Null: the member writes no order journal. */
+        private final OrderJournalSettings orderSettings;
+        private OrderJournal orders;
         AgentRunner writer;
+        private AgentRunner orderWriter;
+        /** False: the next starts get no writer of the money journal. */
         boolean runs = true;
+        /** False: the next starts have no money journal at all. */
+        boolean journals = true;
+        /** False: the next starts get no writer of the order journal. */
+        boolean ordersRun = true;
+        /** What brings the catalog to the disk at the next starts; null: the product's. */
+        java.util.concurrent.Callable<Void> catalogForce;
 
         Wiring(final StubStory s) {
+            this(s, false);
+        }
+
+        Wiring(final StubStory s, final boolean bothJournals) {
+            orderSettings = bothJournals ? OrderJournalSettings.defaults() : null;
             ServiceProbe.snapshotIgnoresJournals(true);
-            final MoneyJournal[] journal = new MoneyJournal[1];
             s.m.beforeLaunch = svc -> {
-                journal[0] = new MoneyJournal(1024 * 1024);
-                svc.setMoneyJournal(journal[0]);
+                if (journals) {
+                    journal[0] = new MoneyJournal(1024 * 1024);
+                    svc.setMoneyJournal(journal[0]);
+                }
+                if (orderSettings != null) {
+                    orders = new OrderJournal(orderSettings);
+                    svc.setOrderJournal(orders, orderSettings);
+                }
                 ServiceProbe.swapFailFastIncompatible(svc, () -> refusals.add("78"));
+                ServiceProbe.swapFailFast(svc, () -> {
+                    clientOpen.add(ServiceProbe.clientOpen(svc));
+                    s.m.halts.add("failFast at " + System.currentTimeMillis());
+                });
+                ServiceProbe.catalogForce(svc, catalogForce);
             };
             s.m.beforeContainer = m -> {
-                if (runs) {
-                    writer = new AgentRunner(new BackoffIdleStrategy(), Throwable::printStackTrace, null,
-                            new MoneyJournalWriterAgent(journal[0], m.cfg.aeronArchiveContext().clone()::clone,
-                                    InfrastructureConstants.MONEY_JOURNAL_CHANNEL,
-                                    InfrastructureConstants.MONEY_JOURNAL_STREAM_ID));
-                    AgentRunner.startOnThread(writer);
+                if (runs && journals) {
+                    openWriter(m);
+                }
+                if (orderSettings != null && ordersRun) {
+                    orderWriter = new AgentRunner(new BackoffIdleStrategy(), Throwable::printStackTrace, null,
+                            new OrderJournalWriterAgent(orders, m.cfg.aeronArchiveContext().clone()::clone,
+                                    InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, orderSettings));
+                    AgentRunner.startOnThread(orderWriter);
                 }
             };
         }
 
+        void openWriter(final ShadowClusterRig.Member m) {
+            writer = new AgentRunner(new BackoffIdleStrategy(), Throwable::printStackTrace, null,
+                    new MoneyJournalWriterAgent(journal[0], m.cfg.aeronArchiveContext().clone()::clone,
+                            InfrastructureConstants.MONEY_JOURNAL_CHANNEL,
+                            InfrastructureConstants.MONEY_JOURNAL_STREAM_ID));
+            AgentRunner.startOnThread(writer);
+        }
+
         void stopWriter() {
             CloseHelper.quietClose(writer);
+            CloseHelper.quietClose(orderWriter);
         }
 
         @Override
@@ -69,11 +112,11 @@ public class MoneyJournalRestoreClusterTest {
         }
     }
 
-    private static long journalSeq(final StubStory s) {
+    static long journalSeq(final StubStory s) {
         return s.m.service.engine().getJournalSeq();
     }
 
-    private static MoneyJournalTail.Result tail(final StubStory s) {
+    static MoneyJournalTail.Result tail(final StubStory s) {
         return new MoneyJournalTail(s.rig.aeron(s.m), s.rig.archive(s.m), SystemNanoClock.INSTANCE)
                 .read(TimeUnit.SECONDS.toNanos(20));
     }
@@ -110,16 +153,15 @@ public class MoneyJournalRestoreClusterTest {
         return numbers;
     }
 
-    private static void start(final StubStory s) throws InterruptedException {
+    static void start(final StubStory s) throws InterruptedException {
         s.start(true);
         s.rig.armMoneyJournal(s.admin);
         s.deposits(50);
     }
 
     /** The member lost (D, S]: it stops with 78 and says what to do, and what it says heals it. */
-    private static void aHoleIsRefused(final int port, final boolean equalShadow) throws Exception {
-        try (StubStory s = new StubStory(port, "money-journal-hole-" + equalShadow,
-                equalShadow ? StubStory.shadow() : StubStory.off()); Wiring w = new Wiring(s)) {
+    private static void aHoleIsRefused(final int port) throws Exception {
+        try (StubStory s = new StubStory(port, "money-journal-hole", StubStory.off()); Wiring w = new Wiring(s)) {
             start(s);
             awaitRecorded(s);
             final long d = journalSeq(s);
@@ -127,14 +169,11 @@ public class MoneyJournalRestoreClusterTest {
             s.deposits(20);
             final long restored = journalSeq(s);
             assertTrue(restored > d);
-            final long p = s.snapshot();
-            if (equalShadow) {
-                s.produce(s.log(), p);
-            }
+            s.snapshot();
             s.rig.forgetAll();
             s.kill();
             s.restart();
-            s.rig.await(() -> !w.refusals.isEmpty() || s.pathLine() != null || !s.rig.tee.all("path=FULL").isEmpty(),
+            s.rig.await(() -> !w.refusals.isEmpty() || !s.rig.tee.all("path=FULL").isEmpty(),
                     120_000, () -> "neither a refusal nor a restore: " + s.rig.errTee.lines);
             assertEquals("the member that lost (" + d + ", " + restored + "] does not run", List.of("78"), w.refusals);
             assertEquals("not the exit that is restarted", List.of(), s.m.halts);
@@ -163,27 +202,47 @@ public class MoneyJournalRestoreClusterTest {
 
     @Test(timeout = 300_000)
     public void aFullImageAboveTheMoneyJournalIsRefusedAndTheOlderStateHealsIt() throws Exception {
-        aHoleIsRefused(30100, false);
+        aHoleIsRefused(30100);
     }
 
     @Test(timeout = 300_000)
-    public void anEqualShadowAboveTheMoneyJournalIsRefusedAndTheOlderStateHealsIt() throws Exception {
-        aHoleIsRefused(30200, true);
+    public void anEqualShadowAboveTheMoneyJournalGivesWayToTheLog() throws Exception {
+        try (StubStory s = new StubStory(30200, "money-journal-hole-equal", StubStory.shadow()); Wiring w = new Wiring(s)) {
+            start(s);
+            awaitRecorded(s);
+            w.stopWriter();
+            s.deposits(20);
+            final long restored = journalSeq(s);
+            final long pCm = s.snapshot();
+            s.produce(s.log(), pCm);
+            s.rig.forgetAll();
+            s.kill();
+            s.restart();
+            s.awaitReady();
+            assertEquals(List.of(), w.refusals);
+            assertTrue(s.pathLine(), s.pathLine().contains("path=VIRTUAL_GENESIS"));
+            awaitRecorded(s);
+            assertEquals("every record", restored, (long) numbers(s).size());
+        }
     }
 
     /** A record as a reader gets it, and where it ends in its recording. */
-    private record Read(long recordingId, long endPosition, String bytes) {
+    record Read(long recordingId, long endPosition, String bytes) {
     }
 
     /** What a reader of this running member gets for each number; more than one entry: it would get it twice. */
-    private static java.util.TreeMap<Long, List<Read>> records(final StubStory s) {
-        final AeronArchive archive = s.rig.archive(s.m);
+    static java.util.TreeMap<Long, List<Read>> records(final StubStory s) {
+        return records(s.rig, s.m);
+    }
+
+    static java.util.TreeMap<Long, List<Read>> records(final ShadowClusterRig rig, final ShadowClusterRig.Member m) {
+        final AeronArchive archive = rig.archive(m);
         final JournalRecordings.Chain chain = JournalRecordings.readable(JournalRecordings.list(archive, "aeron:ipc",
                 InfrastructureConstants.MONEY_JOURNAL_STREAM_ID), JournalRecordings.MONEY);
         assertEquals(null, chain.refused());
         final java.util.TreeMap<Long, List<Read>> records = new java.util.TreeMap<>();
         final com.openexchange.cluster.shadow.ShadowReplay replay = new com.openexchange.cluster.shadow.ShadowReplay(
-                s.rig.aeron(s.m), archive, SystemNanoClock.INSTANCE);
+                rig.aeron(m), archive, SystemNanoClock.INSTANCE);
         for (final JournalRecordings.Part part : chain.parts()) {
             final long id = part.recording().recordingId();
             final long from = part.recording().startPosition();
@@ -264,6 +323,110 @@ public class MoneyJournalRestoreClusterTest {
         theReplayWritesTheJournal(27500, false);
     }
 
+    /** What a log replay leaves that was cut off after {@code kept} records: its own recording, named from its start. */
+    static void cutReplay(final StubStory s, final String channel, final int stream, final String prefix,
+                          final JournalRecordings.Name name, final List<byte[]> kept) {
+        final AeronArchive archive = s.rig.archive(s.m);
+        final io.aeron.ExclusivePublication journal = archive.addRecordedExclusivePublication(
+                JournalRecordings.channel(channel, prefix, name), stream);
+        s.rig.await(journal::isConnected, 20_000, () -> "the recording never began");
+        for (final byte[] record : kept) {
+            s.rig.await(() -> journal.offer(new org.agrona.concurrent.UnsafeBuffer(record)) > 0, 20_000,
+                    () -> "a record was not taken");
+        }
+        final var recordings = JournalRecordings.list(archive, "aeron:ipc", stream);
+        final long id = recordings.get(recordings.size() - 1).recordingId();
+        s.rig.await(() -> archive.getRecordingPosition(id) == journal.position(), 20_000, () -> "not recorded");
+        archive.stopRecording(journal);
+        journal.close();
+        s.rig.await(() -> archive.getStopPosition(id) != AeronArchive.NULL_POSITION, 20_000, () -> "never stopped");
+    }
+
+    /**
+     * A start replayed the log and was cut off; the next one finds an image at the snapshot. The replay is taken again and
+     * every record is there. {@code olderImage}: the cut one went from that image, else from the start of the log.
+     */
+    private static void aCutReplayIsTakenAgain(final int port, final int kept, final boolean olderImage) throws Exception {
+        try (StubStory s = new StubStory(port, "journal-cut-replay-" + kept + "-" + olderImage, StubStory.shadow());
+             Wiring w = new Wiring(s)) {
+            start(s);
+            final long from = olderImage ? journalSeq(s) + 1 : 1;
+            if (olderImage) {
+                final var log = s.log();
+                s.produce(log, log.positions()[log.positions().length - 1]);
+            }
+            s.deposits(50);
+            awaitRecorded(s);
+            final long restored = journalSeq(s);
+            final java.util.TreeMap<Long, List<Read>> before = records(s);
+            w.stopWriter();
+            final long pCm = s.snapshot();
+            s.produce(s.log(), pCm);
+            final List<byte[]> records = new ArrayList<>();
+            for (long seq = from; seq < from + kept; seq++) {
+                records.add(java.util.HexFormat.of().parseHex(before.get(seq).get(0).bytes()));
+            }
+            cutReplay(s, InfrastructureConstants.MONEY_JOURNAL_CHANNEL, InfrastructureConstants.MONEY_JOURNAL_STREAM_ID,
+                    JournalRecordings.MONEY, new JournalRecordings.Name(from, olderImage ? ShadowClusterRig.GENESIS : 0),
+                    records);
+            s.rig.forgetAll();
+            s.kill();
+            s.restart();
+            s.rig.await(() -> !w.refusals.isEmpty() || s.pathLine() != null, 120_000,
+                    () -> "neither a refusal nor a restore: " + s.rig.errTee.lines);
+            assertEquals("the log holds everything: no operator is needed", List.of(), w.refusals);
+            assertTrue(s.pathLine(), s.pathLine().contains(olderImage ? "path=TAIL" : "path=VIRTUAL_GENESIS"));
+            s.awaitReady();
+            awaitRecorded(s);
+            final java.util.TreeMap<Long, List<Read>> after = records(s);
+            assertEquals("every number to " + restored, before.keySet(), after.keySet());
+            for (final long seq : after.keySet()) {
+                assertEquals("record " + seq + " once", 1, after.get(seq).size());
+                assertEquals("record " + seq, before.get(seq).get(0).bytes(), after.get(seq).get(0).bytes());
+            }
+        }
+    }
+
+    @Test(timeout = 300_000)
+    public void aReplayOfTheWholeLogThatWroteNothingIsTakenAgain() throws Exception {
+        aCutReplayIsTakenAgain(27600, 0, false);
+    }
+
+    @Test(timeout = 300_000)
+    public void aReplayOfTheWholeLogThatWroteTenRecordsIsTakenAgain() throws Exception {
+        aCutReplayIsTakenAgain(27700, 10, false);
+    }
+
+    @Test(timeout = 300_000)
+    public void aReplayFromAnImageThatWroteNothingIsTakenAgain() throws Exception {
+        aCutReplayIsTakenAgain(27800, 0, true);
+    }
+
+    /** The same with a log that no longer starts at 0: nothing writes the records again, and the member says so. */
+    @Test(timeout = 300_000)
+    public void aCutReplayWithoutTheLogIsRefused() throws Exception {
+        try (StubStory s = new StubStory(27900, "journal-cut-replay-no-log", StubStory.shadow()); Wiring w = new Wiring(s)) {
+            start(s);
+            s.deposits(900);
+            awaitRecorded(s);
+            final long restored = journalSeq(s);
+            w.stopWriter();
+            final long p = s.snapshot();
+            s.produce(s.log(), p);
+            cutReplay(s, InfrastructureConstants.MONEY_JOURNAL_CHANNEL, InfrastructureConstants.MONEY_JOURNAL_STREAM_ID,
+                    JournalRecordings.MONEY, new JournalRecordings.Name(1, 0), List.of());
+            assertTrue(s.rig.purgeLogTo(s.m, p / StubStory.SEGMENT * StubStory.SEGMENT) > 0);
+            s.rig.forgetAll();
+            s.kill();
+            s.restart();
+            s.rig.await(() -> !w.refusals.isEmpty() || s.pathLine() != null, 120_000,
+                    () -> "neither a refusal nor a restore: " + s.rig.errTee.lines);
+            assertEquals("not a member that never wrote a journal", List.of("78"), w.refusals);
+            final String line = StubStory.line(s.rig.errTee.lines, "FATAL MONEY JOURNAL HOLE");
+            assertTrue(line, line.contains("(0, " + restored + "]") && line.contains("empty") && line.contains("Reseed"));
+        }
+    }
+
     /** {@code <first>-<last it may speak for>} of the recordings a reader of this running member uses. */
     private static String readable(final StubStory s) {
         final JournalRecordings.Chain chain = JournalRecordings.readable(JournalRecordings.list(s.rig.archive(s.m),
@@ -326,7 +489,7 @@ public class MoneyJournalRestoreClusterTest {
     }
 
     /** Three members that all lost (50, 70], as one power loss of the server they share does. */
-    private static final class Three implements AutoCloseable {
+    static final class Three implements AutoCloseable {
         final ShadowClusterRig rig;
         final List<List<String>> refusals = new ArrayList<>();
         final AgentRunner[] writers = new AgentRunner[3];
@@ -510,9 +673,11 @@ public class MoneyJournalRestoreClusterTest {
     }
 
     /** The newest frame of the log so far, with an image of the state behind it. */
-    private static void imageNow(final StubStory s) {
+    private static long imageNow(final StubStory s) {
         final RecordedLog log = s.log();
-        s.produce(log, log.positions()[log.positions().length - 1]);
+        final long p = log.positions()[log.positions().length - 1];
+        s.produce(log, p);
+        return p;
     }
 
     private static void killAndRestart(final StubStory s, final Wiring w, final String... faults) {
@@ -561,20 +726,40 @@ public class MoneyJournalRestoreClusterTest {
         }
     }
 
-    /** What is missing below the image is not: the state counts records nobody writes again. */
+    /** What is missing below the image is not: the whole log is replayed instead, which writes it again. */
+    @Test(timeout = 300_000)
+    public void aTailOverAnImageAboveTheJournalGivesWayToTheWholeLog() throws Exception {
+        try (StubStory s = new StubStory(28100, "money-journal-tail-whole", StubStory.shadow());
+             Wiring w = new Wiring(s)) {
+            start(s);
+            awaitRecorded(s);
+            w.stopWriter();
+            s.deposits(20);
+            imageNow(s);
+            s.deposits(10);
+            final long last = journalSeq(s);
+            s.snapshot();
+            killAndRestart(s, w);
+            isWhole(s, w, "VIRTUAL_GENESIS", last);
+        }
+    }
+
+    /** Without the start of the log nobody writes the records again that the state counts. */
     @Test(timeout = 300_000)
     public void aTailOverAnImageAboveTheJournalIsRefused() throws Exception {
         try (StubStory s = new StubStory(27700, "money-journal-tail-hole", StubStory.shadow());
              Wiring w = new Wiring(s)) {
             start(s);
+            s.deposits(900);
             awaitRecorded(s);
             final long held = journalSeq(s);
             w.stopWriter();
             s.deposits(20);
             final long image = journalSeq(s);
-            imageNow(s);
+            final long p = imageNow(s);
             s.deposits(10);
             s.snapshot();
+            assertTrue(s.rig.purgeLogTo(s.m, p / StubStory.SEGMENT * StubStory.SEGMENT) > 0);
             killAndRestart(s, w);
             isRefused(s, w, "TAIL", held, image);
         }
@@ -634,16 +819,17 @@ public class MoneyJournalRestoreClusterTest {
     private static void neverJournaled(final int port, final boolean equalShadow) throws Exception {
         try (StubStory s = new StubStory(port, "money-journal-none-" + equalShadow,
                 equalShadow ? StubStory.shadow() : StubStory.off()); Wiring w = new Wiring(s)) {
-            w.runs = false;
+            w.journals = false; // with one, a member whose writer opens no recording ends in its start
             start(s);
             final long restored = journalSeq(s);
+            assertTrue("the state counts its records", restored > 0);
             final long p = s.snapshot();
             if (equalShadow) {
                 s.produce(s.log(), p);
             }
             s.rig.forgetAll();
             s.kill();
-            w.runs = true;
+            w.journals = true;
             s.restart();
             s.awaitReady();
             assertEquals(List.of(), w.refusals);
@@ -696,17 +882,21 @@ public class MoneyJournalRestoreClusterTest {
 
     /** The member's log ends at {@code position} now, as when it lost what came after. */
     static void cutLog(final ShadowClusterRig.Member m, final long position) {
+        cutLog(m.clusterDir(), m.archiveDir(), m.driverDir + "-cut", StubStory.SEGMENT, position);
+    }
+
+    static void cutLog(final java.io.File clusterDir, final java.io.File archiveDir, final String dir, final int segment,
+                       final long position) {
         final long recordingId;
-        try (RecordingLog recordingLog = new RecordingLog(m.clusterDir(), false)) {
+        try (RecordingLog recordingLog = new RecordingLog(clusterDir, false)) {
             recordingId = recordingLog.findLastTermRecordingId();
         }
-        final String dir = m.driverDir + "-cut";
         try (io.aeron.archive.ArchivingMediaDriver driver = io.aeron.archive.ArchivingMediaDriver.launch(
                 new io.aeron.driver.MediaDriver.Context().aeronDirectoryName(dir)
                         .threadingMode(io.aeron.driver.ThreadingMode.SHARED).dirDeleteOnStart(true)
                         .dirDeleteOnShutdown(true),
-                new io.aeron.archive.Archive.Context().aeronDirectoryName(dir).archiveDir(m.archiveDir())
-                        .segmentFileLength(StubStory.SEGMENT).controlChannelEnabled(false).recordingEventsEnabled(false)
+                new io.aeron.archive.Archive.Context().aeronDirectoryName(dir).archiveDir(archiveDir)
+                        .segmentFileLength(segment).controlChannelEnabled(false).recordingEventsEnabled(false)
                         .archiveClientContext(new AeronArchive.Context().controlResponseChannel("aeron:ipc"))
                         .replicationChannel("aeron:udp?endpoint=localhost:0")
                         .threadingMode(io.aeron.archive.ArchiveThreadingMode.SHARED));
@@ -719,7 +909,7 @@ public class MoneyJournalRestoreClusterTest {
         }
     }
 
-    private static long logEnd(final StubStory s) {
+    static long logEnd(final StubStory s) {
         final long[] positions = s.log().positions();
         return positions[positions.length - 1];
     }
@@ -917,6 +1107,92 @@ public class MoneyJournalRestoreClusterTest {
     }
 
     /**
+     * The log lost its end and the member went on from there with other entries, up to a shadow whose number the journal
+     * of the lost entries reaches. Its own writer opened its recording and recorded none of the new records. The next
+     * start must not take that shadow over its journal: a reader would get the lost entries' records under the new
+     * numbers. A writer that opened nothing: {@link JournalStartClusterTest}.
+     *
+     * @param purged the log below the snapshot and the older shadow are gone, so no other path is left
+     */
+    private static void aJournalOfLostEntriesUnderANewerShadow(final int port, final boolean purged) throws Exception {
+        try (StubStory s = new StubStory(port, "journal-lost-entries-" + purged, StubStory.shadow());
+             Wiring w = new Wiring(s)) {
+            start(s);
+            s.deposits(900); // past the first log segment
+            final RecordedLog first = s.log();
+            final var older = s.produce(first, first.positions()[first.positions().length - 1]);
+            s.deposits(3);
+            final long cm = s.snapshot();
+            final long held = journalSeq(s);
+            final long end = logEnd(s);
+            s.deposits(30);
+            awaitRecorded(s);
+            final java.util.TreeMap<Long, List<Read>> lost = records(s);
+            assertEquals(held + 30, (long) lost.lastKey());
+            s.rig.forgetAll();
+            w.stopWriter();
+            s.kill();
+            cutLog(s.m, end);
+
+            s.restart();
+            s.awaitReady();
+            assertEquals(List.of(), w.refusals);
+            assertEquals(held, journalSeq(s));
+            assertEquals(held, ((MoneyJournalTail.Known) tail(s)).seq());
+            w.stopWriter();
+            s.connect(false);
+            s.rig.passStartCheck(s.m);
+            s.deposits(1);
+            s.deposits(11); // another user for every number than in the lost entries
+            assertEquals(held + 12, journalSeq(s));
+            final RecordedLog log = s.log();
+            final long above = log.positions()[log.positions().length - 1];
+            s.produce(log, above);
+            System.out.println("[lost entries] purged=" + purged + ": state at the log's end " + held
+                    + ", lost up to " + lost.lastKey() + ", shadow at " + (held + 12) + ", tail " + tail(s));
+            if (purged) {
+                assertTrue(s.rig.purgeLogTo(s.m, cm / StubStory.SEGMENT * StubStory.SEGMENT) > 0);
+                s.rig.archive(s.m).purgeRecording(older.recordingId());
+            }
+            s.rig.forgetAll();
+            s.kill();
+
+            s.restart();
+            s.rig.await(() -> !w.refusals.isEmpty() || !s.m.halts.isEmpty() || s.pathLine() != null, 120_000,
+                    () -> "neither a refusal nor a restore: " + s.rig.errTee.lines);
+            System.out.println("[lost entries] purged=" + purged + ": next start " + s.pathLine()
+                    + " refusals " + w.refusals + " halts " + s.m.halts + " " + StubStory.line(s.rig.errTee.lines, "FATAL"));
+            if (s.pathLine() != null) {
+                s.awaitReady();
+                awaitRecorded(s);
+                final java.util.TreeMap<Long, List<Read>> now = records(s);
+                final List<Long> wrong = new ArrayList<>();
+                for (long seq = held + 1; seq <= held + 12; seq++) {
+                    if (now.containsKey(seq) && now.get(seq).get(0).bytes().equals(lost.get(seq).get(0).bytes())) {
+                        wrong.add(seq);
+                    }
+                }
+                assertEquals("numbers a reader gets with the lost entries' records (" + s.pathLine() + ")", List.of(), wrong);
+                assertTrue(s.pathLine(), !purged && s.pathLine().contains("path=TAIL"));
+                assertEquals("each number once, no gap", journalSeq(s), (long) now.size());
+                return;
+            }
+            assertTrue("a start with no way back stops: " + s.rig.errTee.lines, purged);
+            assertNotNull("it says why: " + s.rig.errTee.lines, StubStory.line(s.rig.errTee.lines, "FATAL"));
+        }
+    }
+
+    @Test(timeout = 300_000)
+    public void aJournalOfLostEntriesIsLeftForTheLogWhenTheNewRecordingIsListed() throws Exception {
+        aJournalOfLostEntriesUnderANewerShadow(29500, false);
+    }
+
+    @Test(timeout = 300_000)
+    public void aJournalOfLostEntriesIsRefusedWhenTheNewRecordingIsListedAndTheLogIsGone() throws Exception {
+        aJournalOfLostEntriesUnderANewerShadow(29600, true);
+    }
+
+    /**
      * One member, a power loss: the snapshot is below the end of the log, the journal some records past it. The member
      * starts by itself; the records past the log's end are replaced by what it writes now.
      */
@@ -965,7 +1241,7 @@ public class MoneyJournalRestoreClusterTest {
     }
 
     /** The newest valid snapshot's position. */
-    private static long newestSnapshot(final ShadowClusterRig.Member m) {
+    static long newestSnapshot(final ShadowClusterRig.Member m) {
         try (RecordingLog recordingLog = new RecordingLog(m.clusterDir(), false)) {
             return recordingLog.getLatestSnapshot(0).logPosition;
         }

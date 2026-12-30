@@ -6,8 +6,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /**
- * Test scope only: a journal writer that stands still while its thread lives (the effect of an archive that stopped
- * taking the journal), and journals with a stuck limit of their own. As a main class it runs the production entry point
+ * Test scope only: a journal writer that has its recording and stands still while its thread lives (the effect of an
+ * archive that stopped taking the journal; one that opens no recording ends the start), and journals with a stuck limit of their own. As a main class it runs the production entry point
  * with the writers held while the file named by {@code -Djournal.drill.hold} exists: both, or the one whose role name
  * contains {@code -Djournal.drill.writer}.
  */

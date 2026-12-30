@@ -57,7 +57,12 @@ public class CoreMarketHaltTest {
         }
 
         int run() {
-            return CoreMarketHalt.converse(this, talk, SHORT, new PrintStream(out, true, StandardCharsets.UTF_8));
+            final PrintStream shown = new PrintStream(out, true, StandardCharsets.UTF_8);
+            try {
+                return CoreMarketHalt.converse(this, talk, SHORT, shown);
+            } catch (final IllegalStateException lost) {
+                return CoreMarketHalt.lost(talk, shown); // as AdminSession.run: a frame may meet its deadline while it is sent
+            }
         }
 
         String text() {
@@ -255,7 +260,9 @@ public class CoreMarketHaltTest {
         assertEquals(2, late.reads);
         final ScriptedCore never = halt();
         never.silentReads = Integer.MAX_VALUE;
-        assertNotConfirmed(never, "no config report within 100 ms");
+        assertNotConfirmed(never, "");
+        assertTrue(never.text(), never.text().contains("no config report within 100 ms")
+                || never.text().contains("the core was lost before the read-back")); // a read was due at the deadline itself
         assertTrue("asked again: " + never.reads, never.reads > 1);
     }
 

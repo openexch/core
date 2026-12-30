@@ -184,6 +184,7 @@ public class NodeMetricsClusterTest {
             assertTrue(stallBody, doubleValue(stallBody, "core_consensus_module_max_cycle_time_recent_seconds") > 0);
             assertTrue(stallBody, stallBody.contains("# TYPE core_consensus_module_cycle_time_exceeded_total counter"));
             assertTrue(stallBody, stallBody.contains("# TYPE core_consensus_module_max_cycle_time_seconds gauge"));
+            assertTrue(stallBody, stallBody.contains("# TYPE core_restore_unproven gauge"));
             assertTrue(stallBody, stallBody.lines().anyMatch(
                     l -> l.startsWith("core_archive_max_cycle_time_seconds{archive_id=")
                             && l.contains(",agent=\"conductor\"} ")));

@@ -318,6 +318,78 @@ public class MoneyJournalWriterTest {
         }
     }
 
+    // ------------------------------------------------------------------ whether the recording is listed
+
+    private static long tail(final RecordedLogFixture fx) {
+        return new MoneyJournalTail(fx.aeron(), fx.archive(), SystemNanoClock.INSTANCE).read(TimeUnit.SECONDS.toNanos(20))
+                instanceof MoneyJournalTail.Known k ? k.seq() : -1;
+    }
+
+    /**
+     * The older recording holds 1 to 50 and the member goes on at 20: 50 is the archive's answer until the new recording
+     * is there. The writer says so only once it is, each time it opens one.
+     */
+    @Test(timeout = 90_000)
+    public void theRecordingIsCalledListedOnlyOnceTheTailGoesByIt() throws Exception {
+        for (int round = 0; round < 12; round++) {
+            try (RecordedLogFixture fx = new RecordedLogFixture()) {
+                final MoneyJournal before = new MoneyJournal(1 << 20);
+                final MoneyJournalWriterAgent older = agent(fx, before, InfrastructureConstants.MONEY_JOURNAL_CHANNEL);
+                for (long seq = 1; seq <= 50; seq++) {
+                    deposit(before, seq);
+                }
+                until(older, () -> older.lastJournalSeq() == 50 && older.unconfirmedBytes() == 0);
+                assertTrue(before.writerRecording().generation() > 0);
+                older.onClose();
+                assertTrue("closed", before.writerRecording().generation() <= 0);
+
+                final MoneyJournal j = new MoneyJournal(1 << 20);
+                final MoneyJournalWriterAgent a = bare(fx, j);
+                a.doWork();
+                assertEquals("the state is not loaded", 50, tail(fx));
+                assertTrue("not listed before the state is loaded", j.writerRecording().generation() <= 0);
+                j.startsAt(20, 77);
+                assertTrue("not listed before it is opened", j.writerRecording().generation() <= 0);
+                until(a, () -> j.writerRecording().generation() > 0);
+                assertEquals("listed: the older one counts below 20", 19, tail(fx));
+
+                final long first = j.writerRecording().generation();
+                deposit(j, 20);
+                until(a, () -> a.lastJournalSeq() == 20 && a.unconfirmedBytes() == 0);
+                publication(a).close();
+                drop(a);
+                assertTrue("lost while running", j.writerRecording().generation() <= 0);
+                until(a, () -> j.writerRecording().generation() > 0);
+                assertTrue("another recording, another number", j.writerRecording().generation() != first);
+                assertEquals(20, tail(fx));
+                a.onClose();
+            }
+        }
+    }
+
+    /** Records the lost publication took are not in the archive: the numbers after them would hide it, so none counts. */
+    @Test(timeout = 60_000)
+    public void afterMissingRecordsNoRecordingIsCalledListed() throws Exception {
+        for (final boolean missing : new boolean[] {false, true}) {
+            try (RecordedLogFixture fx = new RecordedLogFixture()) {
+                final MoneyJournal j = new MoneyJournal(1 << 20);
+                j.onStuck(exit -> { });
+                final MoneyJournalWriterAgent a = agent(fx, j, InfrastructureConstants.MONEY_JOURNAL_CHANNEL);
+                final long lost = loseUnconfirmed(fx, j, a);
+                if (missing) {
+                    fx.archive().purgeRecording(lost);
+                }
+                until(a, () -> a.lastJournalSeq() == 201 && a.unconfirmedBytes() == 0);
+                final long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+                while (System.nanoTime() - end < 0) {
+                    a.doWork();
+                }
+                assertEquals("missing " + missing, !missing, j.writerRecording().generation() > 0);
+                a.onClose();
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ the names
 
     /** {@code <first>.g<genesis>} of every recording, oldest first. */

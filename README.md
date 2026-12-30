@@ -333,11 +333,11 @@ The main engine settings:
 | `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` | none, required (members and the replica, either driver mode; profiles `5000`) | embedded mode: the member driver's client liveness timeout (1000..600000). It is also the longest whole-process pause (a frozen VM, a stopped container) a member survives: after a longer stall the member's own Aeron clients close themselves and the member exits 1 for a supervised restart. External mode takes `aeron.client.liveness.timeout` from the aeronmd's properties instead |
 | `TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS` | none, required (members and the replica, either driver mode; profiles `10000`) | embedded mode: the member driver's publication unblock timeout (2000..1200000); it must exceed `TRANSPORT_DRIVER_CLIENT_LIVENESS_MS` or the boot refuses (Aeron's rule). External mode: `aeron.publication.unblock.timeout` |
 | `CORE_LEADER_HEARTBEAT_INTERVAL_MS` | `100` | how often the leader sends a heartbeat |
-| `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval and below `ENGINE_REJOIN_PEER_WINDOW_MS`, or the boot refuses |
+| `CORE_LEADER_HEARTBEAT_TIMEOUT_MS` | `1000` | how long followers wait without a heartbeat before they start an election; at least 3 x the interval, at most `1000` (a starting member waits 2000 ms for the others, and the timeout must fit into that twice) and below `ENGINE_REJOIN_PEER_WINDOW_MS`, or the boot refuses |
 | `CORE_ELECTION_TIMEOUT_MS` | `1000` | election round timeout |
 | `CORE_AUTH_KEYS` | unset (a member rejects every session; the replica refuses to start) | the key table, the same on every member and on the replica: `keyId:CLASS:secretHex:identity:users=...` entries separated by `;`. A malformed table refuses the boot (exit 78), and so does, on a member, a `PRICE` key whose identity (blank = the key id) another key has: the message names both key ids. Environment only; a set `-Dcore.auth.keys` property (any value) refuses the start (exit 78), since a property would put the secrets on the process command line |
 | `CORE_AUTH_CREDENTIAL` | none, required on a member | this member's own credential `keyId:REPLICA:secretHex`, a key of `CORE_AUTH_KEYS`; each member has a key of its own. The member presents it to its peers' archives (see "Archive access"). Unset, malformed, another class or not in the table refuses the boot (exit 78). The replica and the client tools read the same setting for their own credential; the replica's backup queries prove it through a challenge, so members and replica must run the same release. It is read from the environment only (`secrets.env` on a deployed node): it is a secret, and a set `-Dcore.auth.credential` (any value) refuses the start, since a property would put it on the process command line |
-| `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + node id x CLUSTER_PORT_STRIDE + 6` | HTTP probe port (`/health`, `/ready`, `/metrics`): the same on every host at stride 0. Optional; a value that disagrees with the computed port refuses the boot |
+| `CORE_NODE_PORT` | computed: `CLUSTER_PORT_BASE + node id x CLUSTER_PORT_STRIDE + 6` | HTTP probe port (`/health`, `/ready`, `/metrics`, `/state-check`): the same on every host at stride 0. Optional; a value that disagrees with the computed port refuses the boot |
 | `NODE_HTTP_CPU_SET` | none, required for the HTTP endpoint | the CPUs of `/health`, `/ready` and `/metrics` (a list such as `0-1`), on physical cores the engine does not run on (`CPU_SET` in the deploy files). Without it, or when a core is shared, a member runs, but nothing answers `/health`, `/ready` or `/metrics`; the replica does not start |
 
 The log channel's socket buffers are probed at boot in both driver modes: when the kernel grants less than `TRANSPORT_LOG_SO_RCVBUF` / `TRANSPORT_LOG_SO_SNDBUF`, the member exits 1 (the state of the host, not a setting) with `CORE BOOT GUARD:` naming `net.core.rmem_max` / `net.core.wmem_max`, the current and the needed value. Every member host needs `net.core.rmem_max` and `net.core.wmem_max` >= 16777216 with the defaults (`sysctl -w`, persisted in `/etc/sysctl.d`). In external mode the URI's `rcv-wnd`, `so-rcvbuf` and `so-sndbuf` override the aeronmd's own defaults for the log image. A restart within `CORE_DRIVER_DIR_ACTIVE_MS` of a kill of the member's own embedded driver refuses until the bound passes: the process manager's restart delay must cover it.
@@ -455,6 +455,12 @@ in the retained journal, with the setting or without it, and `core_money_journal
 (-1: not readable). The setting is needed until newer records follow the hole in the archive; remove it then. The money
 projector goes on when its high-water is at `<last>` or above, and parks with `GAP` at the first record after the hole when it
 is below: those records must first be read from a journal that holds them.
+
+In `SNAPSHOT_MODE=shadow` a member does the first of these itself: when a journal, the money journal or the order journal,
+ends below the image at its snapshot, it replays its log from an older image or from its start, which writes the records
+again. Only without such a replay does it take the image, and then the money journal refuses as above and the order journal
+declares its hole. A replay that was cut off counts by what it left: its recording is named for the record it began with, so
+the journal ends there, also when that recording is empty.
 
 A journal must also be of the state's history. A member applies only what its own archive has recorded of the log, and
 every journal record carries its log position, so on a member that was stopped, killed or upgraded no record lies above the
@@ -1188,6 +1194,16 @@ In `SNAPSHOT_MODE=shadow` one follower per term (the member after the leader in 
 
 The leader's archive is never a pull source while it leads (`shadow_pull_source_skipped_leader_total`); a `SHADOW_PULL_SOURCES` entry that names a member's archive endpoint under another spelling than `CLUSTER_ADDRESSES` refuses the boot. Metrics: `shadow_producer_designated` (1, 0, -1 leader unknown), `shadow_producer_written_total`, `shadow_producer_serialize_total`, `shadow_producer_serialize_ms_last`, `shadow_producer_last_position`, `shadow_producer_skipped_total{reason}`, `shadow_producer_deferred_window_total`, `shadow_producer_overdue_taken_total`, `shadow_producer_overdue_fitting_taken_total` (the taken ones that fit the window), `shadow_producer_overdue_taken_disk_total`, `shadow_producer_aborted_leader_total`, `shadow_producer_leader_mismatch_total`, `shadow_producer_serialize_failed_total`, `shadow_crashed_writes_purged_total`, `shadow_floor_witness_missing{kind}`, `shadow_pull_source_skipped_leader_total`. The floor-side line `no two-producer anchor for <n> min ... missing kind <R|F>` is raised by every follower; a leader does not evaluate it.
 
+### State check
+
+`GET /state-check` on a member's node endpoint (`CORE_NODE_PORT`) answers whether the running members hold the same state: each member that was asked computes the digest of its own state at its next snapshot. It needs `SNAPSHOT_MODE=shadow`; on full snapshots the answer is `not_known` with the reason `not_shadow_mode`.
+
+1. Write the request on every member's host as `<cluster dir>/state-check/request.tmp` and rename it to `request`. The six lines, their ranges and every reason are in cluster-kit's `docs/shadow.md` ("The state check on request"). Use a new `id` each time.
+2. Wait until every member answers this `id` with `armed`, then take one snapshot.
+3. Read `measured` on every member. Equal `digest` at one `position`, with equal `build` and `layout`, is equal state. It is the number that `core_snapshot_image_digest` shows for an image of that position, on a member that compared two of them. Compare the text; a float loses digits.
+
+With `write=true` a follower that is not designated writes its image too; the leader refuses that. The service thread of a member that writes no image at that snapshot, the leader included, stands still for one encoding of the state (`encodeMs` in the answer); a request whose estimated pause is above its `max_pause_ms` is refused with `pause_too_long`. The digest is computed on the image writer's thread. A request never enters the log, and without one a member does nothing more at a snapshot. A restart, a new leader or term, or the end of its time ends a request: the answer is then `not_known`, never a digest. The replica has no such route.
+
 ### Replica
 
 `java -jar core-cluster.jar replica` (or `CORE_ROLE=replica`) starts a fourth process that is not a member: it follows the cluster through Aeron `ClusterBackup`, applies the log into its own engine and writes the shadow images members restore from. Behaviour, trust after a restart, fences and readiness are in cluster-kit's `docs/replica.md`. Every setting is parsed and range-checked at boot; a bad value exits 78 (never restarted) with a `CORE REPLICA BOOT GUARD:` line before anything starts. The cluster settings above (`CLUSTER_ADDRESSES`, `CLUSTER_PORT_BASE`, `CLUSTER_PORT_STRIDE`, `TRANSPORT_*`, `AERON_DIR`) apply as well, with the same rules: `CLUSTER_PORT_STRIDE`, `TRANSPORT_DRIVER_MODE`, `TRANSPORT_IDLE_MODE` and `AERON_DIR` are required, and an environment value and a `-D` property that disagree are refused (78).
@@ -1242,7 +1258,7 @@ it exits 1; wipe `BASE_DIR`. Switch a member to `SNAPSHOT_MODE=shadow` only when
 by as much as `shadow_trigger_total{kind="ALIGNED"}`, and `shadow_replica_verified` is 1. Details in cluster-kit's
 `docs/replica.md` ("Live oracle").
 
-HTTP endpoints: each engine member serves `/health`, `/ready` and `/metrics` on its probe port. The projector serves `/health` and `/metrics` on `127.0.0.1` at `PROJECTOR_METRICS_PORT` (required). It uses two HTTP workers and queues up to 16 requests from the local agent. Excess work is rejected. Each answers only a GET of exactly its path with no query and no body: another method is 405, a longer path 404, a query or a body 400.
+HTTP endpoints: each engine member serves `/health`, `/ready`, `/metrics` and `/state-check` on its probe port. The projector serves `/health` and `/metrics` on `127.0.0.1` at `PROJECTOR_METRICS_PORT` (required). It uses two HTTP workers and queues up to 16 requests from the local agent. Excess work is rejected. Each answers only a GET of exactly its path with no query and no body: another method is 405, a longer path 404, a query or a body 400.
 
 ## Order load generator
 

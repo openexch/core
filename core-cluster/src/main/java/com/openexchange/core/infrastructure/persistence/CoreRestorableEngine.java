@@ -48,6 +48,11 @@ final class CoreRestorableEngine implements RestorableEngine {
          * @throws MoneyJournalRestoreRule.Refused when records up to {@code restoredSeq} are missing
          */
         void check(Supplier<JournalTail.Result> tail, long restoredSeq, String path);
+
+        /** Whether {@link #check} would refuse the state for records that a replay from further back writes again. */
+        default boolean endsBelow(final Supplier<JournalTail.Result> tail, final long restoredSeq) {
+            return false;
+        }
     }
 
     /**
@@ -150,6 +155,18 @@ final class CoreRestorableEngine implements RestorableEngine {
                 state.header().journalSeq(), state.loaded() ? imageEventSeq(state.image(), state.length()) : 0,
                 state.genesisId(), "shadow " + state.path());
         return refusal == null ? null : beyondLog.refused(state.archive(), refusal);
+    }
+
+    /**
+     * Either journal: the money journal by the header's seq, the order journal by the event seq in the image. Unreadable
+     * is no evidence.
+     */
+    @Override
+    public boolean journalsEndBelow(final Candidate state, final Supplier<JournalTail.Result> journalTail) {
+        final long journalSeq = state.header().journalSeq();
+        return journalSeq > 0 && moneyJournal.endsBelow(journalTail, journalSeq)
+                || orderJournal.endsBelow(state.aeron(), state.archive(), state.genesisId(),
+                imageEventSeq(state.image(), state.length()));
     }
 
     /**

@@ -291,6 +291,8 @@ public class OrderJournalRestoreClusterTest {
                             + j.holeRanges() + ", expected (" + d + "," + sSeq + "]; path " + s.pathLine());
                 }
                 assertTrue("ready with a hole", ServiceProbe.probe(s.m.service).ready());
+                assertEquals("this member writes no money journal", "0", ServiceProbe.seriesValue(
+                        ServiceProbe.metrics(s.m.service), "core_journal_start_proven"));
                 s.connect(false);
                 o.connect();
                 o.place(2);
@@ -429,6 +431,55 @@ public class OrderJournalRestoreClusterTest {
 
     // ------------------------------------------------------------------------------------------ other restores
 
+    /**
+     * The whole log was replayed, the replay was cut off before it wrote an order record, and the next start finds an
+     * image at the snapshot. With the log the replay is taken again; without it the hole is said and counted as one.
+     */
+    private static void aCutReplay(final int port, final boolean logCut) throws Exception {
+        try (StubStory s = new StubStory(port, "order-journal-cut-replay-" + logCut, StubStory.shadow())) {
+            final Wiring w = new Wiring(s);
+            try {
+                s.start(true);
+                final Orders o = new Orders(s);
+                o.open();
+                o.place(5);
+                s.deposits(900);
+                final long restored = eventSeq(s);
+                final long pCm = s.snapshot();
+                awaitDurable(s, w, "before the restart");
+                s.produce(s.log(), pCm);
+                w.stopWriter();
+                MoneyJournalRestoreClusterTest.cutReplay(s, w.settings.channel(),
+                        InfrastructureConstants.ORDER_JOURNAL_STREAM_ID,
+                        com.openexchange.core.infrastructure.archive.JournalRecordings.ORDER,
+                        new com.openexchange.core.infrastructure.archive.JournalRecordings.Name(1, 0), List.of());
+                if (logCut) {
+                    assertTrue(s.rig.purgeLogTo(s.m, pCm / StubStory.SEGMENT * StubStory.SEGMENT) > 0);
+                }
+                restartAndReconnect(s, o);
+                assertTrue(s.pathLine(), s.pathLine().contains(logCut ? "path=EQUAL" : "path=VIRTUAL_GENESIS"));
+                assertEquals(logCut ? 1 : 0, w.journal().holesTotal());
+                assertEquals(logCut, StubStory.line(s.rig.errTee.lines, "CRITICAL order journal hole on this member: (0, "
+                        + restored + "]") != null);
+                o.place(2);
+                awaitDurable(s, w, "after the restart");
+                assertTrue(eventSeq(s) > restored);
+            } finally {
+                w.stopWriter();
+            }
+        }
+    }
+
+    @Test(timeout = 300_000)
+    public void aReplayThatWroteNoOrderRecordIsTakenAgain() throws Exception {
+        aCutReplay(29800, false);
+    }
+
+    @Test(timeout = 300_000)
+    public void aReplayThatWroteNoOrderRecordIsAHoleWithoutTheLog() throws Exception {
+        aCutReplay(29900, true);
+    }
+
     /** A restored state ahead of this member's journal: made here with a snapshot that does not wait for the journal. */
     private static void holeRow(final int port, final boolean shadowEqual, final boolean detectionOff) throws Exception {
         final String name = "order-journal-hole-" + (shadowEqual ? "equal" : "full") + (detectionOff ? "-off" : "");
@@ -441,8 +492,13 @@ public class OrderJournalRestoreClusterTest {
                 final Orders o = new Orders(s);
                 o.open();
                 final List<String> ranges = new ArrayList<>();
-                for (int round = 1; round <= 2; round++) {
+                // with a shadow the log must be cut, or its replay is taken and heals the journal; that is done once here
+                final int rounds = shadowEqual ? 1 : 2;
+                for (int round = 1; round <= rounds; round++) {
                     o.place(5);
+                    if (shadowEqual) {
+                        s.deposits(900);
+                    }
                     awaitDurable(s, w, "round " + round + " before the writer stops");
                     final long d = w.journal().recordedSeq();
                     w.stopWriter();
@@ -453,6 +509,9 @@ public class OrderJournalRestoreClusterTest {
                         s.produce(s.log(), pCm); // an EQUAL shadow at P_cm
                     }
                     final long aboveImage = 2;
+                    if (shadowEqual) {
+                        assertTrue(s.rig.purgeLogTo(s.m, pCm / StubStory.SEGMENT * StubStory.SEGMENT) > 0);
+                    }
                     o.place((int) aboveImage); // the leader keeps committing with the writer stopped
                     System.out.println("[order-journal hole] round " + round + " D=" + d + " S=" + sSeq + " P_cm=" + pCm);
                     restartAndReconnect(s, o);
@@ -474,8 +533,7 @@ public class OrderJournalRestoreClusterTest {
                     final TreeMap<Long, Long> seqs = journal(s);
                     assertNoHole(seqs, sSeq + 1, eventSeq(s), "the journal continues at S+1");
                 }
-                assertEquals("two holes, two ranges: " + ranges, 2, ranges.size());
-                assertTrue("two different ranges: " + ranges, !ranges.get(0).equals(ranges.get(1)));
+                assertEquals("each round its own range: " + ranges, rounds, ranges.stream().distinct().count());
                 System.out.println("GREEN order journal hole (" + (shadowEqual ? "EQUAL shadow" : "full image") + "): " + ranges);
             } finally {
                 w.stopWriter();
@@ -491,7 +549,7 @@ public class OrderJournalRestoreClusterTest {
     }
 
     @Test
-    public void anEqualShadowRestoreAboveTheJournalDeclaresTheHoleTwice() throws Exception {
+    public void anEqualShadowRestoreAboveTheJournalDeclaresTheHole() throws Exception {
         holeRow(29600, true, false);
     }
 
