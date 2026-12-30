@@ -56,6 +56,7 @@ public class CoreReadyCapabilitiesClusterTest {
             assertEquals(Integer.toString(own.generation()), ServiceProbe.seriesValue(metrics, "core_member_compat_generation"));
             assertEquals(Integer.toString(own.level()), ServiceProbe.seriesValue(metrics, "core_member_compat_level"));
             assertEquals("16", ServiceProbe.seriesValue(metrics, "core_supported_behavior_versions")); // behaviour 5: bit 5 - 1
+            assertEquals("2", ServiceProbe.seriesValue(metrics, "core_followed_match_behaviors")); // behaviour 2: bit 2 - 1
             assertEquals(Integer.toString(CoreMemberCompat.wireFloor()),
                     ServiceProbe.seriesValue(metrics, "core_supported_min_wire_version"));
             assertEquals(Integer.toString(top), ServiceProbe.seriesValue(metrics, "core_supported_max_wire_version"));

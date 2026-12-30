@@ -49,6 +49,7 @@ public class ApplierOwnershipGuardTest {
             "getEventSeq", "recordedGenesisId", // the order journal checks and gauges read the event sequence and genesis
             "recordedMaxWireVersion", // the wire ceiling gauge
             "recordedBehaviorVersion", // the capability tokens of /ready (S4)
+            "followedMatchBehaviours", // the match behaviours gauge, from an immutable table
             "getSettleFaultCount", "getExhaustedHoldsReaped", "getSettleRejectCount",
             "unconfiguredRefusedCount", "adoptOnNonVirginRefusedCount", "moneyJournalOffRefused", // refusal counters
             "getLastLogTime", "sessions().size",

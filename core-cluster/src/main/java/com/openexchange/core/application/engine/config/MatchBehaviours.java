@@ -45,6 +45,15 @@ public final class MatchBehaviours {
         return behaviour >= oldest && behaviour < oldest + (long) sinceLevel.length;
     }
 
+    /** The behaviours this build follows, as a bitmask: bit v-1 for version v. */
+    public long bitmask() {
+        long mask = 0;
+        for (int i = 0; i < sinceLevel.length; i++) {
+            mask |= 1L << (oldest + i - 1);
+        }
+        return mask;
+    }
+
     /** The verdict on a record that begins {@code behaviour} in a term led by a build of {@code termLevel}. */
     public Verdict judge(final long behaviour, final int termLevel) {
         if (!knows(behaviour)) {
