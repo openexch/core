@@ -93,8 +93,7 @@ public class ExitWithoutLegProcessTest {
                 final int member = i;
                 m.await("member " + i + " can write the shadow", () -> logged(member, "[SHADOW-PRODUCER] writer armed") == 1);
             }
-            final int leader = m.leader();
-            assertTrue(leader >= 0);
+            final int leader = m.awaitLeader();
             m.snapshot();
             // the designated follower writes it, the other one copies it, and the leader has none
             m.await("both followers have the shadow", () -> {

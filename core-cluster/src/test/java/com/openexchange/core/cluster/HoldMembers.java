@@ -299,8 +299,29 @@ final class HoldMembers implements AutoCloseable {
     }
 
     int awaitLeaderOtherThan(final int old) {
-        await("a new leader", () -> leader() >= 0 && leader() != old);
-        return leader();
+        final int[] found = {-1};
+        await("a new leader", () -> {
+            found[0] = leader();
+            return found[0] >= 0 && found[0] != old;
+        });
+        return found[0];
+    }
+
+    /**
+     * The leader of now. One look can find none: a member that answers its metrics too late, or the lead just changing.
+     * That is printed, with what each member said, and looked at again.
+     */
+    int awaitLeader() {
+        final int now = leader();
+        if (now >= 0) {
+            return now;
+        }
+        final java.time.Instant asked = java.time.Instant.now();
+        final String seen = roles();
+        final int later = awaitLeaderOtherThan(-1);
+        System.out.println("[TEST] no leader at " + asked + ": " + seen + "at " + java.time.Instant.now() + " member " + later
+                + " leads: " + roles() + "terms seen up to " + term());
+        return later;
     }
 
     void awaitReady(final int member) {

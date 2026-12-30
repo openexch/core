@@ -64,7 +64,7 @@ public class DifferingDuplicatesProcessTest {
             assertEquals("FEED cursor=4 halted=FALSE" + once + " comparable=3", m.feed(SessionClass.BRIDGE));
             everyMember(1, 2);
 
-            final int old = m.leader();
+            final int old = m.awaitLeader();
             m.kill(old);
             m.awaitLeaderOtherThan(old);
             m.connectAll();
