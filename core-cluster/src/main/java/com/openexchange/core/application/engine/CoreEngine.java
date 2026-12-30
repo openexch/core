@@ -2310,6 +2310,11 @@ public final class CoreEngine {
     private com.openexchange.core.application.engine.config.MatchBehaviours matchBehaviours =
             com.openexchange.core.application.engine.config.MatchBehaviours.CURRENT;
 
+    /** The match behaviours this build follows, as a bitmask (the {@code core_followed_match_behaviors} gauge). */
+    public long followedMatchBehaviours() {
+        return matchBehaviours.bitmask();
+    }
+
     /** Test seam: a build that knows other match behaviours. */
     public void useMatchBehaviours(final com.openexchange.core.application.engine.config.MatchBehaviours behaviours) {
         this.matchBehaviours = behaviours;

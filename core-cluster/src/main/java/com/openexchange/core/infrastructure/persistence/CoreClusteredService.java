@@ -1264,6 +1264,9 @@ public final class CoreClusteredService implements ClusteredService {
                 .gauge("core_supported_behavior_versions",
                         "Behaviour versions this jar runs, as a bitmask (bit v-1 for version v; a jar constant)",
                         () -> com.openexchange.cluster.MemberCompat.behaviorBitmask(CoreMemberCompat.behaviors()))
+                .gauge("core_followed_match_behaviors",
+                        "Match engine behaviour versions this jar follows, as a bitmask (bit v-1 for version v; a jar constant)",
+                        engine::followedMatchBehaviours)
                 .gauge("core_supported_min_wire_version", "The lowest money-schema version this jar accepts (a jar constant)",
                         () -> CoreSbeDemuxer.MIN_SUPPORTED_SCHEMA_VERSION)
                 .gauge("core_supported_max_wire_version", "The highest money-schema version this jar accepts (a jar constant)",
