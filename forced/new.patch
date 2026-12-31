@@ -1,43 +1,65 @@
-diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java b/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
-index 9dedf7fc..971a5da9 100644
---- a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
-+++ b/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
-@@ -521,6 +521,8 @@ final class ShadowClusterRig implements AutoCloseable {
-         }
+diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/OrderJournalStallClusterTest.java b/core-cluster/src/test/java/com/openexchange/core/cluster/OrderJournalStallClusterTest.java
+index fe5afd98..f5e21bbf 100644
+--- a/core-cluster/src/test/java/com/openexchange/core/cluster/OrderJournalStallClusterTest.java
++++ b/core-cluster/src/test/java/com/openexchange/core/cluster/OrderJournalStallClusterTest.java
+@@ -176,7 +176,8 @@ public class OrderJournalStallClusterTest {
      }
  
-+    private static final java.util.concurrent.atomic.AtomicInteger VICTIM = new java.util.concurrent.atomic.AtomicInteger(-1);
+     private static void awaitDense(final ShadowClusterRig rig, final Wiring w) {
+-        final long head = rig.members.get(0).service.engine().getEventSeq();
++        // the leader's, which has answered every order: a follower may still be behind
++        final long head = rig.awaitLeader(null).service.engine().getEventSeq();
+         rig.await(() -> rig.members.stream().allMatch(x -> w.journal.get(x.id).recordedSeq() == x.service.engine().getEventSeq()
+                 && x.service.engine().getEventSeq() == head), 120_000, () -> "every member records the head " + head);
+         for (final ShadowClusterRig.Member x : rig.members) {
+diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java b/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
+index 9dedf7fc..066acd5f 100644
+--- a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
++++ b/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
+@@ -1041,16 +1041,38 @@ final class ShadowClusterRig implements AutoCloseable {
+ 
+     private void recordLimits(final Client admin, final long orderTtlMs, final int eventRing) {
+         final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
+-        admin.offer(enc.buf, enc.limits(0x77L, 1, orderTtlMs, 900_000L, eventRing));
+-        await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > 0, OP_TIMEOUT_MS,
+-                () -> "the limits record must be ACCEPTED; frames " + admin.in.frames);
++        taken(admin, enc.buf, () -> enc.limits(0x77L, 1, orderTtlMs, 900_000L, eventRing), "ADMINACK ref=77 result=",
++                "ACCEPTED", () -> "the limits record must be ACCEPTED; frames " + admin.in.frames);
++    }
 +
-     void boot(final Member m) {
-         m.service = m.settings == null ? new CoreClusteredService() : new CoreClusteredService(m.settings);
-         ServiceProbe.swapFailFast(m.service, () -> m.halts.add("failFast at " + System.currentTimeMillis()));
-@@ -565,6 +567,26 @@ final class ShadowClusterRig implements AutoCloseable {
-         if (m.afterConfig != null) {
-             m.afterConfig.accept(m);
-         }
-+        final long[] got = {0, 0};
-+        m.cfg.mediaDriverContext().receiveChannelEndpointSupplier((ch, d, st, c) ->
-+                new io.aeron.driver.media.ReceiveChannelEndpoint(ch, d, st, c) {
-+                    @Override
-+                    public int onDataPacket(final io.aeron.protocol.DataHeaderFlyweight h,
-+                                            final org.agrona.concurrent.UnsafeBuffer b, final int length,
-+                                            final java.net.InetSocketAddress from, final int transport) {
-+                        if (h.streamId() == 100) {
-+                            got[0] += length;
-+                            if (got[0] > 6_000_000 && VICTIM.compareAndSet(-1, m.id)) {
-+                                got[1] = System.nanoTime() + 300_000_000L;
-+                                System.out.println("[forced] member " + m.id + " misses 300 ms of the log");
-+                            }
-+                            if (got[1] - System.nanoTime() > 0 && got[1] != 0) {
-+                                return 0;
-+                            }
-+                        }
-+                        return super.onDataPacket(h, b, length, from, transport);
-+                    }
-+                });
-         m.driver = ClusteredMediaDriver.launch(
-                 m.cfg.mediaDriverContext().dirDeleteOnStart(true).dirDeleteOnShutdown(true).mtuLength(8192),
-                 m.cfg.archiveContext(), m.cfg.consensusModuleContext());
++    /**
++     * Offers {@code command} until it is answered with {@code result}, again after every 5 s: members that have just
++     * started may change their leader once more, and the answer goes with the old one. What the cluster has already is
++     * answered DUPLICATE, which counts for a command that was sent again only.
++     */
++    private void taken(final Client admin, final UnsafeBuffer buf, final java.util.function.IntSupplier command,
++                       final String ack, final String result, final java.util.function.Supplier<String> why) {
++        admin.offer(buf, command.getAsInt());
++        final long[] sent = {System.nanoTime(), 1};
++        await(() -> {
++            if (admin.in.count(f -> f.startsWith(ack + result)) > 0
++                    || sent[1] > 1 && admin.in.count(f -> f.startsWith(ack + "DUPLICATE")) > 0) {
++                return true;
++            }
++            if (System.nanoTime() - sent[0] > 5_000_000_000L
++                    && admin.session.client.offer(buf, 0, command.getAsInt()) > 0) {
++                sent[0] = System.nanoTime();
++                sent[1]++;
++                System.out.println("[rig] no answer to " + ack + " in 5 s: sent again (" + sent[1] + ")");
++            }
++            return false;
++        }, OP_TIMEOUT_MS, why);
+     }
+ 
+     /** ADMIN CoreConfig version 1 at behaviour 5 alone: the ADOPT of the genesis nonce (A7); no deposit is taken yet. */
+     void adoptConfig(final Client admin) {
+         final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
+-        admin.offer(buf, encodeAdopt(buf, adoptGenesis));
+-        await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0, OP_TIMEOUT_MS,
++        taken(admin, buf, () -> encodeAdopt(buf, adoptGenesis), "ADMINACK ref=70 result=", "ADOPTED",
+                 () -> "the CoreConfig ADOPT must be acked ADOPTED; frames " + admin.in.frames);
+     }
+ 
 diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowEquivalenceClusterTest.java b/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowEquivalenceClusterTest.java
 index 4c92b160..a0558aed 100644
 --- a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowEquivalenceClusterTest.java

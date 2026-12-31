@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         build: [a, b]
-        test: [old, new]
+        test: [new]
         repetition: [1, 2]
     steps:
       - uses: actions/checkout@v7
@@ -53,9 +53,11 @@ jobs:
           lscpu | grep -E '^(CPU\(s\)|Model name)'
           cd "${BUILD}"
           git apply "../a/forced/${KIND}.patch"
-          tests=ShadowEquivalenceClusterTest#shadowsEqual*
+          sed -i 's/> 5_000_000_000L$/> 1L/' core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
+          git diff --stat; grep -n '> 1L' core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
+          tests=OrderJournalStallClusterTest,ConfigStatusClusterTest,StateCheckClusterTest
           ./test-mvn -B -s .mvn-settings.xml test -pl core-cluster -am -Pci-diagnostics "-Dtest=$tests" \
-            -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.fork.timeout.seconds=4500 -Dcore.equivalence.100k=true
+            -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.fork.timeout.seconds=4500
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUILD: ${{ matrix.build }}
