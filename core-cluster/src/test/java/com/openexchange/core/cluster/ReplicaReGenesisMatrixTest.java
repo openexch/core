@@ -173,19 +173,9 @@ public class ReplicaReGenesisMatrixTest {
 
             // re-genesis: every member wiped and booted fresh, a new genesis ADOPTed, NO member snapshot yet
             r.rig.forgetAll();
-            for (final Member m : r.rig.members) {
-                r.rig.kill(m);
-            }
-            for (final Member m : r.rig.members) {
-                IoUtil.delete(m.baseDir, false);
-            }
-            for (final Member m : r.rig.members) {
-                r.rig.restart(m);
-                r.hook(m);
-            }
+            final Member leader2 = bootInTermZero(r, cell);
             r.rig.adoptGenesis = REGENESIS;
             final long regenesisAtMs = System.currentTimeMillis();
-            final Member leader2 = r.rig.awaitLeader(null);
             final Member host2 = r.rig.followerOtherThan(leader2, null);
             r.story(host2, 4);
             if (!shorter) {
@@ -239,6 +229,35 @@ public class ReplicaReGenesisMatrixTest {
                     });
             System.out.println("GREEN cell " + cell + " p1=" + p1 + ": genesis check fenced");
             return restarts;
+        }
+    }
+
+    /**
+     * Every member wiped and booted fresh, with a log that begins in term 0. Now and then the first election of new
+     * members ends without a leader and the log begins in term 1. A replica that restarts beside such a log refuses the
+     * old shadow by its term, before any member snapshot names the other genesis, and replays the log: no case of the
+     * genesis check, which these cells are about. Returns the leader.
+     */
+    private static Member bootInTermZero(final ReplicaRig r, final String cell) throws Exception {
+        for (int attempt = 1; ; attempt++) {
+            for (final Member m : r.rig.members) {
+                r.rig.kill(m);
+            }
+            for (final Member m : r.rig.members) {
+                IoUtil.delete(m.baseDir, false);
+            }
+            for (final Member m : r.rig.members) {
+                r.rig.restart(m);
+                r.hook(m);
+            }
+            final Member leader = r.rig.awaitLeader(null);
+            r.rig.logRecordingId(leader); // the first term is entered
+            final long term = r.rig.terms(leader).stream().mapToLong(t -> t[0]).max().orElseThrow();
+            if (term == 0) {
+                return leader;
+            }
+            System.out.println("[regenesis] " + cell + ": the new log begins in term " + term + ", booted again");
+            assertTrue("cell " + cell + ": no new log began in term 0 in " + attempt + " boots", attempt < 5);
         }
     }
 
