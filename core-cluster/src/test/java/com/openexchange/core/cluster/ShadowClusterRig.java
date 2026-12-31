@@ -1041,16 +1041,38 @@ final class ShadowClusterRig implements AutoCloseable {
 
     private void recordLimits(final Client admin, final long orderTtlMs, final int eventRing) {
         final CoreRestoreRig.Encoders enc = new CoreRestoreRig.Encoders();
-        admin.offer(enc.buf, enc.limits(0x77L, 1, orderTtlMs, 900_000L, eventRing));
-        await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=77 result=ACCEPTED")) > 0, OP_TIMEOUT_MS,
-                () -> "the limits record must be ACCEPTED; frames " + admin.in.frames);
+        taken(admin, enc.buf, () -> enc.limits(0x77L, 1, orderTtlMs, 900_000L, eventRing), "ADMINACK ref=77 result=",
+                "ACCEPTED", () -> "the limits record must be ACCEPTED; frames " + admin.in.frames);
+    }
+
+    /**
+     * Offers {@code command} until it is answered with {@code result}, again after every 5 s: members that have just
+     * started may change their leader once more, and the answer goes with the old one. What the cluster has already is
+     * answered DUPLICATE, which counts for a command that was sent again only.
+     */
+    private void taken(final Client admin, final UnsafeBuffer buf, final java.util.function.IntSupplier command,
+                       final String ack, final String result, final java.util.function.Supplier<String> why) {
+        admin.offer(buf, command.getAsInt());
+        final long[] sent = {System.nanoTime(), 1};
+        await(() -> {
+            if (admin.in.count(f -> f.startsWith(ack + result)) > 0
+                    || sent[1] > 1 && admin.in.count(f -> f.startsWith(ack + "DUPLICATE")) > 0) {
+                return true;
+            }
+            if (System.nanoTime() - sent[0] > 5_000_000_000L
+                    && admin.session.client.offer(buf, 0, command.getAsInt()) > 0) {
+                sent[0] = System.nanoTime();
+                sent[1]++;
+                System.out.println("[rig] no answer to " + ack + " in 5 s: sent again (" + sent[1] + ")");
+            }
+            return false;
+        }, OP_TIMEOUT_MS, why);
     }
 
     /** ADMIN CoreConfig version 1 at behaviour 5 alone: the ADOPT of the genesis nonce (A7); no deposit is taken yet. */
     void adoptConfig(final Client admin) {
         final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
-        admin.offer(buf, encodeAdopt(buf, adoptGenesis));
-        await(() -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0, OP_TIMEOUT_MS,
+        taken(admin, buf, () -> encodeAdopt(buf, adoptGenesis), "ADMINACK ref=70 result=", "ADOPTED",
                 () -> "the CoreConfig ADOPT must be acked ADOPTED; frames " + admin.in.frames);
     }
 
