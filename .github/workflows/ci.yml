@@ -1,6 +1,6 @@
 name: CI
-# Temporary: a change of the leader forced while a test opens its cluster, before and after a correction of the test, on two builds. No other test runs.
-run-name: Forced change of the lead
+# Temporary: one follower misses a moment of the log while many orders come, on two builds. No other test runs.
+run-name: A follower that misses a moment
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ jobs:
       matrix:
         build: [a, b]
         test: [new]
-        repetition: [1, 2, 3, 4, 5, 6]
+        repetition: [1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,9 +52,8 @@ jobs:
           set -uo pipefail
           lscpu | grep -E '^(CPU\(s\)|Model name)'
           cd "${BUILD}"
-          git apply "../a/forced/${KIND}.patch"
-          tests='StuckArchiveProcessTest#aMemberThatCatchesUpAndAnIdleClusterEndNothing'
-          if [ "${KIND}" = new ]; then tests="$tests,ReplicaReGenesisMatrixTest#keptLonger"; fi
+          cp -n ../a/core-cluster/src/test/java/com/openexchange/core/cluster/FollowerOverrunCountTest.java core-cluster/src/test/java/com/openexchange/core/cluster/ || true
+          tests=FollowerOverrunCountTest
           ./test-mvn -B -s .mvn-settings.xml test -pl core-cluster -am -Pci-diagnostics "-Dtest=$tests" \
             -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.fork.timeout.seconds=1500
         env:
