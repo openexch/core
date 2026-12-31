@@ -60,10 +60,10 @@ index a8c6241..ed77d5d 100644
  
      static final int PORT_BASE_RUNNING_FOLLOWS = 24400;
 diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java b/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java
-index 4a0913f..c4de3df 100644
+index 4a0913f..bdb3571 100644
 --- a/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java
 +++ b/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java
-@@ -401,20 +401,65 @@ public class StuckArchiveProcessTest {
+@@ -401,20 +401,80 @@ public class StuckArchiveProcessTest {
              launch(i);
          }
          await("a leader", () -> leader() >= 0);
@@ -76,8 +76,8 @@ index 4a0913f..c4de3df 100644
 -        CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeArmJournal(buf), sessions);
 -        await("the money journal is on", () -> metric(0, "core_money_journal_enabled") == 1
 -                && metric(1, "core_money_journal_enabled") == 1 && metric(2, "core_money_journal_enabled") == 1);
-+        // Members that have just started may change their leader once more. The change closes the session, and what it
-+        // had sent may be lost: it is sent again on a new one. Core answers what it has already with DUPLICATE.
++        // Members that have just started may change their leader once more. That may close the session with a command
++        // still on its way: everything is sent again on a new one. Core answers what it has already with DUPLICATE.
 +        for (int i = 1; !adopted(session(SessionClass.ADMIN)); i++) {
 +            System.out.println("[stuck archive] the leader changed while the exchange was opened (" + i + ")" + tail(0)
 +                    + tail(1) + tail(2));
@@ -96,14 +96,14 @@ index 4a0913f..c4de3df 100644
 +        if (forced++ == 0) {
 +            pauseLeader();
 +        }
-+        return sent(admin, buf, ShadowClusterRig.encodeAdopt(buf))
-+                && taken(admin, "the CoreConfig ADOPT is acked", () -> admin.in.count(
-+                        f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")
++        return taken(admin, "the CoreConfig ADOPT is acked", List.of(() -> ShadowClusterRig.encodeAdopt(buf)), buf,
++                        () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")
 +                                || f.startsWith("ADMINACK ref=70 result=DUPLICATE")) > 0)
-+                && sent(admin, buf, CoreRestoreRig.limits(buf, 0x77L))
-+                && sent(admin, buf, ShadowClusterRig.encodeArmJournal(buf))
-+                && taken(admin, "the money journal is on", () -> metric(0, "core_money_journal_enabled") == 1
-+                        && metric(1, "core_money_journal_enabled") == 1 && metric(2, "core_money_journal_enabled") == 1);
++                && taken(admin, "the money journal is on", List.of(() -> CoreRestoreRig.limits(buf, 0x77L),
++                        () -> ShadowClusterRig.encodeArmJournal(buf)), buf,
++                        () -> metric(0, "core_money_journal_enabled") == 1
++                                && metric(1, "core_money_journal_enabled") == 1
++                                && metric(2, "core_money_journal_enabled") == 1);
 +    }
 +
 +    private int forced;
@@ -125,13 +125,28 @@ index 4a0913f..c4de3df 100644
 +        }).start();
 +    }
 +
-+    private boolean sent(final Session admin, final UnsafeBuffer buf, final int length) {
-+        return taken(admin, "an admin command is offered", () -> admin.client.offer(buf, 0, length) > 0);
-+    }
-+
-+    private boolean taken(final Session admin, final String what, final BooleanSupplier done) {
++    /** Offers the commands, again after every 5 s: a leader that goes can take a command or its answer with it. */
++    private boolean taken(final Session admin, final String what, final List<java.util.function.IntSupplier> commands,
++                          final UnsafeBuffer buf, final BooleanSupplier done) {
 +        final boolean[] ok = {false};
-+        await(what, () -> !admin.closed() && (ok[0] = done.getAsBoolean()) || admin.closed());
++        final int[] next = {0};
++        final long[] offered = {0};
++        await(what, () -> {
++            if (admin.closed()) {
++                return true;
++            }
++            if (next[0] == commands.size() && ms(offered[0]) > 5_000) {
++                next[0] = 0;
++            }
++            if (next[0] < commands.size()) {
++                if (admin.client.offer(buf, 0, commands.get(next[0]).getAsInt()) > 0) {
++                    next[0]++;
++                    offered[0] = System.nanoTime();
++                }
++                return false;
++            }
++            return ok[0] = done.getAsBoolean();
++        });
 +        return ok[0];
 +    }
 +

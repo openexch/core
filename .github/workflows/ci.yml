@@ -17,8 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         build: [a, b]
-        test: [old, new]
-        repetition: [1, 2]
+        test: [new]
+        repetition: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
         with:
