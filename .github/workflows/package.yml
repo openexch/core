@@ -51,6 +51,8 @@ on:
       - .github/scripts/test_edge_retention.py
       - .github/scripts/test-release-gate.sh
       - .github/scripts/package.py
+      - .github/scripts/member-aeron.sha256
+      - .github/scripts/CheckMemberAeron.java
       - .github/scripts/install-oras.sh
 
 permissions:

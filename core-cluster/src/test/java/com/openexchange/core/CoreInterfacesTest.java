@@ -17,6 +17,8 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -63,6 +65,7 @@ public class CoreInterfacesTest {
         expected.put("cluster-auth", CoreInterfaces.CLUSTER_AUTH);
         expected.put("core-behaviour", BehaviourTable.CURRENT.newest().behaviour());
         expected.put("aeron-protocol", CoreInterfaces.AERON_PROTOCOL);
+        expected.put("cluster-consensus", CoreInterfaces.CLUSTER_CONSENSUS);
         expected.put("config-status", Integer.parseInt(ConfigStatusJson.FORMAT.replace("oe-config-status/", "")));
         expected.put("engine-http", CoreInterfaces.ENGINE_HTTP);
         expected.put("market-worst-price-sent", 1);
@@ -90,6 +93,27 @@ public class CoreInterfacesTest {
         assertEquals(18, io.aeron.cluster.codecs.MessageHeaderDecoder.SCHEMA_VERSION);
         assertEquals(101, io.aeron.archive.codecs.MessageHeaderDecoder.SCHEMA_ID);
         assertEquals(14, io.aeron.archive.codecs.MessageHeaderDecoder.SCHEMA_VERSION);
+    }
+
+    /**
+     * cluster-consensus is told by the consensus module classes on the class path: the version string is 1.54.3 with the
+     * official Aeron too.
+     */
+    @Test
+    public void clusterConsensusNamesTheConsensusModuleThisJarCarries() throws Exception {
+        assertEquals(2, CoreInterfaces.CLUSTER_CONSENSUS);
+        int classes = 0;
+        for (final String line : Files.readAllLines(Path.of("..", ".github", "scripts", "member-aeron.sha256"))) {
+            final String[] f = line.split(" ");
+            if (f[0].equals("2")) {
+                try (InputStream in = io.aeron.AeronVersion.class.getResourceAsStream("/" + f[2])) {
+                    assertEquals(f[2], f[1], HexFormat.of().formatHex(
+                            MessageDigest.getInstance("SHA-256").digest(in.readAllBytes())));
+                }
+                classes++;
+            }
+        }
+        assertEquals(5, classes);
     }
 
     /**

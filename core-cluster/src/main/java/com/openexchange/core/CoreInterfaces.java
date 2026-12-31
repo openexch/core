@@ -16,9 +16,9 @@ import java.util.TreeSet;
  * as one JSON line ({@link PackageDescription#json}); the package manifest is written from that line.
  *
  * <p>Every version is the one the code speaks: the schema version of the generated codecs, the highest behaviour version
- * the jar runs, the format of the config status file. The five interfaces below with no version constant elsewhere in
+ * the jar runs, the format of the config status file. The six interfaces below with no version constant elsewhere in
  * this repository are declared here; {@code CoreInterfacesTest} ties each to what it names (the kit's session hello, the
- * pinned Aeron release and its codec schemas, the metric names other repositories read, the price of a MARKET create, the
+ * pinned Aeron release and its codec schemas, the consensus module classes, the metric names other repositories read, the price of a MARKET create, the
  * bound of the egress queues).</p>
  */
 public final class CoreInterfaces {
@@ -56,6 +56,14 @@ public final class CoreInterfaces {
      */
     public static final int EGRESS_TOTAL_BOUND = 1;
 
+    /**
+     * The rule by which the members of this cluster count each other's log positions as committed: 1 (also a build that
+     * does not name it) is the official Aeron 1.54.3, 2 is com.openexchange:aeron-all 1.54.3-oe.1. Members of two numbers
+     * must never run in one cluster. Raise it with every consensus change that must not mix, together with the classes
+     * of the new number in {@code .github/scripts/member-aeron.sha256}: the build fails when the two do not agree.
+     */
+    public static final int CLUSTER_CONSENSUS = 2;
+
     private static final String CONFIG_STATUS_PREFIX = "oe-config-status/";
 
     private CoreInterfaces() {
@@ -70,6 +78,7 @@ public final class CoreInterfaces {
         p.put("cluster-auth", CLUSTER_AUTH);
         p.put("core-behaviour", BehaviourTable.CURRENT.newest().behaviour());
         p.put("aeron-protocol", AERON_PROTOCOL);
+        p.put("cluster-consensus", CLUSTER_CONSENSUS);
         p.put("config-status", configStatusVersion());
         p.put("engine-http", ENGINE_HTTP);
         p.put("market-worst-price-sent", MARKET_WORST_PRICE_SENT);

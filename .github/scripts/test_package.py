@@ -28,11 +28,23 @@ CLUSTER = {"provides": {"money-wire": 15, "order-journal": 2, "core-behaviour": 
 PROJECTOR = {"provides": {"money-read-db": 2}, "settings": []}
 BRIDGE = {"provides": {"bridge-cli": 2}, "settings": []}
 
+MODULE = "io/aeron/cluster/"
+OFFICIAL = {MODULE + "ConsensusModuleAgent.class": b"official agent", MODULE + "Election.class": b"official election"}
+COPY = {MODULE + "ConsensusModuleAgent.class": b"copy agent", MODULE + "Election.class": b"copy election"}
+MEMBER_AERON = "# test\n" + "".join(f"{n} {hashlib.sha256(content).hexdigest()} {name}\n"
+                                    for n, aeron in ((1, OFFICIAL), (2, COPY)) for name, content in aeron.items())
+
+
+def with_consensus(number):
+    provides = dict(CLUSTER["provides"], **({} if number is None else {"cluster-consensus": number}))
+    return {package.CLUSTER_JAR: dict(CLUSTER, provides=provides), package.PROJECTOR_JAR: PROJECTOR,
+            package.BRIDGE_JAR: BRIDGE}
+
 
 class Package:
     """A staged package directory: four jars (zip files) with their entries, and an interfaces.json."""
 
-    def __init__(self, tmp, requires=None, schema=SCHEMA, markers=True):
+    def __init__(self, tmp, requires=None, schema=SCHEMA, markers=True, aeron=OFFICIAL):
         self.dir = os.path.join(tmp, "pkg")
         files = os.path.join(self.dir, "files")
         os.makedirs(files)
@@ -44,6 +56,8 @@ class Package:
             with zipfile.ZipFile(path, "w") as z:
                 z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
                 if jar == "core-cluster":
+                    for entry, content in aeron.items():
+                        z.writestr(entry, content)
                     z.writestr("sbe/money-schema.xml", schema)
                     if markers:
                         z.writestr("reserved-position-limit-v1", "1\n")
@@ -89,6 +103,10 @@ class ManifestContract2Test(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(setattr, package, "MEMBER_AERON", package.MEMBER_AERON)
+        package.MEMBER_AERON = os.path.join(self.tmp.name, "member-aeron.sha256")
+        with open(package.MEMBER_AERON, "w") as f:
+            f.write(MEMBER_AERON)
 
     def refused(self, pkg, outputs=None, short_sha=SHA[:7]):
         err = io.StringIO()
@@ -177,6 +195,33 @@ class ManifestContract2Test(unittest.TestCase):
                 tmp = tempfile.mkdtemp(dir=self.tmp.name)
                 self.refused(Package(tmp), {package.CLUSTER_JAR: CLUSTER, package.PROJECTOR_JAR: PROJECTOR,
                                             package.BRIDGE_JAR: bad})
+
+    def test_the_number_and_the_aeron_of_the_member_agree(self):
+        both = dict(OFFICIAL, **{MODULE + "Election.class": b"copy election"})
+        for name, aeron, number, needle in (
+                ("the copy without the number", COPY, None, "does not carry the Aeron of cluster-consensus 1"),
+                ("the copy with 1", COPY, 1, "does not carry the Aeron of cluster-consensus 1"),
+                ("official Aeron with 2", OFFICIAL, 2, "does not carry the Aeron of cluster-consensus 2"),
+                ("a mixture with 2", both, 2, "does not carry the Aeron of cluster-consensus 2"),
+                ("a mixture without the number", both, None, "does not carry the Aeron of cluster-consensus 1"),
+                ("no Aeron", {}, 2, "does not carry the Aeron of cluster-consensus 2"),
+                ("a number with no classes", COPY, 3, "names no classes for cluster-consensus 3")):
+            with self.subTest(name):
+                tmp = tempfile.mkdtemp(dir=self.tmp.name)
+                self.assertIn(needle, self.refused(Package(tmp, aeron=aeron), with_consensus(number)))
+        for aeron, number in ((COPY, 2), (OFFICIAL, None), (OFFICIAL, 1)):
+            with self.subTest(number=number):
+                m = manifest(Package(tempfile.mkdtemp(dir=self.tmp.name), aeron=aeron), with_consensus(number))
+                self.assertEqual(number, m["provides"].get("cluster-consensus"))
+
+    def test_the_repository_names_five_classes_for_each_number(self):
+        with open(os.path.join(HERE, "member-aeron.sha256")) as f:
+            lines = [line.split() for line in f if not line.startswith("#")]
+        self.assertEqual({"1", "2"}, {n for n, _, _ in lines})
+        one, two = ({c: h for n, h, c in lines if n == k} for k in "12")
+        self.assertEqual(5, len(one))
+        self.assertEqual(set(one), set(two))
+        self.assertFalse(set(one.values()) & set(two.values()))
 
     def test_the_repository_interfaces_json_is_valid(self):
         requires = package.load_requires(os.path.join(ROOT, "interfaces.json"))
