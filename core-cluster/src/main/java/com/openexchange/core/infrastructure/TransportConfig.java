@@ -97,13 +97,23 @@ public final class TransportConfig {
 
     /** Supplier of idle strategies matching {@link #idleMode()} (each Aeron agent needs its own). */
     public static Supplier<IdleStrategy> idleStrategySupplier() {
+        return idleStrategySupplier(BackoffIdleStrategy::new);
+    }
+
+    /** As {@link #idleStrategySupplier()}, for the member archive: with {@code backoff} it waits as Aeron's own default does. */
+    public static Supplier<IdleStrategy> archiveIdleStrategySupplier() {
+        return idleStrategySupplier(() -> new BackoffIdleStrategy(10, 20, 1_000, 1_000_000));
+    }
+
+    /** As {@link #idleStrategySupplier()}, for an agent whose {@code backoff} has limits of its own. */
+    public static Supplier<IdleStrategy> idleStrategySupplier(final Supplier<IdleStrategy> backoff) {
         switch (idleMode()) {
             case BUSY_SPIN:
                 return BusySpinIdleStrategy::new;
             case SLEEP:
                 return () -> new SleepingMillisIdleStrategy(1);
             default:
-                return BackoffIdleStrategy::new;
+                return backoff;
         }
     }
 

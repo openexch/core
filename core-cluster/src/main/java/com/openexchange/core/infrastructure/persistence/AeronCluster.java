@@ -224,7 +224,7 @@ public final class AeronCluster {
         clusterConfig.agentThreads(agentExit);
 
         // Idle strategies for all agents: BACKOFF by default (never busy-spin on a shared box).
-        clusterConfig.idleStrategySupplier(idleStrategies);
+        clusterConfig.idleStrategySupplier(idleStrategies, TransportConfig.archiveIdleStrategySupplier());
 
         clusterConfig.consensusModuleContext().ingressChannel(udpChannel);
         clusterConfig.consensusModuleContext().egressChannel(udpChannel);

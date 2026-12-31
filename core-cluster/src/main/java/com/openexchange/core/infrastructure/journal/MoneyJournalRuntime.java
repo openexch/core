@@ -3,11 +3,11 @@ package com.openexchange.core.infrastructure.journal;
 
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import com.openexchange.core.infrastructure.Logger;
+import com.openexchange.core.infrastructure.TransportConfig;
 import io.aeron.archive.client.AeronArchive;
 import org.agrona.CloseHelper;
 import org.agrona.ErrorHandler;
 import org.agrona.concurrent.AgentRunner;
-import org.agrona.concurrent.BackoffIdleStrategy;
 
 /**
  * Owns the money journal's moving parts on one node: the SPSC ring ({@link MoneyJournal}, written
@@ -74,7 +74,7 @@ public final class MoneyJournalRuntime implements AutoCloseable {
                 archiveClientContext::clone,
                 InfrastructureConstants.MONEY_JOURNAL_CHANNEL,
                 InfrastructureConstants.MONEY_JOURNAL_STREAM_ID);
-        writerRunner = new AgentRunner(new BackoffIdleStrategy(), errorHandler, null, agent);
+        writerRunner = new AgentRunner(TransportConfig.idleStrategySupplier().get(), errorHandler, null, agent);
         AgentRunner.startOnThread(writerRunner, agentThreads);
         log.info("Money journal writer started (node %d)", nodeId);
         return this;

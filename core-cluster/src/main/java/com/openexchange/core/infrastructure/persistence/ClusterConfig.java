@@ -485,12 +485,23 @@ public final class ClusterConfig {
         this.clusteredServiceContexts.forEach((ctx) -> ctx.threadFactory(agentThreads));
     }
 
+    /** The same idle strategies for every agent of the member: driver (embedded mode only), archive, consensus, services. */
     public void idleStrategySupplier(final java.util.function.Supplier<org.agrona.concurrent.IdleStrategy> supplier) {
+        idleStrategySupplier(supplier, supplier);
+    }
+
+    /** As above, with the archive's own supplier ({@link TransportConfig#archiveIdleStrategySupplier()}). */
+    public void idleStrategySupplier(final java.util.function.Supplier<org.agrona.concurrent.IdleStrategy> supplier,
+                                     final java.util.function.Supplier<org.agrona.concurrent.IdleStrategy> archive) {
         this.mediaDriverContext
                 .conductorIdleStrategy(supplier.get())
                 .senderIdleStrategy(supplier.get())
                 .receiverIdleStrategy(supplier.get())
                 .sharedIdleStrategy(supplier.get());
+        this.archiveContext
+                .idleStrategySupplier(archive::get)
+                .recorderIdleStrategySupplier(archive::get)
+                .replayerIdleStrategySupplier(archive::get);
         this.consensusModuleContext.idleStrategySupplier(supplier::get);
         this.clusteredServiceContexts.forEach((ctx) -> ctx.idleStrategySupplier(supplier::get));
     }

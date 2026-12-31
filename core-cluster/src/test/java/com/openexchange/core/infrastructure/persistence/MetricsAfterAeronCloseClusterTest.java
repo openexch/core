@@ -77,7 +77,9 @@ public class MetricsAfterAeronCloseClusterTest {
             mediaDriver = ClusteredMediaDriver.launch(
                     cfg.mediaDriverContext().dirDeleteOnStart(true).dirDeleteOnShutdown(true),
                     cfg.archiveContext(), cfg.consensusModuleContext());
+            System.setProperty("transport.idle.mode", "backoff");
             journal.start(cfg.aeronArchiveContext().clone(), Throwable::printStackTrace, Thread::new);
+            System.clearProperty("transport.idle.mode");
             container = ClusteredServiceContainer.launch(cfg.clusteredServiceContext().terminationHook(() -> { }));
 
             // the member has updated its egress values and created their Aeron counters

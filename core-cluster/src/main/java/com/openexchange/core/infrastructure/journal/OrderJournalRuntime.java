@@ -3,6 +3,7 @@ package com.openexchange.core.infrastructure.journal;
 
 import com.openexchange.core.infrastructure.InfrastructureConstants;
 import com.openexchange.core.infrastructure.Logger;
+import com.openexchange.core.infrastructure.TransportConfig;
 import io.aeron.archive.client.AeronArchive;
 import org.agrona.CloseHelper;
 import org.agrona.ErrorHandler;
@@ -52,8 +53,9 @@ public final class OrderJournalRuntime implements AutoCloseable {
                                      final java.util.concurrent.ThreadFactory agentThreads) {
         final OrderJournalWriterAgent agent = new OrderJournalWriterAgent(journal, archiveClientContext::clone,
                 InfrastructureConstants.ORDER_JOURNAL_STREAM_ID, settings);
-        writerRunner = new AgentRunner(new BackoffIdleStrategy(10, 20, 1_000,
-                Math.max(1_000, TimeUnit.MICROSECONDS.toNanos(settings.writerIdleMaxUs()))), errorHandler, null, agent);
+        writerRunner = new AgentRunner(TransportConfig.idleStrategySupplier(() -> new BackoffIdleStrategy(10, 20, 1_000,
+                Math.max(1_000, TimeUnit.MICROSECONDS.toNanos(settings.writerIdleMaxUs())))).get(),
+                errorHandler, null, agent);
         AgentRunner.startOnThread(writerRunner, agentThreads);
         log.info("Order journal writer started (node %d)", nodeId);
         return this;
