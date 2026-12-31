@@ -1,0 +1,40 @@
+diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java b/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java
+index 4a0913f..fcfe707 100644
+--- a/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java
++++ b/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java
+@@ -403,6 +403,9 @@ public class StuckArchiveProcessTest {
+         await("a leader", () -> leader() >= 0);
+         final Session admin = session(SessionClass.ADMIN);
+         final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
++        if (forced++ == 0) {
++            pauseLeader();
++        }
+         CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeAdopt(buf), sessions);
+         CoreRestoreRig.await(sessions, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
+                 System.currentTimeMillis() + 60_000, "the CoreConfig ADOPT must be acked");
+@@ -415,6 +418,25 @@ public class StuckArchiveProcessTest {
+         await("level", this::level);
+     }
+ 
++    private int forced;
++
++    /** The leader stands still for 3 s from about the first command on: the others choose another one. */
++    private void pauseLeader() {
++        final int was = leader();
++        final long pid = members[was].pid();
++        new Thread(() -> {
++            try {
++                Thread.sleep(5);
++                new ProcessBuilder("kill", "-STOP", "" + pid).start().waitFor();
++                Thread.sleep(3_000);
++                new ProcessBuilder("kill", "-CONT", "" + pid).start().waitFor();
++                System.out.println("[forced] member " + was + " led and stood still for 3 s");
++            } catch (final Exception e) {
++                e.printStackTrace();
++            }
++        }).start();
++    }
++
+     private static String endpoints() {
+         final StringBuilder endpoints = new StringBuilder();
+         for (int i = 0; i < 3; i++) {

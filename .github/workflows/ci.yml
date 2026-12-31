@@ -1,20 +1,13 @@
 name: CI
-# Temporary: counts how often members that have just started change their leader, with two builds in turn on the same machine. No other test runs on this branch.
-run-name: Lead after a start, paired
+# Temporary: a change of the leader forced while a test opens its cluster, before and after a correction of the test, on two builds. No other test runs.
+run-name: Forced change of the lead
 
 on:
   workflow_dispatch:
-    inputs:
-      minutes:
-        description: Minutes of counting in each block
-        default: '7'
-      pairs:
-        description: Pairs of blocks in each job
-        default: '3'
 
 jobs:
   open-lead:
-    name: Lead after a start (${{ matrix.repetition }})
+    name: Forced (${{ matrix.build }}, ${{ matrix.test }}, ${{ matrix.repetition }})
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -23,7 +16,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        repetition: [1, 2, 3, 4, 5, 6, 7, 8]
+        build: [a, b]
+        test: [old, new]
+        repetition: [1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,24 +47,17 @@ jobs:
           sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
           sysctl net.core.rmem_max net.core.wmem_max
 
-      - name: Count
+      - name: Run
         run: |
           set -uo pipefail
           lscpu | grep -E '^(CPU\(s\)|Model name)'
-          red=0
-          block() {
-            echo "[BLOCK] job=${JOB} pair=$2 build=$1"
-            (cd "$1" && ./test-mvn -B -s .mvn-settings.xml test -pl core-cluster -am -Pci-diagnostics \
-              -Dtest=OpenLeadCountTest -Dsurefire.failIfNoSpecifiedTests=false \
-              -Dsurefire.fork.timeout.seconds=1500) || red=1
-            grep -m1 -E 'aeron-all' "$1"/pom.xml || true
-          }
-          for pair in $(seq 1 "${PAIRS}"); do
-            if (( (pair + JOB) % 2 )); then block a "$pair"; block b "$pair"; else block b "$pair"; block a "$pair"; fi
-          done
-          exit "$red"
+          cd "${BUILD}"
+          git apply "../a/forced/${KIND}.patch"
+          tests='StuckArchiveProcessTest#aMemberThatCatchesUpAndAnIdleClusterEndNothing'
+          if [ "${KIND}" = new ]; then tests="$tests,ReplicaReGenesisMatrixTest#keptLonger"; fi
+          ./test-mvn -B -s .mvn-settings.xml test -pl core-cluster -am -Pci-diagnostics "-Dtest=$tests" \
+            -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.fork.timeout.seconds=1500
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OPEN_LEAD_MINUTES: ${{ inputs.minutes || '7' }}
-          PAIRS: ${{ inputs.pairs || '3' }}
-          JOB: ${{ matrix.repetition }}
+          BUILD: ${{ matrix.build }}
+          KIND: ${{ matrix.test }}
