@@ -401,18 +401,56 @@ public class StuckArchiveProcessTest {
             launch(i);
         }
         await("a leader", () -> leader() >= 0);
-        final Session admin = session(SessionClass.ADMIN);
-        final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
-        CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeAdopt(buf), sessions);
-        CoreRestoreRig.await(sessions, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
-                System.currentTimeMillis() + 60_000, "the CoreConfig ADOPT must be acked");
-        CoreRestoreRig.offer(admin, buf, CoreRestoreRig.limits(buf, 0x77L), sessions);
-        CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeArmJournal(buf), sessions);
-        await("the money journal is on", () -> metric(0, "core_money_journal_enabled") == 1
-                && metric(1, "core_money_journal_enabled") == 1 && metric(2, "core_money_journal_enabled") == 1);
+        // Members that have just started may change their leader once more. That may close the session with a command
+        // still on its way: everything is sent again on a new one. Core answers what it has already with DUPLICATE.
+        for (int i = 1; !adopted(session(SessionClass.ADMIN)); i++) {
+            System.out.println("[stuck archive] the leader changed while the exchange was opened (" + i + ")" + tail(0)
+                    + tail(1) + tail(2));
+            assertTrue("the leader changed " + i + " times", i < 3);
+            sessions.forEach(x -> CloseHelper.quietClose(x.client));
+            sessions.clear();
+        }
         tool = session(SessionClass.TOOL);
         deposit(200);
         await("level", this::level);
+    }
+
+    /** The genesis, the limits and the money journal; false when the cluster closed the session before all were taken. */
+    private boolean adopted(final Session admin) {
+        final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
+        return taken(admin, "the CoreConfig ADOPT is acked", List.of(() -> ShadowClusterRig.encodeAdopt(buf)), buf,
+                        () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")
+                                || f.startsWith("ADMINACK ref=70 result=DUPLICATE")) > 0)
+                && taken(admin, "the money journal is on", List.of(() -> CoreRestoreRig.limits(buf, 0x77L),
+                        () -> ShadowClusterRig.encodeArmJournal(buf)), buf,
+                        () -> metric(0, "core_money_journal_enabled") == 1
+                                && metric(1, "core_money_journal_enabled") == 1
+                                && metric(2, "core_money_journal_enabled") == 1);
+    }
+
+    /** Offers the commands, again after every 5 s: a leader that goes can take a command or its answer with it. */
+    private boolean taken(final Session admin, final String what, final List<java.util.function.IntSupplier> commands,
+                          final UnsafeBuffer buf, final BooleanSupplier done) {
+        final boolean[] ok = {false};
+        final int[] next = {0};
+        final long[] offered = {0};
+        await(what, () -> {
+            if (admin.closed()) {
+                return true;
+            }
+            if (next[0] == commands.size() && ms(offered[0]) > 5_000) {
+                next[0] = 0;
+            }
+            if (next[0] < commands.size()) {
+                if (admin.client.offer(buf, 0, commands.get(next[0]).getAsInt()) > 0) {
+                    next[0]++;
+                    offered[0] = System.nanoTime();
+                }
+                return false;
+            }
+            return ok[0] = done.getAsBoolean();
+        });
+        return ok[0];
     }
 
     private static String endpoints() {

@@ -176,7 +176,8 @@ public class OrderJournalStallClusterTest {
     }
 
     private static void awaitDense(final ShadowClusterRig rig, final Wiring w) {
-        final long head = rig.members.get(0).service.engine().getEventSeq();
+        // the leader's, which has answered every order: a follower may still be behind
+        final long head = rig.awaitLeader(null).service.engine().getEventSeq();
         rig.await(() -> rig.members.stream().allMatch(x -> w.journal.get(x.id).recordedSeq() == x.service.engine().getEventSeq()
                 && x.service.engine().getEventSeq() == head), 120_000, () -> "every member records the head " + head);
         for (final ShadowClusterRig.Member x : rig.members) {

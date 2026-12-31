@@ -504,6 +504,16 @@ public class ShadowEquivalenceClusterTest {
         r.rig.await(() -> g.acks + g.rejects - before >= orders, 3_600_000, "every bulk create must be answered");
         System.out.println("[equivalence] bulk: " + orders + " open orders over " + users + " users in "
                 + (System.currentTimeMillis() - t) + " ms (acks " + g.acks + ", rejects " + g.rejects + ")");
+        // The leader answers with one follower. The other one may have missed more of the burst than the leader sends
+        // again out of the rig's log term of 1 MB: it then takes the log up anew after Aeron's 10 s without its image.
+        final long last = g.lastAckOrderId;
+        r.rig.await(() -> r.rig.live().stream().allMatch(m -> {
+            try {
+                return m.service.engine().orders().orders().get(last) != null;
+            } catch (final RuntimeException stillApplying) {
+                return false; // read from the test thread while the service thread changes the map: read again
+            }
+        }), 60_000, () -> "every live member must have the last bulk order " + last);
     }
 
     /** A live member never killed in this run (its log recording covers the whole history). */
