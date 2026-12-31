@@ -141,7 +141,7 @@ public class JoinedCoreProcessTest {
         same("genesis");
 
         // a member of another generation without any state meets the leader and ends
-        final int other = (m.leader() + 1) % 3;
+        final int other = (m.awaitLeader() + 1) % 3;
         m.members[other].destroyForcibly().waitFor();
         m.rest(HoldMembers.DEAD_MS);
         IoUtil.delete(m.state(other).toFile(), false);
@@ -175,7 +175,7 @@ public class JoinedCoreProcessTest {
         for (int change = 0; led.size() < 3; change++) {
             assertTrue("every member leads once within 12 changes: " + led, change < 12);
             final long money = money();
-            final int leader = m.leader();
+            final int leader = m.awaitLeader();
             assertEquals("answered from memory by member " + leader, first,
                     order(USER, orderRequest, 1, ONE / 10, TimeInForce.GTC, 0));
             assertEquals("DEPOSITED", m.deposit(USER, USD, ONE, moneyRequest));
@@ -220,7 +220,7 @@ public class JoinedCoreProcessTest {
         final long early = expires - System.currentTimeMillis() - 500;
         assertTrue("the orders are there before they expire: " + early, early > 0);
         m.rest(early);
-        final int leader = m.leader();
+        final int leader = m.awaitLeader();
         m.members[leader].destroyForcibly().waitFor();
         assertTrue("it died before the first one expired", System.currentTimeMillis() < expires);
         m.awaitLeaderOtherThan(leader);
@@ -341,7 +341,7 @@ public class JoinedCoreProcessTest {
         restartAll();
         m.passStartCheck(entry - 1, money());
 
-        final int follower = (m.leader() + 1) % 3;
+        final int follower = (m.awaitLeader() + 1) % 3;
         m.mayExit.add(follower);
         final StuckArchiveProcessTest.RecorderHold one = new StuckArchiveProcessTest.RecorderHold(debugPort(follower));
         final long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
@@ -360,7 +360,7 @@ public class JoinedCoreProcessTest {
 
         // the leader: what it is sent now has no answer, so every request is sent again to the next one
         final long before = money();
-        final int leader = m.leader();
+        final int leader = m.awaitLeader();
         m.mayExit.add(leader);
         final StuckArchiveProcessTest.RecorderHold two = new StuckArchiveProcessTest.RecorderHold(debugPort(leader));
         final HoldMembers.Client tool = m.clients.get(SessionClass.TOOL);
@@ -413,7 +413,7 @@ public class JoinedCoreProcessTest {
         m.everywhere("held on all", "exchange=held restore=" + HOLD);
         m.disconnect(); // a silent client loses its session
         Thread.sleep(REMEMBERED_MS + 5_000);
-        final int leader = m.leader();
+        final int leader = m.awaitLeader();
         m.kill(leader);
         m.awaitLeaderOtherThan(leader);
         m.connectAll();
@@ -495,7 +495,7 @@ public class JoinedCoreProcessTest {
     }
 
     private void changeLeader() throws Exception {
-        final int old = m.leader();
+        final int old = m.awaitLeader();
         m.kill(old);
         m.awaitLeaderOtherThan(old);
         m.connectAll();
@@ -514,7 +514,7 @@ public class JoinedCoreProcessTest {
         for (int i = 0; i < 3; i++) {
             m.awaitReady(i);
         }
-        return m.leader();
+        return m.awaitLeader();
     }
 
     private void connectForChecks() throws Exception {

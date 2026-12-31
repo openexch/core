@@ -68,7 +68,7 @@ public class ExchangeHoldProcessTest {
             assertEquals("ACCEPTED", m.hold(ExchangeHoldAction.HOLD, FIRST));
             final String held = m.everywhere("held on all", "exchange=held restore=" + FIRST);
             everythingRefused("EXCHANGE_HELD", resting);
-            final int first = m.leader();
+            final int first = m.awaitLeader();
             m.kill(first);
             m.awaitLeaderOtherThan(first);
             m.connectAll();
@@ -121,7 +121,7 @@ public class ExchangeHoldProcessTest {
 
             // a snapshot of the sealed exchange, then the leader dies
             m.snapshot();
-            final int last = m.leader();
+            final int last = m.awaitLeader();
             m.kill(last);
             final int next = m.awaitLeaderOtherThan(last);
             m.connectAll();

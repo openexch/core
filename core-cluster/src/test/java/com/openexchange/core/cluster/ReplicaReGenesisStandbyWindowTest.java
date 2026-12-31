@@ -82,7 +82,7 @@ public class ReplicaReGenesisStandbyWindowTest {
         if (run.fatal == null || !(run.fatal.startsWith(AlignmentTrustTexts.differs(run.firstSnapshot))
                 || run.fatal.equals(clusterGenesisText(REGENESIS_RUNNING, run.oldGenesis)))) {
             throw new AssertionError(cell + ": not fenced as another history: fatal " + run.fatal + ", holds "
-                    + run.holds);
+                    + run.holds + ", restarts " + run.restarts);
         }
         if (!run.holds.isEmpty()) {
             throw new AssertionError("a kept re-genesis was latched as a byte mismatch hold: " + run.holds);
