@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         build: [a, b]
-        test: [new]
+        test: [old, new]
         repetition: [1, 2]
     steps:
       - uses: actions/checkout@v7
@@ -52,10 +52,10 @@ jobs:
           set -uo pipefail
           lscpu | grep -E '^(CPU\(s\)|Model name)'
           cd "${BUILD}"
-          cp -n ../a/core-cluster/src/test/java/com/openexchange/core/cluster/FollowerOverrunCountTest.java core-cluster/src/test/java/com/openexchange/core/cluster/ || true
-          tests=FollowerOverrunCountTest
+          git apply "../a/forced/${KIND}.patch"
+          tests=ShadowEquivalenceClusterTest#shadowsEqual*
           ./test-mvn -B -s .mvn-settings.xml test -pl core-cluster -am -Pci-diagnostics "-Dtest=$tests" \
-            -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.fork.timeout.seconds=1500
+            -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.fork.timeout.seconds=4500 -Dcore.equivalence.100k=true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUILD: ${{ matrix.build }}

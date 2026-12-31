@@ -1,155 +1,61 @@
-diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/ReplicaReGenesisMatrixTest.java b/core-cluster/src/test/java/com/openexchange/core/cluster/ReplicaReGenesisMatrixTest.java
-index a8c6241..ed77d5d 100644
---- a/core-cluster/src/test/java/com/openexchange/core/cluster/ReplicaReGenesisMatrixTest.java
-+++ b/core-cluster/src/test/java/com/openexchange/core/cluster/ReplicaReGenesisMatrixTest.java
-@@ -173,19 +173,9 @@ public class ReplicaReGenesisMatrixTest {
- 
-             // re-genesis: every member wiped and booted fresh, a new genesis ADOPTed, NO member snapshot yet
-             r.rig.forgetAll();
--            for (final Member m : r.rig.members) {
--                r.rig.kill(m);
--            }
--            for (final Member m : r.rig.members) {
--                IoUtil.delete(m.baseDir, false);
--            }
--            for (final Member m : r.rig.members) {
--                r.rig.restart(m);
--                r.hook(m);
--            }
-+            final Member leader2 = bootInTermZero(r, cell);
-             r.rig.adoptGenesis = REGENESIS;
-             final long regenesisAtMs = System.currentTimeMillis();
--            final Member leader2 = r.rig.awaitLeader(null);
-             final Member host2 = r.rig.followerOtherThan(leader2, null);
-             r.story(host2, 4);
-             if (!shorter) {
-@@ -242,6 +232,35 @@ public class ReplicaReGenesisMatrixTest {
+diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java b/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
+index 9dedf7fc..971a5da9 100644
+--- a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
++++ b/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowClusterRig.java
+@@ -521,6 +521,8 @@ final class ShadowClusterRig implements AutoCloseable {
          }
      }
  
-+    /**
-+     * Every member wiped and booted fresh, with a log that begins in term 0. Now and then the first election of new
-+     * members ends without a leader and the log begins in term 1. A replica that restarts beside such a log refuses the
-+     * old shadow by its term, before any member snapshot names the other genesis, and replays the log: no case of the
-+     * genesis check, which these cells are about. Returns the leader.
-+     */
-+    private static Member bootInTermZero(final ReplicaRig r, final String cell) throws Exception {
-+        for (int attempt = 1; ; attempt++) {
-+            for (final Member m : r.rig.members) {
-+                r.rig.kill(m);
-+            }
-+            for (final Member m : r.rig.members) {
-+                IoUtil.delete(m.baseDir, false);
-+            }
-+            for (final Member m : r.rig.members) {
-+                r.rig.restart(m);
-+                r.hook(m);
-+            }
-+            final Member leader = r.rig.awaitLeader(null);
-+            r.rig.logRecordingId(leader); // the first term is entered
-+            final long term = r.rig.terms(leader).stream().mapToLong(t -> t[0]).max().orElseThrow();
-+            if (term == 0 && attempt > 1) { // forced: the first boot counts as one in term 1
-+                return leader;
-+            }
-+            System.out.println("[regenesis] " + cell + ": the new log begins in term " + term + ", booted again");
-+            assertTrue("cell " + cell + ": no new log began in term 0 in " + attempt + " boots", attempt < 5);
-+        }
-+    }
++    private static final java.util.concurrent.atomic.AtomicInteger VICTIM = new java.util.concurrent.atomic.AtomicInteger(-1);
 +
-     // ------------------------------------------------------------------- a running replica across a re-genesis
- 
-     static final int PORT_BASE_RUNNING_FOLLOWS = 24400;
-diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java b/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java
-index 4a0913f..bdb3571 100644
---- a/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java
-+++ b/core-cluster/src/test/java/com/openexchange/core/cluster/StuckArchiveProcessTest.java
-@@ -401,20 +401,80 @@ public class StuckArchiveProcessTest {
-             launch(i);
+     void boot(final Member m) {
+         m.service = m.settings == null ? new CoreClusteredService() : new CoreClusteredService(m.settings);
+         ServiceProbe.swapFailFast(m.service, () -> m.halts.add("failFast at " + System.currentTimeMillis()));
+@@ -565,6 +567,26 @@ final class ShadowClusterRig implements AutoCloseable {
+         if (m.afterConfig != null) {
+             m.afterConfig.accept(m);
          }
-         await("a leader", () -> leader() >= 0);
--        final Session admin = session(SessionClass.ADMIN);
--        final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
--        CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeAdopt(buf), sessions);
--        CoreRestoreRig.await(sessions, () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")) > 0,
--                System.currentTimeMillis() + 60_000, "the CoreConfig ADOPT must be acked");
--        CoreRestoreRig.offer(admin, buf, CoreRestoreRig.limits(buf, 0x77L), sessions);
--        CoreRestoreRig.offer(admin, buf, ShadowClusterRig.encodeArmJournal(buf), sessions);
--        await("the money journal is on", () -> metric(0, "core_money_journal_enabled") == 1
--                && metric(1, "core_money_journal_enabled") == 1 && metric(2, "core_money_journal_enabled") == 1);
-+        // Members that have just started may change their leader once more. That may close the session with a command
-+        // still on its way: everything is sent again on a new one. Core answers what it has already with DUPLICATE.
-+        for (int i = 1; !adopted(session(SessionClass.ADMIN)); i++) {
-+            System.out.println("[stuck archive] the leader changed while the exchange was opened (" + i + ")" + tail(0)
-+                    + tail(1) + tail(2));
-+            assertTrue("the leader changed " + i + " times", i < 3);
-+            sessions.forEach(x -> CloseHelper.quietClose(x.client));
-+            sessions.clear();
-+        }
-         tool = session(SessionClass.TOOL);
-         deposit(200);
-         await("level", this::level);
-     }
- 
-+    /** The genesis, the limits and the money journal; false when the cluster closed the session before all were taken. */
-+    private boolean adopted(final Session admin) {
-+        final UnsafeBuffer buf = new UnsafeBuffer(new byte[4096]);
-+        if (forced++ == 0) {
-+            pauseLeader();
-+        }
-+        return taken(admin, "the CoreConfig ADOPT is acked", List.of(() -> ShadowClusterRig.encodeAdopt(buf)), buf,
-+                        () -> admin.in.count(f -> f.startsWith("ADMINACK ref=70 result=ADOPTED")
-+                                || f.startsWith("ADMINACK ref=70 result=DUPLICATE")) > 0)
-+                && taken(admin, "the money journal is on", List.of(() -> CoreRestoreRig.limits(buf, 0x77L),
-+                        () -> ShadowClusterRig.encodeArmJournal(buf)), buf,
-+                        () -> metric(0, "core_money_journal_enabled") == 1
-+                                && metric(1, "core_money_journal_enabled") == 1
-+                                && metric(2, "core_money_journal_enabled") == 1);
-+    }
-+
-+    private int forced;
-+
-+    /** The leader stands still for 3 s from about the first command on: the others choose another one. */
-+    private void pauseLeader() {
-+        final int was = leader();
-+        final long pid = members[was].pid();
-+        new Thread(() -> {
++        final long[] got = {0, 0};
++        m.cfg.mediaDriverContext().receiveChannelEndpointSupplier((ch, d, st, c) ->
++                new io.aeron.driver.media.ReceiveChannelEndpoint(ch, d, st, c) {
++                    @Override
++                    public int onDataPacket(final io.aeron.protocol.DataHeaderFlyweight h,
++                                            final org.agrona.concurrent.UnsafeBuffer b, final int length,
++                                            final java.net.InetSocketAddress from, final int transport) {
++                        if (h.streamId() == 100) {
++                            got[0] += length;
++                            if (got[0] > 6_000_000 && VICTIM.compareAndSet(-1, m.id)) {
++                                got[1] = System.nanoTime() + 300_000_000L;
++                                System.out.println("[forced] member " + m.id + " misses 300 ms of the log");
++                            }
++                            if (got[1] - System.nanoTime() > 0 && got[1] != 0) {
++                                return 0;
++                            }
++                        }
++                        return super.onDataPacket(h, b, length, from, transport);
++                    }
++                });
+         m.driver = ClusteredMediaDriver.launch(
+                 m.cfg.mediaDriverContext().dirDeleteOnStart(true).dirDeleteOnShutdown(true).mtuLength(8192),
+                 m.cfg.archiveContext(), m.cfg.consensusModuleContext());
+diff --git a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowEquivalenceClusterTest.java b/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowEquivalenceClusterTest.java
+index 4c92b160..a0558aed 100644
+--- a/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowEquivalenceClusterTest.java
++++ b/core-cluster/src/test/java/com/openexchange/core/cluster/ShadowEquivalenceClusterTest.java
+@@ -504,6 +504,16 @@ public class ShadowEquivalenceClusterTest {
+         r.rig.await(() -> g.acks + g.rejects - before >= orders, 3_600_000, "every bulk create must be answered");
+         System.out.println("[equivalence] bulk: " + orders + " open orders over " + users + " users in "
+                 + (System.currentTimeMillis() - t) + " ms (acks " + g.acks + ", rejects " + g.rejects + ")");
++        // The leader answers with one follower. The other one may have missed more of the burst than the leader sends
++        // again out of the rig's log term of 1 MB: it then takes the log up anew after Aeron's 10 s without its image.
++        final long last = g.lastAckOrderId;
++        r.rig.await(() -> r.rig.live().stream().allMatch(m -> {
 +            try {
-+                Thread.sleep(5);
-+                new ProcessBuilder("kill", "-STOP", "" + pid).start().waitFor();
-+                Thread.sleep(3_000);
-+                new ProcessBuilder("kill", "-CONT", "" + pid).start().waitFor();
-+                System.out.println("[forced] member " + was + " led and stood still for 3 s");
-+            } catch (final Exception e) {
-+                e.printStackTrace();
++                return m.service.engine().orders().orders().get(last) != null;
++            } catch (final RuntimeException stillApplying) {
++                return false; // read from the test thread while the service thread changes the map: read again
 +            }
-+        }).start();
-+    }
-+
-+    /** Offers the commands, again after every 5 s: a leader that goes can take a command or its answer with it. */
-+    private boolean taken(final Session admin, final String what, final List<java.util.function.IntSupplier> commands,
-+                          final UnsafeBuffer buf, final BooleanSupplier done) {
-+        final boolean[] ok = {false};
-+        final int[] next = {0};
-+        final long[] offered = {0};
-+        await(what, () -> {
-+            if (admin.closed()) {
-+                return true;
-+            }
-+            if (next[0] == commands.size() && ms(offered[0]) > 5_000) {
-+                next[0] = 0;
-+            }
-+            if (next[0] < commands.size()) {
-+                if (admin.client.offer(buf, 0, commands.get(next[0]).getAsInt()) > 0) {
-+                    next[0]++;
-+                    offered[0] = System.nanoTime();
-+                }
-+                return false;
-+            }
-+            return ok[0] = done.getAsBoolean();
-+        });
-+        return ok[0];
-+    }
-+
-     private static String endpoints() {
-         final StringBuilder endpoints = new StringBuilder();
-         for (int i = 0; i < 3; i++) {
++        }), 60_000, () -> "every live member must have the last bulk order " + last);
+     }
+ 
+     /** A live member never killed in this run (its log recording covers the whole history). */
