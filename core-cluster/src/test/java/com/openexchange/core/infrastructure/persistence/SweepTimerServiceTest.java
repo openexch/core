@@ -155,6 +155,38 @@ public class SweepTimerServiceTest {
         assertEquals(cluster.time + CoreClusteredService.SWEEP_PERIOD_MS * 1_000L, cluster.lastSweepDeadline());
     }
 
+    /** Ten entries fall due every millisecond: the sweeps come closer until each pops about the aim, and spread again. */
+    @Test
+    public void underLoadTheSweepsComeMoreOftenAndStaySmall() throws Exception {
+        final StubCluster cluster = new StubCluster(Cluster.Role.LEADER);
+        final CoreClusteredService service = leaderService(cluster);
+        final DeadlineIndex idx = service.engine().deadlines();
+        final long start = cluster.time;
+        final int entries = 20_000; // two seconds of them
+        for (int i = 0; i < entries; i++) {
+            idx.add(start + i * 100L, i, DeadlineIndex.KIND_REQUEST_TTL);
+        }
+        idx.add(Long.MAX_VALUE, 1, DeadlineIndex.KIND_GTD);
+        service.onSessionOpen(null, cluster.time);
+        int most = 0;
+        while (idx.size() > 1) {
+            final int before = idx.size();
+            cluster.time = Math.max(cluster.time, cluster.lastSweepDeadline());
+            service.onTimerEvent(CoreClusteredService.SWEEP_TIMER_ID, cluster.time);
+            if (cluster.time > start + 500_000L) {
+                most = Math.max(most, before - idx.size());
+            }
+        }
+        assertTrue("a sweep popped " + most, most >= CoreClusteredService.SWEEP_AIM / 2
+                && most <= 2 * CoreClusteredService.SWEEP_AIM);
+        for (int i = 0; i < 10; i++) {
+            cluster.time = cluster.lastSweepDeadline();
+            service.onTimerEvent(CoreClusteredService.SWEEP_TIMER_ID, cluster.time);
+        }
+        assertEquals("nothing due: the whole period again",
+                cluster.time + CoreClusteredService.SWEEP_PERIOD_MS * 1_000L, cluster.lastSweepDeadline());
+    }
+
     /** An idle cluster: the only entries are the sweeps the service asked for itself, each at the deadline it asked for. */
     @Test
     public void aBacklogDrainsOnItsOwnTimersAlone() throws Exception {
