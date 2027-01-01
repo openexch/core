@@ -51,7 +51,7 @@
              1.0.<utcstamp>.g<sha> from GitHub Packages, deployed by match CI on every main push.
              The trailing g<sha> names the exact match commit these wire bytes came from.
              Bumped by match CI's consumer-bump PR (or by hand: pick any published version). -->
-        <match.version>1.0.20261209174217.gc988a0b</match.version>
+        <match.version>1.0.20270101082700.g851484d</match.version>
         <!-- The ME journal schema 4 version 3 codecs (match 9b0205a, MarketAdded) for the TEST-scope feed harness of
              core-cluster only. Separate from match.version: each pin moves with the module that reads it. -->
         <match.journal.version>1.0.20261228073106.gd906ee7</match.journal.version>
