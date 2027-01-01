@@ -274,10 +274,15 @@ public final class CoreClusteredService implements ClusteredService {
      */
     static final long LIVENESS_TICK_MS = 500;
     /**
-     * The ONE deadline sweep timer; constant id, re-armed every SWEEP_PERIOD_MS while the index is non-empty, and at once
-     * while due entries are left behind.
+     * The ONE deadline sweep timer; constant id, re-armed at the latest after SWEEP_PERIOD_MS while the index is
+     * non-empty, and at once while due entries are left behind. An order that arrives during a sweep waits for it, so
+     * under load the sweeps come more often and each one stays near {@link #SWEEP_AIM} entries ({@link #paceSweeps}).
      */
     static final long SWEEP_PERIOD_MS = 100;
+    /** The shortest time between two sweeps that leave nothing behind: one tick of the timer wheel. */
+    static final long SWEEP_FLOOR_MS = 1;
+    /** The entries one sweep should pop: about 10 us of work. */
+    static final int SWEEP_AIM = 32;
     private boolean sweepArmed;
     /** The id the last sweep arm passed to {@code scheduleTimer}, or -1 (observability for 11.10, D5). */
     private volatile long lastArmedSweepTimerId = -1;
@@ -995,9 +1000,12 @@ public final class CoreClusteredService implements ClusteredService {
     private volatile com.openexchange.cluster.time.ClusterTimeUnitSetting clusterTimeUnit;
     // The readiness reason of a named halt (cluster-time-unit) that the callback latch must not overwrite.
     private volatile String namedHaltReason;
-    // SWEEP_PERIOD_MS, EGRESS_DRAIN_BACKSTOP_MS, LIVENESS_TICK_MS and EGRESS_REPORT_INTERVAL_MS in cluster units,
+    // SWEEP_PERIOD_MS, SWEEP_FLOOR_MS, EGRESS_DRAIN_BACKSTOP_MS, LIVENESS_TICK_MS and EGRESS_REPORT_INTERVAL_MS in cluster units,
     // converted once at the bind.
     private long sweepPeriod;
+    private long sweepFloor;
+    /** Leader only, and only when the next sweep comes: what a sweep pops is decided by its log entry alone. */
+    private long sweepPace;
     private long drainBackstop;
     private long livenessTick;
     private long egressReportInterval;
@@ -1043,6 +1051,8 @@ public final class CoreClusteredService implements ClusteredService {
             final com.openexchange.cluster.time.ClusterTime bound = applier.clusterTime();
             applier.countLimitRefusalsFrom(System.currentTimeMillis());
             sweepPeriod = bound.millis(SWEEP_PERIOD_MS);
+            sweepFloor = bound.millis(SWEEP_FLOOR_MS);
+            sweepPace = sweepPeriod;
             drainBackstop = bound.millis(EGRESS_DRAIN_BACKSTOP_MS);
             livenessTick = bound.millis(LIVENESS_TICK_MS);
             egressReportInterval = bound.millis(EGRESS_REPORT_INTERVAL_MS);
@@ -2478,6 +2488,7 @@ public final class CoreClusteredService implements ClusteredService {
             // Replicated: a TimerEvent is a log entry, so every member pops the same entries at the same
             // log time; only the leader re-arms, and only while something is left to sweep.
             sweepArmed = false;
+            final int before = engine.deadlines().size();
             if (!drop) {
                 sweepTimerFires++;
                 applier.onTimerEvent(correlationId, rf3(logPosition), timestamp);
@@ -2485,7 +2496,12 @@ public final class CoreClusteredService implements ClusteredService {
             }
             drainEgress();
             armDrainTimerIfNeeded();
-            armSweepIfNeeded(engine.sweepIsBehind() ? 0L : sweepPeriod);
+            if (engine.sweepIsBehind()) {
+                armSweepIfNeeded(0L);
+            } else {
+                paceSweeps(before - engine.deadlines().size());
+                armSweepIfNeeded();
+            }
             return;
         }
         if (kind == CoreLogApplier.TIMER_START_CHECK) {
@@ -2826,6 +2842,7 @@ public final class CoreClusteredService implements ClusteredService {
         drainTimerArmed = false;
         livenessTimerArmed = false;
         sweepArmed = false;
+        sweepPace = sweepPeriod;
     }
 
     /**
@@ -3408,14 +3425,23 @@ public final class CoreClusteredService implements ClusteredService {
     }
 
     /**
-     * Arm the deadline sweep (K3-D): one timer, constant id, {@value #SWEEP_PERIOD_MS} ms ahead, leader
+     * Arm the deadline sweep (K3-D): one timer, constant id, {@value #SWEEP_PERIOD_MS} ms ahead or less, leader
      * only, only while the index is non-empty, and only from a callback where scheduling is legal (the
      * same rule as the drain backstop and the liveness tick). Rescheduling the same id is idempotent, so at most one
      * sweep exists cluster-wide; a sweep armed before a snapshot may also be replayed by the consensus module after a
      * restore, which is harmless because the sweep itself is idempotent (one-shot pops).
      */
     private void armSweepIfNeeded() {
-        armSweepIfNeeded(sweepPeriod);
+        armSweepIfNeeded(sweepPace);
+    }
+
+    /** Sooner after a sweep that popped more than {@link #SWEEP_AIM}, later again after one that popped few. */
+    private void paceSweeps(final int popped) {
+        if (popped > SWEEP_AIM) {
+            sweepPace = Math.max(sweepFloor, sweepPace * SWEEP_AIM / popped);
+        } else if (popped < SWEEP_AIM / 2) {
+            sweepPace = Math.min(sweepPeriod, sweepPace * 2);
+        }
     }
 
     /** @param delay in cluster time; zero when the sweep that just ran left due entries behind (its limit). */
